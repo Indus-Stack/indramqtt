@@ -197,6 +197,11 @@ pub trait Sink: Send + Sync {
         0
     }
 
+    /// Return the count of rows that were dropped when the queue was full.
+    fn dropped_rows(&self) -> u64 {
+        0
+    }
+
     /// Run one health check against the live target. The default runs no
     /// probe. An action-owned runtime performs a real connection attempt
     /// so a down target is reported as `disconnected`, never assumed
@@ -805,6 +810,21 @@ impl ConnectorManager {
     }
 }
 
+/// Default queue capacity for waiting messages across all batching sinks.
+/// Reason: bounds in-memory backlog to prevent unbounded memory growth.
+/// Source: rulebook §2 accumulating bound and CB-01 pending bound.
+pub const DEFAULT_QUEUE_CAPACITY: usize = 10_000;
+
+/// Default linger duration for batching sinks when unspecified.
+/// Reason: batches messages during bursts while keeping single-message latency under 1 s.
+/// Source: CB-01 specification requirement 6.
+pub const DEFAULT_LINGER_DURATION: Duration = Duration::from_millis(100);
+
+/// Log throttle window for buffer full warnings.
+/// Reason: limit logging to at most one warning per second.
+/// Source: CB-01 specification requirement 4.
+pub const BUFFER_WARN_THROTTLE: Duration = Duration::from_secs(1);
+
 /// Size- and linger-bounded row buffer shared by batching sinks
 /// (Postgres, MySQL, ClickHouse, InfluxDB). Rows accumulate until the
 /// batch is full or the oldest row outlives the linger window; failures
@@ -814,20 +834,72 @@ pub struct BatchQueue<T> {
     oldest: Option<Instant>,
     max_rows: usize,
     linger: Duration,
+    capacity: usize,
+    dropped: u64,
+    last_warn: Option<Instant>,
+    connector_id: Option<String>,
 }
 
 impl<T> BatchQueue<T> {
     pub fn new(max_rows: usize, linger: Duration) -> Self {
+        Self::with_capacity(max_rows, linger, DEFAULT_QUEUE_CAPACITY)
+    }
+
+    pub fn with_capacity(max_rows: usize, linger: Duration, capacity: usize) -> Self {
         Self {
             rows: Vec::new(),
             oldest: None,
             max_rows: max_rows.max(1),
             linger,
+            capacity: capacity.max(1),
+            dropped: 0,
+            last_warn: None,
+            connector_id: None,
         }
     }
 
+    pub fn with_connector_id(mut self, id: impl Into<String>) -> Self {
+        self.connector_id = Some(id.into());
+        self
+    }
+
+    pub fn set_connector_id(&mut self, id: impl Into<String>) {
+        self.connector_id = Some(id.into());
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.rows.len() >= self.capacity
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
     /// Push one row; true means flush now (full or stale).
+    /// When the queue reaches capacity, the row is refused and dropped.
     pub fn push(&mut self, row: T) -> bool {
+        if self.rows.len() >= self.capacity {
+            self.dropped = self.dropped.saturating_add(1);
+            let now = Instant::now();
+            let should_warn = match self.last_warn {
+                Some(last) => now.duration_since(last) >= BUFFER_WARN_THROTTLE,
+                None => true,
+            };
+            if should_warn {
+                self.last_warn = Some(now);
+                let id = self.connector_id.as_deref().unwrap_or("connector");
+                tracing::warn!(
+                    connector = id,
+                    dropped = self.dropped,
+                    "batch queue buffer full, dropping message"
+                );
+            }
+            return false;
+        }
         if self.is_empty() {
             self.oldest = Some(Instant::now());
         }
@@ -2557,6 +2629,54 @@ mod source_types_tests {
 
         let _ = tokio::time::timeout(Duration::from_millis(200), manager.flush_all()).await;
         assert_eq!(fast.flushed.load(Ordering::Relaxed), 42);
+    }
+
+    #[test]
+    fn test_batch_queue_defaults_and_rejection_when_full() {
+        let default_queue: BatchQueue<u32> = BatchQueue::new(100, Duration::from_secs(60));
+        assert_eq!(default_queue.capacity(), 10_000);
+
+        let mut queue: BatchQueue<u32> = BatchQueue::with_capacity(100, Duration::from_secs(60), 3)
+            .with_connector_id("test-conn");
+        assert_eq!(queue.capacity(), 3);
+        assert!(!queue.push(1));
+        assert!(!queue.push(2));
+        assert!(!queue.push(3));
+        assert_eq!(queue.len(), 3);
+        assert!(queue.is_full());
+        assert_eq!(queue.dropped(), 0);
+
+        // Queue reaches its bound: rejects new messages
+        assert!(!queue.push(4));
+        assert_eq!(queue.len(), 3);
+        assert_eq!(queue.dropped(), 1);
+
+        // Previously queued messages remain in order
+        let (rows, oldest) = queue.take_batch();
+        assert_eq!(rows, vec![1, 2, 3]);
+        assert_eq!(queue.len(), 0);
+        assert_eq!(queue.dropped(), 1);
+        queue.restore(rows, oldest);
+        assert_eq!(queue.len(), 3);
+
+        // Test warning throttling: at most 1 warning per second
+        let subscriber = std::sync::Arc::new(TestLogSubscriber::new());
+        tracing::subscriber::with_default(subscriber.clone(), || {
+            let mut throttled_queue: BatchQueue<u32> =
+                BatchQueue::with_capacity(10, Duration::from_secs(60), 1)
+                    .with_connector_id("warn-conn");
+            throttled_queue.push(1);
+            for i in 2..=6 {
+                throttled_queue.push(i);
+            }
+            assert_eq!(throttled_queue.dropped(), 5);
+        });
+        let logs = subscriber.logs.lock();
+        let warn_logs: Vec<&String> = logs
+            .iter()
+            .filter(|l| l.contains("batch queue buffer full"))
+            .collect();
+        assert_eq!(warn_logs.len(), 1, "warnings throttled to 1 per second");
     }
 
     #[test]

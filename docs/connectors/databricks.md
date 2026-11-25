@@ -45,7 +45,8 @@ Set `kind` to `databricks` on the v1 API. The v1 route also accepts `databricks_
 | `column_mappings` | no | Object of column name to value template. Each key must match `[A-Za-z0-9_]+`. Each value accepts `${topic}`, `${client_id}`, `${qos}`, `${timestamp}`, and `${payload.<field>}`. The default is empty, which uses the payload object keys as columns. |
 | `batch_size` | no | Rows per flush. Default 200. A value of 0 is refused. `null` means no row limit. |
 | `batch_bytes` | no | Byte limit for one buffer. Default 2097152 (2 MiB). A value of 0 is refused. `null` means no byte limit. |
-| `linger_ms` | no | Age in ms that makes a buffered row stale. Default 10. The sink checks the age when it buffers the next row. `null` means a row never becomes stale. |
+| `linger_ms` | no | Age in ms that makes a buffered row stale. Default 100. The sink checks the age when it buffers the next row. `null` means a row never becomes stale. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries of one failed batch on a retryable fault. Default 3. `null` means no retry limit. |
 | `initial_backoff_ms` | no | First retry delay in ms. Default 100. A value below 1 becomes 1. |
 | `max_backoff_ms` | no | Retry delay ceiling in ms. Default 2000. A value below 1 becomes 1. |

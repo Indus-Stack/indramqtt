@@ -378,7 +378,7 @@ impl GcpPubSubSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Template variables for one event. `${client_id}` resolves from
@@ -1834,5 +1834,15 @@ mod tests {
         eprintln!("qual rows asserted: count=500 sub={sub_id}");
         // No cleanup: the topic and subscription are owned by the pipeline
         // setup, not by this test; pulled messages were acked above.
+    }
+
+    #[test]
+    fn test_gcp_pubsub_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockGcpPubSubTransport::default());
+        let sink = GcpPubSubSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

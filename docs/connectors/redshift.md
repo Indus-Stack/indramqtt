@@ -179,7 +179,8 @@ Set `kind` to `redshift` on the v1 route. The v1 route also accepts `rs` and `aw
 | `sql_template` | no | Custom SQL with `$1` to `$5` and optional `$table`. A reference outside `$1..$5` is refused. Default is the 5-column INSERT. The v5 route fixes it to none. |
 | `batch_size` | no | Statements per sink batch. Default 100. A value of 0 is refused. `null` means no item limit. The v5 route fixes 1. |
 | `batch_bytes` | no | Sink batch byte limit. Default 1048576 (1 MiB). A value of 0 is refused. `null` means no byte limit. The v5 route fixes 1048576. |
-| `linger_ms` | no | Linger flush window in ms. Default 20. `null` means no time bound. The v5 route fixes 10. |
+| `linger_ms` | no | Linger flush window in ms. Default 100. `null` means no time bound. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries on throttles and transport faults. Default 4. `null` means no limit. A value of 0 means no retry. The v5 route fixes 3. |
 | `initial_backoff_ms` | no | Base retry delay in ms. Default 100. The sink grows the delay from this base. The first retry uses two times this base. The v5 route fixes 100. |
 | `max_backoff_ms` | no | Retry delay ceiling before jitter, in ms. Default 2500. The v5 route fixes 2000. |

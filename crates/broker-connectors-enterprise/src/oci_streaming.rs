@@ -306,7 +306,7 @@ impl OciStreamingSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Outer backlog ceiling (default 10_000 rows: about twenty
@@ -1627,5 +1627,15 @@ XmNha02ZacRF3gOO4hef4n9VR5XZkWOy8ySeiwo31BcvHTCDWQuz
         // no stream, tenancy, or container was created).
         server.abort();
         eprintln!("qual done: rows={} cleaned loopback receiver", EVENTS + 1);
+    }
+
+    #[test]
+    fn test_oci_streaming_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockOciStreamingTransport::new());
+        let sink = OciStreamingSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

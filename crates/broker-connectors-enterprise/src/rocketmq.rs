@@ -178,6 +178,11 @@ impl RocketMqSinkConfig {
                 "rocketmq topic must not be empty".to_string(),
             ));
         }
+        if self.buffer_capacity == Some(0) {
+            return Err(ConnectorError::Dispatch(
+                "rocketmq buffer_capacity must be >= 1".to_string(),
+            ));
+        }
         if self.topic.contains([' ', '\0']) {
             return Err(ConnectorError::Dispatch(format!(
                 "rocketmq topic must not contain whitespace: {:?}",
@@ -244,7 +249,7 @@ impl RocketMqSinkConfig {
     }
 
     pub(crate) fn effective_buffer(&self) -> usize {
-        self.buffer_capacity.unwrap_or(usize::MAX)
+        self.buffer_capacity.unwrap_or(10_000).max(1)
     }
 
     pub(crate) fn linger(&self) -> Duration {
@@ -1351,9 +1356,10 @@ impl RocketMqSink {
         config.validate()?;
         Ok(Self {
             client_id: format!("indra-rmq-{}", uuid::Uuid::new_v4()),
-            buffer: parking_lot::Mutex::new(BatchQueue::new(
+            buffer: parking_lot::Mutex::new(BatchQueue::with_capacity(
                 config.effective_batch_size(),
                 config.linger(),
+                config.effective_buffer(),
             )),
             config,
             transport,
@@ -2421,5 +2427,22 @@ mod tests {
             other => panic!("wrong node must be a connection error, got {other:?}"),
         }
         eprintln!("qual fault asserted: wrong node fails closed");
+    }
+
+    #[test]
+    fn test_rocketmq_default_bound_and_validation() {
+        let mut config = test_config();
+        assert_eq!(config.effective_buffer(), 10_000);
+
+        config.buffer_capacity = Some(0);
+        let err = config.validate().unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("rocketmq buffer_capacity must be >= 1"));
+
+        config.buffer_capacity = Some(500);
+        let transport = Arc::new(MockRocketMqTransport::default());
+        let sink = RocketMqSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().capacity(), 500);
     }
 }

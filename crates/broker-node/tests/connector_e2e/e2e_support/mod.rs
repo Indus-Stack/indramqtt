@@ -1159,6 +1159,11 @@ impl TestBroker {
         std::fs::read_to_string(self.config_dir.join("kernel.log")).unwrap_or_default()
     }
 
+    /// Returns the kernel process id if still running.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     /// Stops the kernel and removes its temp dirs.
     pub async fn finish(mut self) {
         let _ = self.child.kill().await;
@@ -1261,12 +1266,27 @@ fn kernel_binary() -> PathBuf {
     panic!("kernel binary not found: build the workspace first");
 }
 
-fn free_port() -> u16 {
+pub fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .expect("probe binds")
         .local_addr()
         .expect("probe address")
         .port()
+}
+
+/// Reads VmRSS of a process in KiB from procfs.
+pub fn rss_kib(pid: u32) -> u64 {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap_or_else(|_| panic!("the kernel process exposes /proc/{pid}/status"));
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let digits: String = rest.chars().filter(|c| c.is_ascii_digit()).collect();
+            return digits
+                .parse()
+                .unwrap_or_else(|_| panic!("VmRSS is a number"));
+        }
+    }
+    0
 }
 
 fn mqtt_remaining_length(mut value: usize) -> Vec<u8> {

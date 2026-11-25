@@ -184,7 +184,8 @@ Set `kind` to `mqtt_bridge`.
 | `retain_override` | no | Forced retain flag. Default false. |
 | `max_inflight` | no | Max buffered rows before backpressure errors. Default 10000. `null` means no count bound. The default bounds one slow remote broker. |
 | `max_batch_size` | no | Flush trigger row count. Default 100. Must exceed 0. `null` means no count bound. The default keeps the rule worker small. |
-| `linger_ms` | no | Linger flush window in ms. Default 10. `null` means no time bound. The default keeps delay low. |
+| `linger_ms` | no | Linger flush window in ms. Default 100. `null` means no time bound. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `protocol` | no | Wire version: `v311` or `v50`. Default `v311`. Version `v50` adds a zero-length property field to each PUBLISH frame. |
 
 Example:

@@ -211,7 +211,7 @@ impl DorisSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Template variables for one event.
@@ -1456,5 +1456,15 @@ mod tests {
             Err(e) => eprintln!("qual cleanup FAILED to drop {database}.{table} (tolerated): {e}"),
         }
         eprintln!("qual done: rows={ROWS} table={database}.{table} cleaned table");
+    }
+
+    #[test]
+    fn test_doris_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockDorisTransport::default());
+        let sink = DorisSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

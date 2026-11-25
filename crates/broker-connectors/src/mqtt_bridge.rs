@@ -116,7 +116,7 @@ fn default_max_batch() -> Option<usize> {
 }
 
 fn default_linger() -> Option<u64> {
-    Some(10)
+    Some(100)
 }
 
 /// Remote MQTT bridge configuration. All depths are optional (`None`
@@ -226,7 +226,7 @@ impl MqttBridgeSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     pub fn effective_inflight(&self) -> usize {
@@ -1010,6 +1010,15 @@ mod tests {
         let transport = Arc::new(MemoryMqttBridgeTransport::new());
         let sink = Arc::new(MqttBridgeSink::new(config, transport.clone()).unwrap());
         (sink, transport)
+    }
+
+    #[test]
+    fn test_mqtt_bridge_default_bound_and_linger() {
+        let mut config = test_config("127.0.0.1:1883");
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let (sink, _) = test_sink(config);
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
     }
 
     #[test]

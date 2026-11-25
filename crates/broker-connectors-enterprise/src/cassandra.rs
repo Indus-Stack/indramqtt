@@ -269,7 +269,7 @@ impl CassandraSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Resolve + sanitize the table: template first, then anything
@@ -2397,5 +2397,15 @@ mod tests {
             .await
             .expect("qual drop keyspace");
         eprintln!("QUAL_RESULT 0");
+    }
+
+    #[test]
+    fn test_cassandra_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockCassandraTransport::default());
+        let sink = CassandraSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

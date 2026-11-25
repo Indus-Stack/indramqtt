@@ -756,6 +756,13 @@ mod tests {
     }
 
     #[test]
+    fn test_mysql_default_bound() {
+        let transport = Arc::new(MemoryMySqlTransport::new());
+        let sink = MySqlSink::new(test_config(), transport).unwrap();
+        assert_eq!(sink.core.buffer.lock().capacity(), 10_000);
+    }
+
+    #[test]
     fn test_config_validation() {
         let mut config = test_config();
         assert!(config.validate().is_ok());

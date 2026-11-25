@@ -200,7 +200,7 @@ impl GcpIotConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     pub fn effective_buffer(&self) -> usize {
@@ -782,7 +782,11 @@ impl GcpIotSink {
             config.token_lifetime_secs,
         ));
         Ok(Self {
-            buffer: parking_lot::Mutex::new(BatchQueue::new(config.effective_batch_size(), linger)),
+            buffer: parking_lot::Mutex::new(BatchQueue::with_capacity(
+                config.effective_batch_size(),
+                linger,
+                config.effective_buffer(),
+            )),
             config,
             transport,
             token_cache,
@@ -806,6 +810,10 @@ impl GcpIotSink {
 
     pub fn buffered_rows(&self) -> usize {
         self.buffer.lock().len()
+    }
+
+    pub fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().dropped()
     }
 
     /// Device-JWT mints so far, via the token cache. The
@@ -910,6 +918,10 @@ impl Sink for GcpIotSink {
 
     fn pending_rows(&self) -> usize {
         self.buffer.lock().len()
+    }
+
+    fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().dropped()
     }
 
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
@@ -1871,5 +1883,16 @@ mod tests {
         broker_connectors::mqtt_bridge::encode_remaining_length(body.len(), &mut frame)?;
         frame.extend_from_slice(&body);
         Ok(frame)
+    }
+
+    #[test]
+    fn test_gcp_iot_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        assert_eq!(config.effective_buffer(), 10_000);
+        let transport = Arc::new(MockGcpIotTransport::new());
+        let sink = GcpIotSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
     }
 }

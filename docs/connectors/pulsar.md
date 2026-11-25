@@ -172,7 +172,8 @@ Set `kind` to `pulsar`.
 | `properties` | no | Custom property map. Default is empty. Each name must be non-empty. Each value is a template with the same variables as the partition key. Every message also carries `mqtt_topic` and `mqtt_qos`. |
 | `batch_size` | no | Messages per produce call. Default is 200. A value of 0 is refused. `null` means no count bound. |
 | `batch_bytes` | no | Batch byte limit. Default is 2097152. A value of 0 is refused. `null` means no byte bound. |
-| `linger_ms` | no | Linger before a partial batch flushes in ms. Default is 10. `null` means no time bound. |
+| `linger_ms` | no | Linger before a partial batch flushes in ms. Default is 100. `null` means no time bound. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries on transport faults. Default is 3. A value of 0 means no retry. `null` means no bound. |
 | `initial_backoff_ms` | no | First retry delay in ms. Default is 100. A value below 1 reads as 1. |
 | `max_backoff_ms` | no | Retry delay ceiling in ms. Default is 2000. A value below 1 reads as 1. |

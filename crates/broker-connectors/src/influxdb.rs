@@ -507,6 +507,12 @@ mod tests {
     }
 
     #[test]
+    fn test_influxdb_default_bound() {
+        let sink = InfluxDbSink::new(test_config("http://localhost:8086"), test_client()).unwrap();
+        assert_eq!(sink.inner.buffer.lock().capacity(), 10_000);
+    }
+
+    #[test]
     fn test_config_validation() {
         let mut config = test_config("http://influx:8086");
         assert!(config.validate().is_ok());

@@ -479,7 +479,8 @@ The v1 route reads the settings below. The v5 route reads `database_name` or `da
 | `multi_measure_mappings` | no | Payload field to measure type (`DOUBLE`, `BIGINT`, `BOOLEAN`, `VARCHAR`, `TIMESTAMP`). Default is none. A bad type is refused. The v5 route fixes `temperature` to `DOUBLE`. |
 | `batch_size` | no | Records per `WriteRecords` call. Default 100. A value of 0 is refused. `null` means no count bound. The v5 route fixes 1. |
 | `batch_bytes` | no | Batch byte limit. Default 1048576. A value of 0 is refused. `null` means no byte bound. The v5 route fixes 1048576. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 20. `null` disables the time flush. The v5 route fixes 10. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. `null` disables the time flush. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries on throttles and partials. Default 4. `null` means no bound. A value of 0 means no retry. The v5 route fixes 3. |
 | `initial_backoff_ms` | no | Base retry delay. Default 100. A value below 1 reads as 1. The v5 route fixes 100. |
 | `max_backoff_ms` | no | Retry delay ceiling before jitter. Default 2500. A value below 1 reads as 1. The v5 route fixes 2000. |

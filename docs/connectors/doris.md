@@ -334,7 +334,8 @@ Set `kind` to `doris` on the v1 API. It stores the kind as `doris`.
 | `max_filter_ratio` | no | Tolerated bad-row ratio. Default none, which sends no header. A value must be 0.0 to 1.0. |
 | `batch_size` | no | Rows per load. Default 1000. A value of 0 is refused. `null` means no row limit. |
 | `batch_bytes` | no | Byte limit for one buffer. Default 4194304 (4 MiB). A value of 0 is refused. `null` means no byte limit. |
-| `linger_ms` | no | Age in ms that makes a buffered row stale. Default 10. `null` means a row never becomes stale. |
+| `linger_ms` | no | Age in ms that makes a buffered row stale. Default 100. `null` means a row never becomes stale. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries of one failed load. Default 4. `null` means no limit. A value of 0 means no retry. |
 | `initial_backoff_ms` | no | First retry delay in ms. Default 100. A value below 1 becomes 1. |
 | `max_backoff_ms` | no | Retry delay ceiling in ms. Default 2000. A value below 1 becomes 1. |

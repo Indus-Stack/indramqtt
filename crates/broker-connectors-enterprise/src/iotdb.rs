@@ -246,7 +246,7 @@ impl IotDbSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Template variables for one event.
@@ -641,6 +641,10 @@ impl IotDbSink {
         self.buffer.lock().queue.len()
     }
 
+    pub fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().queue.dropped()
+    }
+
     fn backoff_delay(&self, attempt: usize) -> Duration {
         let initial = self.config.initial_backoff_ms.unwrap_or(100).max(1);
         let max = self.config.max_backoff_ms.unwrap_or(2_000).max(1);
@@ -786,6 +790,12 @@ impl IotDbSink {
         let millis = now_millis().max(buffer.last_millis.saturating_add(1));
         buffer.last_millis = millis;
         let (row, bytes) = self.build_row(topic, payload, qos, millis)?;
+        if buffer.queue.is_full() {
+            buffer.queue.push(row);
+            return Err(ConnectorError::Connection(
+                "iotdb buffer limit reached".to_string(),
+            ));
+        }
         let full = buffer.queue.push(row);
         buffer.bytes = buffer.bytes.saturating_add(bytes);
         Ok(full || buffer.bytes >= self.config.effective_batch_bytes())
@@ -800,6 +810,10 @@ impl Sink for IotDbSink {
 
     fn pending_rows(&self) -> usize {
         self.buffer.lock().queue.len()
+    }
+
+    fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().queue.dropped()
     }
 
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
@@ -830,6 +844,12 @@ impl Sink for IotDbSink {
             let mut buffer = self.buffer.lock();
             buffer.last_millis = buffer.last_millis.max(previous);
             for (row, bytes) in built {
+                if buffer.queue.is_full() {
+                    buffer.queue.push(row);
+                    return Err(ConnectorError::Connection(
+                        "iotdb buffer limit reached".to_string(),
+                    ));
+                }
                 buffer.queue.push(row);
                 buffer.bytes = buffer.bytes.saturating_add(bytes);
             }
@@ -1516,5 +1536,15 @@ mod tests {
             Err(e) => eprintln!("qual cleanup FAILED for {device} (tolerated): {e}"),
         }
         eprintln!("qual done: rows={ROWS} device={device} cleaned database");
+    }
+
+    #[test]
+    fn test_iotdb_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockIotDbTransport::default());
+        let sink = IotDbSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

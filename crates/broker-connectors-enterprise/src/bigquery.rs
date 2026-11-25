@@ -226,7 +226,7 @@ impl BigQuerySinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Template variables for one event (plus `${YYYYMMDD}`).
@@ -825,6 +825,10 @@ impl BigQuerySink {
         self.sent_batches.load(Ordering::Relaxed)
     }
 
+    pub fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().queue.dropped()
+    }
+
     pub fn sent_records(&self) -> u64 {
         self.sent_records.load(Ordering::Relaxed)
     }
@@ -1000,6 +1004,10 @@ impl Sink for BigQuerySink {
 
     fn pending_rows(&self) -> usize {
         self.buffer.lock().queue.len()
+    }
+
+    fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().queue.dropped()
     }
 
     fn kind(&self) -> &'static str {
@@ -1961,5 +1969,15 @@ mod tests {
                 .await
                 .expect("qual cleanup dataset");
         }
+    }
+
+    #[test]
+    fn test_bigquery_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockBigQueryTransport::default());
+        let sink = BigQuerySink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

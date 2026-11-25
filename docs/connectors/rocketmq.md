@@ -175,7 +175,7 @@ Set `kind` to `rocketmq`.
 | `secret_key` | with `access_key` | ACL secret key. Both keys must appear together. An empty value is refused. The value never renders in a read. |
 | `security_token` | no | ACL session token. It rides each signed request only when set. An empty value is refused. The value never renders in a read. |
 | `batch_size` | no | Rows per flush. Default is 128. A value of 0 is refused. |
-| `buffer_capacity` | no | Buffered rows. Default is 10000. `null` means no bound. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. A value of 0 is refused. |
 | `linger_ms` | no | Linger before a partial batch flushes in ms. Default is 100. A value below 1 reads as 1. |
 | `timeout_ms` | no | Connect and exchange deadline in ms. Default is 5000. A value below 1 reads as 1. |
 

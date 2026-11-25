@@ -856,6 +856,11 @@ impl OpcUaSinkConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.buffer_capacity == Some(0) {
+            return Err(ConnectorError::Dispatch(
+                "opc-ua buffer_capacity must be >= 1".to_string(),
+            ));
+        }
         if !self.endpoint_url.starts_with("opc.tcp://") {
             return Err(ConnectorError::Dispatch(format!(
                 "opc-ua endpoint_url must start with opc.tcp://: {:?}",
@@ -919,11 +924,11 @@ impl OpcUaSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     pub fn effective_buffer(&self) -> usize {
-        self.buffer_capacity.unwrap_or(usize::MAX).max(1)
+        self.buffer_capacity.unwrap_or(10_000).max(1)
     }
 
     /// Render a subscription's publish topic for a node.
@@ -1310,7 +1315,11 @@ impl OpcUaSink {
         config.validate()?;
         let linger = config.effective_linger();
         Ok(Self {
-            buffer: parking_lot::Mutex::new(BatchQueue::new(config.effective_batch_size(), linger)),
+            buffer: parking_lot::Mutex::new(BatchQueue::with_capacity(
+                config.effective_batch_size(),
+                linger,
+                config.effective_buffer(),
+            )),
             config,
             transport,
             backoff: parking_lot::Mutex::new(BackoffState::default()),
@@ -2133,5 +2142,25 @@ mod tests {
         }
         let _ = session.disconnect().await;
         eprintln!("qual done: rows={ROWS} restored simulation");
+    }
+
+    #[test]
+    fn test_opc_ua_default_bound_and_validation() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        config.buffer_capacity = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        assert_eq!(config.effective_buffer(), 10_000);
+
+        config.buffer_capacity = Some(0);
+        let err = config.validate().unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("opc-ua buffer_capacity must be >= 1"));
+
+        config.buffer_capacity = None;
+        let transport = Arc::new(MemoryOpcUaTransport::new());
+        let sink = OpcUaSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
     }
 }

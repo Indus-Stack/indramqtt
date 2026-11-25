@@ -1076,6 +1076,12 @@ mod tests {
     }
 
     #[test]
+    fn test_postgres_default_bound() {
+        let (sink, _) = test_sink(test_config());
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
+    }
+
+    #[test]
     fn test_config_validation() {
         let mut config = test_config();
         assert!(config.validate().is_ok());

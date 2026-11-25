@@ -431,8 +431,8 @@ Set `kind` to `tdengine`. The broker also accepts `td` and `taos`. It stores the
 | `metrics_template` | no | Metric column to value template. Columns sort at render. Default is empty. |
 | `batch_size` | no | Rows per flush. Default 500. A value of 0 is refused. `null` means no count bound. |
 | `batch_bytes` | no | Batch byte limit over SQL text. Default 4194304. A value of 0 is refused. `null` means no byte bound. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 20. `null` means no time bound. |
-| `buffer_capacity` | no | Outer backlog row ceiling. Default 10000. `null` means the same finite default, never unlimited. A value of 0 is refused. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. `null` means no time bound. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. A value of 0 is refused. |
 | `max_retries` | no | Retries on transient faults. Default 4. `null` means no retry bound. 0 means no retry. |
 | `initial_backoff_ms` | no | First retry delay. Default 100. A value below 1 reads as 1. |
 | `max_backoff_ms` | no | Retry delay ceiling. Default 3000. A value below 1 reads as 1. |

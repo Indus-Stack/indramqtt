@@ -180,7 +180,8 @@ Set `kind` to `mssql`. The broker also accepts the aliases `sqlserver` and `azur
 | `trust_server_certificate` | no | Trust a self-signed server certificate. Default true. It governs TLS deployments only. |
 | `batch_size` | no | Rows per batch. Default 200. A value of 0 is refused. `null` means no count bound. |
 | `batch_bytes` | no | Batch byte limit. Default 2097152. A value of 0 is refused. `null` means no byte bound. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 20. `null` means no time bound. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. `null` means no time bound. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries on deadlocks and disconnects. Default 3. `null` means no bound. A value of 0 means no retry. |
 | `initial_backoff_ms` | no | First retry delay in ms. Default 100. A value below 1 reads as 1. |
 | `max_backoff_ms` | no | Retry delay ceiling in ms. Default 2500. A value below 1 reads as 1. |

@@ -246,7 +246,7 @@ impl CouchbaseSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     pub fn effective_expiry(&self) -> u32 {
@@ -2063,5 +2063,15 @@ mod tests {
             .await
             .expect("qual cleanup scope");
         eprintln!("qual cleanup: dropped scope {scope_name} in bucket {bucket_name}");
+    }
+
+    #[test]
+    fn test_couchbase_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockCouchbaseTransport::default());
+        let sink = CouchbaseSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

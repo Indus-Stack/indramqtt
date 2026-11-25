@@ -881,6 +881,13 @@ mod tests {
     }
 
     #[test]
+    fn test_s3_default_bound() {
+        let transport = Arc::new(MockS3Transport::new());
+        let sink = S3Sink::new(test_config(), transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
+    }
+
+    #[test]
     fn test_config_validation() {
         let mut config = test_config();
         assert!(config.validate().is_ok());

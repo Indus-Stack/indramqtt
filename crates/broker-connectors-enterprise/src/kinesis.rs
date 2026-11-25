@@ -193,7 +193,7 @@ impl KinesisSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Derive the partition key: template substitution over
@@ -1562,5 +1562,15 @@ mod tests {
 
         // The stream is left in place: the pipeline deletes it after
         // the run.
+    }
+
+    #[test]
+    fn test_kinesis_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockKinesisTransport::default());
+        let sink = KinesisSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

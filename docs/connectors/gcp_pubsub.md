@@ -41,7 +41,8 @@ Set `kind` to `gcp_pubsub`.
 | `attributes` | no | Extra attributes with template values. Each message always carries `mqtt_topic` and `mqtt_qos`. |
 | `batch_size` | no | Messages per publish. Default 1000. Must exceed 0. |
 | `batch_bytes` | no | Batch byte limit. Default 8388608. Must exceed 0. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 10. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries on throttles. Default 3. Empty means no bound. |
 | `initial_backoff_ms` | no | First retry delay. Default 100. |
 | `max_backoff_ms` | no | Retry delay ceiling. Default 2000. |

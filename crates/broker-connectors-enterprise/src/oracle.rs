@@ -70,6 +70,11 @@ impl OracleSinkConfig {
                 "oracle schema cannot be empty".into(),
             ));
         }
+        if self.buffer_capacity == Some(0) {
+            return Err(ConnectorError::Dispatch(
+                "oracle buffer_capacity must be >= 1".into(),
+            ));
+        }
         if self.table.trim().is_empty() {
             return Err(ConnectorError::Dispatch(
                 "oracle table cannot be empty".into(),
@@ -1014,10 +1019,15 @@ impl OracleSink {
     pub fn new(config: OracleSinkConfig, transport: Arc<dyn OracleTransport>) -> Result<Self> {
         config.validate()?;
         let batch_size = config.batch_size.unwrap_or(500).max(1);
+        let buffer_capacity = config.buffer_capacity.unwrap_or(10_000).max(1);
         Ok(Self {
             config,
             transport,
-            queue: Mutex::new(BatchQueue::new(batch_size, Duration::from_millis(50))),
+            queue: Mutex::new(BatchQueue::with_capacity(
+                batch_size,
+                Duration::from_millis(50),
+                buffer_capacity,
+            )),
             backoff: Mutex::new(BackoffState::default()),
             sent: AtomicU64::new(0),
         })
@@ -1033,6 +1043,10 @@ impl OracleSink {
 
     pub fn buffered_rows(&self) -> usize {
         self.queue.lock().len()
+    }
+
+    pub fn dropped_rows(&self) -> u64 {
+        self.queue.lock().dropped()
     }
 
     pub async fn flush(&self) -> Result<()> {
@@ -1141,6 +1155,10 @@ impl Sink for OracleSink {
 
     fn pending_rows(&self) -> usize {
         self.queue.lock().len()
+    }
+
+    fn dropped_rows(&self) -> u64 {
+        self.queue.lock().dropped()
     }
 
     async fn send(&self, topic: &Topic, payload: &Bytes, _qos: QoS) -> Result<()> {
@@ -2526,5 +2544,33 @@ mod tests {
             .expect("qual drop table");
         admin.commit().await.expect("qual drop commits");
         eprintln!("qual done: rows={ROWS} table={table}");
+    }
+
+    #[test]
+    fn test_oracle_default_bound_and_validation() {
+        let mut config = OracleSinkConfig {
+            url: "oracle://localhost/xe".to_string(),
+            schema: "SYSTEM".to_string(),
+            table: "EVENTS".to_string(),
+            username: "system".to_string(),
+            password: "manager".to_string(),
+            key_columns: vec!["ID".to_string()],
+            batch_size: None,
+            custom_upsert: None,
+            buffer_capacity: None,
+            timeout_ms: None,
+        };
+        assert!(config.validate().is_ok());
+
+        config.buffer_capacity = Some(0);
+        let err = config.validate().unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("oracle buffer_capacity must be >= 1"));
+
+        config.buffer_capacity = None;
+        let transport = Arc::new(MockOracleTransport::default());
+        let sink = OracleSink::new(config, transport).unwrap();
+        assert_eq!(sink.queue.lock().capacity(), 10_000);
     }
 }

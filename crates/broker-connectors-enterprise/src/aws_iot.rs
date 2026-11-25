@@ -315,6 +315,11 @@ impl AwsIotConfig {
                 "aws-iot batch_size must be >= 1".to_string(),
             ));
         }
+        if self.buffer_capacity == Some(0) {
+            return Err(ConnectorError::Dispatch(
+                "aws-iot buffer_capacity must be >= 1".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -325,11 +330,11 @@ impl AwsIotConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     pub fn effective_buffer(&self) -> usize {
-        self.buffer_capacity.unwrap_or(usize::MAX).max(1)
+        self.buffer_capacity.unwrap_or(10_000).max(1)
     }
 }
 
@@ -927,7 +932,11 @@ impl AwsIotSink {
         config.validate()?;
         let linger = config.effective_linger();
         Ok(Self {
-            buffer: parking_lot::Mutex::new(BatchQueue::new(config.effective_batch_size(), linger)),
+            buffer: parking_lot::Mutex::new(BatchQueue::with_capacity(
+                config.effective_batch_size(),
+                linger,
+                config.effective_buffer(),
+            )),
             config,
             transport,
             backoff: parking_lot::Mutex::new(BackoffState::default()),
@@ -1171,6 +1180,26 @@ mod tests {
         let transport = Arc::new(MockAwsIotTransport::new());
         let sink = Arc::new(AwsIotSink::new(config, transport.clone()).unwrap());
         (sink, transport)
+    }
+
+    #[test]
+    fn test_aws_iot_default_bound_and_validation() {
+        let mut config = test_config();
+        config.buffer_capacity = None;
+        assert_eq!(config.effective_buffer(), 10_000);
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+
+        let (sink, _) = test_sink(config.clone());
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
+
+        config.buffer_capacity = Some(0);
+        let err = config.validate().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("aws-iot buffer_capacity must be >= 1"),
+            "got: {err}"
+        );
     }
 
     #[test]

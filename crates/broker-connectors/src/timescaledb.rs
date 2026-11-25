@@ -940,6 +940,13 @@ mod tests {
     }
 
     #[test]
+    fn test_timescaledb_default_bound() {
+        let transport = Arc::new(MockTimescaleTransport::new());
+        let sink = TimescaleDbSink::new(test_config(), transport).unwrap();
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
+    }
+
+    #[test]
     fn test_config_validation() {
         let mut config = test_config();
         assert!(config.validate().is_ok());

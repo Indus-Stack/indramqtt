@@ -181,7 +181,8 @@ Set `kind` to `mongodb`. The broker also accepts the aliases `mongo` and `docume
 | `operation` | no | Write operation. Default inserts one document. `update_one` and `replace_one` need `filter_template` and `upsert`. The filter must render JSON. |
 | `batch_size` | no | Documents per bulk batch. Default 500. A value of 0 is refused. `null` means no count bound. |
 | `batch_bytes` | no | Batch byte limit over BSON. Default 4194304. A value of 0 is refused. `null` means no byte bound. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 20. `null` means no time bound. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. `null` means no time bound. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries on transient faults. Default 4. `null` means no bound. A value of 0 means no retry. |
 | `initial_backoff_ms` | no | First retry delay in ms. Default 100. A value below 1 reads as 1. |
 | `max_backoff_ms` | no | Retry delay ceiling in ms. Default 3000. A value below 1 reads as 1. |

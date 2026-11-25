@@ -573,6 +573,12 @@ mod tests {
     }
 
     #[test]
+    fn test_clickhouse_default_bound() {
+        let sink = mock_sink(test_config("http://localhost:8123"));
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
+    }
+
+    #[test]
     fn test_config_validation() {
         let mut config = test_config("http://ch:8123");
         assert!(config.validate().is_ok());

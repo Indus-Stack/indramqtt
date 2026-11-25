@@ -232,7 +232,7 @@ impl TimestreamSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Template variables for one event.
@@ -1251,5 +1251,15 @@ mod tests {
         .unwrap();
         let err = sink.flush().await.expect_err("empty measures must fail");
         assert!(matches!(err, ConnectorError::Dispatch(_)));
+    }
+
+    #[test]
+    fn test_timestream_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockTimestreamTransport::default());
+        let sink = TimestreamSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

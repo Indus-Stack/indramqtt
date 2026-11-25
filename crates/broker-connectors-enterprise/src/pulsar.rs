@@ -281,7 +281,7 @@ impl PulsarSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// MQTT levels become Pulsar dots; anything outside
@@ -1806,5 +1806,15 @@ mod tests {
         // reported: the next run deletes stale state first.
         qual_delete_topic(&http, &http_url, &short).await;
         eprintln!("qual done: rows={ROWS} topic={short} cleaned");
+    }
+
+    #[test]
+    fn test_pulsar_default_bound() {
+        let mut config = test_config("pulsar://127.0.0.1:6650");
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MemoryPulsarTransport::new());
+        let sink = PulsarSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

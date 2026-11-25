@@ -168,7 +168,8 @@ Set `kind` to `dynamodb` on the v1 API. The v1 route also accepts `dynamo` and `
 | `attributes_mapping` | no | Object of attribute name to value template. The value `${payload}` unpacks the whole JSON object. Default empty. |
 | `batch_size` | no | Items per batch. Default 25, the service cap. A value of 0 is refused. `null` means no item limit. |
 | `batch_bytes` | no | Byte limit for one buffer. Default 1048576 (1 MiB). A value of 0 is refused. `null` means no byte limit. |
-| `linger_ms` | no | Age in ms that makes a buffered item stale. Default 10. `null` means an item never becomes stale. |
+| `linger_ms` | no | Age in ms that makes a buffered item stale. Default 100. `null` means an item never becomes stale. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries of one failed batch. Default 4. `null` means no limit. A value of 0 means no retry. |
 | `initial_backoff_ms` | no | First retry delay in ms. Default 100. A value below 1 becomes 1. |
 | `max_backoff_ms` | no | Retry delay ceiling in ms. Default 2000. A value below 1 becomes 1. |

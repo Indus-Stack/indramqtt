@@ -331,7 +331,8 @@ Set `kind` to `iotdb`.
 | `data_types` | yes | One type per column: `BOOLEAN`, `INT32`, `INT64`, `FLOAT`, `DOUBLE`, `TEXT`. The count must match `measurements`. |
 | `batch_size` | no | Rows per flush. Default 200. A value of 0 is refused. `null` means no bound. |
 | `batch_bytes` | no | Batch byte limit. Default 2097152. A value of 0 is refused. `null` means no bound. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 10. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries on 305 and 500 to 504. Default 3. `null` means no bound. 0 means no retry. |
 | `initial_backoff_ms` | no | First retry delay. Default 100. A value below 1 reads as 1. |
 | `max_backoff_ms` | no | Retry delay ceiling. Default 2000. A value below 1 reads as 1. |

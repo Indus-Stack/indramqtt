@@ -221,7 +221,7 @@ impl DatabricksSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Template variables for one event.
@@ -1990,5 +1990,15 @@ mod tests {
             Err(e) => eprintln!("qual cleanup FAILED to drop {qualified} (tolerated): {e}"),
         }
         eprintln!("qual done: rows=502 table={qualified} cleaned table");
+    }
+
+    #[test]
+    fn test_databricks_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockDatabricksTransport::default());
+        let sink = DatabricksSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

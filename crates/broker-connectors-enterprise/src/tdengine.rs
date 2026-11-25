@@ -305,7 +305,7 @@ impl TdengineSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Template variables for one event (`${client_id}` from the JSON
@@ -971,7 +971,11 @@ impl TdengineSink {
         let linger = config.effective_linger();
         Ok(Self {
             buffer: parking_lot::Mutex::new(TdBuffer {
-                queue: BatchQueue::new(config.effective_batch_size(), linger),
+                queue: BatchQueue::with_capacity(
+                    config.effective_batch_size(),
+                    linger,
+                    config.effective_buffer_capacity(),
+                ),
                 bytes: 0,
             }),
             config,
@@ -1693,5 +1697,16 @@ mod tests {
         assert!(matches!(err, ConnectorError::Dispatch(_)));
         assert_eq!(transport.calls(), 1);
         assert_eq!(sink.buffered_rows(), 1);
+    }
+
+    #[test]
+    fn test_tdengine_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        assert_eq!(config.effective_buffer_capacity(), 10_000);
+        let transport = Arc::new(MockTdengineTransport::default());
+        let sink = TdengineSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

@@ -123,6 +123,11 @@ impl AlloydbConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.buffer_capacity == Some(0) {
+            return Err(ConnectorError::Dispatch(
+                "alloydb buffer_capacity must be >= 1".into(),
+            ));
+        }
         if self.host.trim().is_empty() {
             return Err(ConnectorError::Dispatch(
                 "alloydb host cannot be empty".into(),
@@ -1307,6 +1312,24 @@ mod tests {
             ca_bundle_pem: None,
             tls_ca_file: None,
         }
+    }
+
+    #[test]
+    fn test_alloydb_default_bound_and_validation() {
+        let mut config = sample_password_config();
+        assert!(config.validate().is_ok());
+
+        config.buffer_capacity = Some(0);
+        let err = config.validate().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("alloydb buffer_capacity must be >= 1"),
+            "got: {err}"
+        );
+
+        let transport = Arc::new(MockAlloydbTransport::new());
+        let sink = AlloydbSink::new(sample_password_config(), transport).unwrap();
+        assert_eq!(sink.queue.lock().capacity(), 10_000);
     }
 
     #[test]

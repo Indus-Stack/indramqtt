@@ -23,7 +23,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 use super::{
     hmac_sha1 as maintained_hmac_sha1, hmac_sha256 as maintained_hmac_sha256, now_millis,
@@ -198,9 +199,8 @@ fn default_batch_bytes() -> Option<usize> {
 }
 
 fn default_linger_ms() -> Option<u64> {
-    // Reason: 50 ms flush latency for interactive webhooks without
-    // busy-looping the rule worker.
-    Some(50)
+    // Reason: 100 ms flush latency for webhooks balances latency and batching.
+    Some(100)
 }
 
 fn default_timeout_ms() -> Option<u64> {
@@ -267,7 +267,7 @@ pub struct HttpSinkConfig {
     /// Flush trigger byte limit (default 1 MiB, `None` unbounded).
     #[serde(default = "default_batch_bytes")]
     pub batch_bytes: Option<usize>,
-    /// Linger flush window in ms (default 50, `None` disables time flush).
+    /// Linger flush window in ms (default 100, `None` disables time flush).
     #[serde(default = "default_linger_ms")]
     pub linger_ms: Option<u64>,
     /// Per-request timeout in ms (default 5000).
@@ -352,7 +352,7 @@ impl HttpSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     pub fn effective_timeout(&self) -> Duration {
@@ -595,22 +595,42 @@ struct HttpBuffer {
 }
 
 /// Enterprise webhook sink: buffers events, delivers per format.
+#[derive(Clone)]
 pub struct HttpSink {
+    core: Arc<HttpSinkCore>,
+}
+
+impl std::ops::Deref for HttpSink {
+    type Target = HttpSinkCore;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+pub struct HttpSinkCore {
     config: HttpSinkConfig,
     transport: Arc<dyn HttpTransport>,
     buffer: parking_lot::Mutex<HttpBuffer>,
     backoff: parking_lot::Mutex<BackoffState>,
     sent_requests: AtomicU64,
     sent_records: AtomicU64,
+    linger_notify: Arc<Notify>,
+    last_linger_error: parking_lot::Mutex<Option<String>>,
+    last_linger_error_time: parking_lot::Mutex<Option<Instant>>,
 }
 
 impl HttpSink {
     pub fn new(config: HttpSinkConfig, transport: Arc<dyn HttpTransport>) -> Result<Self> {
         config.validate()?;
         let linger = config.effective_linger();
-        Ok(Self {
+        let core = Arc::new(HttpSinkCore {
             buffer: parking_lot::Mutex::new(HttpBuffer {
-                queue: BatchQueue::new(config.effective_batch_size(), linger),
+                queue: BatchQueue::with_capacity(
+                    config.effective_batch_size(),
+                    linger,
+                    config.effective_buffer_capacity(),
+                ),
                 bytes: 0,
             }),
             config,
@@ -618,25 +638,44 @@ impl HttpSink {
             backoff: parking_lot::Mutex::new(BackoffState::default()),
             sent_requests: AtomicU64::new(0),
             sent_records: AtomicU64::new(0),
-        })
+            linger_notify: Arc::new(Notify::new()),
+            last_linger_error: parking_lot::Mutex::new(None),
+            last_linger_error_time: parking_lot::Mutex::new(None),
+        });
+        spawn_linger_flush(&core, linger);
+        Ok(Self { core })
     }
 
     pub fn config(&self) -> &HttpSinkConfig {
-        &self.config
+        &self.core.config
     }
 
     pub fn sent_requests(&self) -> u64 {
-        self.sent_requests.load(Ordering::Relaxed)
+        self.core.sent_requests.load(Ordering::Relaxed)
     }
 
     pub fn sent_records(&self) -> u64 {
-        self.sent_records.load(Ordering::Relaxed)
+        self.core.sent_records.load(Ordering::Relaxed)
     }
 
     pub fn buffered_rows(&self) -> usize {
-        self.buffer.lock().queue.len()
+        self.core.buffer.lock().queue.len()
     }
 
+    pub fn dropped_rows(&self) -> u64 {
+        self.core.buffer.lock().queue.dropped()
+    }
+
+    pub async fn flush(&self) -> Result<()> {
+        self.core.flush().await
+    }
+
+    pub async fn flush_at_stop(&self) -> Result<()> {
+        self.core.flush_at_stop().await
+    }
+}
+
+impl HttpSinkCore {
     /// Render one event document: projected JSON verbatim, else the
     /// UTF-8 payload as a string (payloads must be UTF-8).
     fn event_document(row: &HttpRow) -> Result<serde_json::Value> {
@@ -825,10 +864,12 @@ impl HttpSink {
         }
         let mut guard = BatchGuard::new(rows, {
             let buffer = &self.buffer;
+            let notify = self.linger_notify.clone();
             move |rows| {
                 let mut buffer = buffer.lock();
                 buffer.queue.restore(rows, oldest);
                 buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+                notify.notify_one();
             }
         });
         let record_count = guard.len() as u64;
@@ -896,14 +937,125 @@ impl HttpSink {
         let added = row.payload.len() + row.topic.len() + 16;
         let mut buffer = self.buffer.lock();
         if buffer.queue.len() >= self.config.effective_buffer_capacity() {
+            buffer.queue.push(row);
             return Err(ConnectorError::Connection(
                 "webhook buffer limit reached".to_string(),
             ));
         }
+        let was_empty = buffer.queue.is_empty();
         let full = buffer.queue.push(row);
         buffer.bytes = buffer.bytes.saturating_add(added);
+        if was_empty {
+            self.linger_notify.notify_one();
+        }
         Ok(full || buffer.bytes >= self.config.effective_batch_bytes())
     }
+}
+
+fn spawn_linger_flush(core: &Arc<HttpSinkCore>, linger: Duration) {
+    if linger.is_zero() {
+        return;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let weak = Arc::downgrade(core);
+    let notify = core.linger_notify.clone();
+
+    handle.spawn(async move {
+        const BACKOFF_POLL_INTERVAL: Duration = Duration::from_secs(1);
+        const ERROR_LOG_THROTTLE: Duration = Duration::from_secs(30);
+
+        loop {
+            let (has_rows, is_stale, in_backoff) = match weak.upgrade() {
+                None => break,
+                Some(core) => {
+                    let (has_rows, is_stale) = {
+                        let buffer = core.buffer.lock();
+                        (!buffer.queue.is_empty(), buffer.queue.is_stale())
+                    };
+                    let in_backoff = core.backoff.lock().check().is_err();
+                    drop(core);
+                    (has_rows, is_stale, in_backoff)
+                }
+            };
+
+            if !has_rows {
+                tokio::select! {
+                    _ = notify.notified() => continue,
+                    _ = tokio::time::sleep(Duration::from_secs(60)) => continue,
+                }
+            }
+
+            if in_backoff {
+                tokio::select! {
+                    _ = notify.notified() => continue,
+                    _ = tokio::time::sleep(BACKOFF_POLL_INTERVAL) => continue,
+                }
+            }
+
+            if !is_stale {
+                let timed_out = tokio::select! {
+                    _ = notify.notified() => false,
+                    _ = tokio::time::sleep(linger) => true,
+                };
+                if !timed_out {
+                    continue;
+                }
+                let is_stale = match weak.upgrade() {
+                    None => break,
+                    Some(core) => {
+                        let stale = core.buffer.lock().queue.is_stale();
+                        drop(core);
+                        stale
+                    }
+                };
+                if !is_stale {
+                    continue;
+                }
+            }
+
+            let Some(core) = weak.upgrade() else {
+                break;
+            };
+
+            let result = core.flush().await;
+
+            match result {
+                Ok(()) => {
+                    let mut last_error = core.last_linger_error.lock();
+                    let mut last_error_time = core.last_linger_error_time.lock();
+                    if last_error.is_some() {
+                        tracing::info!("webhook linger flush recovered");
+                        *last_error = None;
+                        *last_error_time = None;
+                    }
+                }
+                Err(e) => {
+                    let error_text = e.to_string();
+                    if error_text.contains("sink backing off after errors") {
+                        continue;
+                    }
+                    let mut last_error = core.last_linger_error.lock();
+                    let mut last_error_time = core.last_linger_error_time.lock();
+                    let now = Instant::now();
+                    let should_log = last_error
+                        .as_ref()
+                        .map(|last| last != &error_text)
+                        .unwrap_or(true)
+                        || last_error_time
+                            .map(|t| now.saturating_duration_since(t) > ERROR_LOG_THROTTLE)
+                            .unwrap_or(true);
+
+                    if should_log {
+                        tracing::warn!("webhook linger flush failed: {error_text}");
+                        *last_error = Some(error_text);
+                        *last_error_time = Some(now);
+                    }
+                }
+            }
+        }
+    });
 }
 
 fn qos_from(value: u8) -> QoS {
@@ -921,7 +1073,15 @@ enum Outcome {
 impl Sink for HttpSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
-            self.flush().await?;
+            // Reason: max_retries 0 fails immediately; retrying batches stay buffered.
+            // Source: CB-01 requirement 8.
+            if self.config.max_retries == Some(0) {
+                self.flush().await?;
+            } else if let Err(e) = self.flush().await {
+                if matches!(e, ConnectorError::Dispatch(_)) {
+                    return Err(e);
+                }
+            }
         }
         Ok(())
     }
@@ -929,15 +1089,19 @@ impl Sink for HttpSink {
     /// Drain the buffer through the lifecycle entry.
     /// Reason: a replaced or stopped sink must lose no row.
     async fn flush(&self) -> Result<()> {
-        HttpSink::flush(self).await
+        self.core.flush().await
     }
 
     async fn flush_at_stop(&self) -> Result<()> {
-        HttpSink::flush_at_stop(self).await
+        self.core.flush_at_stop().await
     }
 
     fn pending_rows(&self) -> usize {
-        self.buffer.lock().queue.len()
+        self.buffered_rows()
+    }
+
+    fn dropped_rows(&self) -> u64 {
+        self.dropped_rows()
     }
 
     fn kind(&self) -> &'static str {
@@ -998,6 +1162,26 @@ mod tests {
         let transport = Arc::new(MockHttpTransport::new());
         let sink = Arc::new(HttpSink::new(config, transport.clone()).unwrap());
         (sink, transport)
+    }
+
+    #[test]
+    fn test_buffer_capacity_validation_and_default_bound() {
+        let mut config = test_config("https://hooks.example.com/test");
+        config.buffer_capacity = None;
+        assert_eq!(config.effective_buffer_capacity(), 10_000);
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+
+        let (sink, _) = test_sink(config.clone());
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
+
+        config.buffer_capacity = Some(0);
+        let err = config.validate().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("webhook buffer_capacity must be >= 1"),
+            "expected refusal for buffer_capacity 0, got: {err}"
+        );
     }
 
     #[test]

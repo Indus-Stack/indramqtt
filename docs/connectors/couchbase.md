@@ -172,7 +172,8 @@ Set `kind` to `couchbase`.
 | `expiry_secs` | no | Document TTL in seconds; default 0 means no expiry. |
 | `batch_size` | no | Documents per batch; default 100. |
 | `batch_bytes` | no | Batch byte limit; default 2097152. |
-| `linger_ms` | no | Linger before a partial batch flushes; default 10. |
+| `linger_ms` | no | Linger before a partial batch flushes; default 100. |
+| `buffer_capacity` | no | Max waiting messages; default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries on transient faults; default 3. |
 | `initial_backoff_ms` | no | First retry delay; default 100. |
 | `max_backoff_ms` | no | Retry delay ceiling; default 2000. |

@@ -7639,6 +7639,23 @@ pub async fn create_connector(
     if conn_type.is_empty() {
         return ApiError::BadRequest("missing required field: type".to_string()).into_response();
     }
+    if body
+        .get("buffer_capacity")
+        .and_then(|v| v.as_i64())
+        .is_some_and(|n| n <= 0)
+        || body
+            .get("parameters")
+            .and_then(|p| p.get("buffer_capacity"))
+            .and_then(|v| v.as_i64())
+            .is_some_and(|n| n <= 0)
+    {
+        let kind_label = match conn_type.as_str() {
+            "opc_ua" => "opc-ua",
+            other => other,
+        };
+        return ApiError::BadRequest(format!("{kind_label} buffer_capacity must be >= 1"))
+            .into_response();
+    }
     // Fail closed (S1-01): a connector without its required credential
     // or identity names that field first, even when the kind is not
     // ready yet. A credential-complete body whose kind is not ready is

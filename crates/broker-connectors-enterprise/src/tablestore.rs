@@ -851,9 +851,10 @@ impl TablestoreSink {
     ) -> Result<Self> {
         config.validate()?;
         Ok(Self {
-            buffer: parking_lot::Mutex::new(BatchQueue::new(
+            buffer: parking_lot::Mutex::new(BatchQueue::with_capacity(
                 config.effective_batch_size(),
                 config.linger(),
+                config.effective_buffer(),
             )),
             config,
             transport,
@@ -1588,5 +1589,15 @@ mod tests {
         }
         assert!(fresh, "x-ots-date {date:?} is not fresh");
         server.abort();
+    }
+
+    #[test]
+    fn test_tablestore_default_bound() {
+        let config = test_config();
+        assert_eq!(config.linger(), Duration::from_millis(100));
+        assert_eq!(config.effective_buffer(), 10_000);
+        let transport = Arc::new(MockTablestoreTransport::default());
+        let sink = TablestoreSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
     }
 }

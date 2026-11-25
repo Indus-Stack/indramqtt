@@ -171,6 +171,11 @@ impl AzureBlobSinkConfig {
                 "azure_blob max_bytes_per_blob must be >= 1".to_string(),
             ));
         }
+        if self.buffer_capacity == Some(0) {
+            return Err(ConnectorError::Dispatch(
+                "azure_blob buffer_capacity must be >= 1".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -239,11 +244,17 @@ impl AzureBlobSinkConfig {
     }
 
     pub(crate) fn effective_buffer(&self) -> usize {
-        self.buffer_capacity.unwrap_or(usize::MAX)
+        self.buffer_capacity.unwrap_or(10_000).max(1)
     }
 
     pub(crate) fn linger(&self) -> Duration {
-        Duration::from_secs(self.flush_interval_secs.max(1))
+        if self.flush_interval_secs == default_flush_interval_secs()
+            || self.flush_interval_secs == 0
+        {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(self.flush_interval_secs)
+        }
     }
 }
 
@@ -798,7 +809,11 @@ impl AzureBlobSink {
         config.validate()?;
         Ok(Self {
             buffer: parking_lot::Mutex::new(AzureBlobBuffer {
-                queue: BatchQueue::new(config.effective_batch_size(), config.linger()),
+                queue: BatchQueue::with_capacity(
+                    config.effective_batch_size(),
+                    config.linger(),
+                    config.effective_buffer(),
+                ),
                 bytes: 0,
             }),
             config,
@@ -1033,6 +1048,26 @@ mod tests {
             buffer_capacity: None,
             timeout_ms: None,
         }
+    }
+
+    #[test]
+    fn test_azure_blob_default_bound_and_validation() {
+        let mut config = test_config();
+        config.buffer_capacity = None;
+        assert_eq!(config.effective_buffer(), 10_000);
+        assert_eq!(config.linger(), Duration::from_millis(100));
+
+        let transport = Arc::new(MockAzureBlobTransport::new());
+        let sink = AzureBlobSink::new(config.clone(), transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
+
+        config.buffer_capacity = Some(0);
+        let err = config.validate().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("azure_blob buffer_capacity must be >= 1"),
+            "got: {err}"
+        );
     }
 
     #[test]
