@@ -29,11 +29,24 @@ flowchart TD
 
 | Item | Choices | Use it when |
 |---|---|---|
-| Role | `administrator`, `viewer` | Administrators manage all. Viewers read only. |
+| Global role | `administrator`, `viewer` | Administrators manage all. Viewers read only. |
+| Tenant role | `ns:<tenant>::administrator`, `ns:<tenant>::viewer` | Scopes management to one tenant. |
 | MFA | TOTP, 6 digits, 30 second step | Each administrator needs a second factor. |
-| API key | ten fixed scopes | Scripts call the API without a password. |
+| API key | ten fixed scopes, optional tenant | Scripts call the API without a password. |
 
 The ten scopes are `connections`, `publish`, `data_integration`, `access_control`, `gateways`, `monitoring`, `cluster_operations`, `system`, `audit` and `license`. The catalogue is fixed. Unknown scopes fail.
+
+## Tenant administration and password rotation
+
+Tenant roles isolate operators to a single tenant namespace. Reserved names `global`, `undefined`, `null` and `none` return `BAD_REQUEST`.
+
+- Tenant administrators manage users and API keys in their own tenant only.
+- Access to resources outside the caller tenant returns `NOT_FOUND` on read, update and delete.
+- Creating resources outside the caller tenant returns `FORBIDDEN`.
+- Global administrators rotate any user password with `new_pwd`.
+- Tenant administrators rotate tenant user passwords with `new_pwd`.
+- Users changing their own password must send `old_pwd` and `new_pwd`.
+- Viewers cannot rotate passwords for other users.
 
 ## Dashboard user scopes
 

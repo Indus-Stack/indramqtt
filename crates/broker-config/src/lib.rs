@@ -497,12 +497,37 @@ pub fn is_known_user_scope(name: &str) -> bool {
     GENERIC_USER_SCOPES.contains(&name) || LOGIN_ONLY_SCOPES.contains(&name)
 }
 
+/// True when `name` is a reserved tenant namespace.
+#[must_use]
+pub fn is_reserved_tenant_namespace(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "global" | "undefined" | "null" | "none"
+    )
+}
+
+/// Splits a role into its tenant namespace and base role name.
+/// Returns `Some((tenant, base))` for namespaced roles `ns:<tenant>::<base>`.
+#[must_use]
+pub fn parse_namespaced_role(role: &str) -> Option<(&str, &str)> {
+    let rest = role.strip_prefix("ns:")?;
+    let (tenant, base) = rest.split_once("::")?;
+    if tenant.is_empty() {
+        return None;
+    }
+    Some((tenant, base))
+}
+
 /// The implicit scopes of a dashboard role.
 /// An administrator holds the generic and login-only scopes. A viewer
 /// holds the generic scopes. An unknown role holds no scope.
 #[must_use]
 pub fn role_default_user_scopes(role: &str) -> Vec<String> {
-    match role {
+    let base = match parse_namespaced_role(role) {
+        Some((_, base)) => base,
+        None => role,
+    };
+    match base {
         "administrator" => GENERIC_USER_SCOPES
             .iter()
             .chain(LOGIN_ONLY_SCOPES.iter())
@@ -523,7 +548,11 @@ pub fn role_may_hold_user_scope(role: &str, name: &str) -> bool {
     if !is_known_user_scope(name) {
         return false;
     }
-    match role {
+    let base = match parse_namespaced_role(role) {
+        Some((_, base)) => base,
+        None => role,
+    };
+    match base {
         "administrator" => true,
         "viewer" => !matches!(
             name,
@@ -663,7 +692,23 @@ impl AdminUsersConf {
                     "admin_users.users[{index}].password_hash must not be empty (field `password_hash`)"
                 )));
             }
-            if user.role != "administrator" && user.role != "viewer" {
+            let is_valid_role = match user.role.as_str() {
+                "administrator" | "viewer" => true,
+                _ => {
+                    if let Some((tenant, base)) = parse_namespaced_role(&user.role) {
+                        if tenant.is_empty() || is_reserved_tenant_namespace(tenant) {
+                            return Err(ConfigError::Invalid(format!(
+                                "admin_users.users[{index}].role {:?} uses a denied tenant namespace (field `role`)",
+                                user.role
+                            )));
+                        }
+                        base == "administrator" || base == "viewer"
+                    } else {
+                        false
+                    }
+                }
+            };
+            if !is_valid_role {
                 return Err(ConfigError::Invalid(format!(
                     "admin_users.users[{index}].role {:?} is unknown (field `role`)",
                     user.role

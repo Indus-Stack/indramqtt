@@ -93,10 +93,32 @@ pub const MFA_VERIFY_MAX_ATTEMPTS: u32 = 5;
 pub const MFA_VERIFY_LOCKOUT_SECS: u64 = 60;
 
 /// Role of a management API user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminRole {
     Administrator,
     Viewer,
+    TenantAdministrator(String),
+    TenantViewer(String),
+}
+
+impl AdminRole {
+    /// Return the tenant namespace, when scoped to a tenant.
+    pub fn tenant(&self) -> Option<&str> {
+        match self {
+            Self::TenantAdministrator(t) | Self::TenantViewer(t) => Some(t.as_str()),
+            Self::Administrator | Self::Viewer => None,
+        }
+    }
+
+    /// True when this role is an administrator role.
+    pub fn is_administrator(&self) -> bool {
+        matches!(self, Self::Administrator | Self::TenantAdministrator(_))
+    }
+
+    /// True when this role is a viewer role.
+    pub fn is_viewer(&self) -> bool {
+        matches!(self, Self::Viewer | Self::TenantViewer(_))
+    }
 }
 
 /// Public view of one admin user (no credential material).
@@ -410,7 +432,7 @@ impl AdminUsers {
                     &user.stored_key,
                     &user.server_key,
                 ),
-                role: role_to_conf(user.role).to_string(),
+                role: role_to_conf(&user.role),
                 description: user.description.clone(),
                 must_change_password: user.must_change_password,
                 mfa_secret: if user.mfa_secret.is_empty() {
@@ -535,7 +557,7 @@ impl AdminUsers {
             let mut users = self.users.write().recover("admin users");
             let current = users.get(username).ok_or(AdminUserError::NotFound)?;
             if current.role == AdminRole::Administrator
-                && role == AdminRole::Viewer
+                && role != AdminRole::Administrator
                 && users
                     .values()
                     .filter(|u| u.role == AdminRole::Administrator)
@@ -589,10 +611,10 @@ impl AdminUsers {
             if !users.contains_key(username) {
                 return Err(AdminUserError::NotFound);
             }
-            if let Some(role) = role {
+            if let Some(ref role) = role {
                 let current = users.get(username).ok_or(AdminUserError::NotFound)?;
                 if current.role == AdminRole::Administrator
-                    && role == AdminRole::Viewer
+                    && *role != AdminRole::Administrator
                     && users
                         .values()
                         .filter(|u| u.role == AdminRole::Administrator)
@@ -776,7 +798,7 @@ impl AdminUsers {
         let users = self.users.read().recover("admin users");
         users.get(username).map(|u| AdminUserView {
             username: u.username.clone(),
-            role: u.role,
+            role: u.role.clone(),
             description: u.description.clone(),
             must_change_password: u.must_change_password,
             scopes: u.scopes.clone(),
@@ -789,7 +811,7 @@ impl AdminUsers {
             .values()
             .map(|u| AdminUserView {
                 username: u.username.clone(),
-                role: u.role,
+                role: u.role.clone(),
                 description: u.description.clone(),
                 must_change_password: u.must_change_password,
                 scopes: u.scopes.clone(),
@@ -1248,10 +1270,12 @@ fn decode_mfa(entry: &broker_config::AdminUser) -> (Vec<u8>, bool, Option<u64>) 
     (decoded, true, entry.mfa_last_step)
 }
 
-fn role_to_conf(role: AdminRole) -> &'static str {
+fn role_to_conf(role: &AdminRole) -> String {
     match role {
-        AdminRole::Administrator => "administrator",
-        AdminRole::Viewer => "viewer",
+        AdminRole::Administrator => "administrator".to_string(),
+        AdminRole::Viewer => "viewer".to_string(),
+        AdminRole::TenantAdministrator(tenant) => format!("ns:{tenant}::administrator"),
+        AdminRole::TenantViewer(tenant) => format!("ns:{tenant}::viewer"),
     }
 }
 
@@ -1261,7 +1285,19 @@ fn role_to_conf(role: AdminRole) -> &'static str {
 fn role_from_conf(raw: &str) -> AdminRole {
     match raw {
         "administrator" => AdminRole::Administrator,
-        _ => AdminRole::Viewer,
+        "viewer" => AdminRole::Viewer,
+        _ => {
+            if let Some((tenant, base)) = broker_config::parse_namespaced_role(raw) {
+                if !broker_config::is_reserved_tenant_namespace(tenant) && !tenant.is_empty() {
+                    if base == "administrator" {
+                        return AdminRole::TenantAdministrator(tenant.to_string());
+                    } else if base == "viewer" {
+                        return AdminRole::TenantViewer(tenant.to_string());
+                    }
+                }
+            }
+            AdminRole::Viewer
+        }
     }
 }
 

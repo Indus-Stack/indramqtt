@@ -16,6 +16,7 @@ use broker_auth::{
 use bytes::Bytes;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -204,18 +205,35 @@ impl Default for ApiTokens {
     }
 }
 
-fn role_str(role: &AdminRole) -> &'static str {
+fn role_str(role: &AdminRole) -> Cow<'static, str> {
     match role {
-        AdminRole::Administrator => "administrator",
-        AdminRole::Viewer => "viewer",
+        AdminRole::Administrator => Cow::Borrowed("administrator"),
+        AdminRole::Viewer => Cow::Borrowed("viewer"),
+        AdminRole::TenantAdministrator(tenant) => Cow::Owned(format!("ns:{tenant}::administrator")),
+        AdminRole::TenantViewer(tenant) => Cow::Owned(format!("ns:{tenant}::viewer")),
     }
 }
 
-fn parse_role(raw: &str) -> Option<AdminRole> {
+fn parse_role(raw: &str) -> Result<AdminRole, &'static str> {
     match raw.to_ascii_lowercase().as_str() {
-        "administrator" | "admin" => Some(AdminRole::Administrator),
-        "viewer" => Some(AdminRole::Viewer),
-        _ => None,
+        "administrator" | "admin" => Ok(AdminRole::Administrator),
+        "viewer" => Ok(AdminRole::Viewer),
+        _ => {
+            if let Some((tenant, base)) = broker_config::parse_namespaced_role(raw) {
+                if broker_config::is_reserved_tenant_namespace(tenant) || tenant.is_empty() {
+                    return Err("reserved tenant namespace");
+                }
+                match base.to_ascii_lowercase().as_str() {
+                    "administrator" | "admin" => {
+                        Ok(AdminRole::TenantAdministrator(tenant.to_string()))
+                    }
+                    "viewer" => Ok(AdminRole::TenantViewer(tenant.to_string())),
+                    _ => Err("role must be administrator or viewer"),
+                }
+            } else {
+                Err("role must be administrator or viewer")
+            }
+        }
     }
 }
 
@@ -558,7 +576,7 @@ pub async fn scram_verify(
     };
     let role = view.role;
     let must_change_password = view.must_change_password;
-    let token = state.tokens.issue(&ch.username, role);
+    let token = state.tokens.issue(&ch.username, role.clone());
 
     (
         StatusCode::OK,
@@ -630,7 +648,7 @@ pub async fn direct_login(State(state): State<ApiState>, body: Bytes) -> Respons
     };
     let role = view.role;
     let must_change_password = view.must_change_password;
-    let token = state.tokens.issue(&req.username, role);
+    let token = state.tokens.issue(&req.username, role.clone());
 
     (
         StatusCode::OK,
@@ -812,12 +830,12 @@ pub fn is_known_user_scope(name: &str) -> bool {
 /// Whether `role` may hold `scope`.
 /// Unknown names and unknown roles fail closed.
 pub fn role_may_hold_scope(role: &AdminRole, scope: &str) -> bool {
-    broker_config::role_may_hold_user_scope(role_str(role), scope)
+    broker_config::role_may_hold_user_scope(&role_str(role), scope)
 }
 
 /// The implicit scopes of a dashboard role.
 pub(crate) fn default_scopes_for_role(role: AdminRole) -> Vec<String> {
-    broker_config::role_default_user_scopes(role_str(&role))
+    broker_config::role_default_user_scopes(&role_str(&role))
 }
 
 /// The effective scopes of a dashboard user: the explicit list when it
@@ -840,7 +858,7 @@ fn same_scope_set(left: &[String], right: &[String]) -> bool {
 
 /// Validate an explicit scope list against the catalogue and the role.
 fn validate_scope_list(role: AdminRole, scopes: &[String]) -> Result<(), String> {
-    broker_config::validate_user_scope_list(role_str(&role), scopes)
+    broker_config::validate_user_scope_list(&role_str(&role), scopes)
 }
 
 /// Read a `scopes` write value into the list to store.
@@ -862,7 +880,7 @@ fn parse_scope_write(
                     .ok_or_else(|| "field `scopes` must hold strings".to_string())?;
                 scopes.push(scope.to_string());
             }
-            validate_scope_list(role, &scopes)?;
+            validate_scope_list(role.clone(), &scopes)?;
             if same_scope_set(&scopes, &default_scopes_for_role(role)) {
                 Ok(None)
             } else {
@@ -940,11 +958,22 @@ pub async fn user_scopes() -> Response {
 /// under their own short locks and publish/deliver never touch this
 /// store. The map is bounded by [`crate::admin_users::MAX_ADMIN_USERS`]
 /// (1024 entries), so the list stays small.
-pub async fn list_users(State(state): State<ApiState>) -> Response {
+pub async fn list_users(
+    State(state): State<ApiState>,
+    caller: Option<Extension<TokenInfo>>,
+) -> Response {
+    let caller_tenant = caller.as_ref().and_then(|Extension(c)| c.role.tenant());
     let rows: Vec<_> = state
         .admin_users
         .list()
         .iter()
+        .filter(|u| {
+            if let Some(tenant) = caller_tenant {
+                u.role.tenant() == Some(tenant)
+            } else {
+                true
+            }
+        })
         .map(|u| {
             let mfa = match state.admin_users.mfa_status(&u.username) {
                 Some(status) if status.enabled => "totp",
@@ -995,7 +1024,11 @@ pub async fn list_users(State(state): State<ApiState>) -> Response {
 // with the user record. The handler keeps 200.
 // A duplicate `username` answers 409 ALREADY_EXISTS. Validation
 // failures answer 400.
-pub async fn create_user(State(state): State<ApiState>, body: Bytes) -> Response {
+pub async fn create_user(
+    State(state): State<ApiState>,
+    caller: Option<Extension<TokenInfo>>,
+    body: Bytes,
+) -> Response {
     let value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(error) => {
@@ -1006,9 +1039,22 @@ pub async fn create_user(State(state): State<ApiState>, body: Bytes) -> Response
         Ok(parsed) => parsed,
         Err(message) => return ApiError::BadRequest(message).into_response(),
     };
+    if let Some(Extension(ref caller_info)) = caller {
+        if let Some(caller_tenant) = caller_info.role.tenant() {
+            if role.tenant() != Some(caller_tenant) {
+                return forbidden();
+            }
+        }
+    }
+    if let Some(tenant) = role.tenant() {
+        if !state.namespaces.contains(tenant) {
+            return ApiError::BadRequest(format!("unknown tenant namespace {tenant:?}"))
+                .into_response();
+        }
+    }
     let scopes = match value.get("scopes") {
-        None => Some(default_scopes_for_role(role)),
-        Some(raw) => match parse_scope_write(role, raw) {
+        None => Some(default_scopes_for_role(role.clone())),
+        Some(raw) => match parse_scope_write(role.clone(), raw) {
             Ok(scopes) => scopes,
             Err(message) => return ApiError::BadRequest(message).into_response(),
         },
@@ -1016,7 +1062,7 @@ pub async fn create_user(State(state): State<ApiState>, body: Bytes) -> Response
     if let Err(error) = state.admin_users.create_with_scopes(
         &username,
         &password,
-        role,
+        role.clone(),
         &description,
         scopes.clone(),
     ) {
@@ -1076,7 +1122,7 @@ fn parse_dashboard_user_body(
             let text = raw
                 .as_str()
                 .ok_or_else(|| "role must be administrator or viewer".to_string())?;
-            parse_role(text).ok_or_else(|| "role must be administrator or viewer".to_string())?
+            parse_role(text).map_err(|e| e.to_string())?
         }
     };
     let description = match obj.get("description") {
@@ -1127,6 +1173,7 @@ fn parse_dashboard_user_body(
 // explicit list is checked against the new role before it is stored.
 pub async fn update_user(
     State(state): State<ApiState>,
+    caller: Option<Extension<TokenInfo>>,
     Path(username): Path<String>,
     body: Bytes,
 ) -> Response {
@@ -1164,12 +1211,9 @@ pub async fn update_user(
                 }
             };
             match parse_role(text) {
-                Some(role) => Some(role),
-                None => {
-                    return ApiError::BadRequest(
-                        "role must be administrator or viewer".to_string(),
-                    )
-                    .into_response();
+                Ok(role) => Some(role),
+                Err(msg) => {
+                    return ApiError::BadRequest(msg.to_string()).into_response();
                 }
             }
         }
@@ -1187,7 +1231,34 @@ pub async fn update_user(
     let Some(existing) = state.admin_users.get(&username) else {
         return admin_error(AdminUserError::NotFound);
     };
-    let effective_role = role.unwrap_or(existing.role);
+    if let Some(Extension(ref caller_info)) = caller {
+        if let Some(caller_tenant) = caller_info.role.tenant() {
+            if existing.role.tenant() != Some(caller_tenant) {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({
+                        "code": "USER_NOT_FOUND",
+                        "message": "user not found"
+                    })),
+                )
+                    .into_response();
+            }
+            if let Some(ref new_role) = role {
+                if new_role.tenant() != Some(caller_tenant) {
+                    return forbidden();
+                }
+            }
+        }
+    }
+    if let Some(ref new_role) = role {
+        if let Some(tenant) = new_role.tenant() {
+            if !state.namespaces.contains(tenant) {
+                return ApiError::BadRequest(format!("unknown tenant namespace {tenant:?}"))
+                    .into_response();
+            }
+        }
+    }
+    let effective_role = role.as_ref().unwrap_or(&existing.role).clone();
     let scopes_update = match obj.get("scopes") {
         None => {
             if let Err(message) = validate_stored_scopes(effective_role, &existing.scopes) {
@@ -1244,7 +1315,28 @@ pub async fn update_user(
 /// short read locks and publish/deliver never touch this store.
 // The miss code is `USER_NOT_FOUND`, as the reference API documents. The
 // removal of the last administrator fails with 400 `NOT_ALLOWED`.
-pub async fn delete_user(State(state): State<ApiState>, Path(username): Path<String>) -> Response {
+pub async fn delete_user(
+    State(state): State<ApiState>,
+    caller: Option<Extension<TokenInfo>>,
+    Path(username): Path<String>,
+) -> Response {
+    let Some(existing) = state.admin_users.get(&username) else {
+        return admin_error(AdminUserError::NotFound);
+    };
+    if let Some(Extension(ref caller_info)) = caller {
+        if let Some(caller_tenant) = caller_info.role.tenant() {
+            if existing.role.tenant() != Some(caller_tenant) {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({
+                        "code": "USER_NOT_FOUND",
+                        "message": "user not found"
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
     match state.admin_users.delete(&username) {
         Ok(()) => {
             state.tokens.revoke_user_except(&username, None);
@@ -1312,11 +1404,25 @@ pub async fn change_user_password(
         }
     };
     let is_self = caller.username == username;
-    if !is_self && caller.role != AdminRole::Administrator {
+    if !is_self && !caller.role.is_administrator() {
         return forbidden();
     }
-    if state.admin_users.get(&username).is_none() {
+    let Some(target) = state.admin_users.get(&username) else {
         return admin_error(AdminUserError::NotFound);
+    };
+    if !is_self {
+        if let Some(caller_tenant) = caller.role.tenant() {
+            if target.role.tenant() != Some(caller_tenant) {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({
+                        "code": "USER_NOT_FOUND",
+                        "message": "user not found"
+                    })),
+                )
+                    .into_response();
+            }
+        }
     }
     if is_self {
         let Some(old_pwd) = req.old_pwd.as_deref() else {
@@ -2721,20 +2827,20 @@ mod user_scope_tests {
     #[test]
     fn write_parser_refuses_duplicates_bounds_and_long_names() {
         let admin = AdminRole::Administrator;
-        let defaults = default_scopes_for_role(admin);
+        let defaults = default_scopes_for_role(admin.clone());
         let mut ambiguous = defaults.clone();
         ambiguous.pop();
         ambiguous.push(defaults[0].clone());
         assert!(
-            parse_scope_write(admin, &serde_json::json!(ambiguous)).is_err(),
+            parse_scope_write(admin.clone(), &serde_json::json!(ambiguous)).is_err(),
             "a duplicate cannot stand in for a missing default scope"
         );
 
         let too_many = vec!["monitoring".to_string(); broker_config::MAX_USER_SCOPES + 1];
-        assert!(parse_scope_write(admin, &serde_json::json!(too_many)).is_err());
+        assert!(parse_scope_write(admin.clone(), &serde_json::json!(too_many)).is_err());
 
         let long = "x".repeat(broker_config::MAX_USER_SCOPE_LEN + 1);
-        assert!(parse_scope_write(admin, &serde_json::json!([long])).is_err());
+        assert!(parse_scope_write(admin.clone(), &serde_json::json!([long])).is_err());
 
         let restricted = vec!["monitoring".to_string()];
         assert_eq!(
@@ -2791,6 +2897,7 @@ mod dashboard_users_tests {
             let (status, created, raw) = parts(
                 create_user(
                     State(state.clone()),
+                    None,
                     body(serde_json::json!({
                         "username": username,
                         "password": password,
@@ -2819,7 +2926,7 @@ mod dashboard_users_tests {
         }
 
         // List answers a bare array with all users.
-        let (status, listed, raw) = parts(list_users(State(state.clone())).await).await;
+        let (status, listed, raw) = parts(list_users(State(state.clone()), None).await).await;
         assert_eq!(status, StatusCode::OK);
         let data = listed.as_array().expect("bare array");
         assert_eq!(data.len(), 3, "default admin plus two created users");
@@ -2845,6 +2952,7 @@ mod dashboard_users_tests {
         let (status, duplicate, _) = parts(
             create_user(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({
                     "username": "w241-alice",
                     "password": "OtherSecret1!",
@@ -2861,6 +2969,7 @@ mod dashboard_users_tests {
         let (status, malformed, _) = parts(
             create_user(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({"username": "w241-nopw"})),
             )
             .await,
@@ -2870,15 +2979,16 @@ mod dashboard_users_tests {
         assert_eq!(malformed["code"], serde_json::json!("BAD_REQUEST"));
 
         // Delete one user; the list shrinks.
-        let gone = delete_user(State(state.clone()), Path("w241-bob".to_string())).await;
+        let gone = delete_user(State(state.clone()), None, Path("w241-bob".to_string())).await;
         assert_eq!(gone.status(), StatusCode::NO_CONTENT);
-        let (status, listed, _) = parts(list_users(State(state.clone())).await).await;
+        let (status, listed, _) = parts(list_users(State(state.clone()), None).await).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(listed.as_array().expect("bare array").len(), 2);
 
         // Deleting an unknown username is a 404 with the documented shape.
         let (status, missing, _) =
-            parts(delete_user(State(state.clone()), Path("w241-ghost".to_string())).await).await;
+            parts(delete_user(State(state.clone()), None, Path("w241-ghost".to_string())).await)
+                .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(missing["code"], serde_json::json!("USER_NOT_FOUND"));
         assert!(missing.get("message").is_some());
@@ -2898,6 +3008,7 @@ mod dashboard_users_tests {
         let (status, _, _) = parts(
             create_user(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({
                     "username": "w241-conn",
                     "password": "ConnSecret1!",
@@ -2943,7 +3054,7 @@ mod dashboard_users_tests {
             "issued token resolves through the middleware resolver"
         );
 
-        let gone = delete_user(State(state.clone()), Path("w241-conn".to_string())).await;
+        let gone = delete_user(State(state.clone()), None, Path("w241-conn".to_string())).await;
         assert_eq!(gone.status(), StatusCode::NO_CONTENT);
         assert!(
             resolve_bearer(&state, &token).is_none(),
@@ -2963,6 +3074,7 @@ mod dashboard_users_tests {
         let (status, _, _) = parts(
             create_user(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({
                     "username": "w241-hash",
                     "password": "HashSecret1!",
@@ -3025,6 +3137,7 @@ mod dashboard_users_tests {
         let (status, _, _) = parts(
             create_user(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({
                     "username": "w242-upd",
                     "password": "UpdSecret1!",
@@ -3041,6 +3154,7 @@ mod dashboard_users_tests {
         let (status, updated, _) = parts(
             update_user(
                 State(state.clone()),
+                None,
                 Path("w242-upd".to_string()),
                 body(serde_json::json!({
                     "role": "administrator",
@@ -3090,6 +3204,7 @@ mod dashboard_users_tests {
         let (status, missing, _) = parts(
             update_user(
                 State(state.clone()),
+                None,
                 Path("w242-ghost".to_string()),
                 body(serde_json::json!({"description": "nope"})),
             )
@@ -3108,6 +3223,7 @@ mod dashboard_users_tests {
         let (status, bad_role, _) = parts(
             update_user(
                 State(state.clone()),
+                None,
                 Path("w242-upd".to_string()),
                 body(serde_json::json!({"role": "bogus-role"})),
             )
@@ -3127,6 +3243,7 @@ mod dashboard_users_tests {
         let (status, bad_pw, _) = parts(
             update_user(
                 State(state.clone()),
+                None,
                 Path("w242-upd".to_string()),
                 body(serde_json::json!({"password": "NewSecret1!"})),
             )
@@ -3148,6 +3265,7 @@ mod dashboard_users_tests {
         let (status, bad_desc, _) = parts(
             update_user(
                 State(state.clone()),
+                None,
                 Path("w242-upd".to_string()),
                 body(serde_json::json!({"description": 123})),
             )
@@ -3161,6 +3279,7 @@ mod dashboard_users_tests {
         let (status, malformed, _) = parts(
             update_user(
                 State(state.clone()),
+                None,
                 Path("w242-upd".to_string()),
                 Bytes::from_static(b"{oops"),
             )
@@ -3224,6 +3343,7 @@ mod dashboard_users_tests {
         let (status, created, raw) = parts(
             create_user(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({
                     "username": "w245-shape",
                     "password": "ShapeSecret1!",
@@ -3254,6 +3374,7 @@ mod dashboard_users_tests {
         let (status, updated, _) = parts(
             update_user(
                 State(state.clone()),
+                None,
                 Path("w245-shape".to_string()),
                 body(serde_json::json!({"description": "shape probe v2"})),
             )
@@ -3393,6 +3514,7 @@ mod change_password_tests {
         let (status, _, _) = parts(
             create_user(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({
                     "username": "w243-user",
                     "password": "OldSecret1!",

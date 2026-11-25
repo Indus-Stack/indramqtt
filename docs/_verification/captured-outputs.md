@@ -239,8 +239,8 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `security/authorization.md` | 78 | `201` |
 | `security/authorization.md` | 111 | `hello-press` |
 | `security/index.md` | 82 | `201` |
-| `security/management-access.md` | 81 | `ok` |
-| `security/management-access.md` | 93 | `200` |
+| `security/management-access.md` | 94 | `ok` |
+| `security/management-access.md` | 106 | `200` |
 | `security/psk.md` | 75 | `ok` |
 | `security/psk.md` | 85 | `OK` |
 | `security/re-authentication.md` | 104 | `0x82` |
