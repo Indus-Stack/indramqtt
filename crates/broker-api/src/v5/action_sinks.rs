@@ -948,10 +948,18 @@ async fn probe_target(target: &str, timeout: Option<Duration>) -> Result<(), Str
                 Err(_) => Err("health check timed out".to_string()),
             }
         }
-        None => match tokio::net::TcpStream::connect(&dial).await {
-            Ok(_) => Ok(()),
-            Err(e) => Err(format!("connection refused: {e}")),
-        },
+        None => {
+            match tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::net::TcpStream::connect(&dial),
+            )
+            .await
+            {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(e)) => Err(format!("connection refused: {e}")),
+                Err(_) => Err("health check timed out".to_string()),
+            }
+        }
     }
 }
 
