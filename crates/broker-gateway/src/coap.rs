@@ -258,14 +258,18 @@ impl CoapMessage {
             buf.put_u8((d_nibble << 4) | l_nibble);
 
             if d_nibble == 13 {
+                // INVARIANT: d_nibble of 13 guarantees d_ext is Some.
                 buf.put_u8(d_ext.unwrap() as u8);
             } else if d_nibble == 14 {
+                // INVARIANT: d_nibble of 14 guarantees d_ext is Some.
                 buf.put_u16(d_ext.unwrap());
             }
 
             if l_nibble == 13 {
+                // INVARIANT: l_nibble of 13 guarantees l_ext is Some.
                 buf.put_u8(l_ext.unwrap() as u8);
             } else if l_nibble == 14 {
+                // INVARIANT: l_nibble of 14 guarantees l_ext is Some.
                 buf.put_u16(l_ext.unwrap());
             }
 

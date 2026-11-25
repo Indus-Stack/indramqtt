@@ -215,12 +215,9 @@ impl OcppGateway {
         }
     }
 
-    fn now_iso8601() -> String {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        format!("{now}")
+    pub fn now_iso8601(now: SystemTime) -> String {
+        let now_secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        format!("{now_secs}")
     }
 
     /// Handle an incoming message from a charge point:
@@ -231,6 +228,16 @@ impl OcppGateway {
         &self,
         charge_point_id: &str,
         raw_frame: &str,
+    ) -> Result<(String, Bytes, Option<String>), OcppError> {
+        self.handle_inbound_message_at(charge_point_id, raw_frame, SystemTime::now())
+    }
+
+    /// Handle an incoming message from a charge point at a specified time.
+    pub fn handle_inbound_message_at(
+        &self,
+        charge_point_id: &str,
+        raw_frame: &str,
+        now: SystemTime,
     ) -> Result<(String, Bytes, Option<String>), OcppError> {
         let msg = OcppMessage::parse(raw_frame)?;
 
@@ -244,7 +251,7 @@ impl OcppGateway {
                 let mqtt_payload = serde_json::json!({
                     "charge_point_id": charge_point_id,
                     "action": action,
-                    "timestamp": Self::now_iso8601(),
+                    "timestamp": Self::now_iso8601(now),
                     "payload": payload
                 });
 
@@ -264,9 +271,9 @@ impl OcppGateway {
                                 model,
                                 firmware_version: fw,
                                 status: "Available".to_string(),
-                                last_heartbeat: SystemTime::now()
+                                last_heartbeat: now
                                     .duration_since(UNIX_EPOCH)
-                                    .unwrap()
+                                    .unwrap_or_default()
                                     .as_secs(),
                                 current_transaction_id: None,
                             },
@@ -274,19 +281,17 @@ impl OcppGateway {
 
                         serde_json::json!({
                             "status": "Accepted",
-                            "currentTime": Self::now_iso8601(),
+                            "currentTime": Self::now_iso8601(now),
                             "interval": self.heartbeat_interval_secs
                         })
                     }
                     "Heartbeat" => {
                         if let Some(cp) = self.charge_points.write().get_mut(charge_point_id) {
-                            cp.last_heartbeat = SystemTime::now()
-                                .duration_since(UNIX_EPOCH)
-                                .unwrap()
-                                .as_secs();
+                            cp.last_heartbeat =
+                                now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
                         }
                         serde_json::json!({
-                            "currentTime": Self::now_iso8601()
+                            "currentTime": Self::now_iso8601(now)
                         })
                     }
                     "StatusNotification" => {
@@ -306,9 +311,9 @@ impl OcppGateway {
                         })
                     }
                     "StartTransaction" => {
-                        let tx_id = SystemTime::now()
+                        let tx_id = now
                             .duration_since(UNIX_EPOCH)
-                            .unwrap()
+                            .unwrap_or_default()
                             .as_millis() as u64;
 
                         if let Some(cp) = self.charge_points.write().get_mut(charge_point_id) {
@@ -349,6 +354,7 @@ impl OcppGateway {
                 }
                 .to_json_string()?;
 
+                // INVARIANT: mqtt_payload contains valid JSON values that serialize without error.
                 let mqtt_bytes = Bytes::from(serde_json::to_vec(&mqtt_payload).unwrap());
                 Ok((topic, mqtt_bytes, Some(response_frame)))
             }
@@ -362,6 +368,7 @@ impl OcppGateway {
                     "message_id": message_id,
                     "payload": payload
                 });
+                // INVARIANT: mqtt_payload contains valid JSON values that serialize without error.
                 let mqtt_bytes = Bytes::from(serde_json::to_vec(&mqtt_payload).unwrap());
                 Ok((topic, mqtt_bytes, None))
             }
@@ -379,10 +386,16 @@ impl OcppGateway {
                     "error_description": error_description,
                     "error_details": error_details,
                 });
+                // INVARIANT: mqtt_payload contains valid JSON values that serialize without error.
                 let mqtt_bytes = Bytes::from(serde_json::to_vec(&mqtt_payload).unwrap());
                 Ok((topic, mqtt_bytes, None))
             }
         }
+    }
+
+    /// Return the current state of a charge point, if registered.
+    pub fn charge_point_state(&self, charge_point_id: &str) -> Option<ChargePointState> {
+        self.charge_points.read().get(charge_point_id).cloned()
     }
 
     /// Build a downlink Call frame to send to a charge point (e.g. RemoteStartTransaction, Reset)
