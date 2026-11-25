@@ -99,7 +99,7 @@ fn is_cql_identifier(value: &str) -> bool {
 
 /// Qualify bare table names in CQL text with the keyspace. Handles
 /// `INSERT INTO`, `UPDATE`, `DELETE FROM`, and `TABLE` patterns. If the
-/// keyspace already appears in the CQL text, the text is returned as-is.
+/// table name already contains a dot, the text is returned unchanged.
 fn qualify_cql_with_keyspace(cql: &str, keyspace: &str) -> String {
     // ASCII-only uppercasing preserves byte offsets with `cql` even when
     // string literals contain multi-byte UTF-8 characters (e.g. `ß`).
