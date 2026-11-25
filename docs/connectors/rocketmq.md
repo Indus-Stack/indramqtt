@@ -126,6 +126,7 @@ ok
 - A custom `template` is refused. The driver stores the whole message.
 - Socket tuning (`refresh_interval`, `send_buffer`, `sync_timeout`) is refused. Batching belongs to `resource_opts`.
 - `ssl` is refused when present. The proxy dial is plaintext.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

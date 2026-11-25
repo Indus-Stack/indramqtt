@@ -439,15 +439,21 @@ impl ClickHouseSink {
         if rows.is_empty() {
             return Ok(());
         }
-        match self.transport.insert_rows(&rows).await {
+        let mut guard = super::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
+        match self.transport.insert_rows(guard.rows()).await {
             Ok(count) => {
+                guard.complete();
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
                 self.sent_rows.fetch_add(count, Ordering::Relaxed);
                 Ok(())
             }
             Err(err) => {
-                self.buffer.lock().restore(rows, oldest);
                 // Both transient and terminal faults engage backoff so a
                 // poison batch does not spin; the buffer is retained
                 // either way.
@@ -489,6 +495,14 @@ impl super::Sink for ClickHouseSink {
             self.flush().await?;
         }
         Ok(())
+    }
+
+    async fn flush(&self) -> Result<()> {
+        ClickHouseSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffered_rows()
     }
 
     fn kind(&self) -> &'static str {

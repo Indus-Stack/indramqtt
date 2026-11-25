@@ -129,6 +129,7 @@ ok
 - A bridged message is not bridged back: the remote topic must stay outside the local rule filter.
 - A `qos` outside 0-2 is refused with 400.
 - `mqtts://` addresses fail closed until a TLS backend lands. Use plain TCP today.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

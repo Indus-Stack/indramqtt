@@ -961,13 +961,19 @@ impl AwsIotSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let record_count = rows.len() as u64;
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
         loop {
             let result = async {
                 self.transport.connect().await?;
-                for row in &rows {
+                for row in &guard {
                     self.transport
                         .publish(&AwsIotFrame {
                             remote_topic: row.remote_topic.clone(),
@@ -984,6 +990,7 @@ impl AwsIotSink {
             .await;
             match result {
                 Ok(()) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
                     self.sent_records.fetch_add(record_count, Ordering::Relaxed);
@@ -991,28 +998,18 @@ impl AwsIotSink {
                 }
                 Err(ConnectorError::Connection(message)) => {
                     if attempt >= max_retries {
-                        return self.restore_err(rows, oldest, ConnectorError::Connection(message));
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(message));
                     }
                     attempt += 1;
                     tokio::time::sleep(bridge_backoff(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(rows, oldest, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<AwsIotRow>,
-        oldest: Option<std::time::Instant>,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.restore(rows, oldest);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Route one event through the first egress mapping whose local
@@ -1090,6 +1087,14 @@ fn topic_matches(pattern: &str, topic: &str) -> bool {
 
 #[async_trait]
 impl Sink for AwsIotSink {
+    async fn flush(&self) -> Result<()> {
+        AwsIotSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;

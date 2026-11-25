@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use super::{
     hmac_sha1 as maintained_hmac_sha1, hmac_sha256 as maintained_hmac_sha256, now_millis,
-    render_template, BackoffState, BatchQueue, ConnectorError, Result, Sink,
+    render_template, BackoffState, BatchGuard, BatchQueue, ConnectorError, Result, Sink,
 };
 
 /// HTTP method for webhook delivery.
@@ -803,6 +803,16 @@ impl HttpSink {
     /// terminal failures and exhaustion restore the buffer, engage
     /// backoff, and propagate.
     pub async fn flush(&self) -> Result<()> {
+        let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
+        self.flush_with_retries(max_retries).await
+    }
+
+    /// Flush buffered rows at an orderly stop. Tries each request once.
+    pub async fn flush_at_stop(&self) -> Result<()> {
+        self.flush_with_retries(0).await
+    }
+
+    async fn flush_with_retries(&self, max_retries: usize) -> Result<()> {
         self.backoff.lock().check()?;
         let (rows, oldest, taken_bytes) = {
             let mut buffer = self.buffer.lock();
@@ -813,9 +823,16 @@ impl HttpSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let record_count = rows.len() as u64;
-        let requests = self.render_requests(&rows)?;
-        let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
+        let mut guard = BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+            }
+        });
+        let record_count = guard.len() as u64;
+        let requests = self.render_requests(guard.rows())?;
         for request in &requests {
             let mut attempt = 0usize;
             loop {
@@ -823,7 +840,6 @@ impl HttpSink {
                     Ok(response) => match Self::classify(response.status) {
                         Outcome::Success => break,
                         Outcome::Terminal => {
-                            self.restore(rows, oldest, taken_bytes);
                             self.backoff.lock().failure();
                             return Err(ConnectorError::Dispatch(format!(
                                 "webhook {} answered {}",
@@ -831,7 +847,6 @@ impl HttpSink {
                             )));
                         }
                         Outcome::Retryable if attempt >= max_retries => {
-                            self.restore(rows, oldest, taken_bytes);
                             self.backoff.lock().failure();
                             return Err(ConnectorError::Connection(format!(
                                 "webhook {} backpressure ({}) after {attempt} retries",
@@ -844,7 +859,6 @@ impl HttpSink {
                         }
                     },
                     Err(e) => {
-                        self.restore(rows, oldest, taken_bytes);
                         self.backoff.lock().failure();
                         return Err(e);
                     }
@@ -852,20 +866,10 @@ impl HttpSink {
             }
             self.sent_requests.fetch_add(1, Ordering::Relaxed);
         }
+        guard.complete();
         self.backoff.lock().success();
         self.sent_records.fetch_add(record_count, Ordering::Relaxed);
         Ok(())
-    }
-
-    /// Restore a failed batch at the front, preserving order. The rows
-    /// were already admitted against `effective_buffer_capacity` by
-    /// `buffer_row`, so restore cannot grow the queue beyond what send
-    /// admitted; the bound stays enforced at admission while the
-    /// fail-fast breaker is engaged.
-    fn restore(&self, rows: Vec<HttpRow>, oldest: Option<std::time::Instant>, bytes: usize) {
-        let mut buffer = self.buffer.lock();
-        buffer.queue.restore(rows, oldest);
-        buffer.bytes = buffer.bytes.saturating_add(bytes);
     }
 
     /// Validate + buffer one event. Returns true when the batch is
@@ -926,6 +930,14 @@ impl Sink for HttpSink {
     /// Reason: a replaced or stopped sink must lose no row.
     async fn flush(&self) -> Result<()> {
         HttpSink::flush(self).await
+    }
+
+    async fn flush_at_stop(&self) -> Result<()> {
+        HttpSink::flush_at_stop(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
     }
 
     fn kind(&self) -> &'static str {
@@ -1650,5 +1662,34 @@ mod tests {
         // no table, bucket, or container was created).
         server.abort();
         eprintln!("qual done: rows={EVENTS} cleaned loopback receiver");
+    }
+
+    struct HangingHttpTransport;
+
+    #[async_trait]
+    impl HttpTransport for HangingHttpTransport {
+        async fn execute(&self, _request: &HttpRequest) -> Result<HttpResponse> {
+            std::future::pending::<()>().await;
+            Ok(HttpResponse { status: 200 })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_flush_timeout_cancels_and_restores_pending_rows() {
+        let mut config = test_config("http://127.0.0.1/hook");
+        config.batch_size = Some(10);
+        config.linger_ms = Some(60_000);
+        let sink = Arc::new(HttpSink::new(config, Arc::new(HangingHttpTransport)).unwrap());
+        for i in 0..5 {
+            sink.buffer_row(
+                &Topic::new("test").unwrap(),
+                &Bytes::from(format!(r#"{{"i":{i}}}"#)),
+                QoS::AtLeastOnce,
+            )
+            .unwrap();
+        }
+        assert_eq!(sink.pending_rows(), 5);
+        let _ = tokio::time::timeout(Duration::from_millis(50), sink.flush_at_stop()).await;
+        assert_eq!(sink.pending_rows(), 5);
     }
 }

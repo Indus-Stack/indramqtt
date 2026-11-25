@@ -285,6 +285,7 @@ ok
 - The front-end redirects the load to a back-end. The transport replays auth on that hop.
 - A dead server backs off and retries. The bounded queue sheds past its bound.
 - A terminal load status stops the batch with a failure.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

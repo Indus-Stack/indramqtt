@@ -74,6 +74,7 @@ Example action:
 - A query that returns an error counts one failed forward.
 - Batching belongs to the action runtime. The driver sends one statement
   per row.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Try it
 

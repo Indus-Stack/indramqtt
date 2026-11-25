@@ -55,6 +55,7 @@ Example action:
 - A missing account, user, key, server, database, schema or pipe answers 400 and names the field.
 - The reference `pipe` becomes the streaming channel name. This mapping is marked for a later parity check.
 - A failed row batch counts one failed forward on the action.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

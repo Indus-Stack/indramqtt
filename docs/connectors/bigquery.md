@@ -55,6 +55,7 @@ Example action:
 - A missing authentication block, dataset or table answers 400 and names the field.
 - Workload identity federation is refused with a clear error. Use a service account key or the attached account.
 - A failed insert counts one failed forward on the action.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

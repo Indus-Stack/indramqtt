@@ -11677,6 +11677,7 @@ async fn shutdown(shared: &Shared) {
         shared.engine.connectors().flush_all(),
     )
     .await;
+    shared.engine.connectors().report_unsent();
     // Flush durable state. Each append already flushes and fsyncs, so
     // only the directory entry still needs a sync for renames.
     if let Some(store) = shared.sessions.offline_store() {

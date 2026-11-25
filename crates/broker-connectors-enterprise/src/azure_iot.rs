@@ -1013,14 +1013,20 @@ impl AzureIotSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let record_count = rows.len() as u64;
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
         let mut renewed_once = false;
         loop {
             let token = self.sas_token()?;
             let mut outcome: Result<()> = Ok(());
-            for row in &rows {
+            for row in &guard {
                 if let Err(e) = self
                     .transport
                     .publish(
@@ -1038,6 +1044,7 @@ impl AzureIotSink {
             }
             match outcome {
                 Ok(()) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
                     self.sent_records.fetch_add(record_count, Ordering::Relaxed);
@@ -1054,7 +1061,6 @@ impl AzureIotSink {
                 }
                 Err(ConnectorError::Connection(message)) => {
                     if attempt >= max_retries {
-                        self.buffer.lock().restore(rows, oldest);
                         self.backoff.lock().failure();
                         return Err(ConnectorError::Connection(message));
                     }
@@ -1062,7 +1068,6 @@ impl AzureIotSink {
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    self.buffer.lock().restore(rows, oldest);
                     self.backoff.lock().failure();
                     return Err(e);
                 }
@@ -1149,6 +1154,14 @@ impl AzureIotSink {
 
 #[async_trait]
 impl Sink for AzureIotSink {
+    async fn flush(&self) -> Result<()> {
+        AzureIotSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;

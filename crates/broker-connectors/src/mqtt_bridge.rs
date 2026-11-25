@@ -844,9 +844,15 @@ impl MqttBridgeSink {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = crate::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
         let v50 = self.config.protocol == MqttBridgeProtocol::V50;
-        let mut packets = Vec::with_capacity(rows.len());
-        for row in &rows {
+        let mut packets = Vec::with_capacity(guard.len());
+        for row in guard.rows() {
             let bytes = encode_publish(
                 &row.topic,
                 row.qos,
@@ -864,7 +870,7 @@ impl MqttBridgeSink {
                 payload: row.payload.clone(),
             });
         }
-        let record_count = rows.len() as u64;
+        let record_count = guard.len() as u64;
         let result = async {
             self.transport.connect().await?;
             for packet in &packets {
@@ -875,13 +881,13 @@ impl MqttBridgeSink {
         .await;
         match result {
             Ok(()) => {
+                guard.complete();
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
                 self.sent_records.fetch_add(record_count, Ordering::Relaxed);
                 Ok(())
             }
             Err(e) => {
-                self.buffer.lock().restore(rows, oldest);
                 self.backoff.lock().failure();
                 Err(e)
             }
@@ -937,6 +943,10 @@ impl Sink for MqttBridgeSink {
     /// Reason: a replaced or stopped sink must lose no row.
     async fn flush(&self) -> Result<()> {
         MqttBridgeSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
     }
 
     fn kind(&self) -> &'static str {

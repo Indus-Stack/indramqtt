@@ -174,6 +174,7 @@ ok
 - A full buffer fails closed with a connection error.
 - The production path uses the maintained HTTP client and maintained RSA code. The loopback test uses the same transport.
 - The tier is enterprise. The kind ships in the default build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

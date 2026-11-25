@@ -84,6 +84,7 @@ Example action:
 - Per-item `_bulk` failures count as rejected rows.
 - Batching belongs to the action runtime. The driver writes one row per
   send.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Try it
 

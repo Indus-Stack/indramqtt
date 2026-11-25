@@ -290,6 +290,7 @@ ok
 - `table` fits one fixed CQL shape per action. A template table is not supported.
 - A dead server backs off and retries. The bounded queue sheds past its bound.
 - Token-aware routing needs the `partition_key` template.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

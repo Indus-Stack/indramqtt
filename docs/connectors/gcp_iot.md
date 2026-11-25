@@ -140,6 +140,7 @@ ok
 - Telemetry uses `/devices/{id}/events`. State uses `/devices/{id}/state`.
 - TLS is the default. Plain `mqtt://` logs a warning and sends the JWT in clear.
 - The bounded queue sheds past its bound. A slow endpoint never stalls publishers.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

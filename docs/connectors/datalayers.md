@@ -282,6 +282,7 @@ ok
 - The wire stamps microseconds. A `precision` field is not interpreted.
 - Both auth modes at once are refused. A half Basic pair is refused.
 - A dead server backs off and retries. The bounded queue sheds past its bound.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

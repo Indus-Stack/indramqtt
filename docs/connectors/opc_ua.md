@@ -309,6 +309,7 @@ ok
 - An unknown node fails as `BadNodeIdUnknown`. A bad value fails as `BadTypeMismatch`. Both are terminal. A lost session or channel is transient and reconnects.
 - A failed flush keeps rows and engages backoff. Flushes fail fast during backoff.
 - The tier is enterprise. The kind needs the `opc_ua` feature build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

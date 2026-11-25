@@ -173,6 +173,7 @@ databricks
 - A failed batch restores its rows in order. The sink then enters a cooldown of 2 s that doubles to 30 s. Flushes fail fast during the cooldown.
 - The connector runs behind the rule engine bounded queue. A slow warehouse never stalls publishers.
 - The tier is enterprise. The kind ships in the default build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

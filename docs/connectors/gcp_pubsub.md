@@ -141,6 +141,7 @@ ok
 - Each message always carries `mqtt_topic` and `mqtt_qos`.
 - Throttles retry in place up to `max_retries`. Terminal codes fail fast and keep the buffer.
 - One flush runs at a time. The batch is bounded by `batch_size` and `batch_bytes`.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

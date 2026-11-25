@@ -286,6 +286,7 @@ ok
 - The driver speaks the REST API only. There is no thrift form.
 - A dead server backs off and retries. The bounded queue sheds past its bound.
 - A value that misses its column type stops the batch with a failure.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

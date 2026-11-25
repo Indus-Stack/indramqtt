@@ -171,6 +171,7 @@ ok
 - A connection error retries to `max_retries`. Backoff starts at 100ms and doubles to 2000ms. A failed flush restores the rows in order and engages backoff.
 - The buffer holds at most `buffer_capacity` rows. A full buffer returns a connection error. The connector runs behind the rule engine bounded queue, so a slow hub never stalls publishers.
 - The tier is enterprise. The kind needs the `azure_iot` feature build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

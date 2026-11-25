@@ -59,6 +59,7 @@ Example action:
 - A missing stream or credential answers 400 and names the field.
 - A failed batch counts one failed forward on the action.
 - Live qualification runs at release. This build proves delivery with a loopback fake.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

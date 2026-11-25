@@ -126,6 +126,7 @@ ok
 - No authentication yet. A token or basic value is refused with a clear error.
 - Producer tuning (`batch_size`, `compression`, timeouts) belongs to `resource_opts`. A present value is refused.
 - `message.value` supports only the whole message. A custom value is refused.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

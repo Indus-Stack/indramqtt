@@ -134,6 +134,7 @@ ok
 - A throttled status retries with backoff. A rejected status drops the row with a dispatch error. Backoff waits 2s, then doubles to 30s. Flushes fail fast during backoff.
 - The connector runs behind the rule engine bounded queue. A slow endpoint sheds load; it never stalls publishers.
 - The tier is enterprise. The kind needs the `azure_blob` feature build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

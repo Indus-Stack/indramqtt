@@ -1154,6 +1154,11 @@ impl TestBroker {
         client.disconnect().await;
     }
 
+    /// Reads the captured kernel log text.
+    pub fn log_text(&self) -> String {
+        std::fs::read_to_string(self.config_dir.join("kernel.log")).unwrap_or_default()
+    }
+
     /// Stops the kernel and removes its temp dirs.
     pub async fn finish(mut self) {
         let _ = self.child.kill().await;
@@ -1213,6 +1218,12 @@ fn kernel_command<S: AsRef<str>>(
     config_dir: &Path,
     envs: &[(S, String)],
 ) -> tokio::process::Command {
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(config_dir.join("kernel.log"))
+        .expect("kernel.log opens");
+    let err_file = log_file.try_clone().expect("kernel.log clones");
     let mut command = tokio::process::Command::new(kernel_binary());
     command
         .arg("--config-dir")
@@ -1220,8 +1231,8 @@ fn kernel_command<S: AsRef<str>>(
         .arg("--allow-anonymous")
         .env("INDRA_API_KEYS", API_KEY)
         .env("NO_COLOR", "1")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(log_file))
+        .stderr(std::process::Stdio::from(err_file))
         .kill_on_drop(true);
     for (name, value) in envs {
         command.env(name.as_ref(), value);

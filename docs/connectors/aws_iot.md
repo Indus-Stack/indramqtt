@@ -148,6 +148,7 @@ ok
 - A throttled or dropped batch retries with backoff. A rejected batch restores rows in order and backs off. Backoff waits 2s, then doubles to 30s.
 - The connector runs behind the rule engine bounded queue. A slow cloud endpoint sheds load; it never stalls publishers.
 - The tier is enterprise. The kind needs the `aws_iot` feature build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

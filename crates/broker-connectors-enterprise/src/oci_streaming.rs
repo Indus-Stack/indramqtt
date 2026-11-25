@@ -848,7 +848,15 @@ impl OciStreamingSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let mut pending: Vec<OciRow> = rows;
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+            }
+        });
+        let mut pending: Vec<OciRow> = guard.rows().to_vec();
         let total = pending.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
@@ -866,6 +874,7 @@ impl OciStreamingSink {
             let auth = self.auth_headers(&body)?;
             match self.transport.put_messages(messages, &auth).await {
                 Ok(failed) if failed.is_empty() => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
                     self.sent_records.fetch_add(total, Ordering::Relaxed);
@@ -873,15 +882,11 @@ impl OciStreamingSink {
                 }
                 Ok(failed) => {
                     if attempt >= max_retries {
-                        return self.restore_err(
-                            pending,
-                            oldest,
-                            taken_bytes,
-                            ConnectorError::Connection(format!(
-                                "oci {} failures after {attempt} retries",
-                                failed.len()
-                            )),
-                        );
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(format!(
+                            "oci {} failures after {attempt} retries",
+                            failed.len()
+                        )));
                     }
                     attempt += 1;
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
@@ -892,38 +897,22 @@ impl OciStreamingSink {
                         }
                     }
                     pending = next;
+                    guard.update_rows(pending.clone());
                 }
                 Err(ConnectorError::Connection(message)) => {
                     if attempt >= max_retries {
-                        return self.restore_err(
-                            pending,
-                            oldest,
-                            taken_bytes,
-                            ConnectorError::Connection(message),
-                        );
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(message));
                     }
                     attempt += 1;
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(pending, oldest, taken_bytes, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<OciRow>,
-        oldest: Option<std::time::Instant>,
-        bytes: usize,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.queue.restore(rows, oldest);
-        buffer.bytes = buffer.bytes.saturating_add(bytes);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one event (key + raw payload bytes). Returns
@@ -959,6 +948,14 @@ fn base64_encode(bytes: &[u8]) -> String {
 
 #[async_trait]
 impl Sink for OciStreamingSink {
+    async fn flush(&self) -> Result<()> {
+        OciStreamingSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;

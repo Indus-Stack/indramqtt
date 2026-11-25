@@ -832,14 +832,20 @@ impl GcpIotSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let record_count = rows.len() as u64;
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
         let mut renewed_once = false;
         loop {
             let token = self.token_cache.token_now()?;
             let mut outcome: Result<()> = Ok(());
-            for row in &rows {
+            for row in &guard {
                 if let Err(e) = self.transport.publish(&row.topic, &row.body, &token).await {
                     outcome = Err(e);
                     break;
@@ -847,6 +853,7 @@ impl GcpIotSink {
             }
             match outcome {
                 Ok(()) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
                     self.sent_records.fetch_add(record_count, Ordering::Relaxed);
@@ -860,28 +867,18 @@ impl GcpIotSink {
                 }
                 Err(ConnectorError::Connection(message)) => {
                     if attempt >= max_retries {
-                        return self.restore_err(rows, oldest, ConnectorError::Connection(message));
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(message));
                     }
                     attempt += 1;
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(rows, oldest, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<GcpIotRow>,
-        oldest: Option<std::time::Instant>,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.restore(rows, oldest);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one telemetry event on the device topic.
@@ -907,6 +904,14 @@ impl GcpIotSink {
 
 #[async_trait]
 impl Sink for GcpIotSink {
+    async fn flush(&self) -> Result<()> {
+        GcpIotSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;

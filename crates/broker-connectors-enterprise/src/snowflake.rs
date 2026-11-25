@@ -895,12 +895,20 @@ impl SnowflakeSink {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+            }
+        });
         // One offset token per flush (not per row or per table), so
         // progress is a single monotonic counter even when a flush
         // fans out to several tables.
         let offset_token = self.next_offset.fetch_add(1, Ordering::Relaxed).to_string();
         let mut groups: Vec<(String, Vec<SnowflakeRowItem>)> = Vec::new();
-        for row in &rows {
+        for row in &guard {
             let item = SnowflakeRowItem {
                 fields: row.fields.clone(),
             };
@@ -909,7 +917,7 @@ impl SnowflakeSink {
                 None => groups.push((row.table.clone(), vec![item])),
             }
         }
-        let record_count = rows.len() as u64;
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
         loop {
@@ -919,7 +927,8 @@ impl SnowflakeSink {
             let token = match self.fresh_token() {
                 Ok(token) => token,
                 Err(error) => {
-                    return self.restore_err(rows, oldest, taken_bytes, error);
+                    self.backoff.lock().failure();
+                    return Err(error);
                 }
             };
             let mut outcome: Result<()> = Ok(());
@@ -935,6 +944,7 @@ impl SnowflakeSink {
             }
             match outcome {
                 Ok(()) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches
                         .fetch_add(groups.len() as u64, Ordering::Relaxed);
@@ -944,35 +954,18 @@ impl SnowflakeSink {
                 }
                 Err(ConnectorError::Connection(message)) => {
                     if attempt >= max_retries {
-                        return self.restore_err(
-                            rows,
-                            oldest,
-                            taken_bytes,
-                            ConnectorError::Connection(message),
-                        );
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(message));
                     }
                     attempt += 1;
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(rows, oldest, taken_bytes, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<SnowflakeRow>,
-        oldest: Option<std::time::Instant>,
-        bytes: usize,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.queue.restore(rows, oldest);
-        buffer.bytes = buffer.bytes.saturating_add(bytes);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one event. Returns true when the batch is
@@ -994,6 +987,14 @@ impl SnowflakeSink {
 
 #[async_trait]
 impl Sink for SnowflakeSink {
+    async fn flush(&self) -> Result<()> {
+        SnowflakeSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;

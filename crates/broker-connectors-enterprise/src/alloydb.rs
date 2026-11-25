@@ -1027,6 +1027,14 @@ impl AlloydbSink {
             return Ok(());
         }
 
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let queue = &self.queue;
+            move |rows| {
+                queue.lock().restore(rows, oldest);
+            }
+        });
+        let rows = guard.rows().to_vec();
+
         let mut columns: Vec<String> = Vec::new();
         for row in &rows {
             for (c, _) in &row.columns {
@@ -1036,6 +1044,7 @@ impl AlloydbSink {
             }
         }
         if columns.len() > max_params {
+            guard.complete();
             tracing::warn!(
                 rows = rows.len(),
                 columns = columns.len(),
@@ -1046,7 +1055,6 @@ impl AlloydbSink {
                 "alloydb batch exceeds bind parameter limit".into(),
             ));
         }
-        let mut rows = rows;
         let per_statement = rows_per_statement(columns.len(), max_params).max(1);
         let total = rows.len();
         let mut idx = 0;
@@ -1059,6 +1067,7 @@ impl AlloydbSink {
                 Ok(q) => q,
                 Err(e) => {
                     // Query build errors are permanent (payload-derived), so the batch is dropped, not restored.
+                    guard.complete();
                     tracing::warn!(error = %e, rows = chunk_len, "alloydb dropping unbuildable batch");
                     return Err(e);
                 }
@@ -1085,13 +1094,12 @@ impl AlloydbSink {
                 Ok(_) => {
                     self.sent.fetch_add(chunk_len as u64, Ordering::Relaxed);
                     idx = end;
+                    guard.update_rows(rows[idx..].to_vec());
                 }
                 Err(e) => {
                     let msg = e.to_string();
                     if classify_alloydb_error(&msg) != AlloydbErrorClassification::DataRejected {
                         self.backoff.lock().failure();
-                        let remaining = rows.split_off(idx);
-                        self.queue.lock().restore(remaining, oldest);
                         return Err(e);
                     }
                     if chunk_len == 1 {
@@ -1101,6 +1109,7 @@ impl AlloydbSink {
                             first_reject_msg = Some(msg);
                         }
                         idx = end;
+                        guard.update_rows(rows[idx..].to_vec());
                         continue;
                     }
                     let mut row_idx = idx;
@@ -1115,6 +1124,7 @@ impl AlloydbSink {
                                         first_reject_msg = Some(build_err.to_string());
                                     }
                                     row_idx += 1;
+                                    guard.update_rows(rows[row_idx..].to_vec());
                                     continue;
                                 }
                             };
@@ -1136,6 +1146,7 @@ impl AlloydbSink {
                             Ok(_) => {
                                 self.sent.fetch_add(1, Ordering::Relaxed);
                                 row_idx += 1;
+                                guard.update_rows(rows[row_idx..].to_vec());
                             }
                             Err(row_err) => {
                                 let row_msg = row_err.to_string();
@@ -1148,19 +1159,20 @@ impl AlloydbSink {
                                         first_reject_msg = Some(row_msg);
                                     }
                                     row_idx += 1;
+                                    guard.update_rows(rows[row_idx..].to_vec());
                                 } else {
                                     self.backoff.lock().failure();
-                                    let remaining = rows.split_off(row_idx);
-                                    self.queue.lock().restore(remaining, oldest);
                                     return Err(row_err);
                                 }
                             }
                         }
                     }
                     idx = end;
+                    guard.update_rows(rows[idx..].to_vec());
                 }
             }
         }
+        guard.complete();
         if rejected > 0 {
             tracing::warn!(
                 rejected = rejected,
@@ -1175,6 +1187,14 @@ impl AlloydbSink {
 
 #[async_trait]
 impl Sink for AlloydbSink {
+    async fn flush(&self) -> Result<()> {
+        AlloydbSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.queue.lock().len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, _qos: QoS) -> Result<()> {
         let row = extract_alloydb_row(payload, topic.as_str(), &self.config.column_mappings)?;
         let should_flush = {

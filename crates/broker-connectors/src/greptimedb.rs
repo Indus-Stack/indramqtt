@@ -827,19 +827,26 @@ impl GreptimeDbSink {
             return Ok(());
         }
 
+        let mut guard = crate::BatchGuard::new(records, {
+            let queue = &self.queue;
+            move |records| {
+                queue.lock().restore(records, oldest);
+            }
+        });
+
         match self.config.format {
             GreptimeFormat::SqlInsert => {
                 let mut tables: Vec<String> = Vec::new();
                 let mut groups: Vec<Vec<QueuedRecord>> = Vec::new();
                 let mut index: std::collections::HashMap<String, usize> =
                     std::collections::HashMap::new();
-                for item in records {
+                for item in guard.rows() {
                     if let Some(&pos) = index.get(&item.record.table) {
-                        groups[pos].push(item);
+                        groups[pos].push(item.clone());
                     } else {
                         index.insert(item.record.table.clone(), groups.len());
                         tables.push(item.record.table.clone());
-                        groups.push(vec![item]);
+                        groups.push(vec![item.clone()]);
                     }
                 }
                 for idx in 0..tables.len() {
@@ -850,12 +857,12 @@ impl GreptimeDbSink {
                     ) {
                         Ok(sql) => sql,
                         Err(e) => {
-                            self.backoff.lock().failure();
                             let mut remaining = Vec::new();
                             for g in groups.into_iter().skip(idx) {
                                 remaining.extend(g);
                             }
-                            self.queue.lock().restore(remaining, oldest);
+                            guard.update_rows(remaining);
+                            self.backoff.lock().failure();
                             return Err(e);
                         }
                     };
@@ -865,31 +872,33 @@ impl GreptimeDbSink {
                                 .fetch_add(groups[idx].len() as u64, Ordering::Relaxed);
                         }
                         Err(e) => {
-                            self.backoff.lock().failure();
                             let mut remaining = Vec::new();
                             for g in groups.into_iter().skip(idx) {
                                 remaining.extend(g);
                             }
-                            self.queue.lock().restore(remaining, oldest);
+                            guard.update_rows(remaining);
+                            self.backoff.lock().failure();
                             return Err(e);
                         }
                     }
                 }
+                guard.complete();
                 self.backoff.lock().success();
                 Ok(())
             }
             GreptimeFormat::InfluxLineProtocol => {
-                let lines = format_queued_influx_line_protocol(&records);
+                let lines = format_queued_influx_line_protocol(guard.rows());
                 let prec = self.config.timestamp_precision.as_influx_param();
                 match self.transport.post_influx(&lines, prec).await {
                     Ok(_) => {
+                        let count = guard.len() as u64;
+                        guard.complete();
                         self.backoff.lock().success();
-                        self.sent.fetch_add(records.len() as u64, Ordering::Relaxed);
+                        self.sent.fetch_add(count, Ordering::Relaxed);
                         Ok(())
                     }
                     Err(e) => {
                         self.backoff.lock().failure();
-                        self.queue.lock().restore(records, oldest);
                         Err(e)
                     }
                 }
@@ -970,6 +979,10 @@ impl Sink for GreptimeDbSink {
 
     async fn flush(&self) -> Result<()> {
         GreptimeDbSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.queue.lock().len()
     }
 
     fn kind(&self) -> &'static str {

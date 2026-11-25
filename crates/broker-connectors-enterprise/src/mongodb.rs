@@ -1723,9 +1723,17 @@ impl MongoDbSink {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+            }
+        });
         // Group by collection, preserving first-seen order.
         let mut groups: Vec<(String, Vec<MongoDbDocumentItem>)> = Vec::new();
-        for row in &rows {
+        for row in &guard {
             match groups
                 .iter_mut()
                 .find(|(collection, _)| collection == &row.collection)
@@ -1734,7 +1742,7 @@ impl MongoDbSink {
                 None => groups.push((row.collection.clone(), vec![row.item.clone()])),
             }
         }
-        let record_count = rows.len() as u64;
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
         loop {
@@ -1751,6 +1759,7 @@ impl MongoDbSink {
             }
             match outcome {
                 Ok(()) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches
                         .fetch_add(groups.len() as u64, Ordering::Relaxed);
@@ -1762,6 +1771,7 @@ impl MongoDbSink {
                         // The batch did not reach the target. Drop it
                         // and clear the backoff so the next event dials
                         // again.
+                        guard.complete();
                         self.backoff.lock().success();
                         return Err(ConnectorError::Connection(message));
                     }
@@ -1769,7 +1779,8 @@ impl MongoDbSink {
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(rows, oldest, taken_bytes, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
@@ -1783,20 +1794,6 @@ impl MongoDbSink {
             .min(max);
         let jitter = (now_millis().max(0) as u64) % (grown / 2 + 1);
         Duration::from_millis(grown.saturating_add(jitter).min(max.saturating_mul(2)))
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<MongoRow>,
-        oldest: Option<std::time::Instant>,
-        bytes: usize,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.queue.restore(rows, oldest);
-        buffer.bytes = buffer.bytes.saturating_add(bytes);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one event. Returns true when the batch is
@@ -1836,6 +1833,14 @@ impl MongoDbSink {
 
 #[async_trait]
 impl Sink for MongoDbSink {
+    async fn flush(&self) -> Result<()> {
+        MongoDbSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;

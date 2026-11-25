@@ -421,6 +421,7 @@ ok
 - Seconds have no sink resolution. Only `ms`, `us` and `ns` pass.
 - A throttled write retries with backoff. Rejected records requeue by index.
 - An empty measure set stops the batch with a failure.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

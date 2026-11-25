@@ -61,6 +61,7 @@ Example action:
 - A missing table or hash key answers 400 and names the field.
 - A missing access key or secret is refused. The connector does not invent credentials.
 - A failed batch counts one failed forward on the action.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

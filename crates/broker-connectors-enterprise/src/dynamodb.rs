@@ -1002,7 +1002,15 @@ impl DynamoDbSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let mut pending: Vec<DynamoRow> = rows;
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+            }
+        });
+        let mut pending: Vec<DynamoRow> = guard.rows().to_vec();
         let total = pending.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
@@ -1020,6 +1028,7 @@ impl DynamoDbSink {
             };
             match self.transport.batch_write_item(&request).await {
                 Ok(unprocessed) if unprocessed.is_empty() => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
                     self.sent_records.fetch_add(total, Ordering::Relaxed);
@@ -1027,15 +1036,11 @@ impl DynamoDbSink {
                 }
                 Ok(unprocessed) => {
                     if attempt >= max_retries {
-                        return self.restore_err(
-                            pending,
-                            oldest,
-                            taken_bytes,
-                            ConnectorError::Connection(format!(
-                                "dynamodb {} unprocessed after {attempt} retries",
-                                unprocessed.len()
-                            )),
-                        );
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(format!(
+                            "dynamodb {} unprocessed after {attempt} retries",
+                            unprocessed.len()
+                        )));
                     }
                     attempt += 1;
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
@@ -1046,38 +1051,22 @@ impl DynamoDbSink {
                         }
                     }
                     pending = next;
+                    guard.update_rows(pending.clone());
                 }
                 Err(ConnectorError::Connection(message)) => {
                     if attempt >= max_retries {
-                        return self.restore_err(
-                            pending,
-                            oldest,
-                            taken_bytes,
-                            ConnectorError::Connection(message),
-                        );
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(message));
                     }
                     attempt += 1;
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(pending, oldest, taken_bytes, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<DynamoRow>,
-        oldest: Option<std::time::Instant>,
-        bytes: usize,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.queue.restore(rows, oldest);
-        buffer.bytes = buffer.bytes.saturating_add(bytes);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one event. Returns true when the batch is
@@ -1100,6 +1089,14 @@ impl DynamoDbSink {
 
 #[async_trait]
 impl Sink for DynamoDbSink {
+    async fn flush(&self) -> Result<()> {
+        DynamoDbSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;

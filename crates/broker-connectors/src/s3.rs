@@ -668,15 +668,24 @@ impl S3Sink {
     /// propagates.
     pub async fn flush(&self) -> Result<()> {
         self.backoff.lock().check()?;
-        let (rows, oldest) = {
+        let (rows, oldest, _taken_bytes) = {
             let mut buffer = self.buffer.lock();
             let (rows, oldest) = buffer.queue.take_batch();
-            buffer.bytes = 0;
-            (rows, oldest)
+            let taken = std::mem::replace(&mut buffer.bytes, 0);
+            (rows, oldest, taken)
         };
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = crate::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                let bytes: usize = rows.iter().map(|r| r.line.len() + 1).sum();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(bytes);
+            }
+        });
         let key_seq = self.key_seq.fetch_add(1, Ordering::SeqCst);
         let now = now_millis();
         // Group by the key rendered with the same `key_seq`/`now`,
@@ -687,10 +696,10 @@ impl S3Sink {
         let mut group_keys: Vec<String> = Vec::new();
         let mut group_index: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
-        let mut row_group: Vec<usize> = Vec::with_capacity(rows.len());
+        let mut row_group: Vec<usize> = Vec::with_capacity(guard.len());
         let mut unkeyed_count = 0usize;
         let mut first_unkeyed_error: Option<String> = None;
-        for row in &rows {
+        for row in guard.rows() {
             match self.config.resolve_key(&row.topic, key_seq, now) {
                 Ok(key) => {
                     if let Some(&gi) = group_index.get(&key) {
@@ -732,7 +741,7 @@ impl S3Sink {
         for (gi, key) in group_keys.iter().enumerate() {
             let mut raw = String::new();
             for &ri in &members[gi] {
-                raw.push_str(&rows[ri].line);
+                raw.push_str(&guard[ri].line);
                 raw.push('\n');
             }
             let (body, content_encoding) = match self.config.compression {
@@ -740,17 +749,13 @@ impl S3Sink {
                 S3Compression::Gzip => match gzip_bytes(raw.as_bytes()) {
                     Ok(body) => (body, Some("gzip")),
                     Err(e) => {
-                        let mut unsent = Vec::new();
-                        let mut unsent_bytes = 0usize;
-                        for (ri, row) in rows.into_iter().enumerate() {
-                            if row_group[ri] >= gi {
-                                unsent_bytes = unsent_bytes.saturating_add(row.line.len() + 1);
-                                unsent.push(row);
-                            }
-                        }
-                        let mut buffer = self.buffer.lock();
-                        buffer.queue.restore(unsent, oldest);
-                        buffer.bytes = buffer.bytes.saturating_add(unsent_bytes);
+                        let unsent: Vec<S3Row> = guard
+                            .iter()
+                            .enumerate()
+                            .filter(|&(ri, _)| row_group[ri] >= gi)
+                            .map(|(_, r)| r.clone())
+                            .collect();
+                        guard.update_rows(unsent);
                         self.backoff.lock().failure();
                         return Err(e);
                     }
@@ -770,22 +775,19 @@ impl S3Sink {
                     self.sent_records.fetch_add(record_count, Ordering::Relaxed);
                 }
                 Err(e) => {
-                    let mut unsent = Vec::new();
-                    let mut unsent_bytes = 0usize;
-                    for (ri, row) in rows.into_iter().enumerate() {
-                        if row_group[ri] >= gi {
-                            unsent_bytes = unsent_bytes.saturating_add(row.line.len() + 1);
-                            unsent.push(row);
-                        }
-                    }
-                    let mut buffer = self.buffer.lock();
-                    buffer.queue.restore(unsent, oldest);
-                    buffer.bytes = buffer.bytes.saturating_add(unsent_bytes);
+                    let unsent: Vec<S3Row> = guard
+                        .iter()
+                        .enumerate()
+                        .filter(|&(ri, _)| row_group[ri] >= gi)
+                        .map(|(_, r)| r.clone())
+                        .collect();
+                    guard.update_rows(unsent);
                     self.backoff.lock().failure();
                     return Err(e);
                 }
             }
         }
+        guard.complete();
         self.backoff.lock().success();
         Ok(())
     }
@@ -814,6 +816,14 @@ impl Sink for S3Sink {
             self.flush().await?;
         }
         Ok(())
+    }
+
+    async fn flush(&self) -> Result<()> {
+        S3Sink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
     }
 
     fn kind(&self) -> &'static str {

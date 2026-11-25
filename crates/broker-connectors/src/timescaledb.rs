@@ -811,18 +811,24 @@ impl TimescaleDbSink {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = crate::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
         let batch = TimescaleBatch {
             sql: self.config.sql_template.clone(),
-            rows,
+            rows: guard.to_vec(),
         };
         match self.transport.execute_batch(&batch).await {
             Ok(()) => {
+                guard.complete();
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             }
             Err(e) => {
-                self.buffer.lock().restore(batch.rows, oldest);
                 self.backoff.lock().failure();
                 Err(e)
             }
@@ -872,6 +878,14 @@ impl Sink for TimescaleDbSink {
             self.flush().await?;
         }
         Ok(())
+    }
+
+    async fn flush(&self) -> Result<()> {
+        TimescaleDbSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
     }
 
     fn kind(&self) -> &'static str {

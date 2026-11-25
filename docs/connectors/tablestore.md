@@ -62,6 +62,7 @@ Example action:
 - A missing table, measurement or fields list answers 400 and names the field.
 - The action needs a primary key. Set `tags`, or a `${...}` timestamp.
 - A failed row batch counts one failed forward on the action.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

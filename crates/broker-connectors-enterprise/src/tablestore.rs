@@ -924,16 +924,19 @@ impl TablestoreSink {
         if events.is_empty() {
             return Ok(());
         }
+        let mut guard = broker_connectors::BatchGuard::new(events, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.restore(rows, oldest);
+            }
+        });
         let millis = now_millis();
-        let mut pending: Vec<(TablestoreRow, OtsRow)> = Vec::with_capacity(events.len());
-        for event in &events {
+        let mut pending: Vec<(TablestoreRow, OtsRow)> = Vec::with_capacity(guard.len());
+        for event in guard.rows() {
             match self.resolve_row(event, millis) {
                 Ok(row) => pending.push((event.clone(), row)),
                 Err(error) => {
-                    // A bad row restores the batch instead of dropping
-                    // events without a counter.
-                    let mut buffer = self.buffer.lock();
-                    buffer.restore(events, oldest);
                     self.backoff.lock().failure();
                     return Err(error);
                 }
@@ -954,6 +957,7 @@ impl TablestoreSink {
                 .await
             {
                 Ok(failed) if failed.is_empty() => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
                     self.sent_records.fetch_add(total, Ordering::Relaxed);
@@ -961,11 +965,6 @@ impl TablestoreSink {
                 }
                 Ok(failed) => {
                     if attempt >= MAX_SELECTIVE_RETRIES {
-                        let mut buffer = self.buffer.lock();
-                        buffer.restore(
-                            pending.into_iter().map(|(event, _)| event).collect(),
-                            oldest,
-                        );
                         self.backoff.lock().failure();
                         return Err(ConnectorError::Connection(format!(
                             "tablestore {} rows still failing after {attempt} selective retries",
@@ -984,22 +983,13 @@ impl TablestoreSink {
                         }
                     }
                     pending = next;
+                    guard.update_rows(pending.iter().map(|(event, _)| event.clone()).collect());
                 }
                 Err(ConnectorError::Connection(message)) => {
-                    let mut buffer = self.buffer.lock();
-                    buffer.restore(
-                        pending.into_iter().map(|(event, _)| event).collect(),
-                        oldest,
-                    );
                     self.backoff.lock().failure();
                     return Err(ConnectorError::Connection(message));
                 }
                 Err(e) => {
-                    let mut buffer = self.buffer.lock();
-                    buffer.restore(
-                        pending.into_iter().map(|(event, _)| event).collect(),
-                        oldest,
-                    );
                     self.backoff.lock().failure();
                     return Err(e);
                 }
@@ -1035,6 +1025,14 @@ impl TablestoreSink {
 
 #[async_trait]
 impl Sink for TablestoreSink {
+    async fn flush(&self) -> Result<()> {
+        TablestoreSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;

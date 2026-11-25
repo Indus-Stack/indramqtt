@@ -264,6 +264,7 @@ http
 - A non-HTTP URL is refused with 400.
 - Only 429 and 500-504 retry. Other 4xx answers drop the batch and log the miss.
 - The queue holds 10000 rows by default. A slow receiver sheds past the bound.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

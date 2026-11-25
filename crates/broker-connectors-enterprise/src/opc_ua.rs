@@ -1342,10 +1342,16 @@ impl OpcUaSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let record_count = rows.len() as u64;
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
+        let record_count = guard.len() as u64;
         let result = async {
             self.transport.connect().await?;
-            for row in &rows {
+            for row in &guard {
                 self.transport
                     .write(&OpcUaWriteFrame {
                         node_id: row.node_id.clone(),
@@ -1359,13 +1365,13 @@ impl OpcUaSink {
         .await;
         match result {
             Ok(()) => {
+                guard.complete();
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
                 self.sent_records.fetch_add(record_count, Ordering::Relaxed);
                 Ok(())
             }
             Err(e) => {
-                self.buffer.lock().restore(rows, oldest);
                 self.backoff.lock().failure();
                 Err(e)
             }
@@ -1449,6 +1455,14 @@ impl OpcUaSink {
 
 #[async_trait]
 impl Sink for OpcUaSink {
+    async fn flush(&self) -> Result<()> {
+        OpcUaSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         // Retry rows left by a failed flush once the backoff window has
         // passed. A new event is the trigger. Before the window ends, the

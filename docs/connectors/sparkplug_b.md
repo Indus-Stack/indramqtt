@@ -283,6 +283,7 @@ sparkplug_b
 - The sink watches no STATE topic. A rebirth runs when the rule path sends a birth frame again.
 - The connector runs behind the rule engine bounded queue. A slow server sheds load; it never stalls publishers.
 - The tier is enterprise. The kind ships in the default build with no feature flag.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

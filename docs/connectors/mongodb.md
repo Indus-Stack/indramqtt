@@ -138,6 +138,7 @@ ok
 - The default collection is `mqtt`.
 - Writes use acknowledged write concern. A lost acknowledgement retries the batch.
 - The bounded queue sheds past its bound. A slow cluster never stalls publishers.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

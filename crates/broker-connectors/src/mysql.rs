@@ -472,9 +472,17 @@ impl MySqlSinkCore {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = super::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            let linger_notify = &self.linger_notify;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+                linger_notify.notify_one();
+            }
+        });
         let batch = MySqlBatch {
             sql: self.config.sql_template.clone(),
-            rows,
+            rows: guard.to_vec(),
         };
         let outcome = self.transport.execute_batch(&batch).await;
         let inserted = outcome.processed.saturating_sub(outcome.rejected.len()) as u64;
@@ -483,6 +491,7 @@ impl MySqlSinkCore {
             .fetch_add(outcome.rejected.len() as u64, Ordering::Relaxed);
         match outcome.error {
             None => {
+                guard.complete();
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
                 Ok(())
@@ -492,9 +501,7 @@ impl MySqlSinkCore {
                 // into the buffer, in their original order; inserted or
                 // rejected rows are never sent again.
                 let remaining: Vec<_> = batch.rows.into_iter().skip(outcome.processed).collect();
-                self.buffer.lock().restore(remaining, oldest);
-                // Notify the linger task that rows are available again
-                self.linger_notify.notify_one();
+                guard.update_rows(remaining);
                 self.backoff.lock().failure();
                 Err(e)
             }
@@ -717,6 +724,14 @@ impl Sink for MySqlSink {
             self.buffer_row(&item.topic, &item.payload, item.qos);
         }
         self.flush().await
+    }
+
+    async fn flush(&self) -> super::Result<()> {
+        self.core.flush().await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.core.buffer.lock().len()
     }
 
     fn kind(&self) -> &'static str {

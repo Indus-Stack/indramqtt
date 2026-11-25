@@ -836,15 +836,25 @@ impl AzureBlobSink {
     /// Restore rows and back off on failure.
     pub async fn flush(&self) -> Result<()> {
         self.backoff.lock().check()?;
-        let (rows, oldest, taken_bytes) = {
+        let (rows, oldest) = {
             let mut buffer = self.buffer.lock();
             let (rows, oldest) = buffer.queue.take_batch();
-            let taken = std::mem::replace(&mut buffer.bytes, 0);
-            (rows, oldest, taken)
+            buffer.bytes = 0;
+            (rows, oldest)
         };
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let bytes = rows.iter().map(|r| r.line.len() + 1).sum::<usize>();
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(bytes);
+            }
+        });
+        let rows = guard.rows().to_vec();
         let batch_id = self.batch_seq.fetch_add(1, Ordering::SeqCst);
         let millis = now_millis();
         // Group by key with the same `batch_id` and `millis`.
@@ -874,9 +884,6 @@ impl AzureBlobSink {
             members[*gi].push(ri);
         }
         if let Err(e) = self.transport.ensure_container().await {
-            let mut buffer = self.buffer.lock();
-            buffer.queue.restore(rows, oldest);
-            buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
             self.backoff.lock().failure();
             return Err(e);
         }
@@ -928,24 +935,21 @@ impl AzureBlobSink {
                 Ok(()) => {
                     self.sent_blobs.fetch_add(1, Ordering::Relaxed);
                     self.sent_records.fetch_add(record_count, Ordering::Relaxed);
-                }
-                Err(e) => {
                     let mut unsent = Vec::new();
-                    let mut unsent_bytes = 0usize;
-                    for (ri, row) in rows.into_iter().enumerate() {
-                        if row_group[ri] >= gi {
-                            unsent_bytes = unsent_bytes.saturating_add(row.line.len() + 1);
-                            unsent.push(row);
+                    for (ri, row) in rows.iter().enumerate() {
+                        if row_group[ri] > gi {
+                            unsent.push(row.clone());
                         }
                     }
-                    let mut buffer = self.buffer.lock();
-                    buffer.queue.restore(unsent, oldest);
-                    buffer.bytes = buffer.bytes.saturating_add(unsent_bytes);
+                    guard.update_rows(unsent);
+                }
+                Err(e) => {
                     self.backoff.lock().failure();
                     return Err(e);
                 }
             }
         }
+        guard.complete();
         self.backoff.lock().success();
         Ok(())
     }
@@ -974,6 +978,14 @@ impl AzureBlobSink {
 
 #[async_trait]
 impl Sink for AzureBlobSink {
+    async fn flush(&self) -> Result<()> {
+        AzureBlobSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         // A failed flush restores its rows. The buffer can hold one
         // restored batch when the next row arrives. Flush the restored

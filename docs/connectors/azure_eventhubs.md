@@ -176,6 +176,7 @@ ok
 - Backoff starts at `initial_backoff_ms` and doubles to `max_backoff_ms`. A fresh SAS token covers each attempt and uses `token_ttl_secs`.
 - The connector runs behind the rule engine bounded queue. A slow endpoint sheds load; it never stalls publishers.
 - The tier is enterprise. The kind needs the `azure_eventhubs` feature build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

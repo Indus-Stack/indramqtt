@@ -1189,7 +1189,15 @@ impl CouchbaseSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let items: Vec<CouchbaseDocItem> = rows
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+            }
+        });
+        let items: Vec<CouchbaseDocItem> = guard
             .iter()
             .map(|row| CouchbaseDocItem {
                 key: row.key.clone(),
@@ -1198,7 +1206,7 @@ impl CouchbaseSink {
                 params: row.params.clone(),
             })
             .collect();
-        let record_count = rows.len() as u64;
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
         loop {
@@ -1213,6 +1221,7 @@ impl CouchbaseSink {
                 .await
             {
                 Ok(()) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
                     self.sent_records.fetch_add(record_count, Ordering::Relaxed);
@@ -1223,6 +1232,7 @@ impl CouchbaseSink {
                         // The batch did not reach the target. Drop it
                         // and clear the backoff so the next event dials
                         // again.
+                        guard.complete();
                         self.backoff.lock().success();
                         return Err(ConnectorError::Connection(message));
                     }
@@ -1230,24 +1240,11 @@ impl CouchbaseSink {
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(rows, oldest, taken_bytes, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<CouchbaseRow>,
-        oldest: Option<std::time::Instant>,
-        bytes: usize,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.queue.restore(rows, oldest);
-        buffer.bytes = buffer.bytes.saturating_add(bytes);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one event. Returns true when the batch is
@@ -1284,6 +1281,14 @@ impl CouchbaseSink {
 
 #[async_trait]
 impl Sink for CouchbaseSink {
+    async fn flush(&self) -> Result<()> {
+        CouchbaseSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;

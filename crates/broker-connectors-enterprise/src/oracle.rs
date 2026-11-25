@@ -1050,10 +1050,17 @@ impl OracleSink {
             return Ok(());
         }
 
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let queue = &self.queue;
+            move |rows| {
+                queue.lock().restore(rows, oldest);
+            }
+        });
+
         // Build one statement per row first.
         // Rows with one shape share one parse.
-        let mut planned: Vec<(String, Vec<OracleBindParam>)> = Vec::with_capacity(rows.len());
-        for row in &rows {
+        let mut planned: Vec<(String, Vec<OracleBindParam>)> = Vec::with_capacity(guard.len());
+        for row in guard.rows() {
             let (statement, binds) = if let Some(ref custom) = self.config.custom_upsert {
                 let binds: Vec<OracleBindParam> = row
                     .columns
@@ -1097,12 +1104,12 @@ impl OracleSink {
             let count = all_binds.len() as u64;
             match self.transport.execute_many(&statement, &all_binds).await {
                 Ok(_) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent.fetch_add(count, Ordering::Relaxed);
                 }
                 Err(e) => {
                     self.backoff.lock().failure();
-                    self.queue.lock().restore(rows, oldest);
                     return Err(e);
                 }
             }
@@ -1116,18 +1123,26 @@ impl OracleSink {
                 }
                 Err(e) => {
                     self.backoff.lock().failure();
-                    self.queue.lock().restore(rows, oldest);
                     return Err(e);
                 }
             }
         }
 
+        guard.complete();
         Ok(())
     }
 }
 
 #[async_trait]
 impl Sink for OracleSink {
+    async fn flush(&self) -> Result<()> {
+        OracleSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.queue.lock().len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, _qos: QoS) -> Result<()> {
         let row = extract_oracle_row(payload, topic.as_str())?;
         let should_flush = {

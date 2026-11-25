@@ -1426,8 +1426,15 @@ impl RocketMqSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let total = rows.len() as u64;
-        let pending: Vec<RocketMqRow> = rows;
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.restore(rows, oldest);
+            }
+        });
+        let total = guard.len() as u64;
+        let pending: Vec<RocketMqRow> = guard.rows().to_vec();
         // Single attempt per flush: the datetime + signature are fresh,
         // and any failure restores the rows, engages backoff and
         // propagates (the next flush retries after the backoff window).
@@ -1456,20 +1463,17 @@ impl RocketMqSink {
             .await
         {
             Ok(()) => {
+                guard.complete();
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
                 self.sent_records.fetch_add(total, Ordering::Relaxed);
                 Ok(())
             }
             Err(ConnectorError::Connection(message)) => {
-                let mut buffer = self.buffer.lock();
-                buffer.restore(pending, oldest);
                 self.backoff.lock().failure();
                 Err(ConnectorError::Connection(message))
             }
             Err(e) => {
-                let mut buffer = self.buffer.lock();
-                buffer.restore(pending, oldest);
                 self.backoff.lock().failure();
                 Err(e)
             }
@@ -1511,6 +1515,14 @@ fn messages_md5_input(messages: &[RocketMqMessage]) -> Vec<String> {
 
 #[async_trait]
 impl Sink for RocketMqSink {
+    async fn flush(&self) -> Result<()> {
+        RocketMqSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
