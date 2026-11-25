@@ -48,6 +48,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 
+use crate::admin_users::RecoverGuard;
 use crate::pagination::{meta_page, paginate, PageParams};
 use crate::ApiState;
 
@@ -245,11 +246,20 @@ impl AuditLog {
     /// ring reads as an empty list, never an error. Takes one short
     /// read lock and clones at most the capped ring once per request.
     pub fn query(&self, filter: &AuditFilter) -> Vec<AuditEntry> {
-        let ring = self.inner.read().expect("audit log lock");
+        let ring = self.inner.read().recover("audit log lock");
         ring.iter()
             .filter(|entry| filter.matches(entry))
             .cloned()
             .collect()
+    }
+
+    /// Poison the inner lock on purpose for recovery tests.
+    pub fn poison_for_test(&self) {
+        let _guard = match self.inner.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        panic!("poison audit log lock");
     }
 }
 

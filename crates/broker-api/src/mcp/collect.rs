@@ -16,6 +16,8 @@ use std::sync::{
     Arc,
 };
 
+use crate::admin_users::RecoverGuard;
+
 /// Largest payload kept for one collected message, in bytes.
 /// Larger payloads are cut and flagged.
 pub const MAX_COLLECT_BYTES: usize = 64 * 1024;
@@ -94,6 +96,15 @@ impl CollectRegistry {
         self.inner.lock().expect("registry lock").len()
     }
 
+    /// Poison the inner lock on purpose for recovery tests.
+    pub fn poison_for_test(&self) {
+        let _guard = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        panic!("poison registry lock");
+    }
+
     /// Register one collect. Fails closed past [`MAX_COLLECTORS`].
     pub fn register(
         &self,
@@ -102,7 +113,7 @@ impl CollectRegistry {
         tenant: &str,
     ) -> Result<CollectHandle, CollectError> {
         let (tx, rx) = tokio::sync::mpsc::channel(COLLECT_QUEUE);
-        let mut slots = self.inner.lock().expect("registry lock");
+        let mut slots = self.inner.lock().recover("registry lock");
         if slots.len() >= MAX_COLLECTORS {
             return Err(CollectError::Full);
         }
@@ -128,7 +139,7 @@ impl CollectRegistry {
 
     /// Remove one collect. Runs on every exit path through the guard.
     pub fn unregister(&self, id: u64) {
-        let removed = self.inner.lock().expect("registry lock").remove(&id);
+        let removed = self.inner.lock().recover("registry lock").remove(&id);
         if removed.is_some() {
             self.active.fetch_sub(1, Ordering::Relaxed);
         }
@@ -146,7 +157,7 @@ impl CollectRegistry {
             return;
         }
         let qos_raw = u8::from(qos);
-        let slots = self.inner.lock().expect("registry lock");
+        let slots = self.inner.lock().recover("registry lock");
         for slot in slots.values() {
             if slot.tenant != tenant {
                 continue;

@@ -40,6 +40,7 @@ use broker_config::{secrets, ConfigDiff, ConfigRegistry, FullSnapshot};
 use serde::{Deserialize, Serialize};
 
 use super::ApiState;
+use crate::admin_users::RecoverGuard;
 
 /// A candidate full snapshot plus who applies it and why.
 #[derive(Debug, Deserialize)]
@@ -1052,7 +1053,7 @@ fn registry_value(snapshot: &Arc<FullSnapshot>, key: &str) -> Option<String> {
 }
 
 fn explain_schema_key(state: &ApiState, key: &str) -> Option<serde_json::Value> {
-    let guard = state.startup_config.read().expect("startup config lock");
+    let guard = state.startup_config.read().recover("startup config lock");
     match guard.as_ref() {
         Some(layered) => {
             let (value, layer) = broker_config::runtime::explain_schema_key(

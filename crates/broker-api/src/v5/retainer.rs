@@ -33,6 +33,7 @@ use axum::{
 use bytes::Bytes;
 use std::sync::{Arc, RwLock};
 
+use crate::admin_users::RecoverGuard;
 use crate::pagination::{meta_page, paginate, PageParams};
 use crate::ApiState;
 
@@ -276,22 +277,34 @@ impl RetainerConfigStore {
 
     /// Install the persistence hook called after every validated update.
     pub fn set_persist_hook(&self, hook: PersistHook) {
-        *self.persist.write().expect("retainer config lock") = Some(hook);
+        *self.persist.write().recover("retainer config lock") = Some(hook);
     }
 
     /// Snapshot the current settings.
     pub fn get(&self) -> RetainerConfig {
-        self.inner.read().expect("retainer config lock").clone()
+        self.inner.read().recover("retainer config lock").clone()
     }
 
     /// Replace the settings after full validation. The caller validates
     /// first; this only swaps and runs the hook.
-    fn replace(&self, next: RetainerConfig) -> Result<RetainerConfig, String> {
-        *self.inner.write().expect("retainer config lock") = next.clone();
-        if let Some(hook) = self.persist.read().expect("retainer config lock").clone() {
+    pub fn replace(&self, next: RetainerConfig) -> Result<RetainerConfig, String> {
+        *self.inner.write().recover("retainer config lock") = next.clone();
+        if let Some(hook) = self.persist.read().recover("retainer config lock").clone() {
             hook(&next)?;
         }
         Ok(next)
+    }
+
+    /// Poison the inner lock on purpose for recovery tests.
+    pub fn poison_for_test(&self) {
+        let _guard = self.inner.write();
+        panic!("poison retainer config lock");
+    }
+
+    /// Poison the persist hook lock on purpose for recovery tests.
+    pub fn poison_persist_for_test(&self) {
+        let _guard = self.persist.write();
+        panic!("poison retainer persist lock");
     }
 }
 
