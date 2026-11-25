@@ -425,30 +425,35 @@ fn decode_exact<'a>(cursor: &mut &'a [u8], n: usize, what: &str) -> Result<&'a [
 
 fn decode_u16(cursor: &mut &[u8]) -> Result<u16> {
     Ok(u16::from_le_bytes(
+        // INVARIANT: decode_exact with length 2 guarantees a 2-byte slice.
         decode_exact(cursor, 2, "u16")?.try_into().expect("2 bytes"),
     ))
 }
 
 fn decode_u32(cursor: &mut &[u8]) -> Result<u32> {
     Ok(u32::from_le_bytes(
+        // INVARIANT: decode_exact with length 4 guarantees a 4-byte slice.
         decode_exact(cursor, 4, "u32")?.try_into().expect("4 bytes"),
     ))
 }
 
 fn decode_i32(cursor: &mut &[u8]) -> Result<i32> {
     Ok(i32::from_le_bytes(
+        // INVARIANT: decode_exact with length 4 guarantees a 4-byte slice.
         decode_exact(cursor, 4, "i32")?.try_into().expect("4 bytes"),
     ))
 }
 
 fn decode_u64(cursor: &mut &[u8]) -> Result<u64> {
     Ok(u64::from_le_bytes(
+        // INVARIANT: decode_exact with length 8 guarantees an 8-byte slice.
         decode_exact(cursor, 8, "u64")?.try_into().expect("8 bytes"),
     ))
 }
 
 fn decode_i64(cursor: &mut &[u8]) -> Result<i64> {
     Ok(i64::from_le_bytes(
+        // INVARIANT: decode_exact with length 8 guarantees an 8-byte slice.
         decode_exact(cursor, 8, "i64")?.try_into().expect("8 bytes"),
     ))
 }
@@ -502,6 +507,7 @@ pub fn decode_variant(cursor: &mut &[u8]) -> Result<OpcUaVariant> {
         4 => Ok(OpcUaVariant::Int16(i16::from_le_bytes(
             decode_exact(cursor, 2, "int16")?
                 .try_into()
+                // INVARIANT: decode_exact with length 2 guarantees a 2-byte slice.
                 .expect("2 bytes"),
         ))),
         5 => Ok(OpcUaVariant::UInt16(decode_u16(cursor)?)),
@@ -512,11 +518,13 @@ pub fn decode_variant(cursor: &mut &[u8]) -> Result<OpcUaVariant> {
         10 => Ok(OpcUaVariant::Float(f32::from_le_bytes(
             decode_exact(cursor, 4, "float")?
                 .try_into()
+                // INVARIANT: decode_exact with length 4 guarantees a 4-byte slice.
                 .expect("4 bytes"),
         ))),
         11 => Ok(OpcUaVariant::Double(f64::from_le_bytes(
             decode_exact(cursor, 8, "double")?
                 .try_into()
+                // INVARIANT: decode_exact with length 8 guarantees an 8-byte slice.
                 .expect("8 bytes"),
         ))),
         12 => Ok(OpcUaVariant::Text(decode_string(cursor)?)),
@@ -1418,6 +1426,7 @@ impl OpcUaSink {
                 if let Some(v) = map.get("value") {
                     v
                 } else if map.len() == 1 {
+                    // INVARIANT: map length check guarantees at least one value exists.
                     map.values().next().unwrap()
                 } else {
                     &value

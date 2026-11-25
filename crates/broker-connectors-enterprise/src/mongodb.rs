@@ -206,6 +206,7 @@ fn read_exact<'a>(cursor: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
 }
 
 fn read_bson_string<'a>(cursor: &mut &'a [u8]) -> Result<&'a str> {
+    // INVARIANT: read_exact with length 4 guarantees a 4-byte slice.
     let len = i32::from_le_bytes(read_exact(cursor, 4)?.try_into().expect("4 bytes")) as usize;
     if len == 0 || cursor.len() < len || cursor[len - 1] != 0x00 {
         return Err(ConnectorError::Connection(
@@ -223,6 +224,7 @@ fn decode_value(element: u8, cursor: &[u8]) -> Result<(BsonValue, usize)> {
     let value = match element {
         0x01 => {
             let raw = read_exact(&mut rest, 8)?;
+            // INVARIANT: read_exact with length 8 guarantees an 8-byte slice.
             BsonValue::Double(f64::from_le_bytes(raw.try_into().expect("8 bytes")))
         }
         0x02 => BsonValue::String(read_bson_string(&mut rest)?.to_string()),
@@ -234,6 +236,7 @@ fn decode_value(element: u8, cursor: &[u8]) -> Result<(BsonValue, usize)> {
                     "mongo truncated BSON document".to_string(),
                 ));
             }
+            // INVARIANT: cursor length check guarantees at least 4 bytes.
             let total = i32::from_le_bytes(cursor[..4].try_into().expect("4 bytes")) as usize;
             if total < 5 || cursor.len() < total {
                 return Err(ConnectorError::Connection(
@@ -258,6 +261,7 @@ fn decode_value(element: u8, cursor: &[u8]) -> Result<(BsonValue, usize)> {
             }
         }
         0x05 => {
+            // INVARIANT: read_exact with length 4 guarantees a 4-byte slice.
             let len =
                 i32::from_le_bytes(read_exact(&mut rest, 4)?.try_into().expect("4 bytes")) as usize;
             let _subtype = read_exact(&mut rest, 1)?[0];
@@ -272,15 +276,18 @@ fn decode_value(element: u8, cursor: &[u8]) -> Result<(BsonValue, usize)> {
         0x08 => BsonValue::Bool(read_exact(&mut rest, 1)?[0] != 0),
         0x09 => {
             let raw = read_exact(&mut rest, 8)?;
+            // INVARIANT: read_exact with length 8 guarantees an 8-byte slice.
             BsonValue::DateTime(i64::from_le_bytes(raw.try_into().expect("8 bytes")))
         }
         0x0A => BsonValue::Null,
         0x10 => {
             let raw = read_exact(&mut rest, 4)?;
+            // INVARIANT: read_exact with length 4 guarantees a 4-byte slice.
             BsonValue::Int32(i32::from_le_bytes(raw.try_into().expect("4 bytes")))
         }
         0x12 => {
             let raw = read_exact(&mut rest, 8)?;
+            // INVARIANT: read_exact with length 8 guarantees an 8-byte slice.
             BsonValue::Int64(i64::from_le_bytes(raw.try_into().expect("8 bytes")))
         }
         other => {
