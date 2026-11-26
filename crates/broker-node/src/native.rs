@@ -2715,7 +2715,22 @@ async fn drain_inbound(
             // TODO(parity): the rulebook does not decide whether the
             // will fires on a size refusal. Current choice keeps the
             // abnormal close, so the will fires.
-            if conn.level == 5 {
+            //
+            // An oversize CONNECT arrives before the CONNECT is decoded,
+            // so `conn.level` is still the default (4). Peek the protocol
+            // level from the raw CONNECT bytes so an MQTT 5 client gets
+            // DISCONNECT 0x95 while a 3.1.1 client is closed with no
+            // packet. When too few bytes have arrived to identify the
+            // version yet, treat as non-v5 and close immediately.
+            let is_v5 = if conn.connected {
+                conn.level == 5
+            } else if inbuf.len() >= header.header_len + 7 {
+                &inbuf[header.header_len + 2..header.header_len + 6] == b"MQTT"
+                    && inbuf[header.header_len + 6] == 5
+            } else {
+                false
+            };
+            if is_v5 {
                 wire::encode_disconnect_v5(0x95, &mut sink.out.lock());
             }
             return Ok(Some(Stop::Abnormal));
