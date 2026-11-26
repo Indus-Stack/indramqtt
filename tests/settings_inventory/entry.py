@@ -4841,7 +4841,16 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(packet(sock), (0xd0, b""))
             b.stop()
             hold = socket.socket()
-            hold.bind(("127.0.0.1", tls_port))
+            hold.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    hold.bind(("127.0.0.1", tls_port))
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
             b.reserved.append(hold)
         # Both policies come from the file in separate broker processes.
         # This covers certificate TLS, not PSK or a database qualification.
