@@ -1168,6 +1168,32 @@ pub struct ConnectorStore {
     save_lock: Mutex<()>,
 }
 
+/// Builds the async runtime for connector boot replay, logging errors on failure.
+pub fn build_connector_boot_runtime_or_log() -> Option<tokio::runtime::Runtime> {
+    match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => Some(runtime),
+        Err(error) => {
+            tracing::error!(%error, "connector boot runtime build failed");
+            None
+        }
+    }
+}
+
+/// Runs connector boot work on a scoped thread, logging worker panics.
+pub fn run_connector_boot_scope<F: FnOnce() + Send>(task: F) {
+    let result = std::thread::scope(|scope| {
+        scope
+            .spawn(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)))
+            .join()
+    });
+    if let Ok(Err(error)) | Err(error) = result {
+        tracing::error!(?error, "connector boot worker thread panicked");
+    }
+}
+
 impl ConnectorStore {
     /// Empty directory (today's empty behaviour: no connectors).
     pub fn new() -> Self {
@@ -1228,80 +1254,66 @@ impl ConnectorStore {
         // replay runs on a dedicated thread with its own current-thread
         // runtime. The thread is joined: boot never completes with sinks
         // half restored.
-        std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .expect("connector boot runtime");
-                    runtime.block_on(async {
-                        for (id, conn_type, mut params) in restored {
-                            let removed = broker_config::is_removed_connector_type(&conn_type);
-                            let unavailable = removed || kind_refusal(&conn_type).is_some();
-                            // A webhook sink is lazy and registration sends
-                            // no bytes. Do not dial it at boot: a bare TCP
-                            // probe leaves a connection in the target's
-                            // accept queue. Other kinds keep the probe, so a
-                            // target that is down now reads `disconnected`
-                            // and stays persist-only until a send retries.
-                            let has_target = extract_target_host_port(&params).is_some();
-                            let lazy_http =
-                                matches!(canonical_connector_kind(conn_type.as_str()), "webhook");
-                            let reachable = if unavailable {
-                                false
-                            } else if lazy_http {
-                                true
-                            } else {
-                                !has_target || probe_connector_reachable(&params).await
-                            };
-                            let status = if unavailable {
-                                "disconnected"
-                            } else {
-                                connector_status(reachable)
-                            };
-                            if let Some(obj) = params.as_object_mut() {
-                                obj.insert(
-                                    "status".to_string(),
-                                    serde_json::Value::String(status.to_string()),
-                                );
-                                obj.insert(
-                                    "node_status".to_string(),
-                                    connector_node_status(status),
-                                );
-                            }
-                            self.upsert(params.clone());
-                            if reachable && !unavailable {
-                                // A refused build fails closed here: the
-                                // entry stays persist-only and the error is
-                                // logged naming the connector and its kind.
-                                if let Err(register_error) = try_register_live_sink(
-                                    engine,
-                                    &conn_type,
-                                    &id,
-                                    &params,
-                                    registry.dir(),
-                                )
+        run_connector_boot_scope(|| {
+            let Some(runtime) = build_connector_boot_runtime_or_log() else {
+                return;
+            };
+            runtime.block_on(async {
+                for (id, conn_type, mut params) in restored {
+                    let removed = broker_config::is_removed_connector_type(&conn_type);
+                    let unavailable = removed || kind_refusal(&conn_type).is_some();
+                    // A webhook sink is lazy and registration sends
+                    // no bytes. Do not dial it at boot: a bare TCP
+                    // probe leaves a connection in the target's
+                    // accept queue. Other kinds keep the probe, so a
+                    // target that is down now reads `disconnected`
+                    // and stays persist-only until a send retries.
+                    let has_target = extract_target_host_port(&params).is_some();
+                    let lazy_http =
+                        matches!(canonical_connector_kind(conn_type.as_str()), "webhook");
+                    let reachable = if unavailable {
+                        false
+                    } else if lazy_http {
+                        true
+                    } else {
+                        !has_target || probe_connector_reachable(&params).await
+                    };
+                    let status = if unavailable {
+                        "disconnected"
+                    } else {
+                        connector_status(reachable)
+                    };
+                    if let Some(obj) = params.as_object_mut() {
+                        obj.insert(
+                            "status".to_string(),
+                            serde_json::Value::String(status.to_string()),
+                        );
+                        obj.insert("node_status".to_string(), connector_node_status(status));
+                    }
+                    self.upsert(params.clone());
+                    if reachable && !unavailable {
+                        // A refused build fails closed here: the
+                        // entry stays persist-only and the error is
+                        // logged naming the connector and its kind.
+                        if let Err(register_error) =
+                            try_register_live_sink(engine, &conn_type, &id, &params, registry.dir())
                                 .await
-                                {
-                                    tracing::warn!(
-                                        connector = %id,
-                                        kind = %conn_type,
-                                        "{register_error}"
-                                    );
-                                } else if lazy_http {
-                                    // The registration stayed lazy, but the
-                                    // health probe now runs before service.
-                                    if let Some(sink) = engine.connectors().get(&id) {
-                                        let _ = sink.probe().await;
-                                    }
-                                }
+                        {
+                            tracing::warn!(
+                                connector = %id,
+                                kind = %conn_type,
+                                "{register_error}"
+                            );
+                        } else if lazy_http {
+                            // The registration stayed lazy, but the
+                            // health probe now runs before service.
+                            if let Some(sink) = engine.connectors().get(&id) {
+                                let _ = sink.probe().await;
                             }
                         }
-                    });
-                })
-                .join()
-                .expect("connector boot thread");
+                    }
+                }
+            });
         });
         *self
             .registry

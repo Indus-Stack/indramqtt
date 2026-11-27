@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::admin_users::{AdminRole, AdminUserError, UserScopesUpdate};
+use crate::admin_users::{AdminRole, AdminUserError, RecoverGuard, UserScopesUpdate};
 use crate::errors::ApiError;
 use crate::pagination::{meta_page, paginate, PageParams};
 use crate::ApiState;
@@ -45,18 +45,17 @@ pub(crate) const MAX_PENDING_CHALLENGES: usize = 10_000;
 
 /// In-memory challenge state for pending SCRAM-SHA-256 handshakes.
 #[derive(Clone)]
-pub(crate) struct ScramChallengeState {
-    username: String,
-    client_nonce: String,
-    _server_nonce: String,
-    salt: Vec<u8>,
-    iterations: u32,
-    created_at: Instant,
+pub struct ScramChallengeState {
+    pub username: String,
+    pub client_nonce: String,
+    pub _server_nonce: String,
+    pub salt: Vec<u8>,
+    pub iterations: u32,
+    pub created_at: Instant,
 }
 
-#[cfg(test)]
 impl ScramChallengeState {
-    pub(crate) fn for_test(username: &str) -> Self {
+    pub fn for_test(username: &str) -> Self {
         Self {
             username: username.to_string(),
             client_nonce: "test-client-nonce".to_string(),
@@ -108,7 +107,7 @@ impl ApiTokens {
             must_change_password: false,
             scopes: None,
         };
-        let mut tokens = self.tokens.lock().unwrap();
+        let mut tokens = self.tokens.lock().recover("tokens lock");
         let now = Instant::now();
         tokens.retain(|_, v| v.expires_at > now);
         // The map evicts the oldest-expiring entry when full. This keeps
@@ -138,7 +137,7 @@ impl ApiTokens {
     /// Look up a token; unknown or expired tokens return `None`.
     /// Expired entries are removed.
     pub fn lookup(&self, token: &str) -> Option<TokenInfo> {
-        let mut tokens = self.tokens.lock().unwrap();
+        let mut tokens = self.tokens.lock().recover("tokens lock");
         let info = tokens.get(token).cloned()?;
         if info.expires_at > Instant::now() {
             Some(info)
@@ -150,7 +149,7 @@ impl ApiTokens {
 
     /// Revoke one token (logout).
     pub fn revoke(&self, token: &str) {
-        self.tokens.lock().unwrap().remove(token);
+        self.tokens.lock().recover("tokens lock").remove(token);
     }
 
     /// Issue an already-expired token (tests only).
@@ -174,12 +173,12 @@ impl ApiTokens {
     pub fn revoke_user_except(&self, username: &str, keep: Option<&str>) {
         self.tokens
             .lock()
-            .unwrap()
+            .recover("tokens lock")
             .retain(|token, info| info.username != username || Some(token.as_str()) == keep);
     }
 
-    pub(crate) fn insert_challenge(&self, id: String, state: ScramChallengeState) -> bool {
-        let mut challenges = self.challenges.lock().unwrap();
+    pub fn insert_challenge(&self, id: String, state: ScramChallengeState) -> bool {
+        let mut challenges = self.challenges.lock().recover("challenges lock");
         challenges.retain(|_, v| v.created_at.elapsed() < CHALLENGE_TTL);
         if challenges.len() >= MAX_PENDING_CHALLENGES {
             return false;
@@ -188,14 +187,32 @@ impl ApiTokens {
         true
     }
 
-    pub(crate) fn take_challenge(&self, id: &str) -> Option<ScramChallengeState> {
-        let mut challenges = self.challenges.lock().unwrap();
+    pub fn take_challenge(&self, id: &str) -> Option<ScramChallengeState> {
+        let mut challenges = self.challenges.lock().recover("challenges lock");
         let state = challenges.remove(id)?;
         if state.created_at.elapsed() < CHALLENGE_TTL {
             Some(state)
         } else {
             None
         }
+    }
+
+    /// Poisons the tokens lock by acquiring the guard and panicking (tests only).
+    pub fn poison_tokens_for_test(&self) {
+        let _guard = match self.tokens.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        panic!("intentional panic to poison tokens lock for testing");
+    }
+
+    /// Poisons the challenges lock by acquiring the guard and panicking (tests only).
+    pub fn poison_challenges_for_test(&self) {
+        let _guard = match self.challenges.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        panic!("intentional panic to poison challenges lock for testing");
     }
 }
 
@@ -1902,6 +1919,7 @@ fn parse_import_batch(value: &serde_json::Value) -> Result<Vec<(String, String)>
         array
     } else if let Some(obj) = value.as_object() {
         match obj.get("users") {
+            // INVARIANT: The match guard verifies that array.is_array() is true.
             Some(array) if array.is_array() => array.as_array().expect("checked is array"),
             _ => {
                 return Err(

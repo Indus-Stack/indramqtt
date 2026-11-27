@@ -878,7 +878,26 @@ fn defaults_registry() -> Arc<ConfigRegistry> {
         "indramqtt-standalone-{nanos}-{}-{slot}",
         std::process::id()
     ));
-    Arc::new(ConfigRegistry::load(&dir).expect("validated defaults always load"))
+    load_defaults_registry_at(&dir)
+}
+
+/// Loads defaults registry from `dir`, or falls back cleanly on error.
+pub fn load_defaults_registry_at(dir: &std::path::Path) -> Arc<ConfigRegistry> {
+    match ConfigRegistry::load(dir) {
+        Ok(registry) => Arc::new(registry),
+        Err(err) => {
+            tracing::error!(path = %dir.display(), error = %err, "corrupt registry state; falling back");
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            loop {
+                let slot = COUNTER.fetch_add(1, Ordering::Relaxed);
+                let fallback = std::env::temp_dir()
+                    .join(format!("indramqtt-fallback-{}-{slot}", std::process::id()));
+                if let Ok(reg) = ConfigRegistry::load(&fallback) {
+                    return Arc::new(reg);
+                }
+            }
+        }
+    }
 }
 
 /// One-time route table, shared by every caller. Built on first
