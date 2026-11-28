@@ -1901,6 +1901,7 @@ mod mt_tests {
                 topic.clone(),
                 broker_protocol::QoS::AtMostOnce,
                 bytes::Bytes::from_static(b"old"),
+                None,
                 "t-purge",
             )
             .await

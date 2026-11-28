@@ -364,7 +364,8 @@ fn metrics_snapshot_value(state: &ApiState) -> serde_json::Value {
         .saturating_add(snap.detached_clean_dropped)
         .saturating_add(snap.offline_queue_evicted)
         .saturating_add(snap.inflight_dropped)
-        .saturating_add(snap.egress_qos0_shed);
+        .saturating_add(snap.egress_qos0_shed)
+        .saturating_add(snap.delivery_dropped_expired);
     let delivery_queue_full = snap
         .overload_dropped
         .saturating_add(snap.offline_queue_evicted)
@@ -464,6 +465,10 @@ fn metrics_snapshot_value(state: &ApiState) -> serde_json::Value {
     body.insert(
         "delivery.dropped".to_string(),
         serde_json::Value::from(delivery_dropped),
+    );
+    body.insert(
+        "delivery.dropped.expired".to_string(),
+        serde_json::Value::from(snap.delivery_dropped_expired),
     );
     body.insert(
         "delivery.dropped.no_subscribers".to_string(),
@@ -726,7 +731,7 @@ mod tests {
         );
     }
 
-    fn documented_metric_names() -> [&'static str; 34] {
+    fn documented_metric_names() -> [&'static str; 35] {
         [
             "bytes.received",
             "bytes.sent",
@@ -751,6 +756,7 @@ mod tests {
             "messages.qos1.received",
             "messages.qos2.received",
             "delivery.dropped",
+            "delivery.dropped.expired",
             "delivery.dropped.no_subscribers",
             "delivery.dropped.qos0_msg",
             "delivery.dropped.queue_full",
@@ -839,7 +845,6 @@ mod tests {
             "messages.qos0.sent",
             "messages.qos1.sent",
             "messages.qos2.sent",
-            "delivery.dropped.expired",
             "client.disconnected",
             "client.unsubscribe",
             "session.created",

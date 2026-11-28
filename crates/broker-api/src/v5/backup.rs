@@ -1344,7 +1344,12 @@ async fn rollback(
         for msg in previous_retained {
             let _ = state
                 .retained
-                .set_retained(msg.topic.clone(), msg.qos, msg.payload.clone())
+                .set_retained(
+                    msg.topic.clone(),
+                    msg.qos,
+                    msg.payload.clone(),
+                    msg.message_expiry_interval,
+                )
                 .await;
         }
         state.stats.set_retained(previous_retained.len() as u64);
@@ -1567,7 +1572,7 @@ async fn apply_materialized(
         for row in rows {
             if let Err(error) = state
                 .retained
-                .set_retained(row.topic.clone(), row.qos, row.payload.clone())
+                .set_retained(row.topic.clone(), row.qos, row.payload.clone(), None)
                 .await
             {
                 rollback(

@@ -213,6 +213,7 @@ async fn durable_authenticated_session_preserves_offline_queue_across_restart() 
             retain: false,
             payload: Bytes::from_static(b"msg1"),
             publish_at_ms: None,
+            message_expiry_interval: None,
         });
         assert_eq!(sess.offline_len(), 1);
     }

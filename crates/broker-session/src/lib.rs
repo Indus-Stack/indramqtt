@@ -409,6 +409,35 @@ pub struct QueuedMessage {
     /// `None` means the entry predates timestamp recording; API reads
     /// must omit the field rather than substituting anything.
     pub publish_at_ms: Option<u64>,
+    /// MQTT 5.0 Message Expiry Interval in seconds. `None` means the
+    /// message never expires.
+    pub message_expiry_interval: Option<u32>,
+}
+
+impl QueuedMessage {
+    pub fn is_expired(&self) -> bool {
+        let Some(publish_at_ms) = self.publish_at_ms else {
+            return false;
+        };
+        let Some(interval) = self.message_expiry_interval else {
+            return false;
+        };
+        let elapsed_ms = broker_storage::now_ms().saturating_sub(publish_at_ms);
+        elapsed_ms >= interval as u64 * 1_000
+    }
+
+    pub fn remaining_expiry_secs(&self) -> Option<u32> {
+        let Some(publish_at_ms) = self.publish_at_ms else {
+            return self.message_expiry_interval;
+        };
+        let interval = self.message_expiry_interval?;
+        let elapsed_ms = broker_storage::now_ms().saturating_sub(publish_at_ms);
+        let elapsed_secs = elapsed_ms / 1_000;
+        if elapsed_secs >= interval as u64 {
+            return None;
+        }
+        Some(interval.saturating_sub(elapsed_secs as u32))
+    }
 }
 
 /// One cached authorization decision for the per-client decision-cache
@@ -478,6 +507,35 @@ pub struct InflightMessage {
     /// timestamp recording; API reads omit the field rather than
     /// substituting anything. Stamped on track when absent.
     pub publish_at_ms: Option<u64>,
+    /// MQTT 5.0 Message Expiry Interval in seconds. `None` means the
+    /// message never expires.
+    pub message_expiry_interval: Option<u32>,
+}
+
+impl InflightMessage {
+    pub fn is_expired(&self) -> bool {
+        let Some(publish_at_ms) = self.publish_at_ms else {
+            return false;
+        };
+        let Some(interval) = self.message_expiry_interval else {
+            return false;
+        };
+        let elapsed_ms = broker_storage::now_ms().saturating_sub(publish_at_ms);
+        elapsed_ms >= interval as u64 * 1_000
+    }
+
+    pub fn remaining_expiry_secs(&self) -> Option<u32> {
+        let Some(publish_at_ms) = self.publish_at_ms else {
+            return self.message_expiry_interval;
+        };
+        let interval = self.message_expiry_interval?;
+        let elapsed_ms = broker_storage::now_ms().saturating_sub(publish_at_ms);
+        let elapsed_secs = elapsed_ms / 1_000;
+        if elapsed_secs >= interval as u64 {
+            return None;
+        }
+        Some(interval.saturating_sub(elapsed_secs as u32))
+    }
 }
 
 /// Maximum unacknowledged QoS 1 downlinks held in the per-session
@@ -684,6 +742,9 @@ pub struct PendingRetained {
     pub qos: QoS,
     pub payload: Bytes,
     pub sub_id: u32,
+    /// MQTT 5.0 Message Expiry Interval in seconds. `None` means the
+    /// message never expires.
+    pub message_expiry_interval: Option<u32>,
 }
 
 /// Hard upper bound on deferred per-connection retained payload bytes so a
@@ -704,6 +765,38 @@ pub struct Qos2OutboundEntry {
     pub retain: bool,
     pub payload: Bytes,
     pub rec_received: bool,
+    /// Publish time recorded where the downlink is already being built,
+    /// as millis since the Unix epoch.
+    pub publish_at_ms: Option<u64>,
+    /// MQTT 5.0 Message Expiry Interval in seconds. `None` means the
+    /// message never expires.
+    pub message_expiry_interval: Option<u32>,
+}
+
+impl Qos2OutboundEntry {
+    pub fn is_expired(&self) -> bool {
+        let Some(publish_at_ms) = self.publish_at_ms else {
+            return false;
+        };
+        let Some(interval) = self.message_expiry_interval else {
+            return false;
+        };
+        let elapsed_ms = broker_storage::now_ms().saturating_sub(publish_at_ms);
+        elapsed_ms >= interval as u64 * 1_000
+    }
+
+    pub fn remaining_expiry_secs(&self) -> Option<u32> {
+        let Some(publish_at_ms) = self.publish_at_ms else {
+            return self.message_expiry_interval;
+        };
+        let interval = self.message_expiry_interval?;
+        let elapsed_ms = broker_storage::now_ms().saturating_sub(publish_at_ms);
+        let elapsed_secs = elapsed_ms / 1_000;
+        if elapsed_secs >= interval as u64 {
+            return None;
+        }
+        Some(interval.saturating_sub(elapsed_secs as u32))
+    }
 }
 
 /// Maximum cached authorization decisions per client for the
@@ -820,6 +913,21 @@ pub struct ClientInfo {
     pub connected: bool,
     pub queued: usize,
     pub subscriptions: Vec<String>,
+}
+
+/// All fields of one QoS 1 downlink allocation attempt, passed together to
+/// keep `try_alloc_qos1_downlink_v5_checked_for_conn` under the clippy
+/// argument bound. `expected_conn_id`, when `Some`, binds the send credit
+/// to one connection so a superseded connection cannot consume it.
+#[derive(Debug, Clone)]
+pub struct Qos1DownlinkAlloc {
+    pub expected_conn_id: Option<u64>,
+    pub topic: Topic,
+    pub qos: QoS,
+    pub retain: bool,
+    pub payload: Bytes,
+    pub enqueued_at: Instant,
+    pub message_expiry_interval: Option<u32>,
 }
 
 impl Session {
@@ -1172,6 +1280,7 @@ impl Session {
         retain: bool,
         payload: Bytes,
         enqueued_at: Instant,
+        message_expiry_interval: Option<u32>,
     ) -> (u16, InflightTrackOutcome) {
         let pid = self.next_packet_id();
         let message = InflightMessage {
@@ -1182,6 +1291,7 @@ impl Session {
             payload,
             enqueued_at,
             publish_at_ms: Some(now_ms()),
+            message_expiry_interval,
         };
         let outcome = self.track_inflight_or_spill(message);
         (pid, outcome)
@@ -1787,6 +1897,7 @@ impl Session {
             retain: message.retain,
             payload: message.payload.clone(),
             publish_at_ms: message.publish_at_ms,
+            message_expiry_interval: message.message_expiry_interval,
         };
         // One writer per client queue: the persist mutex stays held across
         // the file append, the memory push and any eviction rewrite, so a
@@ -1826,6 +1937,7 @@ impl Session {
                             retain: queued.retain,
                             payload: queued.payload.clone(),
                             publish_at_ms: queued.publish_at_ms,
+                            message_expiry_interval: queued.message_expiry_interval,
                         })
                         .collect(),
                 )
@@ -1911,13 +2023,23 @@ impl Session {
     pub fn drain_offline(&self) -> Vec<QueuedMessage> {
         let store = self.offline_store.read().clone();
         let Some(store) = store else {
-            return self.offline_queue.write().drain(..).collect();
+            return self
+                .offline_queue
+                .write()
+                .drain(..)
+                .filter(|m| !m.is_expired())
+                .collect();
         };
         let _persist = self
             .offline_persist
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let drained: Vec<QueuedMessage> = self.offline_queue.write().drain(..).collect();
+        let drained: Vec<QueuedMessage> = self
+            .offline_queue
+            .write()
+            .drain(..)
+            .filter(|m| !m.is_expired())
+            .collect();
         if !drained.is_empty() {
             let tenant = self.offline_tenant();
             store.remove_queue_in_tenant(&tenant, &self.client_id);
@@ -2179,41 +2301,62 @@ impl Session {
         retain: bool,
         payload: Bytes,
         enqueued_at: Instant,
+        message_expiry_interval: Option<u32>,
     ) -> Option<(u16, InflightTrackOutcome)> {
-        self.try_alloc_qos1_downlink_v5_checked_for_conn(
-            None,
+        self.try_alloc_qos1_downlink_v5_checked_for_conn(Qos1DownlinkAlloc {
+            expected_conn_id: None,
             topic,
             qos,
             retain,
             payload,
             enqueued_at,
-        )
+            message_expiry_interval,
+        })
     }
 
     /// Connection-bound variant of [`Session::try_alloc_qos1_downlink_v5_checked`]:
-    /// atomically verifies `expected_conn_id` (when `Some`) under `send_quota_lock`
-    /// so a superseded connection cannot consume the replacement's send credit.
+    /// atomically verifies `alloc.expected_conn_id` (when `Some`) under
+    /// `send_quota_lock` so a superseded connection cannot consume the
+    /// replacement's send credit.
     pub fn try_alloc_qos1_downlink_v5_checked_for_conn(
         &self,
-        expected_conn_id: Option<u64>,
-        topic: Topic,
-        qos: QoS,
-        retain: bool,
-        payload: Bytes,
-        enqueued_at: Instant,
+        alloc: Qos1DownlinkAlloc,
     ) -> Option<(u16, InflightTrackOutcome)> {
+        let Qos1DownlinkAlloc {
+            expected_conn_id,
+            topic,
+            qos,
+            retain,
+            payload,
+            enqueued_at,
+            message_expiry_interval,
+        } = alloc;
         let _quota = self.send_quota_lock.lock();
         if expected_conn_id.is_some_and(|cid| *self.conn_id.read() != Some(cid)) {
             return None;
         }
         if self.protocol_version() != 5 {
-            return Some(self.alloc_qos1_downlink(topic, qos, retain, payload, enqueued_at));
+            return Some(self.alloc_qos1_downlink(
+                topic,
+                qos,
+                retain,
+                payload,
+                enqueued_at,
+                message_expiry_interval,
+            ));
         }
         let cap = usize::from(self.client_receive_maximum().max(1));
         if self.unacked_on_conn_len() >= cap {
             return None;
         }
-        let (pid, outcome) = self.alloc_qos1_downlink(topic, qos, retain, payload, enqueued_at);
+        let (pid, outcome) = self.alloc_qos1_downlink(
+            topic,
+            qos,
+            retain,
+            payload,
+            enqueued_at,
+            message_expiry_interval,
+        );
         if outcome == InflightTrackOutcome::Dropped {
             return None;
         }
@@ -2246,8 +2389,17 @@ impl Session {
         topic: Topic,
         retain: bool,
         payload: Bytes,
+        publish_at_ms: Option<u64>,
+        message_expiry_interval: Option<u32>,
     ) -> Option<(u16, bool)> {
-        self.try_alloc_qos2_outbound_v5_checked_for_conn(None, topic, retain, payload)
+        self.try_alloc_qos2_outbound_v5_checked_for_conn(
+            None,
+            topic,
+            retain,
+            payload,
+            publish_at_ms,
+            message_expiry_interval,
+        )
     }
 
     /// Connection-bound variant of [`Session::try_alloc_qos2_outbound_v5_checked`].
@@ -2257,6 +2409,8 @@ impl Session {
         topic: Topic,
         retain: bool,
         payload: Bytes,
+        publish_at_ms: Option<u64>,
+        message_expiry_interval: Option<u32>,
     ) -> Option<(u16, bool)> {
         let _quota = self.send_quota_lock.lock();
         if expected_conn_id.is_some_and(|cid| *self.conn_id.read() != Some(cid)) {
@@ -2270,6 +2424,8 @@ impl Session {
                 retain,
                 payload,
                 rec_received: false,
+                publish_at_ms,
+                message_expiry_interval,
             });
             return Some((pid, tracked));
         }
@@ -2284,6 +2440,8 @@ impl Session {
             retain,
             payload,
             rec_received: false,
+            publish_at_ms,
+            message_expiry_interval,
         });
         if !tracked {
             return None;
@@ -2350,6 +2508,7 @@ impl Session {
                     retain: queued.retain,
                     payload: queued.payload.clone(),
                     publish_at_ms: queued.publish_at_ms,
+                    message_expiry_interval: queued.message_expiry_interval,
                 })
                 .collect()
         };
@@ -2693,6 +2852,7 @@ impl SessionManager {
                     retain: record.retain,
                     payload: record.payload,
                     publish_at_ms: record.publish_at_ms,
+                    message_expiry_interval: record.message_expiry_interval,
                 })
                 .collect();
             let id = SessionId(self.next_session_id.fetch_add(1, Ordering::SeqCst));
@@ -2717,6 +2877,7 @@ impl SessionManager {
                         retain: queued.retain,
                         payload: queued.payload.clone(),
                         publish_at_ms: queued.publish_at_ms,
+                        message_expiry_interval: queued.message_expiry_interval,
                     })
                     .collect();
                 if store
@@ -4402,6 +4563,7 @@ mod tests {
                 retain: false,
                 payload: Bytes::from(vec![i]),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             });
         }
         assert_eq!(session.offline_len(), 3);
@@ -4465,6 +4627,7 @@ mod tests {
                 retain: false,
                 payload: payload_id(id),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             }
         }
 
@@ -4725,6 +4888,7 @@ mod tests {
                 retain: false,
                 payload: Bytes::from(vec![i]),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             });
         }
         assert_eq!(session.offline_len(), 3);
@@ -4751,6 +4915,7 @@ mod tests {
                 payload: Bytes::from(vec![pid as u8]),
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             }
         }
 
@@ -4819,6 +4984,7 @@ mod tests {
                 payload: Bytes::from(vec![pid as u8]),
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             }
         }
 
@@ -4896,6 +5062,7 @@ mod tests {
                 payload: Bytes::from(vec![pid as u8]),
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             }
         }
 
@@ -4956,6 +5123,7 @@ mod tests {
                 false,
                 payload.clone(),
                 Instant::now(),
+                None,
             );
             assert_ne!(pid, 0, "step {step} skips id 0");
             let two_pid = paired.next_packet_id();
@@ -4968,6 +5136,7 @@ mod tests {
                 payload: payload.clone(),
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             });
             let want = match step {
                 0..=2 => InflightTrackOutcome::Tracked,
@@ -5024,6 +5193,7 @@ mod tests {
             payload: payload.clone(),
             enqueued_at: Instant::now(),
             publish_at_ms: None,
+            message_expiry_interval: None,
         };
 
         // BEFORE baseline (pre-B4-01 window-only entry point): the legacy
@@ -5195,6 +5365,7 @@ mod tests {
                 retain: false,
                 payload: Bytes::from((i as u32).to_be_bytes().to_vec()),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             });
         }
         assert_eq!(session.offline_len(), MAX_OFFLINE_QUEUE);
@@ -5217,6 +5388,7 @@ mod tests {
                 retain: false,
                 payload: Bytes::from(i.to_be_bytes().to_vec()),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             }
         }
 
@@ -5673,6 +5845,7 @@ mod tests {
                 retain: false,
                 payload: Bytes::from(vec![payload]),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             }
         }
 
@@ -5736,6 +5909,7 @@ mod tests {
                 retain: false,
                 payload: Bytes::from(vec![payload]),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             }
         }
 
@@ -5838,6 +6012,7 @@ mod tests {
                 retain: false,
                 payload: Bytes::from(vec![0xD0u8]),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             }
         ));
         *d.ended_at_ms.write() = Some(past);
@@ -6202,6 +6377,7 @@ mod tests {
             retain: false,
             payload: Bytes::from_static(b"bob-msg"),
             publish_at_ms: None,
+            message_expiry_interval: None,
         });
         assert_eq!(
             store
@@ -6257,6 +6433,7 @@ mod tests {
                 payload: Bytes::from_static(b"a"),
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             }),
             InflightTrackOutcome::Tracked
         );
@@ -6269,6 +6446,7 @@ mod tests {
                 payload: Bytes::from_static(b"b"),
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             }),
             InflightTrackOutcome::Spilled
         );
@@ -6295,6 +6473,7 @@ mod tests {
                 false,
                 Bytes::from_static(b"c"),
                 Instant::now(),
+                None,
             )
             .is_none());
         assert!(session
@@ -6306,6 +6485,7 @@ mod tests {
                 payload: Bytes::from_static(b"c"),
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             })
             .is_none());
     }
@@ -6326,6 +6506,7 @@ mod tests {
                 false,
                 Bytes::from_static(b"1"),
                 Instant::now(),
+                None,
             )
             .is_some());
         assert!(session
@@ -6335,6 +6516,7 @@ mod tests {
                 false,
                 Bytes::from_static(b"2"),
                 Instant::now(),
+                None,
             )
             .is_some());
         // Tracking capacity (1 window + 1 spill = 2) is now full even though
@@ -6346,6 +6528,7 @@ mod tests {
                 false,
                 Bytes::from_static(b"3"),
                 Instant::now(),
+                None,
             )
             .is_none());
         assert_eq!(session.unacked_on_conn_len(), 2);

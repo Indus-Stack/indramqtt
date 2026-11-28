@@ -939,6 +939,7 @@ mod tests {
                 topic.clone(),
                 QoS::AtLeastOnce,
                 bytes::Bytes::from("hello-w128"),
+                None,
             )
             .await
             .expect("store retained");
@@ -986,6 +987,7 @@ mod tests {
                     Topic::new(topic).expect("valid topic"),
                     QoS::AtLeastOnce,
                     bytes::Bytes::from(payload),
+                    None,
                 )
                 .await
                 .expect("store retained");
@@ -1152,6 +1154,7 @@ mod tests {
                 topic.clone(),
                 QoS::AtLeastOnce,
                 bytes::Bytes::from("hello-b110"),
+                None,
             )
             .await
             .expect("store retained");
@@ -1210,6 +1213,7 @@ mod tests {
             retain: true,
             payload: bytes::Bytes::from_static(b"old"),
             publish_at_ms: None,
+            message_expiry_interval: None,
         };
         let rendered = retained_detail_json(&stored);
         assert!(

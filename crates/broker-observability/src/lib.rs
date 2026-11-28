@@ -82,6 +82,11 @@ pub struct Metrics {
     // left untracked. Each also bumps `inflight_dropped` so the old
     // untracked-delivery alert keeps firing.
     inflight_spill_evicted: AtomicU64,
+    // MQTT 5.0 Message Expiry Interval: messages dropped from offline
+    // queues, inflight windows, retained stores or QoS 2 outbound entries
+    // because they exceeded their expiry before delivery. Bumped exactly
+    // where the expiry filter drops a stale message.
+    delivery_dropped_expired: AtomicU64,
     // Rule ingress queue spill-to-disk outcomes (B4-07). Each bumps
     // where its event is already being spilled, replayed, refused or
     // recovered; overflows that happened before still happen, they are
@@ -149,6 +154,9 @@ pub struct MetricsSnapshot {
     pub inflight_spilled: u64,
     pub inflight_spill_replayed: u64,
     pub inflight_spill_evicted: u64,
+    // MQTT 5.0 Message Expiry: messages dropped because they exceeded
+    // their expiry before delivery.
+    pub delivery_dropped_expired: u64,
     pub rule_spill_spilled: u64,
     pub rule_spill_replayed: u64,
     pub rule_spill_dropped: u64,
@@ -475,6 +483,15 @@ impl Metrics {
         self.inflight_spill_evicted.fetch_add(n, Ordering::Relaxed) + n
     }
 
+    /// One message dropped because its MQTT 5.0 Message Expiry Interval
+    /// elapsed before delivery (offline queue, inflight window, retained
+    /// store or QoS 2 outbound entry).
+    pub fn inc_delivery_dropped_expired(&self) -> u64 {
+        self.delivery_dropped_expired
+            .fetch_add(1, Ordering::Relaxed)
+            + 1
+    }
+
     /// One rule-ingress event appended to the on-disk spill buffer
     /// instead of erroring (B4-07).
     pub fn inc_rule_spill_spilled(&self) -> u64 {
@@ -710,6 +727,10 @@ impl Metrics {
         self.inflight_spill_evicted.load(Ordering::Relaxed)
     }
 
+    pub fn delivery_dropped_expired(&self) -> u64 {
+        self.delivery_dropped_expired.load(Ordering::Relaxed)
+    }
+
     pub fn rule_spill_spilled(&self) -> u64 {
         self.rule_spill_spilled.load(Ordering::Relaxed)
     }
@@ -782,6 +803,9 @@ impl Metrics {
             inflight_spilled: self.inflight_spilled(),
             inflight_spill_replayed: self.inflight_spill_replayed(),
             inflight_spill_evicted: self.inflight_spill_evicted(),
+            // MQTT 5.0 Message Expiry: messages dropped because they
+            // exceeded their expiry before delivery.
+            delivery_dropped_expired: self.delivery_dropped_expired(),
             rule_spill_spilled: self.rule_spill_spilled(),
             rule_spill_replayed: self.rule_spill_replayed(),
             rule_spill_dropped: self.rule_spill_dropped(),

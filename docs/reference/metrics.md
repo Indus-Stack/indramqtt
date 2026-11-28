@@ -84,6 +84,7 @@ The snapshot struct carries these fields.
 | `delivered` | counter | count | One live delivery toward an edge connection (mirrors `publish_sent` until per-ack tracking lands; offline buffering counts on replay). | counter docs |
 | `overload_dropped` | counter | count | One ingress message dropped by overload/quota policing. | counter docs |
 | `auth_failures` | counter | count | One bind rejected on credential verification (bad password or anonymous denied while users exist). | counter docs |
+| `delivery_dropped_expired` | counter | count | One message dropped because its MQTT 5.0 Message Expiry Interval elapsed before delivery (offline queue, inflight window, retained store or QoS 2 outbound entry). | counter docs |
 | `tenant_conn_refused` | counter | count | One CONNECT refused by the per-tenant connection bound. | counter docs |
 | `tenant_sess_refused` | counter | count | One CONNECT refused by the per-tenant session bound. | counter docs |
 | `tenant_retained_dropped` | counter | count | One retained write dropped by the per-tenant retained bound. | counter docs |

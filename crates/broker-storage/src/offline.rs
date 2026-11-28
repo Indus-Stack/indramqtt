@@ -93,14 +93,16 @@ const DEFAULT_TENANT_ID: &str = "default";
 /// topic and headers while bounding allocation on a corrupt length prefix.
 const MAX_FRAME_BYTES: usize = 300_000_000;
 /// Smallest legal record encoding: qos(1) + retain(1) + timestamp(8) +
-/// topic_len(4) + payload_len(4), before topic and payload bytes.
-const MIN_RECORD_BYTES: usize = 1 + 1 + 8 + 4 + 4;
+/// topic_len(4) + payload_len(4) + expiry(4), before topic and payload bytes.
+const MIN_RECORD_BYTES: usize = 1 + 1 + 8 + 4 + 4 + 4;
 /// Longest topic accepted from a queue file (protocol UTF-8 limit).
 const MAX_TOPIC_BYTES: usize = 65_535;
 /// Largest payload accepted from a queue file (remaining-length cap).
 const MAX_PAYLOAD_BYTES: usize = 268_435_456;
 /// Marker for "no timestamp" in the record encoding.
 const NO_TIMESTAMP: u64 = u64::MAX;
+/// Marker for "no expiry interval" in the record encoding.
+const NO_EXPIRY: u32 = u32::MAX;
 
 /// Tuning for [`OfflineQueueStore::open_with_config`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +136,9 @@ pub struct OfflineRecord {
     pub payload: Bytes,
     /// Publish time as millis since the Unix epoch, if stamped.
     pub publish_at_ms: Option<u64>,
+    /// MQTT 5.0 Message Expiry Interval in seconds. `None` means the
+    /// message never expires.
+    pub message_expiry_interval: Option<u32>,
 }
 
 /// Durable per-session offline queue backing.
@@ -647,6 +652,12 @@ fn encode_record(record: &OfflineRecord) -> Vec<u8> {
     out.push(u8::from(record.qos));
     out.push(u8::from(record.retain));
     out.extend_from_slice(&record.publish_at_ms.unwrap_or(NO_TIMESTAMP).to_le_bytes());
+    out.extend_from_slice(
+        &record
+            .message_expiry_interval
+            .unwrap_or(NO_EXPIRY)
+            .to_le_bytes(),
+    );
     out.extend_from_slice(&(topic.len() as u32).to_le_bytes());
     out.extend_from_slice(topic);
     out.extend_from_slice(&(record.payload.len() as u32).to_le_bytes());
@@ -671,6 +682,7 @@ fn decode_record(bytes: &[u8]) -> Option<OfflineRecord> {
         return None;
     }
     let stamp = u64::from_le_bytes(take(&mut pos, 8)?.try_into().ok()?);
+    let expiry = u32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?);
     let topic_len = u32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?) as usize;
     if topic_len == 0 || topic_len > MAX_TOPIC_BYTES {
         return None;
@@ -695,6 +707,11 @@ fn decode_record(bytes: &[u8]) -> Option<OfflineRecord> {
             None
         } else {
             Some(stamp)
+        },
+        message_expiry_interval: if expiry == NO_EXPIRY {
+            None
+        } else {
+            Some(expiry)
         },
     })
 }
@@ -787,6 +804,7 @@ mod tests {
             retain: false,
             payload: Bytes::from(vec![i]),
             publish_at_ms: Some(1_700_000_000_000 + u64::from(i)),
+            message_expiry_interval: None,
         }
     }
 

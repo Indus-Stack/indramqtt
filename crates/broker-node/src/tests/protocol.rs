@@ -127,6 +127,7 @@ fn downlink_offline_eviction_counts_drop_only() {
             retain: false,
             payload: Bytes::from(format!("seed-{i}")),
             publish_at_ms: None,
+            message_expiry_interval: None,
         });
     }
     assert_eq!(session.offline_len(), MAX_OFFLINE_QUEUE);
@@ -1393,7 +1394,7 @@ async fn publish_v5_delivery_forwards_properties() {
     assert_eq!(deliveries.len(), 1);
     let props = crate::decode_publish_out_props(&deliveries[0].1.metadata).expect("props decode");
     assert_eq!(props.format, 1);
-    assert_eq!(props.expiry, 3600);
+    assert_eq!(props.expiry, Some(3600));
     assert_eq!(props.users.len(), 1);
     assert_eq!(props.users[0].0, b"k".to_vec());
     assert_eq!(props.users[0].1, b"v".to_vec());

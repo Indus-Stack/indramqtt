@@ -59,6 +59,7 @@ fn publish_deliver_no_alias_bench() {
                 retain: false,
                 payload: payload.clone(),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             });
             let got = session.drain_offline();
             delivered += got.len();

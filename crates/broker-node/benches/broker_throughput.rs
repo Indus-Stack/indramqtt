@@ -156,18 +156,7 @@ fn build_router(subscriptions: usize) -> Router {
         let filter = format!("device/{}/state", 1_000 + i);
         router.subscribe(
             &TopicFilter::new(filter).unwrap(),
-            Subscription {
-                client_id: format!("client-{i}").into(),
-                conn_id: i as u64,
-                qos: QoS::AtMostOnce,
-                group: None,
-                tenant: broker_router::DEFAULT_TENANT_ID.into(),
-                no_local: false,
-                retain_as_published: false,
-                retain_handling: 0,
-                subscription_id: 0,
-                session_id: 0,
-            },
+            Subscription::new(format!("client-{i}"), i as u64, QoS::AtMostOnce),
         );
     }
     for (filter, qos) in [
@@ -177,18 +166,7 @@ fn build_router(subscriptions: usize) -> Router {
     ] {
         router.subscribe(
             &TopicFilter::new(filter).unwrap(),
-            Subscription {
-                client_id: format!("route-{filter}").into(),
-                conn_id: 1_000_000,
-                qos,
-                group: None,
-                tenant: broker_router::DEFAULT_TENANT_ID.into(),
-                no_local: false,
-                retain_as_published: false,
-                retain_handling: 0,
-                subscription_id: 0,
-                session_id: 0,
-            },
+            Subscription::new(format!("route-{filter}"), 1_000_000, qos),
         );
     }
     router
