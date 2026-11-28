@@ -382,38 +382,6 @@ pub async fn set_gateway_enabled(Path((_name, _enable)): Path<(String, String)>)
     ApiError::NotFound("gateway not found".to_string()).into_response()
 }
 
-/// `GET /schema_validations`: empty list. The broker runs no message
-/// validations. The console validation page loads this list first.
-pub async fn list_schema_validations() -> Response {
-    (StatusCode::OK, Json(serde_json::json!([]))).into_response()
-}
-
-/// `POST /schema_validations`: refused. The broker runs no message
-/// validations. The code is the documented 400 code of this operation.
-pub async fn create_schema_validation() -> Response {
-    ApiError::AlreadyExists("schema validations are not available in this broker".to_string())
-        .into_response()
-}
-
-/// `PUT /schema_validations`: refused. The broker runs no message
-/// validations. The code is the documented 400 code of this operation.
-pub async fn update_schema_validation() -> Response {
-    ApiError::BadRequest("schema validations are not available in this broker".to_string())
-        .into_response()
-}
-
-/// `GET /schema_validations/validation/{name}`: miss. Nothing is
-/// stored, so each name is unknown.
-pub async fn get_schema_validation(Path(name): Path<String>) -> Response {
-    ApiError::NotFound(format!("schema validation {name:?} not found")).into_response()
-}
-
-/// `DELETE /schema_validations/validation/{name}`: miss. Nothing is
-/// stored, so each name is unknown and nothing is removed.
-pub async fn delete_schema_validation(Path(name): Path<String>) -> Response {
-    ApiError::NotFound(format!("schema validation {name:?} not found")).into_response()
-}
-
 /// Disabled OpenTelemetry config. Each value is the documented default:
 /// `type` defaults to `generic`, the exporter targets the documented
 /// loopback gRPC endpoint, and every signal stays off. The broker runs
@@ -720,29 +688,6 @@ mod tests {
             read(set_gateway_enabled(Path(("stomp".to_string(), "true".to_string()))).await).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["code"], serde_json::json!("NOT_FOUND"));
-    }
-
-    #[tokio::test]
-    async fn schema_validation_list_reads_empty_and_detail_misses() {
-        let (status, body) = read(list_schema_validations().await).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, serde_json::json!([]));
-        let (status, body) = read(get_schema_validation(Path("v1".to_string())).await).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(body["code"], serde_json::json!("NOT_FOUND"));
-        let (status, body) = read(delete_schema_validation(Path("v1".to_string())).await).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(body["code"], serde_json::json!("NOT_FOUND"));
-    }
-
-    #[tokio::test]
-    async fn schema_validation_writes_refuse_with_documented_codes() {
-        let (status, body) = read(create_schema_validation().await).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body["code"], serde_json::json!("ALREADY_EXISTS"));
-        let (status, body) = read(update_schema_validation().await).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body["code"], serde_json::json!("BAD_REQUEST"));
     }
 
     #[tokio::test]

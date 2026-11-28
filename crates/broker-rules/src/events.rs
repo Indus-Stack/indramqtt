@@ -48,7 +48,7 @@ pub const MAX_RULE_EVENTS: usize = 64;
 /// per kernel producer that drives the rule trigger path (see
 /// [`EVENT_PRODUCERS`]); the count documents the bound the handler
 /// enforces.
-pub const RULE_EVENT_COUNT: usize = 10;
+pub const RULE_EVENT_COUNT: usize = 11;
 
 /// One catalogue entry: the stable event name plus a short
 /// operator-facing summary written in our own words.
@@ -117,6 +117,10 @@ const EVENT_PRODUCERS: [RuleEventInfo; RULE_EVENT_COUNT] = [
     RuleEventInfo {
         event: "$events/delivery_dropped",
         description: "A delivery missed its mailbox; fired at route failure for dead connections",
+    },
+    RuleEventInfo {
+        event: "$events/schema_validation_failed",
+        description: "A message failed schema validation; fired at ingress before message routing",
     },
 ];
 

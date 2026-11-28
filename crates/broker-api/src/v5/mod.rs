@@ -44,6 +44,7 @@ pub mod rule_events;
 pub mod rule_test;
 pub mod rules;
 pub mod schema_registry;
+pub mod schema_validation;
 pub mod schemas;
 pub mod slow_subscriptions;
 pub mod sources;
@@ -1176,13 +1177,30 @@ pub fn protected_router() -> Router<ApiState> {
         )
         .route(
             "/schema_validations",
-            get(empty_states::list_schema_validations)
-                .post(empty_states::create_schema_validation)
-                .put(empty_states::update_schema_validation),
+            get(schema_validation::list_schema_validations)
+                .post(schema_validation::create_schema_validation)
+                .put(schema_validation::update_schema_validation),
+        )
+        .route(
+            "/schema_validations/reorder",
+            post(schema_validation::reorder_schema_validations),
         )
         .route(
             "/schema_validations/validation/:name",
-            get(empty_states::get_schema_validation).delete(empty_states::delete_schema_validation),
+            get(schema_validation::get_schema_validation)
+                .delete(schema_validation::delete_schema_validation),
+        )
+        .route(
+            "/schema_validations/validation/:name/enable/:enable",
+            post(schema_validation::set_schema_validation_enabled),
+        )
+        .route(
+            "/schema_validations/validation/:name/metrics",
+            get(schema_validation::get_schema_validation_metrics),
+        )
+        .route(
+            "/schema_validations/validation/:name/metrics/reset",
+            post(schema_validation::reset_schema_validation_metrics),
         )
         .route(
             "/opentelemetry",

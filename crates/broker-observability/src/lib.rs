@@ -26,6 +26,8 @@ pub struct Metrics {
     messages_received: AtomicU64,
     messages_forwarded: AtomicU64,
     messages_dropped: AtomicU64,
+    validation_succeeded: AtomicU64,
+    validation_failed: AtomicU64,
     rules_executed: AtomicU64,
     connections_active: AtomicI64,
     // Packet families (W1 `/metrics`, `/stats`, `/monitor_current`).
@@ -128,6 +130,8 @@ pub struct MetricsSnapshot {
     pub messages_received: u64,
     pub messages_forwarded: u64,
     pub messages_dropped: u64,
+    pub validation_succeeded: u64,
+    pub validation_failed: u64,
     pub rules_executed: u64,
     pub connections_active: i64,
     pub connect_received: u64,
@@ -203,6 +207,16 @@ impl Metrics {
         self.messages_dropped.fetch_add(1, Ordering::Relaxed) + 1
     }
 
+    /// One message that passed all schema validation checks.
+    pub fn inc_validation_succeeded(&self) -> u64 {
+        self.validation_succeeded.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// One message that failed schema validation checks.
+    pub fn inc_validation_failed(&self) -> u64 {
+        self.validation_failed.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     /// One rule whose filter matched at ingress (regardless of actions).
     pub fn inc_rules_executed(&self) -> u64 {
         self.inc_rules_executed_by(1)
@@ -236,6 +250,14 @@ impl Metrics {
 
     pub fn messages_dropped(&self) -> u64 {
         self.messages_dropped.load(Ordering::Relaxed)
+    }
+
+    pub fn validation_succeeded(&self) -> u64 {
+        self.validation_succeeded.load(Ordering::Relaxed)
+    }
+
+    pub fn validation_failed(&self) -> u64 {
+        self.validation_failed.load(Ordering::Relaxed)
     }
 
     pub fn rules_executed(&self) -> u64 {
@@ -777,6 +799,8 @@ impl Metrics {
             messages_received: self.messages_received(),
             messages_forwarded: self.messages_forwarded(),
             messages_dropped: self.messages_dropped(),
+            validation_succeeded: self.validation_succeeded(),
+            validation_failed: self.validation_failed(),
             rules_executed: self.rules_executed(),
             connections_active: self.connections_active(),
             connect_received: self.connect_received(),

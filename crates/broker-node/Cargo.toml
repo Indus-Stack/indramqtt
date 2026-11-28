@@ -50,6 +50,10 @@ name = "reconnect_storm"
 path = "tests/reconnect_storm.rs"
 
 [[test]]
+name = "schema_validation_socket"
+path = "tests/schema_validation_socket.rs"
+
+[[test]]
 name = "message_expiry"
 path = "tests/message_expiry.rs"
 

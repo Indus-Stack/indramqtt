@@ -515,6 +515,14 @@ fn metrics_snapshot_value(state: &ApiState) -> serde_json::Value {
         "messages.transformation_failed".to_string(),
         serde_json::Value::from(transformed_err),
     );
+    body.insert(
+        "messages.validation_succeeded".to_string(),
+        serde_json::Value::from(snap.validation_succeeded),
+    );
+    body.insert(
+        "messages.validation_failed".to_string(),
+        serde_json::Value::from(snap.validation_failed),
+    );
     serde_json::Value::Object(body)
 }
 
@@ -731,7 +739,7 @@ mod tests {
         );
     }
 
-    fn documented_metric_names() -> [&'static str; 35] {
+    fn documented_metric_names() -> [&'static str; 37] {
         [
             "bytes.received",
             "bytes.sent",
@@ -768,6 +776,8 @@ mod tests {
             "actions.executed",
             "messages.transformation_succeeded",
             "messages.transformation_failed",
+            "messages.validation_succeeded",
+            "messages.validation_failed",
         ]
     }
 
@@ -825,6 +835,8 @@ mod tests {
             serde_json::json!(0)
         );
         assert_eq!(body["messages.transformation_failed"], serde_json::json!(0));
+        assert_eq!(body["messages.validation_succeeded"], serde_json::json!(0));
+        assert_eq!(body["messages.validation_failed"], serde_json::json!(0));
         assert_eq!(body["actions.executed"], serde_json::json!(0));
         assert_eq!(body["messages.delayed"], serde_json::json!(0));
         // Keys with no kernel counter stay out, never as zero.

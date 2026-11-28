@@ -68,6 +68,8 @@ The snapshot struct carries these fields.
 
 | Field | Kind | Unit | Meaning | Source |
 |---|---|---|---|---|
+| `validation_succeeded` | counter | count | One message that passed all schema validation checks. | counter docs |
+| `validation_failed` | counter | count | One message that failed schema validation checks. | counter docs |
 | `connect_received` | counter | count | One CONNECT packet (`BindConnection`) received from the edge. | counter docs |
 | `connack_sent` | counter | count | One CONNACK (`SessionBinding`) sent toward the edge, including rejections (bad password, anonymous denied): every bind is answered. | counter docs |
 | `publish_received` | counter | count | One PUBLISH packet (`PublishIn`) received, before validation. | counter docs |

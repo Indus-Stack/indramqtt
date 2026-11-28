@@ -46,6 +46,7 @@ mod jwks_test_support;
 mod link_harness;
 mod native;
 mod recovery;
+mod schema_validation;
 mod source_runtime;
 
 pub(crate) use recovery::{
@@ -5908,6 +5909,13 @@ impl BrokerSink for InMemoryBrokerSink {
         qos: QoS,
         retain: bool,
     ) -> Result<(), broker_rules::RuleEngineError> {
+        schema_validation::validate_republish(
+            topic.as_str(),
+            &payload,
+            &self.metrics,
+            &self.engine,
+        )
+        .await?;
         self.fan_out(
             tenant,
             topic,
@@ -5927,6 +5935,13 @@ impl BrokerSink for InMemoryBrokerSink {
         tenant: &str,
         message: broker_rules::RepublishMessage,
     ) -> Result<(), broker_rules::RuleEngineError> {
+        schema_validation::validate_republish(
+            message.topic.as_str(),
+            &message.payload,
+            &self.metrics,
+            &self.engine,
+        )
+        .await?;
         let props = PublishV5Props {
             format: message.properties.payload_format,
             expiry: (message.properties.message_expiry != 0)
@@ -8471,6 +8486,21 @@ async fn apply_publish(
             .as_ref()
             .map_or(4, |session| session.protocol_version());
         let ack = denied_publish_ack(frame, packet_id, qos, protocol_version, 0x97);
+        return (ack, Vec::new());
+    }
+
+    let val_outcome =
+        schema_validation::validate_publish(shared, frame, &topic, qos, &publisher_session).await;
+    if val_outcome != schema_validation::ValidationOutcome::Pass {
+        let ack = match (val_outcome, qos) {
+            (schema_validation::ValidationOutcome::Drop, QoS::AtLeastOnce) => {
+                pub_ack_reply(frame, packet_id, 0)
+            }
+            (schema_validation::ValidationOutcome::Drop, QoS::ExactlyOnce) => {
+                qos2_reply(OpCode::PubRecOut, frame, packet_id)
+            }
+            _ => None,
+        };
         return (ack, Vec::new());
     }
 

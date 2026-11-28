@@ -104,10 +104,10 @@ const FEATURES: [Feature; 15] = [
         name: "schema_registry",
         available: true,
     },
-    // Not available: the broker has no schema validation routes.
+    // Available: schema validation routes and message validation are supported.
     Feature {
         name: "schema_validation",
-        available: false,
+        available: true,
     },
 ];
 

@@ -217,8 +217,8 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `reference/configuration.md` | 3404 | `OK` |
 | `reference/configuration.md` | 3420 | `OK` |
 | `reference/index.md` | 43 | `OK` |
-| `reference/metrics.md` | 119 | `OK` |
-| `reference/metrics.md` | 135 | `OK` |
+| `reference/metrics.md` | 121 | `OK` |
+| `reference/metrics.md` | 137 | `OK` |
 | `reference/sources.md` | 70 | `status=connected` |
 | `rules/actions.md` | 64 | `delivered` |
 | `rules/actions.md` | 258 | `matched=2 success=2 reset=0` |
