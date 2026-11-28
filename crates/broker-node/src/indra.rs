@@ -2390,11 +2390,11 @@ async fn main() {
             use clap::error::ErrorKind;
             match error.kind() {
                 ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
-                    error.print().expect("clap error renders");
+                    let _ = error.print();
                     std::process::exit(EXIT_OK);
                 }
                 _ => {
-                    error.print().expect("clap error renders");
+                    let _ = error.print();
                     std::process::exit(EXIT_VALIDATION);
                 }
             }

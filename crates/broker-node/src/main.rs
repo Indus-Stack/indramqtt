@@ -44,7 +44,12 @@ mod jwks_test_support;
 #[cfg(test)]
 mod link_harness;
 mod native;
+mod recovery;
 mod source_runtime;
+
+pub(crate) use recovery::{
+    copy_startup_locks_to_api_state, load_defaults_registry_fallback, update_startup_locks,
+};
 /// Test directory server (LDAP). Single-sourced in
 /// `crates/broker-auth/src/test_directory_server.rs` (test-only in both
 /// crates), included here with `#[path]` so there is one copy of the
@@ -969,6 +974,7 @@ fn session_binding_reply(
         Bytes::from(meta),
         Bytes::new(),
     )
+    // INVARIANT: SessionBinding reply frame size is within frame size limits.
     .expect("SessionBinding reply within size bounds")
 }
 
@@ -1013,6 +1019,7 @@ fn session_binding_reply_with_v5(
         Bytes::from(meta),
         Bytes::new(),
     )
+    // INVARIANT: SessionBinding reply frame size is within frame size limits.
     .expect("SessionBinding reply within size bounds")
 }
 
@@ -4431,7 +4438,7 @@ fn route_publish_out_deliveries(
 }
 
 #[derive(Clone)]
-struct Shared {
+pub(crate) struct Shared {
     sessions: Arc<SessionManager>,
     router: Arc<Router>,
     conns: Arc<ConnTable>,
@@ -4759,7 +4766,8 @@ struct Shared {
     /// it into `ApiState` so the endpoint reports the running
     /// configuration instead of defaults. One short read lock per API
     /// boot; never touched on the per-message path.
-    api_listeners: Arc<std::sync::RwLock<Option<Arc<broker_config::schema::ListenersConf>>>>,
+    pub(crate) api_listeners:
+        Arc<std::sync::RwLock<Option<Arc<broker_config::schema::ListenersConf>>>>,
     /// Live listener directory for the v5 listener routes (AP-02):
     /// stored configuration plus the running flag and the socket
     /// control of the kernel-owned rows. Seeded from the boot
@@ -4771,7 +4779,7 @@ struct Shared {
     /// Resolved startup layers for `explain` (SY-02): the winning layer
     /// per setting. `serve_api` shares it into `ApiState` so explain
     /// reports the file, variable or flag that set each value.
-    api_startup_config: Arc<std::sync::RwLock<Option<Arc<LayeredConfig>>>>,
+    pub(crate) api_startup_config: Arc<std::sync::RwLock<Option<Arc<LayeredConfig>>>>,
     /// Per-tenant limit defaults and overrides (TM-06). Defaults come
     /// from the file configuration. Overrides come from the namespace
     /// config. The connect path reads the effective triple. The publish
@@ -4828,7 +4836,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let sessions = Arc::new(SessionManager::new());
         let router = Arc::new(Router::new());
         let conns = Arc::new(ConnTable::default());
@@ -4888,6 +4896,7 @@ impl Shared {
         // Pre-seed end-to-end streaming pipelines connecting Ingress Source -> Rule SQL -> Connector Sink
         let _ = engine.create_rule(
             "factory-telemetry-to-kafka".to_string(),
+            // INVARIANT: Static topic filter "sensors/+/telemetry" is valid syntax.
             TopicFilter::new("sensors/+/telemetry").unwrap(),
             Some("SELECT payload.temperature as temp, payload.pressure as pressure, clientid FROM \"sensors/+/telemetry\" WHERE payload.temperature > 25".to_string()),
             true,
@@ -4897,6 +4906,7 @@ impl Shared {
         );
         let _ = engine.create_rule(
             "critical-alerts-to-webhook".to_string(),
+            // INVARIANT: Static topic filter "sensors/+/alerts" is valid syntax.
             TopicFilter::new("sensors/+/alerts").unwrap(),
             Some("SELECT payload.level as alert_level, payload.msg as message, clientid FROM \"sensors/+/alerts\" WHERE payload.level = 'CRITICAL'".to_string()),
             true,
@@ -4906,6 +4916,7 @@ impl Shared {
         );
         let _ = engine.create_rule(
             "telemetry-to-postgres".to_string(),
+            // INVARIANT: Static topic filter "sensors/+/telemetry" is valid syntax.
             TopicFilter::new("sensors/+/telemetry").unwrap(),
             Some(
                 "SELECT payload.temperature as temp, clientid FROM \"sensors/+/telemetry\""
@@ -5209,7 +5220,7 @@ fn defaults_registry() -> Arc<ConfigRegistry> {
         "indramqtt-kernel-{nanos}-{}-{slot}",
         std::process::id()
     ));
-    Arc::new(ConfigRegistry::load(&dir).expect("validated defaults always load"))
+    Arc::new(load_defaults_registry_fallback(&dir))
 }
 
 /// Load the kernel config registry from `data_dir`.
@@ -12148,9 +12159,6 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
     // SY-02: share the boot-resolved listeners and startup provenance so
     // `GET /listeners` and `explain` report the running configuration
     // instead of defaults. `None` in tests keeps the defaults behaviour.
-    if let Some(listeners) = shared.api_listeners.read().expect("listeners lock").clone() {
-        state.listeners = listeners;
-    }
     // AP-02: share the live listener directory so the v5 listener routes
     // read the boot configuration plus the running flags the kernel
     // controls, and management writes reach the bound sockets.
@@ -12159,19 +12167,7 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
     // boot values. One `Arc` clone; the handler takes two atomic loads
     // per request.
     state.mcp = shared.mcp.clone();
-    if let Some(startup) = shared
-        .api_startup_config
-        .read()
-        .expect("startup config lock")
-        .clone()
-    {
-        // MC-02: apply the `mcp` section to the management switch.
-        // Disabled answers 404 on `POST /mcp`. Read-only lists and runs
-        // read tools only.
-        let mcp = startup.config().mcp.clone();
-        state.mcp.apply(mcp.enabled, mcp.read_only);
-        *state.startup_config.write().expect("startup config lock") = Some(startup);
-    }
+    copy_startup_locks_to_api_state(&shared, &mut state);
     let conns = shared.conns.clone();
     tokio::spawn(async move {
         while let Some(frame) = edge_rx.recv().await {
@@ -12773,6 +12769,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 broker_rules_enterprise::attach(&engine);
                 let _ = engine.create_rule(
                     "factory-telemetry-to-kafka".to_string(),
+                    // INVARIANT: Static topic filter "sensors/+/telemetry" is valid syntax.
                     TopicFilter::new("sensors/+/telemetry").unwrap(),
                     Some("SELECT payload.temperature as temp, payload.pressure as pressure, clientid FROM \"sensors/+/telemetry\" WHERE payload.temperature > 25".to_string()),
                     true,
@@ -12782,6 +12779,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 let _ = engine.create_rule(
                     "critical-alerts-to-webhook".to_string(),
+                    // INVARIANT: Static topic filter "sensors/+/alerts" is valid syntax.
                     TopicFilter::new("sensors/+/alerts").unwrap(),
                     Some("SELECT payload.level as alert_level, payload.msg as message, clientid FROM \"sensors/+/alerts\" WHERE payload.level = 'CRITICAL'".to_string()),
                     true,
@@ -12791,6 +12789,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 let _ = engine.create_rule(
                     "telemetry-to-postgres".to_string(),
+                    // INVARIANT: Static topic filter "sensors/+/telemetry" is valid syntax.
                     TopicFilter::new("sensors/+/telemetry").unwrap(),
                     Some(
                         "SELECT payload.temperature as temp, clientid FROM \"sensors/+/telemetry\""
@@ -13178,11 +13177,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // flag is the bind the kernel actually listens on.
         let mut listeners = cfg.listeners.clone();
         listeners.api.bind = args.api_bind.clone();
-        *shared.api_listeners.write().expect("listeners lock") = Some(Arc::new(listeners));
-        *shared
-            .api_startup_config
-            .write()
-            .expect("startup config lock") = Some(Arc::new(layered.clone()));
+        update_startup_locks(&shared, listeners, layered.clone());
         let api_shared = shared.clone();
         tokio::spawn(async move {
             if let Err(e) = serve_api(listener, api_shared).await {

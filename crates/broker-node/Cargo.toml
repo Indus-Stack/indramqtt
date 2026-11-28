@@ -53,6 +53,10 @@ path = "tests/reconnect_storm.rs"
 name = "message_expiry"
 path = "tests/message_expiry.rs"
 
+[[test]]
+name = "node_sites_recovery"
+path = "tests/node_sites_recovery.rs"
+
 [dependencies]
 brokerlink = { workspace = true }
 broker-protocol = { workspace = true }

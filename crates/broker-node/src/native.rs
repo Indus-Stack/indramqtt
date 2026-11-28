@@ -1070,6 +1070,7 @@ fn ws_upgrade_answer(
                 http::Response::builder()
                     .status(404)
                     .body(None)
+                    // INVARIANT: Static 404 response with empty body is always valid HTTP.
                     .expect("empty 404 builds")
             });
         return Err(denied);
@@ -1092,12 +1093,14 @@ fn ws_upgrade_answer(
                 http::Response::builder()
                     .status(400)
                     .body(None)
+                    // INVARIANT: Static 400 response with empty body is always valid HTTP.
                     .expect("empty 400 builds")
             });
         return Err(denied);
     }
     resp.headers_mut().insert(
         "Sec-WebSocket-Protocol",
+        // INVARIANT: Static header value "mqtt" is valid ASCII and never fails to parse.
         "mqtt".parse().expect("static header parses"),
     );
     Ok(resp)
