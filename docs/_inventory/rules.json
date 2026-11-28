@@ -420,7 +420,19 @@
       "name": "rtrim"
     },
     {
+      "name": "schema_decode"
+    },
+    {
+      "name": "schema_encode"
+    },
+    {
       "name": "sha"
+    },
+    {
+      "name": "spb_decode"
+    },
+    {
+      "name": "spb_encode"
     },
     {
       "name": "split"

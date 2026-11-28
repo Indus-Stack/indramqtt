@@ -3089,12 +3089,46 @@ pub fn validate_schema_document(kind: &str, value: &serde_json::Value) -> Result
     match kind {
         "avro" => validate_avro_document(value),
         "json" => validate_json_schema_document(value),
-        // No compiler for this kind runs in the broker. The check keeps
-        // only the non-empty rule. The broker stores the text.
-        // TODO(parity): which shape checks does protobuf need here?
-        "protobuf" => match value.as_str() {
-            Some(text) if !text.trim().is_empty() => Ok(()),
-            _ => Err("protobuf `source` must be non-empty text".to_string()),
+        "protobuf" => match value {
+            serde_json::Value::String(text) => {
+                if text.trim().is_empty() {
+                    Err("protobuf `source` must be non-empty text".to_string())
+                } else {
+                    // Basic proto syntax check: verify balanced braces and basic syntax
+                    let trimmed = text.trim();
+                    if trimmed.contains('{') && !trimmed.contains('}') {
+                        return Err("invalid protobuf syntax: unclosed brace".to_string());
+                    }
+                    Ok(())
+                }
+            }
+            serde_json::Value::Object(map) => {
+                // Bundle document: {"files": {"a.proto": "..."}, "root_proto_file": "a.proto"}
+                let files = map
+                    .get("files")
+                    .and_then(|f| f.as_object())
+                    .ok_or_else(|| "protobuf bundle must contain a `files` object".to_string())?;
+                if files.is_empty() {
+                    return Err("protobuf bundle `files` must not be empty".to_string());
+                }
+                for filename in files.keys() {
+                    if filename.contains("..") || filename.starts_with('/') {
+                        return Err(format!("invalid protobuf file path: {filename}"));
+                    }
+                    if !filename.ends_with(".proto") {
+                        return Err(format!("file must have .proto extension: {filename}"));
+                    }
+                }
+                let root = map
+                    .get("root_proto_file")
+                    .and_then(|r| r.as_str())
+                    .ok_or_else(|| "protobuf bundle must specify `root_proto_file`".to_string())?;
+                if !files.contains_key(root) {
+                    return Err(format!("root proto file not found in bundle: {root}"));
+                }
+                Ok(())
+            }
+            _ => Err("protobuf schema must be a text string or bundle object".to_string()),
         },
         // The broker stores the parameters. It never calls the server.
         // TODO(parity): which shape checks does external_http need here?

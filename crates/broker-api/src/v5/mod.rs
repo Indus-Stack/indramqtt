@@ -1051,7 +1051,13 @@ pub fn protected_router() -> Router<ApiState> {
         .route(
             "/schema_registry/:name",
             get(schema_registry::get_schema_registry)
+                .put(schema_registry::update_schema_registry)
                 .delete(schema_registry::delete_schema_registry),
+        )
+        .route(
+            "/schema_registry_protobuf/bundle",
+            post(schema_registry::create_protobuf_bundle)
+                .put(schema_registry::update_protobuf_bundle),
         )
         // Honest empty states for functions the broker does not have
         // (AP-01): AI providers and completion profiles, message queues,

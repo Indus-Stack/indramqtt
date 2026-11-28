@@ -756,6 +756,7 @@ pub fn access_for_path(path: &str) -> PathAccess {
         | "sources_summary"
         | "source_types"
         | "schema_registry"
+        | "schema_registry_protobuf"
         | "schema_validations"
         | "schemas"
         | "message_transformations" => PathAccess::Scope("data_integration"),

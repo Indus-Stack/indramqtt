@@ -102,6 +102,8 @@ pub struct RuleContext {
     pub qos: Option<u8>,
     pub msg_id: Option<String>,
     pub payload_raw: Option<String>,
+    pub payload_bytes: Option<bytes::Bytes>,
+    pub eval_failed: bool,
     pub record: serde_json::Map<String, Value>,
     pub rule_id: String,
     /// True for dry-run evaluations (`try_evaluate`, the SQL studio tester):
@@ -137,7 +139,7 @@ impl Drop for RuleContextGuard {
     }
 }
 
-fn with_ctx<T>(f: impl FnOnce(&RuleContext) -> T) -> T {
+pub(crate) fn with_ctx<T>(f: impl FnOnce(&RuleContext) -> T) -> T {
     CURRENT_CTX.with(|c| {
         let borrowed = c.borrow();
         f(&borrowed)
@@ -148,6 +150,18 @@ fn with_ctx<T>(f: impl FnOnce(&RuleContext) -> T) -> T {
 /// must not touch production state.
 fn is_dry_run() -> bool {
     with_ctx(|c| c.dry_run)
+}
+
+pub fn set_eval_failed() {
+    CURRENT_CTX.with(|c| c.borrow_mut().eval_failed = true);
+}
+
+pub fn current_eval_failed() -> bool {
+    CURRENT_CTX.with(|c| c.borrow().eval_failed)
+}
+
+pub fn current_payload_bytes() -> Option<bytes::Bytes> {
+    CURRENT_CTX.with(|c| c.borrow().payload_bytes.clone())
 }
 
 // ---------------------------------------------------------------------------
@@ -2482,7 +2496,7 @@ fn bytes_arg(args: &[Value], i: usize) -> Option<Vec<u8>> {
     }
 }
 
-fn b64_of(bytes: &[u8]) -> Value {
+pub(crate) fn b64_of(bytes: &[u8]) -> Value {
     use base64::Engine as _;
     if bytes.len() * 4 / 3 + 4 > MAX_STDLIB_STRING_BYTES {
         return Value::Null;
@@ -2492,7 +2506,7 @@ fn b64_of(bytes: &[u8]) -> Value {
     capped_string(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
-fn b64_to_bytes(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn b64_to_bytes(s: &str) -> Option<Vec<u8>> {
     use base64::Engine as _;
     let trimmed = s.trim();
     // Accept the base64 wire form first, then raw bytes.
@@ -3501,6 +3515,18 @@ pub fn ensure_stdlib_registered() {
         add("base64_decode", func_base64_decode_full);
         add("json_encode", func_json_encode);
         add("json_decode", func_json_decode);
+        add("schema_encode", crate::schema_serde::func_schema_encode);
+        add("schema_decode", crate::schema_serde::func_schema_decode);
+        add(
+            "sparkplug_encode",
+            crate::schema_serde::func_sparkplug_encode,
+        );
+        add(
+            "sparkplug_decode",
+            crate::schema_serde::func_sparkplug_decode,
+        );
+        add("spb_encode", crate::schema_serde::func_spb_encode);
+        add("spb_decode", crate::schema_serde::func_spb_decode);
         add("term_encode", func_term_encode);
         add("term_decode", func_term_decode);
         // Dates.

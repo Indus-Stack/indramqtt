@@ -40,6 +40,7 @@ pub mod stdlib;
 /// Bounds, the ingress [`rekuiper_core::StreamRecord`] conversion and the
 /// [`runtime::RuleOutputSink`] bridge trait live here.
 pub mod runtime;
+pub mod schema_serde;
 
 /// The streaming-SQL function catalog (name, category, aggregate flag,
 /// arity, example) served to the dashboard SQL studio.
@@ -4976,7 +4977,7 @@ fn apply_implicit_group_window(stmt: &mut SelectStmt) {
 /// Function names the broker never serves (the deferred schema-registry
 /// family, out of the MVP). A static call fails rule creation with
 /// `InvalidRule` naming the function; the API answers 400.
-const REFUSED_SQL_FUNCTIONS: &[&str] = &["schema_encode", "schema_decode"];
+const REFUSED_SQL_FUNCTIONS: &[&str] = &[];
 
 /// True when `expr` is a string literal; returns its text.
 fn literal_text(expr: &Expr) -> Option<&str> {
@@ -4994,6 +4995,12 @@ fn check_one_call(name: &str, args: &[Expr]) -> Result<(), String> {
     let lower = name.to_ascii_lowercase();
     if REFUSED_SQL_FUNCTIONS.contains(&lower.as_str()) {
         return Err(format!("unsupported function {name:?} (field `sql_query`)"));
+    }
+    if (lower == "schema_encode" || lower == "schema_decode") && !(2..=3).contains(&args.len()) {
+        return Err(format!(
+            "function {name:?} requires 2 or 3 arguments, got {} (field `sql_query`)",
+            args.len()
+        ));
     }
     if lower == "hash" {
         if let Some(algo) = args.first().and_then(literal_text) {
@@ -6162,12 +6169,16 @@ fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> Vec<Byte
         qos: Some(qos as u8),
         record: record.clone(),
         payload_raw: std::str::from_utf8(payload).ok().map(str::to_string),
+        payload_bytes: Some(payload.clone()),
         rule_id: rule.id.clone(),
         ..Default::default()
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);
+    if stdlib::current_eval_failed() {
+        return Vec::new();
+    }
     match Evaluator::eval_select(stmt, &record) {
-        Some(projected) => {
+        Some(projected) if !stdlib::current_eval_failed() => {
             let mut projected: serde_json::Map<String, serde_json::Value> =
                 projected.into_iter().collect();
             strip_injected_keys(
@@ -6234,7 +6245,7 @@ fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> Vec<Byte
                 }
             }
         }
-        None => Vec::new(),
+        _ => Vec::new(),
     }
 }
 
@@ -6276,12 +6287,16 @@ fn apply_sql(
         qos: qos.map(|q| q as u8),
         record: record.clone(),
         payload_raw: std::str::from_utf8(payload).ok().map(str::to_string),
+        payload_bytes: Some(payload.clone()),
         rule_id: rule_id.to_string(),
         ..Default::default()
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);
+    if stdlib::current_eval_failed() {
+        return None;
+    }
     match Evaluator::eval_select(stmt, &record) {
-        Some(projected) => {
+        Some(projected) if !stdlib::current_eval_failed() => {
             // Keep the evaluator's projection order in the JSON object.
             // The projection is serialized. Input spacing is not
             // preserved on this path.
@@ -6300,7 +6315,7 @@ fn apply_sql(
             }
         }
         // WHERE predicate false: rule does not fire.
-        None => None,
+        _ => None,
     }
 }
 

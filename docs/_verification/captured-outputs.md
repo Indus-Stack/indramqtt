@@ -225,6 +225,7 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `rules/functions.md` | 506 | `ok` |
 | `rules/functions.md` | 531 | `ok` |
 | `rules/index.md` | 78 | `OK` |
+| `rules/schema-registry.md` | 128 | `decoded` |
 | `rules/sql.md` | 197 | `matched<br>unmatched` |
 | `security/audit-log.md` | 53 | `ok` |
 | `security/audit-log.md` | 65 | `200` |
@@ -249,4 +250,4 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `security/tls.md` | 93 | `ok` |
 | `security/tls.md` | 103 | `OK` |
 
-The run captured 233 blocks. Each output matches its page.
+The run captured 234 blocks. Each output matches its page.

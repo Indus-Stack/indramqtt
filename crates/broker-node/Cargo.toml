@@ -61,6 +61,10 @@ path = "tests/node_sites_recovery.rs"
 name = "coap_login"
 path = "tests/coap_login.rs"
 
+[[test]]
+name = "schema_registry"
+path = "tests/schema_registry.rs"
+
 [dependencies]
 brokerlink = { workspace = true }
 broker-protocol = { workspace = true }
