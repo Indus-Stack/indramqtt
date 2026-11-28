@@ -29,6 +29,7 @@ use clap::Parser;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+mod coap_auth;
 mod expiry;
 use expiry::encode_retained_publish_out;
 /// Shared JWKS fixtures (B5-02): single-sourced in
@@ -9465,6 +9466,14 @@ async fn run_coap_gateway(shared: Shared, socket: Arc<tokio::net::UdpSocket>) {
             Ok(req) => req,
             Err(_) => continue,
         };
+        if req.is_connection_path() {
+            coap_auth::handle_connection(&shared, &req, peer, &socket).await;
+            continue;
+        }
+        if let Some(err_resp) = coap_auth::check_request_auth(&shared, &req).await {
+            let _ = socket.send_to(&err_resp.encode(), peer).await;
+            continue;
+        }
         match req.code {
             CoapCode::POST | CoapCode::PUT => {
                 let Some(topic_str) = CoapGatewayHandler::coap_topic(&req) else {

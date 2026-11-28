@@ -1162,6 +1162,13 @@ pub fn protected_router() -> Router<ApiState> {
             put(empty_states::set_gateway_enabled),
         )
         .route(
+            "/gateways/:name/authentication",
+            get(gateways::get_gateway_authn)
+                .post(gateways::create_gateway_authn)
+                .put(gateways::update_gateway_authn)
+                .delete(gateways::delete_gateway_authn),
+        )
+        .route(
             "/schema_validations",
             get(empty_states::list_schema_validations)
                 .post(empty_states::create_schema_validation)

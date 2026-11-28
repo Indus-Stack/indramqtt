@@ -16,8 +16,8 @@ The list holds one row per `sh test` block. The output column holds the real out
 | Page | Line | Output |
 |---|---|---|
 | `benchmarks/index.md` | 115 | `OK` |
-| `concepts/coap-gateway.md` | 90 | `ok` |
-| `concepts/coap-gateway.md` | 100 | `201` |
+| `concepts/coap-gateway.md` | 129 | `ok` |
+| `concepts/coap-gateway.md` | 139 | `201` |
 | `concepts/index.md` | 85 | `hello-docs` |
 | `concepts/listeners.md` | 78 | `ok` |
 | `concepts/listeners.md` | 88 | `hello-listeners` |

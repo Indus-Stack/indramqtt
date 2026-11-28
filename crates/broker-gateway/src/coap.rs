@@ -73,6 +73,7 @@ impl CoapCode {
 
     // 5.xx Server Error
     pub const INTERNAL_SERVER_ERROR: Self = Self(5 << 5); // 160
+    pub const SERVICE_UNAVAILABLE: Self = Self((5 << 5) | 3); // 163
 
     pub fn class(&self) -> u8 {
         self.0 >> 5
@@ -293,6 +294,57 @@ impl CoapMessage {
             .filter_map(|o| std::str::from_utf8(&o.value).ok())
             .collect();
         segments.join("/")
+    }
+
+    /// Extract URI query parameters from all Uri-Query options.
+    ///
+    /// Parses key-value pairs from all option 15 entries, splitting on `&`
+    /// and `=`. Bounded by the incoming options list.
+    pub fn query_params(&self) -> HashMap<String, String> {
+        let mut params = HashMap::new();
+        for opt in self
+            .options
+            .iter()
+            .filter(|o| o.number == option_number::URI_QUERY)
+        {
+            if let Ok(query_str) = std::str::from_utf8(&opt.value) {
+                for pair in query_str.split('&') {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        params.insert(k.to_string(), v.to_string());
+                    } else if !pair.is_empty() {
+                        params.insert(pair.to_string(), String::new());
+                    }
+                }
+            }
+        }
+        params
+    }
+
+    /// Retrieve a single query parameter value by key without full map allocation.
+    pub fn query_param(&self, key: &str) -> Option<&str> {
+        for opt in self
+            .options
+            .iter()
+            .filter(|o| o.number == option_number::URI_QUERY)
+        {
+            if let Ok(query_str) = std::str::from_utf8(&opt.value) {
+                for pair in query_str.split('&') {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        if k == key {
+                            return Some(v);
+                        }
+                    } else if pair == key {
+                        return Some("");
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether this request targets the connection endpoint `/mqtt/connection`.
+    pub fn is_connection_path(&self) -> bool {
+        self.uri_path() == "mqtt/connection"
     }
 
     /// Create an Acknowledgement (ACK) response with given code and payload.
@@ -830,5 +882,61 @@ mod tests {
         let next_peer = SocketAddr::from(([127, 0, 0, 1], 9999));
         assert!(!handler.register_observer("t/0", next_peer, Bytes::from_static(b"extra")));
         assert!(!handler.register_observer("t/new", next_peer, Bytes::from_static(b"extra")));
+    }
+
+    #[test]
+    fn test_coap_query_params_and_connection_path() {
+        let msg = CoapMessage {
+            message_type: CoapType::Confirmable,
+            code: CoapCode::POST,
+            message_id: 1,
+            token: Bytes::from_static(b"tok"),
+            options: vec![
+                CoapOption {
+                    number: option_number::URI_PATH,
+                    value: Bytes::from_static(b"mqtt"),
+                },
+                CoapOption {
+                    number: option_number::URI_PATH,
+                    value: Bytes::from_static(b"connection"),
+                },
+                CoapOption {
+                    number: option_number::URI_QUERY,
+                    value: Bytes::from_static(b"clientid=client1"),
+                },
+                CoapOption {
+                    number: option_number::URI_QUERY,
+                    value: Bytes::from_static(b"username=admin&password=public"),
+                },
+            ],
+            payload: Bytes::new(),
+        };
+
+        assert!(msg.is_connection_path());
+
+        let params = msg.query_params();
+        assert_eq!(params.get("clientid").map(String::as_str), Some("client1"));
+        assert_eq!(params.get("username").map(String::as_str), Some("admin"));
+        assert_eq!(params.get("password").map(String::as_str), Some("public"));
+        assert_eq!(msg.query_param("clientid"), Some("client1"));
+
+        assert_eq!(CoapCode::SERVICE_UNAVAILABLE.0, 163);
+
+        let encoded = msg.encode();
+        let decoded = CoapMessage::decode(&encoded).expect("decode message");
+        assert!(decoded.is_connection_path());
+        let dec_params = decoded.query_params();
+        assert_eq!(
+            dec_params.get("clientid").map(String::as_str),
+            Some("client1")
+        );
+        assert_eq!(
+            dec_params.get("username").map(String::as_str),
+            Some("admin")
+        );
+        assert_eq!(
+            dec_params.get("password").map(String::as_str),
+            Some("public")
+        );
     }
 }

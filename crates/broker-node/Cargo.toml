@@ -57,6 +57,10 @@ path = "tests/message_expiry.rs"
 name = "node_sites_recovery"
 path = "tests/node_sites_recovery.rs"
 
+[[test]]
+name = "coap_login"
+path = "tests/coap_login.rs"
+
 [dependencies]
 brokerlink = { workspace = true }
 broker-protocol = { workspace = true }
