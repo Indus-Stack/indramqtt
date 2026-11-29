@@ -22,6 +22,8 @@ mod iotdb_e2e;
 mod kafka_e2e;
 #[path = "connector_e2e/mn10_e2e.rs"]
 mod mn10_e2e;
+#[path = "connector_e2e/mongodb_e2e.rs"]
+mod mongodb_e2e;
 #[path = "connector_e2e/mqtt_bridge_e2e.rs"]
 mod mqtt_bridge_e2e;
 #[path = "connector_e2e/mssql_e2e.rs"]

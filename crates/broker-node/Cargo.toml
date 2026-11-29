@@ -198,3 +198,6 @@ mysql_async = { version = "0.36", default-features = false, features = ["minimal
 # The version and features match crates/broker-connectors-enterprise.
 tiberius = { version = "0.12", default-features = false, features = ["tds73", "tokio", "native-tls"] }
 tokio-util = { version = "0.7", features = ["compat"] }
+# The MongoDB e2e helper reads documents back through this driver.
+# The version and features match crates/broker-connectors-enterprise.
+mongodb = { version = "3", default-features = false, features = ["compat-3-0-0", "dns-resolver", "rustls-tls-aws-lc"] }

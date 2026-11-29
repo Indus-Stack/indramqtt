@@ -1390,9 +1390,9 @@ impl DriverMongoDbTransport {
         }
         let connection_string = self.config.connection_string.clone();
         let timeout = self.timeout;
-        let client = tokio::time::timeout(
+        let mut options = tokio::time::timeout(
             timeout,
-            mongodb::Client::with_uri_str(connection_string.as_str()),
+            mongodb::options::ClientOptions::parse(connection_string.as_str()),
         )
         .await
         .map_err(|_| {
@@ -1401,6 +1401,10 @@ impl DriverMongoDbTransport {
             ))
         })?
         .map_err(|e| ConnectorError::Connection(format!("mongodb driver connect: {e}")))?;
+        options.connect_timeout = Some(timeout);
+        options.server_selection_timeout = Some(timeout);
+        let client = mongodb::Client::with_options(options)
+            .map_err(|e| ConnectorError::Connection(format!("mongodb driver connect: {e}")))?;
         // Fail closed when unreachable: ping before caching so a bad
         // seed never looks connected.
         tokio::time::timeout(
@@ -1431,7 +1435,7 @@ impl DriverMongoDbTransport {
             .collect();
         let write_concern = acknowledged_write_concern();
         let result = tokio::time::timeout(
-            self.timeout.saturating_mul(4),
+            self.timeout,
             coll.insert_many(documents).write_concern(write_concern),
         )
         .await
@@ -1464,7 +1468,7 @@ impl DriverMongoDbTransport {
                     let mut setter = mongodb::bson::Document::new();
                     setter.insert("$set", mongodb::bson::Bson::Document(document));
                     tokio::time::timeout(
-                        self.timeout.saturating_mul(4),
+                        self.timeout,
                         coll.update_one(filter, setter).upsert(item.upsert),
                     )
                     .await
@@ -1475,7 +1479,7 @@ impl DriverMongoDbTransport {
                     .map_err(map_driver_error)
                 }
                 _ => tokio::time::timeout(
-                    self.timeout.saturating_mul(4),
+                    self.timeout,
                     coll.replace_one(filter, document).upsert(item.upsert),
                 )
                 .await

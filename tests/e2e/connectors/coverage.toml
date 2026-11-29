@@ -529,3 +529,49 @@ test = "gcp_pubsub_retry_settings_through_api"
 
 [items."gcp_pubsub.tls"]
 not_built = { file = "crates/broker-connectors-enterprise/src/gcp_pubsub.rs", line = 240, reason = "GcpPubSubSinkConfig has no TLS field" }
+
+# mongodb
+[items."mongodb.connection_string"]
+test = "mongodb_end_to_end_through_broker"
+
+[items."mongodb.database"]
+test = "mongodb_database_through_broker"
+
+[items."mongodb.collection_template"]
+test = "mongodb_end_to_end_through_broker"
+
+[items."mongodb.payload_template"]
+test = "mongodb_payload_template_through_broker"
+
+[items."mongodb.operation"]
+test = "mongodb_end_to_end_through_broker"
+
+[items."mongodb.operation.InsertOne"]
+test = "mongodb_end_to_end_through_broker"
+
+[items."mongodb.operation.UpdateOne"]
+test = "mongodb_update_one_through_broker"
+
+[items."mongodb.operation.ReplaceOne"]
+test = "mongodb_replace_one_through_broker"
+
+[items."mongodb.batch_size"]
+test = "mongodb_batch_size_through_broker"
+
+[items."mongodb.batch_bytes"]
+test = "mongodb_batch_bytes_through_broker"
+
+[items."mongodb.linger_ms"]
+test = "mongodb_linger_through_broker"
+
+[items."mongodb.timeout_ms"]
+test = "mongodb_timeout_through_broker"
+
+[items."mongodb.max_retries"]
+test = "mongodb_retry_through_outage"
+
+[items."mongodb.initial_backoff_ms"]
+test = "mongodb_retry_through_outage"
+
+[items."mongodb.max_backoff_ms"]
+test = "mongodb_retry_through_outage"

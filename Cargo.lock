@@ -1643,6 +1643,7 @@ dependencies = [
  "futures",
  "http",
  "jsonwebtoken",
+ "mongodb",
  "mysql_async",
  "openssl",
  "parking_lot",
