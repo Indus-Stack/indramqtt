@@ -26,6 +26,8 @@ mod mqtt_bridge_e2e;
 mod mssql_e2e;
 #[path = "connector_e2e/mysql_e2e.rs"]
 mod mysql_e2e;
+#[path = "connector_e2e/opentsdb_e2e.rs"]
+mod opentsdb_e2e;
 #[path = "connector_e2e/pending_bound_e2e.rs"]
 mod pending_bound_e2e;
 #[path = "connector_e2e/shutdown_flush_e2e.rs"]

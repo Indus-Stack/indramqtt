@@ -684,7 +684,7 @@ async fn connect_protocol_errors_and_pre_connack_packets() {
     let mut s6 = dial(kernel.mqtt_port).await;
     send(
         &mut s6,
-        b"\x10\x16\x00\x04MQTT\x04\x02\x00\x3c\x00\x03cid\x15\x00\x03JWT",
+        b"\x10\x15\x00\x04MQTT\x04\x02\x00\x3c\x00\x03cid\x15\x00\x03JWT",
     )
     .await;
     expect_closed(&mut s6).await;

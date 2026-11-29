@@ -431,3 +431,49 @@ test = "mssql_retry_through_outage"
 
 [items."mssql.timeout_ms"]
 test = "mssql_timeout_through_broker"
+
+# opentsdb
+[items."opentsdb.endpoint"]
+test = "opentsdb_http_end_to_end_through_broker"
+
+[items."opentsdb.protocol"]
+test = "opentsdb_http_end_to_end_through_broker"
+
+[items."opentsdb.protocol.Http"]
+test = "opentsdb_http_end_to_end_through_broker"
+
+[items."opentsdb.protocol.Telnet"]
+test = "opentsdb_telnet_end_to_end_through_broker"
+
+[items."opentsdb.metric_template"]
+test = "opentsdb_http_end_to_end_through_broker"
+
+[items."opentsdb.tag_mappings"]
+test = "opentsdb_http_end_to_end_through_broker"
+
+[items."opentsdb.value_field"]
+test = "opentsdb_http_end_to_end_through_broker"
+
+[items."opentsdb.summary"]
+test = "opentsdb_summary_through_broker"
+
+[items."opentsdb.compression"]
+test = "opentsdb_compression_through_broker"
+
+[items."opentsdb.compression.None"]
+test = "opentsdb_compression_through_broker"
+
+[items."opentsdb.compression.Gzip"]
+test = "opentsdb_compression_through_broker"
+
+[items."opentsdb.batch_size"]
+test = "opentsdb_batch_size_through_broker"
+
+[items."opentsdb.buffer_capacity"]
+test = "opentsdb_buffer_capacity_through_broker"
+
+[items."opentsdb.timeout_ms"]
+test = "opentsdb_timeout_through_broker"
+
+[items."opentsdb.tls"]
+test = "opentsdb_tls_scheme_through_api"
