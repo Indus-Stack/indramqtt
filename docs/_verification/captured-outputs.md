@@ -241,6 +241,7 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `security/authorization.md` | 66 | `ok` |
 | `security/authorization.md` | 78 | `201` |
 | `security/authorization.md` | 111 | `hello-press` |
+| `security/enhanced-authentication.md` | 106 | `200<br>scram:built_in_database<br>201<br>user1` |
 | `security/index.md` | 82 | `201` |
 | `security/management-access.md` | 94 | `ok` |
 | `security/management-access.md` | 106 | `200` |
@@ -250,4 +251,4 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `security/tls.md` | 93 | `ok` |
 | `security/tls.md` | 103 | `OK` |
 
-The run captured 234 blocks. Each output matches its page.
+The run captured 235 blocks. Each output matches its page.

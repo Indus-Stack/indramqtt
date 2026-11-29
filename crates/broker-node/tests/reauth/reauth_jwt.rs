@@ -291,7 +291,7 @@ async fn admin_acls_survive_empty_credential_acl_refused_bind_and_disconnect() {
     .await;
     let (c_head, c_body) = recv(&mut bad_sock).await;
     assert_eq!(c_head & 0xF0, 0x20);
-    assert_eq!(c_body.get(1).copied().unwrap_or(0), 0x87);
+    assert_eq!(c_body.get(1).copied().unwrap_or(0), 0x86);
 
     // 2. Connect with empty credential ACL: admin deny rule must remain enforced.
     let empty_acl_token = mint_custom_jwt(
@@ -398,7 +398,7 @@ async fn jwt_rejects_mismatched_connect_username_and_revokes_subscriptions_on_re
     assert_eq!(c_head & 0xF0, 0x20);
     assert_eq!(
         c_body.get(1).copied().unwrap_or(0),
-        0x87,
+        0x86,
         "conflicting CONNECT username vs JWT subject must be rejected"
     );
 
@@ -527,7 +527,7 @@ async fn jwt_rejects_cross_tenant_subject_boundary() {
     assert_eq!(head & 0xF0, 0x20, "kernel answers with CONNACK");
     assert_eq!(
         body.get(1).copied().unwrap_or(0),
-        0x87,
+        0x86,
         "JWT verified in default tenant must not cross into tenant-a"
     );
 

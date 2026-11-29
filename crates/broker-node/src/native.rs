@@ -11,7 +11,9 @@
 //! connection of the edge. Only the transport is different.
 
 #[path = "reauth.rs"]
-mod reauth;
+pub(crate) mod reauth;
+
+use super::enhanced_auth::{self, ConnectAuthOutcome, StepAuthOutcome};
 
 use super::{
     decode_session_binding_full, detach, handle_inbound_frame_with, merge_egress_batch,
@@ -2106,13 +2108,10 @@ fn bind_request(
     let is_scram = props
         .as_ref()
         .and_then(|p| p.auth_method.as_deref())
-        .is_some_and(|m| m.eq_ignore_ascii_case("SCRAM-SHA-256"));
+        .is_some_and(enhanced_auth::is_scram_method);
     let auth_data = props.as_ref().and_then(|p| p.auth_data.clone());
     let scram_user = if is_scram {
-        auth_data
-            .as_deref()
-            .and_then(|d| std::str::from_utf8(d).ok())
-            .and_then(|s| reauth::parameter(s, "n"))
+        enhanced_auth::scram_username(auth_data.as_deref())
     } else {
         None
     };
@@ -2483,6 +2482,7 @@ where
 
     // An abnormal end of an accepted connection is a disconnect without
     // DISCONNECT: the kernel publishes the will.
+    enhanced_auth::pending_table().remove(conn_id);
     let fire_will = matches!(stop, Stop::Abnormal) && conn.connected;
     guard.released = true;
     release_connection(
@@ -2628,121 +2628,74 @@ async fn drain_inbound(
         let packet = inbuf.split_to(header.packet_len()).freeze();
         let body = packet.slice(header.header_len..);
         if !conn.connected && conn.pending_connect.is_some() {
+            if header.kind == kind::DISCONNECT {
+                wire::decode_disconnect(&body, conn.level)?;
+                enhanced_auth::pending_table().remove(conn.conn_id);
+                return Ok(Some(Stop::Clean));
+            }
             if header.kind != kind::AUTH {
+                enhanced_auth::pending_table().remove(conn.conn_id);
                 return Err(WireError::Malformed(
                     "expected AUTH during initial authentication",
                 ));
             }
             let auth = wire::decode_auth(&body, conn.level)?;
-            if auth.reason == reauth::RC_REAUTHENTICATE {
-                // Behaviour 8: If a client sends AUTH Reason Code 0x19 during initial CONNECT authentication,
-                // the broker sends CONNACK with Reason Code 0x82.
-                let props = ConnackProperties::default();
-                wire::encode_connack_v5(
-                    false,
-                    reauth::RC_BAD_AUTH_METHOD,
-                    &props,
-                    &mut sink.out.lock(),
-                );
-                return Ok(Some(Stop::Clean));
-            }
-            if auth.reason == reauth::RC_CONTINUE_AUTHENTICATION {
-                let Some(pending) = conn.reauth.take() else {
-                    let props = ConnackProperties::default();
+            let (_connect, mut request) =
+                // INVARIANT: pending_connect was checked is_some above.
+                conn.pending_connect.take().expect("pending connect");
+            let outcome = enhanced_auth::handle_connect_auth_step(
+                shared,
+                conn.conn_id,
+                conn.auth_method.as_deref(),
+                request.username.as_deref(),
+                &auth,
+            );
+            match outcome {
+                StepAuthOutcome::Success {
+                    method,
+                    server_final,
+                    username,
+                } => {
+                    *sink.pending_connack_auth.lock() = Some((Some(method), Some(server_final)));
+                    request.enhanced_auth_verified = true;
+                    if request.username.is_none() {
+                        request.username = Some(username);
+                    }
+                    conn.reauth_deadline = None;
+                    let Some(frame) = conn.frame(OpCode::BindConnection, Vec::new(), Bytes::new())
+                    else {
+                        return Err(WireError::Malformed("frame"));
+                    };
+                    let handled = handle_inbound_frame_with(
+                        frame,
+                        shared,
+                        tx,
+                        sink,
+                        bound,
+                        waker,
+                        Some(&request),
+                    )
+                    .await;
+                    if handled.is_err() {
+                        return Ok(Some(Stop::Abnormal));
+                    }
+                    if sink.accepted.load(Ordering::Relaxed) {
+                        conn.connected = true;
+                        conn.closing = shared.conns.closing_flag(conn.conn_id);
+                    } else {
+                        return Ok(Some(Stop::Clean));
+                    }
+                    continue;
+                }
+                StepAuthOutcome::Reject { reason } => {
                     wire::encode_connack_v5(
                         false,
-                        reauth::RC_NOT_AUTHORIZED,
-                        &props,
-                        &mut sink.out.lock(),
-                    );
-                    return Ok(Some(Stop::Clean));
-                };
-                let reauth::State::Scram(state) = pending.state;
-                let scram_username = state.username.clone();
-                let (_connect, mut request) =
-                    // INVARIANT: pending_connect was populated when the exchange started.
-                    conn.pending_connect.take().expect("pending connect");
-                if request
-                    .username
-                    .as_deref()
-                    .is_some_and(|claimed| claimed != scram_username)
-                {
-                    wire::encode_connack_v5(
-                        false,
-                        reauth::RC_NOT_AUTHORIZED,
+                        reason,
                         &ConnackProperties::default(),
                         &mut sink.out.lock(),
                     );
                     return Ok(Some(Stop::Clean));
                 }
-                let outcome = reauth::finish_scram(
-                    shared,
-                    conn.conn_id,
-                    &conn.client_id,
-                    state,
-                    auth.properties.auth_data.as_deref(),
-                    false,
-                )
-                .await;
-                match outcome {
-                    reauth::Outcome::Success {
-                        method,
-                        data,
-                        expires_at,
-                    } => {
-                        *sink.pending_connack_auth.lock() = Some((method, data));
-                        request.enhanced_auth_verified = true;
-                        if request.username.is_none() {
-                            request.username = Some(scram_username);
-                        }
-                        conn.reauth_deadline = None;
-                        conn.auth_expiry = auth_expiry_instant(expires_at);
-                        let Some(frame) =
-                            conn.frame(OpCode::BindConnection, Vec::new(), Bytes::new())
-                        else {
-                            return Err(WireError::Malformed("frame"));
-                        };
-                        let handled = handle_inbound_frame_with(
-                            frame,
-                            shared,
-                            tx,
-                            sink,
-                            bound,
-                            waker,
-                            Some(&request),
-                        )
-                        .await;
-                        if handled.is_err() {
-                            return Ok(Some(Stop::Abnormal));
-                        }
-                        if sink.accepted.load(Ordering::Relaxed) {
-                            conn.connected = true;
-                            conn.closing = shared.conns.closing_flag(conn.conn_id);
-                        } else {
-                            return Ok(Some(Stop::Clean));
-                        }
-                        continue;
-                    }
-                    _ => {
-                        let props = ConnackProperties::default();
-                        wire::encode_connack_v5(
-                            false,
-                            reauth::RC_NOT_AUTHORIZED,
-                            &props,
-                            &mut sink.out.lock(),
-                        );
-                        return Ok(Some(Stop::Clean));
-                    }
-                }
-            } else {
-                let props = ConnackProperties::default();
-                wire::encode_connack_v5(
-                    false,
-                    reauth::RC_BAD_AUTH_METHOD,
-                    &props,
-                    &mut sink.out.lock(),
-                );
-                return Ok(Some(Stop::Clean));
             }
         }
         if !conn.connected && header.kind == kind::AUTH {
@@ -2799,183 +2752,55 @@ async fn drain_inbound(
                 );
                 conn.client_id = request.client_id.clone();
                 let bind_tenant = request_tenant(shared, &request);
-                if let Some(method) = conn.auth_method.as_deref() {
-                    if method.eq_ignore_ascii_case("JWT") {
-                        let auth_data = connect
-                            .properties
-                            .as_ref()
-                            .and_then(|p| p.auth_data.as_deref());
-                        let Some(data) = auth_data else {
+                match enhanced_auth::start_connect_auth(
+                    shared,
+                    conn.conn_id,
+                    &conn.client_id,
+                    &bind_tenant,
+                    &connect,
+                    connect.username.as_deref(),
+                )
+                .await
+                {
+                    ConnectAuthOutcome::NotRequested => {}
+                    ConnectAuthOutcome::Verified {
+                        username,
+                        acls,
+                        expires_at,
+                    } => {
+                        request.username = username;
+                        let verified_tenant = request_tenant(shared, &request);
+                        if verified_tenant != bind_tenant {
                             wire::encode_connack_v5(
                                 false,
-                                reauth::RC_NOT_AUTHORIZED,
+                                enhanced_auth::RC_BAD_USER_OR_PASSWORD,
                                 &ConnackProperties::default(),
                                 &mut sink.out.lock(),
                             );
                             return Ok(Some(Stop::Clean));
-                        };
-                        let Ok(token) = std::str::from_utf8(data) else {
-                            wire::encode_connack_v5(
-                                false,
-                                reauth::RC_NOT_AUTHORIZED,
-                                &ConnackProperties::default(),
-                                &mut sink.out.lock(),
-                            );
-                            return Ok(Some(Stop::Clean));
-                        };
-                        let Some(jwks) = shared.jwks.as_ref() else {
-                            wire::encode_connack_v5(
-                                false,
-                                reauth::RC_NOT_AUTHORIZED,
-                                &ConnackProperties::default(),
-                                &mut sink.out.lock(),
-                            );
-                            return Ok(Some(Stop::Clean));
-                        };
-                        let tenant = &bind_tenant;
-                        match jwks
-                            .verify_token_in_tenant(tenant, &conn.client_id, token)
-                            .await
-                        {
-                            Ok(verified) => {
-                                let now = std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .map(|elapsed| elapsed.as_secs())
-                                    .unwrap_or(0);
-                                if verified.expires_at > 0 && verified.expires_at <= now {
-                                    wire::encode_connack_v5(
-                                        false,
-                                        reauth::RC_NOT_AUTHORIZED,
-                                        &ConnackProperties::default(),
-                                        &mut sink.out.lock(),
-                                    );
-                                    return Ok(Some(Stop::Clean));
-                                }
-                                let Some(payload_b64) = token.split('.').nth(1) else {
-                                    wire::encode_connack_v5(
-                                        false,
-                                        reauth::RC_NOT_AUTHORIZED,
-                                        &ConnackProperties::default(),
-                                        &mut sink.out.lock(),
-                                    );
-                                    return Ok(Some(Stop::Clean));
-                                };
-                                let Some(payload_bytes) = reauth::decode_base64(payload_b64) else {
-                                    wire::encode_connack_v5(
-                                        false,
-                                        reauth::RC_NOT_AUTHORIZED,
-                                        &ConnackProperties::default(),
-                                        &mut sink.out.lock(),
-                                    );
-                                    return Ok(Some(Stop::Clean));
-                                };
-                                let Ok(claims) =
-                                    serde_json::from_slice::<serde_json::Value>(&payload_bytes)
-                                else {
-                                    wire::encode_connack_v5(
-                                        false,
-                                        reauth::RC_NOT_AUTHORIZED,
-                                        &ConnackProperties::default(),
-                                        &mut sink.out.lock(),
-                                    );
-                                    return Ok(Some(Stop::Clean));
-                                };
-                                if let Some(claim_cid) =
-                                    claims.get("client_id").and_then(|v| v.as_str())
-                                {
-                                    if claim_cid != conn.client_id {
-                                        wire::encode_connack_v5(
-                                            false,
-                                            reauth::RC_NOT_AUTHORIZED,
-                                            &ConnackProperties::default(),
-                                            &mut sink.out.lock(),
-                                        );
-                                        return Ok(Some(Stop::Clean));
-                                    }
-                                }
-                                if !verified.subject.is_empty() {
-                                    if let Some(claimed) = connect.username.as_deref() {
-                                        if claimed != verified.subject {
-                                            wire::encode_connack_v5(
-                                                false,
-                                                reauth::RC_NOT_AUTHORIZED,
-                                                &ConnackProperties::default(),
-                                                &mut sink.out.lock(),
-                                            );
-                                            return Ok(Some(Stop::Clean));
-                                        }
-                                    }
-                                    request.username = Some(verified.subject);
-                                } else {
-                                    request.username = None;
-                                }
-                                let verified_tenant = request_tenant(shared, &request);
-                                if verified_tenant != bind_tenant {
-                                    wire::encode_connack_v5(
-                                        false,
-                                        reauth::RC_NOT_AUTHORIZED,
-                                        &ConnackProperties::default(),
-                                        &mut sink.out.lock(),
-                                    );
-                                    return Ok(Some(Stop::Clean));
-                                }
-                                request.pending_acls = reauth::to_session_acls(verified.acls);
-                                request.enhanced_auth_verified = true;
-                                conn.auth_expiry = auth_expiry_instant(
-                                    (verified.expires_at > 0).then_some(verified.expires_at),
-                                );
-                            }
-                            Err(_) => {
-                                wire::encode_connack_v5(
-                                    false,
-                                    reauth::RC_NOT_AUTHORIZED,
-                                    &ConnackProperties::default(),
-                                    &mut sink.out.lock(),
-                                );
-                                return Ok(Some(Stop::Clean));
-                            }
                         }
-                    } else if method.eq_ignore_ascii_case("SCRAM-SHA-256") {
-                        let auth_data = connect
-                            .properties
-                            .as_ref()
-                            .and_then(|p| p.auth_data.as_deref());
-                        let tenant = &bind_tenant;
-                        let outcome =
-                            reauth::begin_scram(shared, tenant, auth_data, &mut conn.reauth);
-                        match outcome {
-                            reauth::Outcome::Continue {
-                                reason,
-                                method,
-                                data,
-                            } => {
-                                wire::encode_auth(
-                                    reason,
-                                    Some(&method),
-                                    Some(&data),
-                                    &mut sink.out.lock(),
-                                );
-                                conn.reauth_deadline = Some(
-                                    Instant::now()
-                                        + Duration::from_secs(reauth::DEFAULT_REAUTH_TIMEOUT_SECS),
-                                );
-                                conn.pending_connect = Some((connect, request));
-                                continue;
-                            }
-                            _ => {
-                                wire::encode_connack_v5(
-                                    false,
-                                    reauth::RC_NOT_AUTHORIZED,
-                                    &ConnackProperties::default(),
-                                    &mut sink.out.lock(),
-                                );
-                                return Ok(Some(Stop::Clean));
-                            }
-                        }
-                    } else {
+                        request.pending_acls = acls;
+                        request.enhanced_auth_verified = true;
+                        conn.auth_expiry = auth_expiry_instant(expires_at);
+                    }
+                    ConnectAuthOutcome::Continue { method, data } => {
+                        wire::encode_auth(
+                            enhanced_auth::RC_CONTINUE_AUTHENTICATION,
+                            Some(&method),
+                            Some(&data),
+                            &mut sink.out.lock(),
+                        );
+                        conn.reauth_deadline = Some(
+                            Instant::now()
+                                + Duration::from_secs(enhanced_auth::ENHANCED_AUTH_TTL_SECS),
+                        );
+                        conn.pending_connect = Some((connect, request));
+                        continue;
+                    }
+                    ConnectAuthOutcome::Reject { reason } => {
                         wire::encode_connack_v5(
                             false,
-                            reauth::RC_BAD_AUTH_METHOD,
+                            reason,
                             &ConnackProperties::default(),
                             &mut sink.out.lock(),
                         );

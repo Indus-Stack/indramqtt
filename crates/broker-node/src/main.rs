@@ -32,6 +32,9 @@ use std::sync::Arc;
 mod coap_auth;
 mod expiry;
 use expiry::encode_retained_publish_out;
+/// Test harness for the removed link server (R3): drives kernel
+/// frame logic over loopback sockets in tests only.
+mod enhanced_auth;
 /// Shared JWKS fixtures (B5-02): single-sourced in
 /// `crates/broker-auth/src/jwks_test_support.rs` (test-only in both crates),
 /// included here with `#[path]` so there is one copy of the
@@ -40,8 +43,6 @@ use expiry::encode_retained_publish_out;
 #[cfg(test)]
 #[path = "../../broker-auth/src/jwks_test_support.rs"]
 mod jwks_test_support;
-/// Test harness for the removed link server (R3): drives kernel
-/// frame logic over loopback sockets in tests only.
 #[cfg(test)]
 mod link_harness;
 mod native;

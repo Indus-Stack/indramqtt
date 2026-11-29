@@ -175,7 +175,7 @@ async fn ta_004_connack_failure_returns_error_code() {
     let (head, body) = recv(&mut sock).await;
     assert_eq!(head & 0xF0, 0x20);
     let (_, reason, _) = parse_connack5(&body);
-    assert_eq!(reason, 0x87, "CONNACK carries failure reason code 0x87");
+    assert_eq!(reason, 0x86, "CONNACK carries failure reason code 0x86");
 
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
     assert!(

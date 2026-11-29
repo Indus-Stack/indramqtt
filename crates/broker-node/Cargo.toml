@@ -69,6 +69,10 @@ path = "tests/coap_login.rs"
 name = "schema_registry"
 path = "tests/schema_registry.rs"
 
+[[test]]
+name = "enhanced_auth"
+path = "tests/enhanced_auth.rs"
+
 [dependencies]
 brokerlink = { workspace = true }
 broker-protocol = { workspace = true }

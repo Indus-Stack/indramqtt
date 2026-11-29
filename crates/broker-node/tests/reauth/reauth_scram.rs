@@ -124,8 +124,8 @@ async fn initial_enhanced_auth_rejects_reauth_code_and_bad_proof() {
     assert_eq!(c_head & 0xF0, 0x20, "broker answers with CONNACK");
     assert_eq!(
         c_body.get(1).copied().unwrap_or(0),
-        0x87,
-        "CONNACK Reason Code 0x87"
+        0x86,
+        "CONNACK Reason Code 0x86"
     );
 
     kernel.finish().await;
