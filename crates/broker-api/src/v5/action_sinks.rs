@@ -3315,25 +3315,44 @@ pub(crate) fn build_opc_ua_sink(
             record.id
         ));
     }
-    for key in ["security_policy", "security_mode", "auth"] {
-        if let Some(value) = connector_doc.get(key) {
-            if !value.is_null() {
-                let text = value.as_str().unwrap_or("").trim().to_lowercase();
-                let is_default = match key {
-                    "security_policy" => text.is_empty() || text == "none",
-                    "security_mode" => text.is_empty() || text == "none",
-                    "auth" => value.as_object().is_none_or(|map| map.is_empty()),
-                    _ => false,
-                };
-                if !is_default {
-                    return Err(format!(
-                        "connector {connector:?} field `{key}` is not supported: this action runtime uses anonymous with no policy or mode (action {:?})",
-                        record.id
-                    ));
-                }
+    let security_policy: enterprise_opc_ua::OpcUaSecurityPolicy =
+        match connector_doc.get("security_policy") {
+            None | Some(serde_json::Value::Null) => enterprise_opc_ua::OpcUaSecurityPolicy::None,
+            Some(serde_json::Value::String(s)) if s.trim().is_empty() => {
+                enterprise_opc_ua::OpcUaSecurityPolicy::None
             }
+            Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+                format!(
+                "connector {connector:?} field `security_policy` is invalid: {error} (action {:?})",
+                record.id
+            )
+            })?,
+        };
+    let security_mode: enterprise_opc_ua::OpcUaSecurityMode =
+        match connector_doc.get("security_mode") {
+            None | Some(serde_json::Value::Null) => enterprise_opc_ua::OpcUaSecurityMode::None,
+            Some(serde_json::Value::String(s)) if s.trim().is_empty() => {
+                enterprise_opc_ua::OpcUaSecurityMode::None
+            }
+            Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+                format!(
+                "connector {connector:?} field `security_mode` is invalid: {error} (action {:?})",
+                record.id
+            )
+            })?,
+        };
+    let auth: enterprise_opc_ua::OpcUaAuth = match connector_doc.get("auth") {
+        None | Some(serde_json::Value::Null) => enterprise_opc_ua::OpcUaAuth::Anonymous,
+        Some(serde_json::Value::Object(map)) if map.is_empty() => {
+            enterprise_opc_ua::OpcUaAuth::Anonymous
         }
-    }
+        Some(value) => serde_json::from_value(value.clone()).map_err(|error| {
+            format!(
+                "connector {connector:?} field `auth` is invalid: {error} (action {:?})",
+                record.id
+            )
+        })?,
+    };
     let node_id = param_string(record, "node_id").ok_or_else(|| {
         format!(
             "action {:?} is missing required field: node_id (field `parameters.node_id`)",
@@ -3351,9 +3370,9 @@ pub(crate) fn build_opc_ua_sink(
     const SAMPLING_INTERVAL_MS: u64 = 1000;
     let config = enterprise_opc_ua::OpcUaSinkConfig {
         endpoint_url,
-        security_policy: enterprise_opc_ua::OpcUaSecurityPolicy::None,
-        security_mode: enterprise_opc_ua::OpcUaSecurityMode::None,
-        auth: enterprise_opc_ua::OpcUaAuth::Anonymous,
+        security_policy,
+        security_mode,
+        auth,
         node_subscriptions: vec![enterprise_opc_ua::NodeSubscriptionConfig {
             node_id: node_id.clone(),
             sampling_interval_ms: SAMPLING_INTERVAL_MS,

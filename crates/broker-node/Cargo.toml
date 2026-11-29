@@ -201,3 +201,6 @@ tokio-util = { version = "0.7", features = ["compat"] }
 # The MongoDB e2e helper reads documents back through this driver.
 # The version and features match crates/broker-connectors-enterprise.
 mongodb = { version = "3", default-features = false, features = ["compat-3-0-0", "dns-resolver", "rustls-tls-aws-lc"] }
+# The OPC-UA e2e helper reads node values back through this driver.
+# The version and features match crates/broker-connectors-enterprise.
+async-opcua = { version = "0.19", default-features = false, features = ["client"] }

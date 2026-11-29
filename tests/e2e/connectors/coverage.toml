@@ -575,3 +575,70 @@ test = "mongodb_retry_through_outage"
 
 [items."mongodb.max_backoff_ms"]
 test = "mongodb_retry_through_outage"
+
+# opc_ua
+[items."opc_ua.endpoint_url"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.security_policy"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.security_policy.None"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 758, reason = "qualification server disables unsecured None endpoint; accepted and stored via HTTP API" }
+
+[items."opc_ua.security_policy.Basic256Sha256"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.security_policy.Aes128Sha256RsaOaep"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 760, reason = "qualification server offers Basic256Sha256 only; accepted and stored via HTTP API" }
+
+[items."opc_ua.security_mode"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.security_mode.None"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 780, reason = "qualification server disables unsecured None endpoint; accepted and stored via HTTP API" }
+
+[items."opc_ua.security_mode.Sign"]
+test = "opc_ua_security_sign_through_broker"
+
+[items."opc_ua.security_mode.SignAndEncrypt"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.auth"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.auth.Anonymous"]
+test = "opc_ua_auth_anonymous_through_broker"
+
+[items."opc_ua.auth.UsernamePassword"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.auth.Certificate"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 1099, reason = "DriverOpcUaTransport rejects certificate auth with Dispatch error; not implemented" }
+
+[items."opc_ua.node_subscriptions"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.node_subscriptions.node_id"]
+test = "opc_ua_node_id_selection_through_broker"
+
+[items."opc_ua.node_subscriptions.sampling_interval_ms"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 807, reason = "inbound MonitoredItem subscription loop is not built; setting is stored only" }
+
+[items."opc_ua.node_subscriptions.publish_topic_template"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 809, reason = "inbound MonitoredItem subscription loop is not built; setting is validated and stored only" }
+
+[items."opc_ua.node_subscriptions.write_topic_pattern"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.buffer_capacity"]
+test = "opc_ua_buffer_capacity_through_broker"
+
+[items."opc_ua.batch_size"]
+test = "opc_ua_batch_size_through_broker"
+
+[items."opc_ua.linger_ms"]
+test = "opc_ua_linger_through_broker"
+
+[items."opc_ua.timeout_ms"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 1081, reason = "DriverOpcUaTransport does not apply timeout_ms and no delay server exists in qual; accepted and stored via HTTP API" }

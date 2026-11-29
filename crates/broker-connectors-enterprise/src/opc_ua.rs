@@ -1170,10 +1170,20 @@ impl OpcUaTransport for DriverOpcUaTransport {
                 ConnectorError::Connection(format!("opc-ua driver connect failed: {e}"))
             })?;
         // Reason: the event loop drives keepalive and session
-        // renewal; dropping the handle detaches it, and the task
-        // ends with the session.
-        let _handle = event_loop.spawn();
-        if !session.wait_for_connection().await {
+        // renewal; if it exits before connecting (e.g. rejected
+        // credentials), `wait_for_connection` would never resolve.
+        let mut handle = event_loop.spawn();
+        let connected = tokio::select! {
+            ok = session.wait_for_connection() => ok,
+            status = &mut handle => {
+                let reason = match status {
+                    Ok(code) => format!("opc-ua driver session closed: {code}"),
+                    Err(err) => format!("opc-ua driver session task failed: {err}"),
+                };
+                return Err(ConnectorError::Connection(reason));
+            }
+        };
+        if !connected {
             return Err(ConnectorError::Connection(
                 "opc-ua driver session did not connect".to_string(),
             ));
