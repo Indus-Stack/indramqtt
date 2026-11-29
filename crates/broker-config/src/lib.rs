@@ -3569,6 +3569,23 @@ fn default_global_zone_max_topic_alias() -> u16 {
     10
 }
 
+/// Default max awaiting PUBREL messages per session (100). Reason: matches
+/// the session default so a fresh registry reads the same value the broker
+/// enforces.
+fn default_global_zone_max_awaiting_rel() -> u32 {
+    100
+}
+
+/// Default for await_rel_timeout in GlobalZoneConf (300 seconds).
+fn default_global_zone_await_rel_timeout() -> u64 {
+    300
+}
+
+/// Upper bound for the awaiting-rel timeout (86400 seconds = 24h). Reason:
+/// prevents runaway QoS 2 session hold times; values above 24h are rejected.
+/// 0 disables expiration.
+pub const MAX_GLOBAL_ZONE_AWAIT_REL_TIMEOUT: u64 = 86_400;
+
 /// Upper bound for the offline queue cap (10 000 000 messages). Reason:
 /// one detached session past this holds gigabytes of small frames, so
 /// larger values are rejected instead of growing without limit. Explicit
@@ -3627,6 +3644,53 @@ where
     de.deserialize_any(Cap)
 }
 
+/// Read await_rel_timeout. Accepts an integer (seconds) or a duration
+/// string (e.g. `300s`, `5m`, `2h`, `1d`). Returns seconds as u64.
+fn deserialize_await_rel_timeout<'de, D>(de: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::{Error, Unexpected, Visitor};
+    struct AwaitRelTimeout;
+    impl<'de> Visitor<'de> for AwaitRelTimeout {
+        type Value = u64;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an integer (seconds) or a duration string like `300s`, `5m`")
+        }
+        fn visit_u64<E: Error>(self, value: u64) -> Result<u64, E> {
+            Ok(value)
+        }
+        fn visit_i64<E: Error>(self, value: i64) -> Result<u64, E> {
+            if value < 0 {
+                return Err(Error::invalid_value(Unexpected::Signed(value), &self));
+            }
+            Ok(value as u64)
+        }
+        fn visit_str<E: Error>(self, value: &str) -> Result<u64, E> {
+            crate::parse_settings_duration_to_ms(value)
+                .map(|ms| ms / 1000)
+                .ok_or_else(|| Error::invalid_value(Unexpected::Str(value), &self))
+        }
+        fn visit_string<E: Error>(self, value: String) -> Result<u64, E> {
+            self.visit_str(&value)
+        }
+    }
+    de.deserialize_any(AwaitRelTimeout)
+}
+
+/// Render await_rel_timeout seconds as a duration string (e.g. `300s`).
+pub fn format_await_rel_timeout(seconds: u64) -> String {
+    format!("{seconds}s")
+}
+
+/// Write await_rel_timeout as a duration string (e.g. `300s`).
+fn serialize_await_rel_timeout<S>(value: &u64, ser: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    ser.serialize_str(&format_await_rel_timeout(*value))
+}
+
 /// Default-zone MQTT knobs the broker enforces. Each field maps to a
 /// session limit applied at session creation; every other documented
 /// `global_zone` field has no broker setting and is omitted by the API.
@@ -3645,6 +3709,18 @@ pub struct GlobalZoneConf {
     /// Inbound topic-alias maximum for new sessions (0..=65535).
     #[serde(default = "default_global_zone_max_topic_alias")]
     pub max_topic_alias: u16,
+    /// Maximum QoS 2 messages awaiting PUBREL per session (positive integer).
+    #[serde(default = "default_global_zone_max_awaiting_rel")]
+    pub max_awaiting_rel: u32,
+    /// Maximum awaiting PUBREL timeout in seconds (0 = disabled, default 300s).
+    /// Accepts integer seconds or duration strings (e.g. `300s`, `5m`).
+    /// Serialized as a duration string (e.g. `300s`).
+    #[serde(
+        default = "default_global_zone_await_rel_timeout",
+        serialize_with = "serialize_await_rel_timeout",
+        deserialize_with = "deserialize_await_rel_timeout"
+    )]
+    pub await_rel_timeout: u64,
 }
 
 impl Default for GlobalZoneConf {
@@ -3653,6 +3729,8 @@ impl Default for GlobalZoneConf {
             max_inflight: default_global_zone_max_inflight(),
             max_mqueue_len: default_global_zone_max_mqueue_len(),
             max_topic_alias: default_global_zone_max_topic_alias(),
+            max_awaiting_rel: default_global_zone_max_awaiting_rel(),
+            await_rel_timeout: default_global_zone_await_rel_timeout(),
         }
     }
 }
@@ -3666,6 +3744,12 @@ impl GlobalZoneConf {
                 self.max_inflight
             )));
         }
+        if self.max_awaiting_rel < 1 {
+            return Err(ConfigError::Invalid(format!(
+                "global_zone.max_awaiting_rel holds {}, must be a positive integer (field `max_awaiting_rel`)",
+                self.max_awaiting_rel
+            )));
+        }
         if let Some(len) = self.max_mqueue_len {
             if !(1..=MAX_GLOBAL_ZONE_MQUEUE_LEN).contains(&len) {
                 return Err(ConfigError::Invalid(format!(
@@ -3673,6 +3757,12 @@ impl GlobalZoneConf {
                     MAX_GLOBAL_ZONE_MQUEUE_LEN
                 )));
             }
+        }
+        if self.await_rel_timeout > MAX_GLOBAL_ZONE_AWAIT_REL_TIMEOUT {
+            return Err(ConfigError::Invalid(format!(
+                "global_zone.await_rel_timeout holds {}, must be 0..={} (field `await_rel_timeout`)",
+                self.await_rel_timeout, MAX_GLOBAL_ZONE_AWAIT_REL_TIMEOUT
+            )));
         }
         Ok(())
     }
@@ -5819,16 +5909,22 @@ mod tests {
                 max_inflight: 64,
                 max_mqueue_len: None,
                 max_topic_alias: 5,
+                max_awaiting_rel: 100,
+                await_rel_timeout: 300,
             }))
             .expect("valid zone commits");
         let zone = registry.snapshot().global_zone.clone();
         assert_eq!(zone.max_inflight, 64);
         assert_eq!(zone.max_mqueue_len, None);
+        assert_eq!(zone.max_awaiting_rel, 100);
+        assert_eq!(zone.await_rel_timeout, 300);
         registry
             .commit(ConfigRoot::GlobalZone(GlobalZoneConf {
                 max_inflight: 0,
                 max_mqueue_len: Some(10),
                 max_topic_alias: 5,
+                max_awaiting_rel: 100,
+                await_rel_timeout: 300,
             }))
             .expect_err("zero inflight must fail");
         registry
@@ -5836,6 +5932,8 @@ mod tests {
                 max_inflight: 64,
                 max_mqueue_len: Some(0),
                 max_topic_alias: 5,
+                max_awaiting_rel: 100,
+                await_rel_timeout: 300,
             }))
             .expect_err("zero queue cap must fail");
         // A refused commit leaves the kept knobs untouched.

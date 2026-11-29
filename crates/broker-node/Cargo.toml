@@ -73,6 +73,10 @@ path = "tests/schema_registry.rs"
 name = "enhanced_auth"
 path = "tests/enhanced_auth.rs"
 
+[[test]]
+name = "qos2_inbound_limits"
+path = "tests/qos2_inbound_limits.rs"
+
 [dependencies]
 brokerlink = { workspace = true }
 broker-protocol = { workspace = true }

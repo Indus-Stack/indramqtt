@@ -200,10 +200,12 @@ fn client_detail_json(
         );
     }
     // Reason for the value: the per-session QoS 2 inbound bound.
-    map.insert(
-        "awaiting_rel_max".to_string(),
-        serde_json::Value::from(broker_session::MAX_QOS2_INBOUND as u64),
-    );
+    if let Some(s) = session {
+        map.insert(
+            "awaiting_rel_max".to_string(),
+            serde_json::Value::from(s.max_awaiting_rel() as u64),
+        );
+    }
     // Reason for the value: the per-session QoS 1 window bound.
     if let Some(s) = session {
         map.insert(

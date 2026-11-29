@@ -10,6 +10,7 @@ use std::sync::atomic::{
 };
 use std::sync::Arc;
 use std::time::Instant;
+use tokio::sync::watch;
 
 pub mod tenant;
 pub mod tenant_limits;
@@ -115,6 +116,18 @@ pub struct Session {
     pub client_id: String,
     pub clean_start: bool,
     pub connected: RwLock<bool>,
+    /// Number of QoS 2 inbound messages currently awaiting PUBREL response.
+    /// Incremented when a PUBLISH is stored, decremented when PUBREL is received
+    /// or when entries expire and are dropped.
+    pub awaiting_rel_cnt: AtomicU32,
+    /// Configured per-session QoS 2 inbound bound (PV-11). Read with one
+    /// relaxed atomic load on the publish fast path; writes happen only
+    /// via management/boot configuration, never per message.
+    max_awaiting_rel: AtomicU32,
+    /// Awaiting-PUBREL timeout in seconds for this session (PV-11). Read
+    /// live by the expiration timer; 0 disables expiry. Applied from the
+    /// manager via [`Session::set_await_rel_timeout`].
+    await_rel_timeout: AtomicU64,
     pub conn_id: RwLock<Option<u64>>,
     pub subscriptions: RwLock<HashMap<TopicFilter, SubscriptionOptions>>,
     pub offline_queue: RwLock<VecDeque<QueuedMessage>>,
@@ -681,6 +694,15 @@ pub enum AliasReject {
 /// the QoS 0 path never touches this map.
 pub const MAX_QOS2_INBOUND: usize = 100;
 
+/// Default per-session bound for QoS 2 inbound messages awaiting PUBREL
+/// (PV-11). Matches the default of `mqtt.max_awaiting_rel` in global zone
+/// configuration.
+pub const DEFAULT_MAX_QOS2_INBOUND: u32 = 100;
+
+/// Default awaiting-PUBREL timeout in seconds (PV-11). Matches the default
+/// of `mqtt.await_rel_timeout` in global zone configuration (300s).
+pub const DEFAULT_AWAIT_REL_TIMEOUT: u64 = 300;
+
 /// Maximum uncompleted QoS 2 downlinks held per session (D1-01). Same
 /// overflow policy as QoS 1: the newest downlink is still delivered live
 /// once but left untracked (counted via `inflight_dropped`), so the live
@@ -693,6 +715,7 @@ pub const MAX_QOS2_INFLIGHT: usize = 100;
 pub struct Qos2InboundEntry {
     pub topic: Topic,
     pub retain: bool,
+    pub arrival_at: std::time::Instant,
     pub payload: Bytes,
 }
 
@@ -983,6 +1006,9 @@ impl Session {
             session_expiry: AtomicU32::new(DEFAULT_SESSION_EXPIRY_SECS),
             client_receive_max: AtomicU16::new(DEFAULT_CLIENT_RECEIVE_MAXIMUM),
             client_max_packet_size: AtomicU32::new(DEFAULT_CLIENT_MAX_PACKET_SIZE),
+            awaiting_rel_cnt: AtomicU32::new(0),
+            max_awaiting_rel: AtomicU32::new(DEFAULT_MAX_QOS2_INBOUND),
+            await_rel_timeout: AtomicU64::new(DEFAULT_AWAIT_REL_TIMEOUT),
         }
     }
 
@@ -1173,6 +1199,27 @@ impl Session {
     /// Management/boot configuration only; never per message.
     pub fn set_max_spill(&self, limit: usize) {
         self.max_spill.store(limit.max(1), Ordering::Relaxed);
+    }
+
+    /// Configured QoS 2 inbound bound for this session (default
+    /// [`DEFAULT_MAX_QOS2_INBOUND`]). One relaxed atomic load; safe on
+    /// the publish fast path.
+    pub fn max_awaiting_rel(&self) -> u32 {
+        self.max_awaiting_rel.load(Ordering::Relaxed).max(1)
+    }
+
+    /// Override the QoS 2 inbound bound for this session (floored at 1 so
+    /// the bound always holds at least one awaiting message).
+    /// Management/boot configuration only; never per message.
+    pub fn set_max_awaiting_rel(&self, limit: u32) {
+        self.max_awaiting_rel.store(limit.max(1), Ordering::Relaxed);
+    }
+
+    /// Override the awaiting-PUBREL timeout for this session (seconds;
+    /// 0 disables expiry). Management/boot configuration only; never per
+    /// message.
+    pub fn set_await_rel_timeout(&self, timeout: u64) {
+        self.await_rel_timeout.store(timeout, Ordering::Relaxed);
     }
 
     pub fn next_packet_id(&self) -> u16 {
@@ -1400,10 +1447,11 @@ impl Session {
         if inbound.contains_key(&packet_id) {
             return false;
         }
-        if inbound.len() >= MAX_QOS2_INBOUND {
+        if inbound.len() >= self.max_awaiting_rel() as usize {
             return false;
         }
         inbound.insert(packet_id, entry);
+        self.awaiting_rel_cnt.fetch_add(1, Ordering::Relaxed);
         true
     }
 
@@ -1416,7 +1464,11 @@ impl Session {
     /// Take one QoS 2 inbound publish on PUBREL for exactly-once routing.
     /// `None` means unknown packet id (the caller answers nothing).
     pub fn take_qos2_inbound(&self, packet_id: u16) -> Option<Qos2InboundEntry> {
-        self.qos2_inbound.write().remove(&packet_id)
+        let removed = self.qos2_inbound.write().remove(&packet_id);
+        if removed.is_some() {
+            self.awaiting_rel_cnt.fetch_sub(1, Ordering::Relaxed);
+        }
+        removed
     }
 
     /// Number of QoS 2 inbound publishes currently held.
@@ -1427,6 +1479,7 @@ impl Session {
     /// Drop all QoS 2 inbound state (clean disconnect only).
     pub fn clear_qos2_inbound(&self) {
         self.qos2_inbound.write().clear();
+        self.awaiting_rel_cnt.store(0, Ordering::Relaxed);
     }
 
     /// Hold one QoS 2 downlink for the two-phase exchange. True means
@@ -2675,6 +2728,17 @@ pub struct SessionManager {
     /// One relaxed atomic load per new connection.
     /// Never touched on the publish fast path.
     max_session_expiry_secs: AtomicU64,
+    /// Default awaiting-PUBREL timeout in seconds applied to sessions
+    /// created after the last set (PV-11). Read live by the awaiting
+    /// PUBREL expiration timer on every sweep. 0 disables expiry.
+    await_rel_timeout: AtomicU64,
+    /// Watch sender for await_rel_timeout changes (PV-11). Notifies the
+    /// expiration timer loop when the timeout is updated at runtime.
+    await_rel_timeout_tx: watch::Sender<u64>,
+    /// Default per-session QoS 2 inbound bound applied to new sessions
+    /// (PV-11). Defaults to [`DEFAULT_MAX_QOS2_INBOUND`]; the manager
+    /// default governs runtime reconfiguration.
+    max_awaiting_rel: AtomicU32,
     /// Durable backing for every detached offline queue (B4-06, T-93).
     /// `None` (the default) keeps memory-only queues exactly as before.
     /// The kernel installs one store at boot (see
@@ -2731,6 +2795,7 @@ impl SessionManager {
             Some(DEFAULT_MAX_OFFLINE_QUEUE),
             DEFAULT_MAX_QOS1_INFLIGHT,
             DEFAULT_MAX_QOS1_SPILL,
+            DEFAULT_AWAIT_REL_TIMEOUT,
         )
     }
 
@@ -2744,6 +2809,7 @@ impl SessionManager {
             max_offline_queue,
             DEFAULT_MAX_QOS1_INFLIGHT,
             DEFAULT_MAX_QOS1_SPILL,
+            DEFAULT_AWAIT_REL_TIMEOUT,
         )
     }
 
@@ -2754,7 +2820,9 @@ impl SessionManager {
         max_offline_queue: Option<usize>,
         max_qos1_inflight: usize,
         max_qos1_spill: usize,
+        await_rel_timeout: u64,
     ) -> Self {
+        let (await_rel_timeout_tx, _) = watch::channel(await_rel_timeout);
         Self {
             sessions: RwLock::new(HashMap::new()),
             next_session_id: AtomicU64::new(1),
@@ -2769,6 +2837,9 @@ impl SessionManager {
             max_topic_alias: AtomicU16::new(DEFAULT_TOPIC_ALIAS_MAXIMUM),
             max_packet_size: std::sync::atomic::AtomicU32::new(DEFAULT_MAX_PACKET_SIZE),
             max_session_expiry_secs: AtomicU64::new(DEFAULT_MAX_SESSION_EXPIRY_SECS),
+            await_rel_timeout: AtomicU64::new(await_rel_timeout),
+            await_rel_timeout_tx,
+            max_awaiting_rel: AtomicU32::new(DEFAULT_MAX_QOS2_INBOUND),
             offline_store: RwLock::new(None),
         }
     }
@@ -2859,6 +2930,7 @@ impl SessionManager {
             let session = Arc::new(Session::new(id, client_id.clone(), false));
             session.set_tenant_id(tenant.clone());
             self.apply_qos1_limits(&session);
+            self.apply_await_rel_limits(&session);
             self.apply_topic_alias_limits(&session);
             session.set_offline_store(Some(store.clone()));
             let owner = store.owner_in_tenant(&tenant, &client_id);
@@ -2967,6 +3039,61 @@ impl SessionManager {
     /// empty until CONNECT carries the client's maximum.
     pub fn apply_topic_alias_limits(&self, session: &Arc<Session>) {
         session.set_inbound_alias_max(self.max_topic_alias());
+    }
+
+    /// Default QoS 2 inbound bound for new sessions (default
+    /// [`DEFAULT_MAX_QOS2_INBOUND`]). One relaxed atomic load.
+    pub fn max_awaiting_rel(&self) -> u32 {
+        self.max_awaiting_rel.load(Ordering::Relaxed).max(1)
+    }
+
+    /// Override the default QoS 2 inbound bound for sessions created
+    /// afterwards (floored at 1). Existing sessions keep their bound
+    /// unless reconfigured via [`Session::set_max_awaiting_rel`].
+    pub fn set_max_awaiting_rel(&self, limit: u32) {
+        self.max_awaiting_rel.store(limit.max(1), Ordering::Relaxed);
+    }
+
+    /// Default awaiting-PUBREL timeout in seconds for new sessions
+    /// (default [`DEFAULT_AWAIT_REL_TIMEOUT`]). Read live by the
+    /// expiration timer on every sweep; 0 disables expiry.
+    pub fn await_rel_timeout(&self) -> u64 {
+        self.await_rel_timeout.load(Ordering::Relaxed)
+    }
+
+    /// Override the default awaiting-PUBREL timeout for sessions created
+    /// afterwards (0 disables expiry). Existing sessions keep their
+    /// timeout unless reconfigured via [`Session::set_await_rel_timeout`].
+    pub fn set_await_rel_timeout(&self, timeout: u64) {
+        self.await_rel_timeout.store(timeout, Ordering::Relaxed);
+        let _ = self.await_rel_timeout_tx.send(timeout);
+    }
+
+    /// Subscribe to await_rel_timeout changes (PV-11). Returns a receiver
+    /// that yields the current value and all future updates.
+    pub fn subscribe_await_rel_timeout(&self) -> watch::Receiver<u64> {
+        self.await_rel_timeout_tx.subscribe()
+    }
+
+    /// Apply this manager's current QoS 2 inbound bounds to one session
+    /// (new sessions at creation; reconfiguration callers may re-apply to
+    /// an existing session explicitly).
+    pub fn apply_await_rel_limits(&self, session: &Arc<Session>) {
+        session.set_max_awaiting_rel(self.max_awaiting_rel());
+        session.set_await_rel_timeout(self.await_rel_timeout());
+    }
+
+    /// Snapshot every session in the system (connected and detached),
+    /// for management-plane scans such as the awaiting-PUBREL timer.
+    /// One short map read; clones one `Arc` per session. Never on the
+    /// publish or deliver path.
+    pub fn all_sessions(&self) -> Vec<Arc<Session>> {
+        self.sessions
+            .read()
+            .values()
+            .flat_map(|inner| inner.values())
+            .cloned()
+            .collect()
     }
 
     /// Largest MQTT packet in bytes (default [`DEFAULT_MAX_PACKET_SIZE`]).
@@ -3641,6 +3768,7 @@ impl SessionManager {
             let session = Arc::new(Session::new(id, client_id.to_string(), clean_start));
             session.set_tenant_id(tenant.to_string());
             self.apply_qos1_limits(&session);
+            self.apply_await_rel_limits(&session);
             self.apply_topic_alias_limits(&session);
             session.set_offline_store(store.clone());
             map.entry(tenant.to_string())
@@ -3686,6 +3814,7 @@ impl SessionManager {
             let session = Arc::new(Session::new(id, client_id.to_string(), clean_start));
             session.set_tenant_id(tenant.to_string());
             self.apply_qos1_limits(&session);
+            self.apply_await_rel_limits(&session);
             self.apply_topic_alias_limits(&session);
             session.set_offline_store(store);
             map.entry(tenant.to_string())
@@ -3899,6 +4028,7 @@ impl SessionManager {
             let session = Arc::new(Session::new(id, client_id.to_string(), clean_start));
             session.set_tenant_id(tenant.to_string());
             self.apply_qos1_limits(&session);
+            self.apply_await_rel_limits(&session);
             self.apply_topic_alias_limits(&session);
             session.set_offline_store(store);
             session.apply_v5_connect(version, expiry, receive_max.max(1), max_packet);
@@ -3966,6 +4096,7 @@ impl SessionManager {
             let session = Arc::new(Session::new(id, client_id.to_string(), clean_start));
             session.set_tenant_id(tenant.to_string());
             self.apply_qos1_limits(&session);
+            self.apply_await_rel_limits(&session);
             self.apply_topic_alias_limits(&session);
             session.set_offline_store(store);
             session.apply_v5_connect(version, expiry, receive_max.max(1), max_packet);
@@ -5067,7 +5198,8 @@ mod tests {
         }
 
         // Manager defaults apply to sessions created afterwards.
-        let manager = SessionManager::new_with_all_limits(Some(10), 3, 2);
+        let manager =
+            SessionManager::new_with_all_limits(Some(10), 3, 2, DEFAULT_AWAIT_REL_TIMEOUT);
         assert_eq!(manager.max_qos1_inflight(), 3);
         assert_eq!(manager.max_qos1_spill(), 2);
         let (session, _) = manager.get_or_create("tiny-window", false);
@@ -5111,7 +5243,8 @@ mod tests {
         // Both sessions use a window of 3 and a spill of 2.
         // Each step checks the same outcome on both paths.
         use super::InflightTrackOutcome;
-        let manager = SessionManager::new_with_all_limits(Some(10), 3, 2);
+        let manager =
+            SessionManager::new_with_all_limits(Some(10), 3, 2, DEFAULT_AWAIT_REL_TIMEOUT);
         let (single, _) = manager.get_or_create("alloc-single", false);
         let (paired, _) = manager.get_or_create("alloc-paired", false);
         let topic = Topic::new("t").unwrap();

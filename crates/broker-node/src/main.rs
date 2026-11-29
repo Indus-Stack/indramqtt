@@ -29,6 +29,7 @@ use clap::Parser;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+mod await_rel;
 mod coap_auth;
 mod expiry;
 use expiry::encode_retained_publish_out;
@@ -8757,15 +8758,43 @@ async fn apply_qos2_publish(
     let stored = session.store_qos2_inbound(
         packet_id,
         Qos2InboundEntry {
+            arrival_at: std::time::Instant::now(),
             topic,
             retain,
             payload: frame.payload.clone(),
         },
     );
     if !stored {
-        // Full window (not a duplicate, checked above): no PUBREC so the
-        // publisher retries instead of wedging the session.
-        return (None, Vec::new());
+        // Distinguish between duplicate (packet id already held) and
+        // bound-reached (per-session limit exceeded).
+        let cnt = session.awaiting_rel_cnt.load(Ordering::Relaxed);
+        let max = session.max_awaiting_rel();
+        if cnt < max {
+            // Duplicate: the packet id was already held; bound not full.
+            if session.protocol_version() == 5 {
+                // MQTT 5.0: reply PUBREC with reason code 0x00.
+                return (
+                    qos2_reply_with_reason(OpCode::PubRecOut, frame, packet_id, 0x00),
+                    Vec::new(),
+                );
+            }
+            // MQTT 3.1.1: accept the duplicate, no PUBREC needed.
+            return (None, Vec::new());
+        } else {
+            // Bound reached: the per-session limit has been exceeded.
+            if session.protocol_version() == 5 {
+                // MQTT 5.0: reply PUBREC with reason code 0x93 (max outstanding
+                // messages exceeded). The publisher retries with a new packet id.
+                return (
+                    qos2_reply_with_reason(OpCode::PubRecOut, frame, packet_id, 0x93),
+                    Vec::new(),
+                );
+            }
+            // MQTT 3.1.1: close the TCP connection without sending PUBREC.
+            // The edge will terminate the connection.
+            order_unbound_close(shared, frame.header.conn_id);
+            return (None, Vec::new());
+        }
     }
     let _ = topic_str;
     (qos2_reply(OpCode::PubRecOut, frame, packet_id), Vec::new())
@@ -8867,6 +8896,7 @@ async fn apply_qos2_pubrel(
                     let _ = session.store_qos2_inbound(
                         packet_id,
                         Qos2InboundEntry {
+                            arrival_at: std::time::Instant::now(),
                             topic: stored.topic.clone(),
                             retain: stored.retain,
                             payload: stored.payload.clone(),
@@ -12767,18 +12797,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // the live session manager, so kept values bound new sessions from
     // the first connection. A fresh registry holds defaults, so skip it
     // and keep the layered session config (file and `INDRA_` vars).
-    {
-        let zone = shared.config.snapshot().global_zone.clone();
-        if zone != broker_config::GlobalZoneConf::default() {
-            shared
-                .sessions
-                .set_max_qos1_inflight(zone.max_inflight as usize);
-            shared
-                .sessions
-                .set_max_offline_queue(zone.max_mqueue_len.map(|len| len as usize));
-            shared.sessions.set_max_topic_alias(zone.max_topic_alias);
-        }
+    let zone = shared.config.snapshot().global_zone.clone();
+    if zone != broker_config::GlobalZoneConf::default() {
+        shared
+            .sessions
+            .set_max_qos1_inflight(zone.max_inflight as usize);
+        shared
+            .sessions
+            .set_max_offline_queue(zone.max_mqueue_len.map(|len| len as usize));
+        shared.sessions.set_max_topic_alias(zone.max_topic_alias);
+        shared.sessions.set_max_awaiting_rel(zone.max_awaiting_rel);
+        shared
+            .sessions
+            .set_await_rel_timeout(zone.await_rel_timeout);
     }
+    // PV-11: start the awaiting-PUBREL expiration timer loop.
+    // The timer checks every 30 s (or min(30s, live_timeout)) whether any
+    // stored QoS 2 inbound message has exceeded await_rel_timeout and drops
+    // it if so. Reads the live timeout from the session manager on every
+    // sweep so runtime PUT updates take effect without restart.
+    await_rel::run_await_rel_loop(shared.sessions.clone(), shared.metrics.clone());
     // Rule spill buffer (B4-07): opt-in via `rules_engine.spill_dir`, before
     // the rules seed so the restored rules land in the engine that will
     // serve them. Empty keeps today's memory-only `DropOldest` input.
