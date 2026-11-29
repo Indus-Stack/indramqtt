@@ -169,3 +169,7 @@ The broker accepts the fields in this list. The broker does not apply them in th
 To set batching, use `resource_opts` in the action. The broker applies `resource_opts`.
 
 A later release applies these fields.
+
+### v5 API retry settings not applied
+
+The `/api/v5` API accepts, stores, and returns `max_retries`, `initial_backoff_ms`, and `max_backoff_ms`. The live `/api/v5` sink uses fixed values: 3 retries, 100 ms initial backoff, and 2000 ms max backoff. The v1 sink applies the configured values. The fixed values are in `crates/broker-api/src/v5/rules.rs:6827-6829` (connector sink config) and `crates/broker-api/src/v5/action_sinks.rs:8071-8077` (action sink).

@@ -6097,7 +6097,7 @@ pub(crate) fn build_bigquery_sink(
     Ok(Arc::new(sink))
 }
 
-#[cfg(feature = "bigquery")]
+#[cfg(any(feature = "bigquery", feature = "gcp_pubsub"))]
 fn parse_service_account_key(
     connector_doc: &serde_json::Value,
     connector: &str,
@@ -6162,7 +6162,7 @@ fn parse_service_account_key(
     ))
 }
 
-#[cfg(feature = "bigquery")]
+#[cfg(any(feature = "bigquery", feature = "gcp_pubsub"))]
 pub(crate) fn bigquery_auth(
     connector_doc: &serde_json::Value,
     connector: &str,
@@ -6190,6 +6190,7 @@ pub(crate) fn bigquery_auth(
     let authentication = connector_doc
         .get("authentication")
         .or_else(|| connector_doc.get("auth"))
+        // INVARIANT: authentication is always present at this point due to prior validation in gcp_pubsub connector
         .expect("authentication present");
     let kind = authentication
         .get("type")

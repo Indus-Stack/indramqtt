@@ -477,3 +477,55 @@ test = "opentsdb_timeout_through_broker"
 
 [items."opentsdb.tls"]
 test = "opentsdb_tls_scheme_through_api"
+
+# gcp_pubsub
+[items."gcp_pubsub.project_id"]
+test = "gcp_pubsub_end_to_end_through_broker"
+
+[items."gcp_pubsub.topic_id"]
+test = "gcp_pubsub_end_to_end_through_broker"
+
+[items."gcp_pubsub.endpoint"]
+test = "gcp_pubsub_end_to_end_through_broker"
+
+[items."gcp_pubsub.auth"]
+test = "gcp_pubsub_auth_through_broker"
+
+[items."gcp_pubsub.auth.None"]
+test = "gcp_pubsub_end_to_end_through_broker"
+
+[items."gcp_pubsub.auth.AccessToken"]
+test = "gcp_pubsub_auth_through_broker"
+
+[items."gcp_pubsub.auth.ServiceAccountKey"]
+test = "gcp_pubsub_auth_through_broker"
+
+[items."gcp_pubsub.ordering_key_template"]
+test = "gcp_pubsub_ordering_attributes_through_broker"
+
+[items."gcp_pubsub.attributes"]
+test = "gcp_pubsub_ordering_attributes_through_broker"
+
+[items."gcp_pubsub.batch_size"]
+test = "gcp_pubsub_batch_size_through_broker"
+
+[items."gcp_pubsub.batch_bytes"]
+test = "gcp_pubsub_batch_bytes_through_broker"
+
+[items."gcp_pubsub.linger_ms"]
+test = "gcp_pubsub_linger_through_broker"
+
+[items."gcp_pubsub.timeout_ms"]
+test = "gcp_pubsub_timeout_through_broker"
+
+[items."gcp_pubsub.max_retries"]
+test = "gcp_pubsub_retry_settings_through_api"
+
+[items."gcp_pubsub.initial_backoff_ms"]
+test = "gcp_pubsub_retry_settings_through_api"
+
+[items."gcp_pubsub.max_backoff_ms"]
+test = "gcp_pubsub_retry_settings_through_api"
+
+[items."gcp_pubsub.tls"]
+not_built = { file = "crates/broker-connectors-enterprise/src/gcp_pubsub.rs", line = 240, reason = "GcpPubSubSinkConfig has no TLS field" }
