@@ -905,6 +905,7 @@ mod tests {
                         id: "c1".to_string(),
                         connector_type: "webhook".to_string(),
                         enable: true,
+                        tenant: "default".to_string(),
                         config: String::new(),
                     }]
                 } else {

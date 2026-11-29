@@ -615,6 +615,9 @@ pub struct ConnectorManager {
     /// live map with v5 connectors but not the v5 action name space, so
     /// a bare forward to one never attributes to a v5 action metric.
     v1_ids: parking_lot::RwLock<HashSet<String>>,
+    /// Tenant owner per registered connector or action dispatch key.
+    /// Management-plane only; never read on the publish path.
+    tenants: parking_lot::RwLock<HashMap<String, String>>,
     /// Total count of rows that an orderly stop could not send.
     unsent_rows: AtomicU64,
 }
@@ -712,7 +715,23 @@ impl ConnectorManager {
 
     pub fn unregister(&self, id: &str) -> bool {
         self.v1_ids.write().remove(id);
+        self.tenants.write().remove(id);
         self.connectors.write().remove(id).is_some()
+    }
+
+    /// Record the owning tenant of a connector or action dispatch key.
+    pub fn set_tenant(&self, id: impl Into<String>, tenant: impl Into<String>) {
+        self.tenants.write().insert(id.into(), tenant.into());
+    }
+
+    /// Remove the tenant owner entry for a connector or action dispatch key.
+    pub fn remove_tenant(&self, id: &str) {
+        self.tenants.write().remove(id);
+    }
+
+    /// Return the owning tenant of a connector or action dispatch key.
+    pub fn tenant_of(&self, id: &str) -> Option<String> {
+        self.tenants.read().get(id).cloned()
     }
 
     /// Flush every live sink once for an orderly lifecycle stop.

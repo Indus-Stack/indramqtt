@@ -1,7 +1,7 @@
 //! Streaming SQL rules, data connectors, action sinks, and schema registry for the v5 REST API.
 
 use axum::{
-    extract::{Path, Query, RawQuery, State},
+    extract::{Extension, Path, Query, RawQuery, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -254,7 +254,7 @@ fn topic_filter_from_sql(sql: &str) -> Result<broker_protocol::TopicFilter, Box<
 /// stored description and metadata, no invented `created_at`, no
 /// connector-id coercion. `tenant` names the owning tenant (`default`
 /// for pre-tenancy rules).
-fn rule_to_v5(rule: &broker_rules::Rule) -> serde_json::Value {
+pub(crate) fn rule_to_v5(rule: &broker_rules::Rule) -> serde_json::Value {
     let topic = rule.topic_filter.as_str().to_string();
     let sql = rule
         .sql_query
@@ -273,70 +273,12 @@ fn rule_to_v5(rule: &broker_rules::Rule) -> serde_json::Value {
         "description": rule.description,
         "metadata": rule.metadata,
         "tenant": rule.tenant,
+        "namespace": super::connectors::tenant_to_namespace_json(&rule.tenant),
         "sql": sql,
         "from": rule_from(rule),
         "enable": rule.enabled,
         "actions": actions,
     })
-}
-
-/// Resolve the rule tenant from a v5 body: absent or blank rides as
-/// the default tenant. A present but non-string tenant fails with
-/// 400. A malformed id fails with 400. An unknown tenant (no managed
-/// namespace) fails with 400 and stores nothing.
-fn resolve_rule_tenant(
-    state: &ApiState,
-    obj: &serde_json::Map<String, serde_json::Value>,
-) -> Result<String, Box<Response>> {
-    let raw = match obj.get("tenant") {
-        None => "",
-        Some(value) => {
-            let Some(text) = value.as_str() else {
-                return Err(Box::new(
-                    ApiError::BadRequest("field `tenant` must be a string".to_string())
-                        .into_response(),
-                ));
-            };
-            text
-        }
-    };
-    let tenant = broker_config::canonical_rule_tenant(raw);
-    if !broker_config::is_valid_rule_tenant(&tenant) {
-        return Err(Box::new(
-            ApiError::BadRequest(format!("tenant {tenant:?} is not valid (field `tenant`)"))
-                .into_response(),
-        ));
-    }
-    if !state.namespaces.contains(&tenant) {
-        return Err(Box::new(
-            ApiError::BadRequest(format!("unknown tenant {tenant:?} (field `tenant`)"))
-                .into_response(),
-        ));
-    }
-    Ok(tenant)
-}
-
-/// R-TENANT: a connector forward carries no tenant label, so a rule
-/// outside the default tenant must not forward to one. Republish and
-/// log actions stay per-tenant and are allowed. Fail closed here at
-/// the entry; the fire path never sees such a rule.
-fn refuse_forward_outside_default_tenant(
-    tenant: &str,
-    actions: &[broker_rules::RuleAction],
-) -> Option<Response> {
-    let forwards = actions
-        .iter()
-        .any(|action| matches!(action, broker_rules::RuleAction::ForwardConnector { .. }));
-    if forwards && tenant != "default" {
-        Some(
-            ApiError::BadRequest(format!(
-                "rule tenant {tenant:?} cannot forward to connector actions (field `actions`)"
-            ))
-            .into_response(),
-        )
-    } else {
-        None
-    }
 }
 
 fn query_bool(name: &str, value: Option<&String>) -> Result<Option<bool>, Box<Response>> {
@@ -373,7 +315,12 @@ fn rule_matches_topic_query(
     )
 }
 
-pub async fn list_rules(State(state): State<ApiState>, RawQuery(raw): RawQuery) -> Response {
+pub async fn list_rules(
+    State(state): State<ApiState>,
+    RawQuery(raw): RawQuery,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
+) -> Response {
+    let caller_tenant = super::connectors::caller_tenant(caller.as_ref());
     let params = parse_rule_list_query(raw);
     let page = match params.page.as_deref() {
         None => MIN_RULE_PAGE,
@@ -414,10 +361,9 @@ pub async fn list_rules(State(state): State<ApiState>, RawQuery(raw): RawQuery) 
         .list_rules()
         .into_iter()
         .filter(|rule| {
-            if let Some(namespace) = params.ns.as_deref() {
-                if rule.tenant != namespace {
-                    return false;
-                }
+            if !super::connectors::tenant_visible(&rule.tenant, caller_tenant, params.ns.as_deref())
+            {
+                return false;
             }
             if only_global && rule.tenant != "default" {
                 return false;
@@ -616,6 +562,8 @@ fn rule_action_target(_state: &ApiState, action_id: &str) -> String {
 /// (dispatch reads a snapshot).
 pub async fn create_rule(
     State(state): State<ApiState>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
     let Some(obj) = body.as_object() else {
@@ -699,9 +647,23 @@ pub async fn create_rule(
             }
         },
     };
-    // Tenant scope first: an unknown tenant fails with 400 before
-    // any other store check, and stores nothing.
-    let tenant = match resolve_rule_tenant(&state, obj) {
+    let caller_tenant = super::connectors::caller_tenant(caller.as_ref());
+    let body_tenant = match obj.get("tenant").or_else(|| obj.get("namespace")) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => match value.as_str() {
+            Some(text) => Some(text),
+            None => {
+                return ApiError::BadRequest("field `tenant` must be a string".to_string())
+                    .into_response();
+            }
+        },
+    };
+    let tenant = match super::connectors::resolve_write_tenant(
+        &state,
+        caller_tenant,
+        query.get("ns").map(String::as_str),
+        body_tenant,
+    ) {
         Ok(tenant) => tenant,
         Err(response) => return *response,
     };
@@ -724,7 +686,8 @@ pub async fn create_rule(
         Ok(actions) => actions,
         Err(response) => return *response,
     };
-    if let Some(response) = refuse_forward_outside_default_tenant(&tenant, &actions) {
+    if let Some(response) = super::connectors::check_rule_action_tenants(&state, &tenant, &actions)
+    {
         return response;
     }
 
@@ -784,10 +747,20 @@ pub async fn create_rule(
 pub async fn get_rule(
     State(state): State<ApiState>,
     Path(id): Path<String>,
-    Query(_ignored): Query<HashMap<String, String>>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
+    let caller_tenant = super::connectors::caller_tenant(caller.as_ref());
     match state.engine.get_rule(&id) {
-        Some(r) => (StatusCode::OK, Json(rule_to_v5(&r))).into_response(),
+        Some(r)
+            if super::connectors::tenant_visible(
+                &r.tenant,
+                caller_tenant,
+                query.get("ns").map(String::as_str),
+            ) =>
+        {
+            (StatusCode::OK, Json(rule_to_v5(&r))).into_response()
+        }
         _ => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({
@@ -845,10 +818,18 @@ pub async fn get_rule(
 pub async fn update_rule(
     State(state): State<ApiState>,
     Path(id): Path<String>,
-    Query(_ignored): Query<HashMap<String, String>>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    let Some(existing) = state.engine.get_rule(&id) else {
+    let caller_tenant = super::connectors::caller_tenant(caller.as_ref());
+    let Some(existing) = state.engine.get_rule(&id).filter(|r| {
+        super::connectors::tenant_visible(
+            &r.tenant,
+            caller_tenant,
+            query.get("ns").map(String::as_str),
+        )
+    }) else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({
@@ -973,7 +954,8 @@ pub async fn update_rule(
             tenant
         }
     };
-    if let Some(response) = refuse_forward_outside_default_tenant(&tenant, &actions) {
+    if let Some(response) = super::connectors::check_rule_action_tenants(&state, &tenant, &actions)
+    {
         return response;
     }
     match state.engine.replace_rule_in_tenant(
@@ -1005,7 +987,22 @@ pub async fn update_rule(
 /// 404 with the documented error code, not an empty body.
 /// Management-plane only; publish and deliver never touch this map
 /// (dispatch reads a snapshot).
-pub async fn delete_rule(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
+pub async fn delete_rule(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
+) -> Response {
+    let caller_tenant = super::connectors::caller_tenant(caller.as_ref());
+    if !state.engine.get_rule(&id).is_some_and(|r| {
+        super::connectors::tenant_visible(
+            &r.tenant,
+            caller_tenant,
+            query.get("ns").map(String::as_str),
+        )
+    }) {
+        return ApiError::NotFound(format!("rule {id:?} not found")).into_response();
+    }
     match state.engine.remove_rule(&id) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => ApiError::NotFound(format!("rule {id:?} not found")).into_response(),
@@ -1160,6 +1157,10 @@ pub(crate) enum ConnectorInsertError {
 /// the connector manager directly.
 pub struct ConnectorStore {
     inner: RwLock<Vec<serde_json::Value>>,
+    /// Owning tenant per connector id. Kept out of the connector JSON
+    /// document so connector-specific `tenant` fields (such as Pulsar)
+    /// are never overwritten.
+    pub(crate) tenants: RwLock<HashMap<String, String>>,
     /// Kernel config registry receiving every mutation (`None` in unit
     /// tests and standalone state, which stay memory-only).
     registry: RwLock<Option<Arc<broker_config::ConfigRegistry>>>,
@@ -1199,6 +1200,7 @@ impl ConnectorStore {
     pub fn new() -> Self {
         Self {
             inner: RwLock::new(Vec::new()),
+            tenants: RwLock::new(HashMap::new()),
             registry: RwLock::new(None),
             save_lock: Mutex::new(()),
         }
@@ -1232,6 +1234,7 @@ impl ConnectorStore {
             .write()
             .unwrap_or_else(|poison| poison.into_inner())
             .clear();
+        super::connectors::clear_tenants(self);
         if snapshot.connectors.connectors.is_empty() {
             *self
                 .registry
@@ -1246,6 +1249,10 @@ impl ConnectorStore {
         for entry in &snapshot.connectors.connectors {
             // Bare `file:`/`env:` references are valid stored configs:
             // keep the reference form instead of panicking on non-JSON.
+            self.set_tenant(
+                &entry.id,
+                broker_config::canonical_rule_tenant(&entry.tenant),
+            );
             let params = connector_store_doc(entry);
             restored.push((entry.id.clone(), entry.connector_type.clone(), params));
         }
@@ -1419,8 +1426,23 @@ impl ConnectorStore {
             .inner
             .write()
             .unwrap_or_else(|poison| poison.into_inner());
+        let mut removed_ids = Vec::new();
         let before = inner.len();
-        inner.retain(|c| !connector_doc_matches(c, id));
+        inner.retain(|c| {
+            if connector_doc_matches(c, id) {
+                if let Some(cid) = c
+                    .get("id")
+                    .or_else(|| c.get("name"))
+                    .and_then(|v| v.as_str())
+                {
+                    removed_ids.push(cid.to_string());
+                }
+                false
+            } else {
+                true
+            }
+        });
+        super::connectors::remove_tenants(self, &removed_ids, id);
         inner.len() != before
     }
 
@@ -1500,6 +1522,7 @@ impl ConnectorStore {
                     .unwrap_or("http")
                     .to_string();
                 let enable = body.get("enable").and_then(|v| v.as_bool()).unwrap_or(true);
+                let tenant = self.tenant_of(&id);
                 let mut params = body.clone();
                 if let Some(obj) = params.as_object_mut() {
                     obj.remove("status");
@@ -1509,6 +1532,7 @@ impl ConnectorStore {
                     id,
                     connector_type,
                     enable,
+                    tenant,
                     config: serde_json::to_string(&params).unwrap_or_else(|_| "{}".to_string()),
                 }
             })
@@ -2680,7 +2704,7 @@ fn connector_doc_matches(doc: &serde_json::Value, requested: &str) -> bool {
 /// [`ConnectorStore::export_conf`]); display values are derived here per
 /// request. Management-plane only: one short store lock plus lock-free
 /// manager lookups, and publish and deliver never call this.
-fn connector_live_view(
+pub(crate) fn connector_live_view(
     body: &serde_json::Value,
     engine: &broker_rules::RuleEngine,
 ) -> serde_json::Value {
@@ -2755,11 +2779,7 @@ pub(crate) fn resolve_action_connector(
     Some((connector_bare_name(&doc), doc))
 }
 
-/// Mask every secret in a connector document for any observable
-/// response. The one shared rule is `broker_config::secrets::mask_secrets`:
-/// a secret field shows `******` and a `file:`/`env:` reference shows its
-/// `<redacted:...>` marker, never the value. The store keeps the value.
-fn redact_connector_doc(value: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn redact_connector_doc(value: &serde_json::Value) -> serde_json::Value {
     broker_config::secrets::masked_secrets(value)
 }
 

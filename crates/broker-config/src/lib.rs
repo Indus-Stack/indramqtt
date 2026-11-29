@@ -1290,6 +1290,9 @@ pub struct ConnectorEntry {
     /// pre-persistence files load as `true`, the historical behaviour).
     #[serde(default = "default_connector_enabled")]
     pub enable: bool,
+    /// Tenant that owns the connector. Empty loads as `"default"`.
+    #[serde(default = "default_rule_tenant")]
+    pub tenant: String,
     /// Opaque connector configuration (URL, table, …); may be empty.
     /// The management API stores the full connector params here as a
     /// JSON document (everything the create call accepts except the
@@ -2498,6 +2501,9 @@ pub struct ActionEntry {
     /// pre-persistence files load as `true`, the historical behaviour).
     #[serde(default = "default_action_enabled")]
     pub enable: bool,
+    /// Tenant that owns the action. Empty loads as `"default"`.
+    #[serde(default = "default_rule_tenant")]
+    pub tenant: String,
     /// Opaque kind-specific configuration as a JSON document; may be empty.
     #[serde(default)]
     pub config: String,
@@ -5099,6 +5105,7 @@ mod tests {
                     id: "pgsql-main".to_string(),
                     connector_type: "pgsql".to_string(),
                     enable: true,
+                    tenant: "default".to_string(),
                     config: "postgres://root:pw@127.0.0.1:5432/db".to_string(),
                 }],
             },
@@ -5342,6 +5349,7 @@ mod tests {
                 id: String::new(),
                 connector_type: "mysql".to_string(),
                 enable: true,
+                tenant: "default".to_string(),
                 config: String::new(),
             }],
         };
@@ -5359,6 +5367,7 @@ mod tests {
                 id: "c1".to_string(),
                 connector_type: "not-a-connector".to_string(),
                 enable: true,
+                tenant: "default".to_string(),
                 config: String::new(),
             }],
         };
@@ -5614,12 +5623,14 @@ mod tests {
             id: "legacy-s3t".to_string(),
             connector_type: "s3_tables".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: "{}".to_string(),
         });
         snapshot.actions.actions.push(ActionEntry {
             id: "legacy-s3t".to_string(),
             action_type: "s3tables".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: "{}".to_string(),
         });
         std::fs::write(
@@ -5669,6 +5680,7 @@ mod tests {
                 id: "new-s3t".to_string(),
                 connector_type: "s3_tables".to_string(),
                 enable: true,
+                tenant: "default".to_string(),
                 config: "{}".to_string(),
             }],
         };
@@ -5693,12 +5705,14 @@ mod tests {
             id: "pending-timescaledb".to_string(),
             connector_type: "timescaledb".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: "{}".to_string(),
         });
         snapshot.actions.actions.push(ActionEntry {
             id: "pending-timescaledb".to_string(),
             action_type: "timescaledb".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: "{}".to_string(),
         });
         snapshot.sources.sources.push(SourceEntry {

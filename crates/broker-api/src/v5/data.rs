@@ -812,6 +812,7 @@ mod tests {
                 id: "pg".to_string(),
                 connector_type: "pgsql".to_string(),
                 enable: true,
+                tenant: "default".to_string(),
                 config: SENTINEL.to_string(),
             });
         snapshot
@@ -856,6 +857,7 @@ mod tests {
             id: "act-1".to_string(),
             action_type: "log".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: SENTINEL.to_string(),
         });
         snapshot.sources.sources.push(broker_config::SourceEntry {

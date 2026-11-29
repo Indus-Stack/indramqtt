@@ -34,6 +34,10 @@ pub mod std_sql;
 /// `FUNCTIONS.md`, implementations registered as user functions on the
 /// streaming engine's public registry. No engine source is changed.
 pub mod stdlib;
+/// Per-tenant key-value store for `kv_store_*` SQL functions (PV-09).
+pub mod tenant_kv;
+pub mod tenant_rules;
+pub use tenant_rules::validate_snapshot_rule_tenants;
 
 /// RX-01 embeddable rule-task runtime: broker rules on rekuiper's runtime
 /// (bounded [`rekuiper_core::StreamBus`] feed, per-rule tasks, sink bridge).
@@ -2305,19 +2309,7 @@ impl RuleEngine {
             }
             None => None,
         };
-        // R-TENANT: a connector forward carries no tenant label. Refuse
-        // one outside the default tenant after the SQL `INTO connector`
-        // desugar, so every create, replace, boot and reload path is
-        // gated at the engine.
-        if tenant != "default"
-            && actions
-                .iter()
-                .any(|action| matches!(action, RuleAction::ForwardConnector { .. }))
-        {
-            return Err(RuleEngineError::InvalidRule(format!(
-                "rule tenant {tenant:?} cannot forward to connector actions"
-            )));
-        }
+        self.validate_rule_action_tenants(&tenant, &actions)?;
         let (parsed_query, std_foreach, std_sources, std_has_wildcard, std_explicit_keys) =
             match &stripped_sql {
                 Some(sql) => {
@@ -2451,11 +2443,30 @@ impl RuleEngine {
     /// snapshot, in place on the same instance. Invalid stored rules
     /// fail loudly; metric counters reset to zero (see
     /// [`RuleEngine::from_snapshot`]).
+    fn validate_rule_action_tenants(
+        &self,
+        tenant: &str,
+        actions: &[RuleAction],
+    ) -> Result<(), RuleEngineError> {
+        tenant_rules::validate_rule_action_tenants(self.connectors(), tenant, actions)
+    }
+
     pub fn seed_from_registry(
         &self,
         registry: &Arc<broker_config::ConfigRegistry>,
     ) -> Result<(), RuleEngineError> {
-        self.seed_from_snapshot(&registry.snapshot().rules)?;
+        let snapshot = registry.snapshot();
+        validate_snapshot_rule_tenants(&snapshot.rules, &snapshot.actions, &snapshot.connectors)?;
+        for action in &snapshot.actions.actions {
+            let key = broker_config::v5_action_sink_key(&action.id);
+            let tenant = broker_config::canonical_rule_tenant(&action.tenant);
+            self.connectors().set_tenant(key, tenant);
+        }
+        for connector in &snapshot.connectors.connectors {
+            let tenant = broker_config::canonical_rule_tenant(&connector.tenant);
+            self.connectors().set_tenant(&connector.id, tenant);
+        }
+        self.seed_from_snapshot(&snapshot.rules)?;
         *self.registry.write() = Some(Arc::clone(registry));
         Ok(())
     }
@@ -2480,25 +2491,31 @@ impl RuleEngine {
     fn seed_from_snapshot(&self, conf: &broker_config::RulesConf) -> Result<(), RuleEngineError> {
         conf.validate()
             .map_err(|e| RuleEngineError::InvalidRule(format!("invalid rules snapshot: {e}")))?;
-        // Refuse a non-default forward before the clear, so a rejected
-        // reload or restore keeps the running rules. The per-entry gate
-        // below still covers a direct create or replace.
         for entry in &conf.rules {
             let tenant = broker_config::canonical_rule_tenant(&entry.tenant);
-            let explicit = entry.actions.iter().any(|action| {
-                matches!(
-                    action,
-                    broker_config::RuleActionEntry::ForwardConnector { .. }
-                )
-            });
-            let from_sql = match &entry.sql_query {
-                Some(sql) => split_into_connector(sql)?.1.is_some(),
-                None => false,
-            };
-            if tenant != "default" && (explicit || from_sql) {
-                return Err(RuleEngineError::InvalidRule(format!(
-                    "rule tenant {tenant:?} cannot forward to connector actions"
-                )));
+            if tenant == "default" {
+                continue;
+            }
+            for action in &entry.actions {
+                if let broker_config::RuleActionEntry::ForwardConnector { connector_id } = action {
+                    if self.connectors().tenant_of(connector_id).as_deref() != Some(tenant.as_str())
+                    {
+                        return Err(RuleEngineError::InvalidRule(format!(
+                            "rule tenant {tenant:?} cannot forward to connector {connector_id:?}"
+                        )));
+                    }
+                }
+            }
+            if let Some(sql) = &entry.sql_query {
+                if let Some(connector_id) = split_into_connector(sql)?.1 {
+                    if self.connectors().tenant_of(&connector_id).as_deref()
+                        != Some(tenant.as_str())
+                    {
+                        return Err(RuleEngineError::InvalidRule(format!(
+                            "rule tenant {tenant:?} cannot forward to connector {connector_id:?}"
+                        )));
+                    }
+                }
             }
         }
         for (_, task) in self.rule_tasks.write().drain() {
@@ -2772,19 +2789,13 @@ impl RuleEngine {
             }
             None => None,
         };
-        // R-TENANT: a connector forward carries no tenant label. Refuse
-        // one outside the default tenant after the SQL `INTO connector`
-        // desugar, so every create, replace, boot and reload path is
-        // gated at the engine.
-        if tenant != "default"
-            && actions
-                .iter()
-                .any(|action| matches!(action, RuleAction::ForwardConnector { .. }))
-        {
+        let tenant = broker_config::canonical_rule_tenant(&tenant);
+        if !broker_config::is_valid_rule_tenant(&tenant) {
             return Err(RuleEngineError::InvalidRule(format!(
-                "rule tenant {tenant:?} cannot forward to connector actions"
+                "tenant {tenant:?} is not valid (field `tenant`)"
             )));
         }
+        self.validate_rule_action_tenants(&tenant, &actions)?;
         let (parsed_query, std_foreach, std_sources, std_has_wildcard, std_explicit_keys) =
             match &stripped_sql {
                 Some(sql) => {
@@ -3838,9 +3849,9 @@ async fn rule_feeder_loop(config: RuleFeederConfig) {
         let Some(feeder) = runtime::split_stream_record(stream_record.data) else {
             continue;
         };
-        // One task serves one tenant. Records of other tenants
-        // never enter the feed.
-        if feeder.tenant != tenant {
+        // Global rules (`default`) evaluate all tenants; tenant rules
+        // evaluate only their own tenant.
+        if tenant != "default" && feeder.tenant != tenant {
             continue;
         }
         if !topic_filter.matches(&feeder.topic) {
@@ -3893,6 +3904,7 @@ async fn rule_feeder_loop(config: RuleFeederConfig) {
             record: record.clone(),
             payload_raw: None,
             rule_id: rule_id.clone(),
+            tenant: tenant.clone(),
             ..Default::default()
         };
         let _guard = stdlib::RuleContextGuard::enter(ctx);
@@ -4024,7 +4036,9 @@ impl RuleEngine {
             rules
                 .values()
                 .filter(|rule| {
-                    rule.enabled && rule.tenant == tenant && rule_matches_ingress(rule, topic)
+                    rule.enabled
+                        && (rule.tenant == tenant || rule.tenant == "default")
+                        && rule_matches_ingress(rule, topic)
                 })
                 .cloned()
                 .collect()
@@ -4181,7 +4195,9 @@ impl RuleEngine {
                     rules
                         .values()
                         .filter(|r| {
-                            r.enabled && r.tenant == tenant && rule_matches_ingress(r, &event.topic)
+                            r.enabled
+                                && (r.tenant == tenant || r.tenant == "default")
+                                && rule_matches_ingress(r, &event.topic)
                         })
                         .cloned()
                         .collect()
@@ -4208,7 +4224,7 @@ impl RuleEngine {
                     for data in outputs {
                         run_actions_in_tenant(
                             &rule.id,
-                            tenant,
+                            &rule.tenant,
                             &rule.actions,
                             &event.topic,
                             data,
@@ -6156,6 +6172,7 @@ fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> Vec<Byte
             &rule.parsed_query,
             payload,
             &rule.id,
+            &rule.tenant,
             Some(topic),
             Some(qos),
         )
@@ -6171,6 +6188,7 @@ fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> Vec<Byte
         payload_raw: std::str::from_utf8(payload).ok().map(str::to_string),
         payload_bytes: Some(payload.clone()),
         rule_id: rule.id.clone(),
+        tenant: rule.tenant.clone(),
         ..Default::default()
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);
@@ -6264,6 +6282,7 @@ fn apply_sql(
     parsed: &Option<SelectStmt>,
     payload: &Bytes,
     rule_id: &str,
+    tenant: &str,
     topic: Option<&Topic>,
     qos: Option<QoS>,
 ) -> Option<Bytes> {
@@ -6289,6 +6308,7 @@ fn apply_sql(
         payload_raw: std::str::from_utf8(payload).ok().map(str::to_string),
         payload_bytes: Some(payload.clone()),
         rule_id: rule_id.to_string(),
+        tenant: tenant.to_string(),
         ..Default::default()
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);

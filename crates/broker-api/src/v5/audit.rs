@@ -120,6 +120,7 @@ pub struct AuditEntry {
     pub http_status_code: u16,
     pub duration_ms: u64,
     pub tenant: String,
+    pub http_request: Option<serde_json::Value>,
 }
 
 impl AuditEntry {
@@ -142,6 +143,9 @@ impl AuditEntry {
         if !self.source_ip.trim().is_empty() {
             entry["source_ip"] = serde_json::Value::String(self.source_ip.clone());
         }
+        if let Some(http_request) = &self.http_request {
+            entry["http_request"] = http_request.clone();
+        }
         entry
     }
 }
@@ -163,6 +167,7 @@ pub struct AuditRecordInput {
     pub http_status_code: u16,
     pub duration_ms: u64,
     pub tenant: String,
+    pub http_request: Option<serde_json::Value>,
 }
 
 /// Bounded audit ring behind one short lock.
@@ -215,6 +220,7 @@ impl AuditLog {
             http_status_code: input.http_status_code,
             duration_ms: input.duration_ms,
             tenant,
+            http_request: input.http_request,
         };
         let Ok(mut ring) = self.inner.try_write() else {
             self.dropped_contention.fetch_add(1, Ordering::Relaxed);
@@ -700,6 +706,7 @@ mod tests {
             http_status_code: if result == OUTCOME_SUCCESS { 200 } else { 400 },
             duration_ms: 1,
             tenant: broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+            http_request: None,
         }
     }
 

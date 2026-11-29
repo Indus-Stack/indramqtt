@@ -28,11 +28,17 @@ import urllib.request
 
 
 _EPHEMERAL_K1_05 = None
+_K1_05_LOCK = threading.Lock()
 
 def _k1_05_dir() -> Path:
     global _EPHEMERAL_K1_05
-    if _EPHEMERAL_K1_05 is not None:
+    with _K1_05_LOCK:
+        if _EPHEMERAL_K1_05 is None:
+            _EPHEMERAL_K1_05 = _build_k1_05_dir()
         return _EPHEMERAL_K1_05
+
+
+def _build_k1_05_dir() -> Path:
     d = Path(tempfile.mkdtemp(prefix="indra-k1-05-"))
     for ca_prefix, cn in [("ca", "/CN=indra-k1-05-ca"), ("wrong-ca", "/CN=indra-wrong-ca")]:
         subprocess.run(
@@ -87,7 +93,6 @@ def _k1_05_dir() -> Path:
          "-in", str(exp_csr), "-out", str(d / "expired-client-cert.pem")],
         check=True, capture_output=True,
     )
-    _EPHEMERAL_K1_05 = d
     return d
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -3047,7 +3052,8 @@ class InventoryEntry(unittest.TestCase):
         other, ack = b.connect("jq-tenant-publisher", True)
         self.assertEqual(ack, "0000")
         publish(b, other, "inventory/jq", b'{"v":37}')
-        self.assertEqual(b.http("GET", "/api/v5/rules/inventoryjq/metrics")[1]["metrics"]["matched"], matched)
+        # PV-09: global rules evaluate messages published across all tenants.
+        self.assertEqual(b.http("GET", "/api/v5/rules/inventoryjq/metrics")[1]["metrics"]["matched"], matched + 1)
         b.stop()
         b.start()
         self.assertEqual(b.http("GET", "/api/v5/rule_engine"), (200, stored))
@@ -5010,8 +5016,32 @@ class InventoryEntry(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    import concurrent.futures
+
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(InventoryEntry)
-    if suite.countTestCases() < 86:
+    cases = list(suite)
+    if len(cases) < 86:
         raise SystemExit("inventory suite has no complete case set")
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    raise SystemExit(0 if result.wasSuccessful() else 1)
+    started = time.monotonic()
+
+    def _run_case(case):
+        res = unittest.TestResult()
+        case.run(res)
+        return res
+
+    failures = []
+    errors = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        for res in pool.map(_run_case, cases):
+            failures.extend(res.failures)
+            errors.extend(res.errors)
+    elapsed = time.monotonic() - started
+    for label, items in [("FAIL", failures), ("ERROR", errors)]:
+        for test_case, tb in items:
+            sys.stderr.write(f"{'=' * 70}\n{label}: {test_case}\n{'-' * 70}\n{tb}\n")
+    sys.stderr.write(f"{'-' * 70}\nRan {len(cases)} tests in {elapsed:.3f}s\n\n")
+    if failures or errors:
+        sys.stderr.write(f"FAILED (failures={len(failures)}, errors={len(errors)})\n")
+        raise SystemExit(1)
+    sys.stderr.write("OK\n")
+    raise SystemExit(0)

@@ -23,6 +23,7 @@ pub mod certs;
 pub mod clients;
 pub mod cluster;
 pub mod configs;
+pub mod connectors;
 pub mod data;
 pub mod delayed;
 pub mod empty_states;
@@ -773,22 +774,22 @@ pub fn protected_router() -> Router<ApiState> {
         .route("/rules/:id/test", post(rule_test::test_stored_rule))
         .route(
             "/connectors",
-            get(rules::list_connectors).post(rules::create_connector),
+            get(connectors::list_connectors).post(connectors::create_connector),
         )
         .route(
             "/connectors/:id",
-            get(rules::get_connector)
-                .put(rules::update_connector)
-                .delete(rules::delete_connector),
+            get(connectors::get_connector)
+                .put(connectors::update_connector)
+                .delete(connectors::delete_connector),
         )
-        .route("/connectors_probe", post(rules::probe_connector))
+        .route("/connectors_probe", post(connectors::probe_connector))
         // Connector enable flag (W3-19, C07-06): flips one connector's
         // enable bit with the flag honoured by rule dispatch via the
         // engine's lock-free snapshot. Management-plane only; publish and
         // deliver never touch the store.
         .route(
             "/connectors/:id/enable/:enable",
-            put(rules::set_connector_enabled),
+            put(connectors::set_connector_enabled),
         )
         // Connector lifecycle operation (W3-20, C07-07): `start`/`stop`
         // dispatch on the W3-17 connector store wired to the engine's
@@ -798,7 +799,7 @@ pub fn protected_router() -> Router<ApiState> {
         // store.
         .route(
             "/connectors/:id/:operation",
-            post(rules::run_connector_operation),
+            post(connectors::run_connector_operation),
         )
         // Node-scoped connector lifecycle operation (W3-22, C07-09):
         // single-node execution of the W3-20 operation path guarded by
@@ -807,7 +808,7 @@ pub fn protected_router() -> Router<ApiState> {
         // store.
         .route(
             "/nodes/:node/connectors/:id/:operation",
-            post(rules::run_node_connector_operation),
+            post(connectors::run_node_connector_operation),
         )
         // Actions (W3-02, C06-02..C06-04; W3-03, C06-05/C06-06):
         // paged list, validated create and delete with rule-reference

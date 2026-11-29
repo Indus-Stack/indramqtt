@@ -3423,6 +3423,24 @@
       "credential": "n/a"
     },
     {
+      "field": "state.connectors.connectors[].tenant",
+      "definition": "crates/broker-config/src/lib.rs:1295",
+      "type": "String",
+      "store": "data_dir/state.toml",
+      "reader": "broker-api/src/v5/rules.rs ConnectorStore and broker-api/src/v5/connectors.rs isolate connectors by tenant namespace.",
+      "condition": "default and full builds",
+      "restart": "no for API; load old state at boot",
+      "expectation": "Isolate tenant-scoped connectors while treating default as global.",
+      "current": "The runtime path reads the stored field.",
+      "evidence": "crates/broker-api/tests/tenant_resources_api.rs::tenant_rules_actions_connectors_crud_and_isolation",
+      "risk": "security",
+      "proposal": "apply (keep runtime reader)",
+      "owner": "new: PV-09 tenant-scoped connectors",
+      "legacy": "Keep supported old values; empty loads as default.",
+      "status": "evidence pending",
+      "credential": "n/a"
+    },
+    {
       "field": "state.connectors.connectors[].config",
       "definition": "crates/broker-config/src/lib.rs:999",
       "type": "String",
@@ -4356,6 +4374,24 @@
       "owner": "MV-01",
       "legacy": "Keep supported old values. Refuse new unsupported values before storage. Retain raw unsupported old security state, deny affected access, raise an alarm, and permit management read/delete (D2).",
       "status": "entry evidence",
+      "credential": "n/a"
+    },
+    {
+      "field": "state.actions.actions[].tenant",
+      "definition": "crates/broker-config/src/lib.rs:2506",
+      "type": "String",
+      "store": "data_dir/state.toml",
+      "reader": "broker-api/src/v5/actions.rs ActionStore and broker-rules/src/lib.rs isolate actions by tenant namespace.",
+      "condition": "default and full builds",
+      "restart": "no for API; load old state at boot",
+      "expectation": "Isolate tenant-scoped actions while treating default as global.",
+      "current": "The runtime path reads the stored field.",
+      "evidence": "crates/broker-api/tests/tenant_resources_api.rs::tenant_rules_actions_connectors_crud_and_isolation",
+      "risk": "security",
+      "proposal": "apply (keep runtime reader)",
+      "owner": "new: PV-09 tenant-scoped connectors",
+      "legacy": "Keep supported old values; empty loads as default.",
+      "status": "evidence pending",
       "credential": "n/a"
     },
     {

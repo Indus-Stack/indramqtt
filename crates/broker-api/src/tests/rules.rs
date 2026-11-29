@@ -211,12 +211,18 @@ async fn test_rules_tenant_round_trip_through_api_and_broker() {
         .engine
         .dispatch_ingress_in_tenant("tm04-a", &topic, &payload, QoS::AtMostOnce, &probe_obj)
         .await;
-    assert_eq!(fired, 1, "only the A rule fires for an A publish");
+    assert_eq!(
+        fired, 2,
+        "the A rule and the global default rule fire for an A publish"
+    );
     let fired = state
         .engine
         .dispatch_ingress_in_tenant("tm04-b", &topic, &payload, QoS::AtMostOnce, &probe_obj)
         .await;
-    assert_eq!(fired, 0, "no rule fires for a B publish");
+    assert_eq!(
+        fired, 1,
+        "only the global default rule fires for a B publish"
+    );
     let recorded = probe.recorded.lock().unwrap().clone();
     assert_eq!(recorded.len(), 1, "one output, from the A publish");
     assert_eq!(recorded[0], ("tm04-a".to_string(), "tm04/out".to_string()));

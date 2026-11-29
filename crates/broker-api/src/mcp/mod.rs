@@ -1045,6 +1045,7 @@ fn audit_tool_call(
         http_status_code: status,
         duration_ms: elapsed.as_millis().min(u128::from(u64::MAX)) as u64,
         tenant: broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+        http_request: None,
     });
 }
 

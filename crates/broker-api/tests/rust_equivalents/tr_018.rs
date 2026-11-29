@@ -83,6 +83,7 @@ fn tr_018_audit_record_keeps_odd_input_without_crash() {
         http_status_code: 200,
         duration_ms: 0,
         tenant: String::new(),
+        http_request: None,
     });
     assert_eq!(log.len(), 1);
     let rows = log.query(&AuditFilter {

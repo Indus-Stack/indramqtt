@@ -976,6 +976,7 @@ async fn mv03b_gcp_iot_refuses_at_create_update_probe_and_replays_stored_state()
             id: "mv03b-gcpiot-file".to_string(),
             connector_type: "gcp_iot".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: "{}".to_string(),
         });
     let (status, body_out) = server
@@ -1415,6 +1416,7 @@ async fn mv03b_pending_iot_kinds_refuse_at_probe_and_replay_stored_state() {
                 id: format!("mv03b-pending-file-{kind}"),
                 connector_type: kind.to_string(),
                 enable: true,
+                tenant: "default".to_string(),
                 config: "{}".to_string(),
             });
         let (status, out) = server

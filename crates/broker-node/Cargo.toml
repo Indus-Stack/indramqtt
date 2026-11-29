@@ -81,6 +81,10 @@ path = "tests/enhanced_auth.rs"
 name = "qos2_inbound_limits"
 path = "tests/qos2_inbound_limits.rs"
 
+[[test]]
+name = "tenant_rules_socket"
+path = "tests/tenant_rules_socket.rs"
+
 [dependencies]
 brokerlink = { workspace = true }
 broker-protocol = { workspace = true }

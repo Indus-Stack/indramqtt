@@ -234,6 +234,17 @@ async fn apply_candidate(
             "mqtt_users backend refused: {err}"
         ))));
     }
+    if let Err(err) = broker_rules::validate_snapshot_rule_tenants(
+        &candidate.rules,
+        &candidate.actions,
+        &candidate.connectors,
+    ) {
+        let _ = state.auth.apply_snapshot_conf(&previous.mqtt_users);
+        let _ = ensure_history_truncated(&state.config, history_len_before);
+        return Err(Box::new(apply_failed(format!(
+            "rules backend refused: {err}"
+        ))));
+    }
     if let Err(err) = state.engine.apply_snapshot_conf(&candidate.rules) {
         let _ = state.auth.apply_snapshot_conf(&previous.mqtt_users);
         let _ = ensure_history_truncated(&state.config, history_len_before);
@@ -362,6 +373,16 @@ async fn apply_restore(
     if let Err(err) = state.auth.apply_snapshot_conf(&candidate.mqtt_users) {
         return Err(Box::new(apply_failed(format!(
             "mqtt_users backend refused: {err}"
+        ))));
+    }
+    if let Err(err) = broker_rules::validate_snapshot_rule_tenants(
+        &candidate.rules,
+        &candidate.actions,
+        &candidate.connectors,
+    ) {
+        let _ = state.auth.apply_snapshot_conf(&previous.mqtt_users);
+        return Err(Box::new(apply_failed(format!(
+            "rules backend refused: {err}"
         ))));
     }
     if let Err(err) = state.engine.apply_snapshot_conf(&candidate.rules) {
@@ -1425,6 +1446,7 @@ mod tests {
                 id: "bad-conn".to_string(),
                 connector_type: "not-a-connector".to_string(),
                 enable: true,
+                tenant: "default".to_string(),
                 config: String::new(),
             });
         snapshot.rules.rules.push(broker_config::RuleEntry {
@@ -1505,6 +1527,7 @@ mod tests {
                         id: format!("mv02c-file-{kind}-{field}"),
                         connector_type: kind.to_string(),
                         enable: true,
+                        tenant: "default".to_string(),
                         config: connector.to_string(),
                     });
                 let (status, body) = harness
@@ -1944,6 +1967,7 @@ mod tests {
                 id: "c-secret".to_string(),
                 connector_type: "webhook".to_string(),
                 enable: false,
+                tenant: "default".to_string(),
                 config: "env:M105_TEST_SECRET".to_string(),
             });
         let (status, reload) = harness
@@ -2246,6 +2270,7 @@ mod tests {
                 id: "sb27-mysql".to_string(),
                 connector_type: "timescaledb".to_string(),
                 enable: true,
+                tenant: "default".to_string(),
                 config: "{}".to_string(),
             });
         let (status, body) = harness
@@ -2287,6 +2312,7 @@ mod tests {
                 id: "sb27-bad".to_string(),
                 connector_type: "not-a-connector".to_string(),
                 enable: true,
+                tenant: "default".to_string(),
                 config: String::new(),
             });
         let (status, _) = harness

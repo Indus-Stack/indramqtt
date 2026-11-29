@@ -493,6 +493,16 @@ pub async fn require_api_auth(
     }
 
     let audited = matches!(method.as_str(), "POST" | "PUT" | "DELETE");
+    let query_ns = req.uri().query().and_then(|q| {
+        q.split('&').find_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            if k == "ns" && !v.trim().is_empty() {
+                Some(v.trim().to_string())
+            } else {
+                None
+            }
+        })
+    });
     let mut req = req;
     req.extensions_mut().insert(info.clone());
     req.extensions_mut().insert(full_admin);
@@ -510,6 +520,17 @@ pub async fn require_api_auth(
         return response;
     }
     let status = response.status().as_u16();
+    let exec_tenant = info
+        .role
+        .tenant()
+        .map(str::to_string)
+        .or(query_ns)
+        .unwrap_or_else(|| broker_session::tenant::DEFAULT_TENANT_ID.to_string());
+    let http_request = if path.starts_with("/api/v5/rules") {
+        Some(serde_json::json!({ "namespace": exec_tenant }))
+    } else {
+        None
+    };
     state.audit.record(crate::v5::audit::AuditRecordInput {
         created_at_us: crate::v5::audit::now_micros(),
         node: state.node_id.clone(),
@@ -522,7 +543,8 @@ pub async fn require_api_auth(
         http_method: method.as_str().to_lowercase(),
         http_status_code: status,
         duration_ms: started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
-        tenant: broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+        tenant: exec_tenant,
+        http_request,
     });
     response
 }

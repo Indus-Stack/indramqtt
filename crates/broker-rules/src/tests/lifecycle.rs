@@ -161,8 +161,8 @@ fn window_transport_carries_ingress_tenant() {
     assert_eq!(feeder.topic.as_str(), "sensors/1");
 }
 
-/// A rule stored before tenancy serves the default tenant.
-/// It runs as before for default ingress, never for others.
+/// A rule stored before tenancy (tenant `default`) is a global rule.
+/// It evaluates messages published across all tenants.
 #[tokio::test]
 async fn pre_tenancy_rule_serves_default_tenant() {
     let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
@@ -190,10 +190,11 @@ async fn pre_tenancy_rule_serves_default_tenant() {
     let fired = engine
         .dispatch_ingress_in_tenant("tenant-a", &topic, &payload, QoS::AtMostOnce, &sink_obj)
         .await;
-    assert_eq!(fired, 0);
+    assert_eq!(fired, 1);
     let rows = sink.published.lock().unwrap().clone();
-    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].0, "default");
+    assert_eq!(rows[1].0, "default");
 }
 
 #[tokio::test]
