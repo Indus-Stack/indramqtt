@@ -2264,6 +2264,62 @@ mod tests {
     }
 
     #[test]
+    fn ws_and_wss_origin_and_proxy_settings_load_from_toml() {
+        let _serial = ENV_SERIAL.lock().expect("env serial");
+        let _ambient = EnvGuard::clear_all_indra();
+        let dir = unique_dir("ws-proxy-allow");
+        write(
+            &dir,
+            "indra.toml",
+            "[listeners.ws]\n\
+             check_origin_enable = true\n\
+             allow_origin_absence = false\n\
+             check_origins = \"https://app.example\"\n\
+             proxy_address_header = \"x-forwarded-for\"\n\
+             proxy_address_allow = []\n\
+             [listeners.wss]\n\
+             check_origin_enable = true\n\
+             allow_origin_absence = true\n\
+             check_origins = \"https://wss.example\"\n\
+             proxy_address_header = \"x-real-ip\"\n\
+             proxy_address_allow = [\"127.0.0.1/32\", \"::1/128\"]\n",
+        );
+        let resolved = load_layered(&dir, &CliOverrides::default()).expect("ws/wss settings load");
+        assert!(resolved.config().listeners.ws.check_origin_enable);
+        assert!(!resolved.config().listeners.ws.allow_origin_absence);
+        assert_eq!(
+            resolved.config().listeners.ws.check_origins,
+            "https://app.example"
+        );
+        assert_eq!(
+            resolved.config().listeners.ws.proxy_address_header,
+            "x-forwarded-for"
+        );
+        assert!(resolved
+            .config()
+            .listeners
+            .ws
+            .proxy_address_allow
+            .is_empty());
+
+        assert!(resolved.config().listeners.wss.check_origin_enable);
+        assert!(resolved.config().listeners.wss.allow_origin_absence);
+        assert_eq!(
+            resolved.config().listeners.wss.check_origins,
+            "https://wss.example"
+        );
+        assert_eq!(
+            resolved.config().listeners.wss.proxy_address_header,
+            "x-real-ip"
+        );
+        assert_eq!(
+            resolved.config().listeners.wss.proxy_address_allow,
+            vec!["127.0.0.1/32".to_string(), "::1/128".to_string()]
+        );
+        scrub(&dir);
+    }
+
+    #[test]
     fn docs_state_the_documented_precedence() {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let docs = manifest

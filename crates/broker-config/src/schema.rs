@@ -253,6 +253,46 @@ pub fn field_docs() -> Vec<FieldDoc> {
             requires_restart: None,
             },
             FieldDoc {
+                path: "listeners.ws.check_origin_enable",
+                setting_type: "bool",
+                default: "false",
+                range: "true | false",
+                doc: "Whether the WebSocket listener validates the HTTP Origin header.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "listeners.ws.allow_origin_absence",
+                setting_type: "bool",
+                default: "true",
+                range: "true | false",
+                doc: "Whether WebSocket upgrade requests without an Origin header are accepted.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "listeners.ws.check_origins",
+                setting_type: "string",
+                default: "\"http://localhost:18083, http://127.0.0.1:18083\"",
+                range: "comma-separated origin URLs, max 4096 bytes",
+                doc: "Comma-separated list of allowed Origin values for WebSocket upgrades.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "listeners.ws.proxy_address_header",
+                setting_type: "string",
+                default: "\"\"",
+                range: "HTTP header name or empty",
+                doc: "HTTP header used to resolve the client IP behind trusted proxies.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "listeners.ws.proxy_address_allow",
+                setting_type: "string list",
+                default: "[\"0.0.0.0/0\", \"::/0\"]",
+                range: "0..=64 IP or CIDR entries",
+                doc: "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.",
+            requires_restart: None,
+            },
+            FieldDoc {
                 path: "listeners.wss.enabled",
                 setting_type: "bool",
                 default: "false",
@@ -346,6 +386,46 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 default: "false",
                 range: "true | false",
                 doc: "Deprecated. Ignored. The kernel always serves this listener.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "listeners.wss.check_origin_enable",
+                setting_type: "bool",
+                default: "false",
+                range: "true | false",
+                doc: "Whether the secure WebSocket listener validates the HTTP Origin header.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "listeners.wss.allow_origin_absence",
+                setting_type: "bool",
+                default: "true",
+                range: "true | false",
+                doc: "Whether secure WebSocket upgrade requests without an Origin header are accepted.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "listeners.wss.check_origins",
+                setting_type: "string",
+                default: "\"http://localhost:18083, http://127.0.0.1:18083\"",
+                range: "comma-separated origin URLs, max 4096 bytes",
+                doc: "Comma-separated list of allowed Origin values for secure WebSocket upgrades.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "listeners.wss.proxy_address_header",
+                setting_type: "string",
+                default: "\"\"",
+                range: "HTTP header name or empty",
+                doc: "HTTP header used to resolve the client IP behind trusted proxies.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "listeners.wss.proxy_address_allow",
+                setting_type: "string list",
+                default: "[\"0.0.0.0/0\", \"::/0\"]",
+                range: "0..=64 IP or CIDR entries",
+                doc: "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.",
             requires_restart: None,
             },
             FieldDoc {
@@ -1385,6 +1465,84 @@ fn validate_client_cert_opts(
     Ok(())
 }
 
+// Reason: 64 CIDR entries cover multi-hop proxy topologies while bounding
+// per-handshake matching work.
+pub const MAX_PROXY_ALLOW_ENTRIES: usize = 64;
+
+// Reason: 4096 bytes allow dozens of origin URLs while preventing unbounded
+// header-check config.
+pub const MAX_CHECK_ORIGINS_BYTES: usize = 4096;
+
+/// Returns true when `entry` is a valid IP address or `address/prefix` CIDR.
+pub fn is_valid_ip_or_cidr(entry: &str) -> bool {
+    let trimmed = entry.trim();
+    if let Ok(_ip) = trimmed.parse::<std::net::IpAddr>() {
+        return true;
+    }
+    let Some((addr, prefix)) = trimmed.split_once('/') else {
+        return false;
+    };
+    let Ok(addr) = addr.trim().parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let Ok(bits) = prefix.trim().parse::<u8>() else {
+        return false;
+    };
+    match addr {
+        std::net::IpAddr::V4(_) => bits <= 32,
+        std::net::IpAddr::V6(_) => bits <= 128,
+    }
+}
+
+fn default_ws_check_origins() -> String {
+    "http://localhost:18083, http://127.0.0.1:18083".to_string()
+}
+
+// Reason: default matches standard reverse-proxy deployments for both IPv4
+// and IPv6 peers; operators narrow it to trusted proxy CIDRs.
+fn default_proxy_address_allow() -> Vec<String> {
+    vec!["0.0.0.0/0".to_string(), "::/0".to_string()]
+}
+
+fn validate_ws_proxy_and_origins(
+    prefix: &str,
+    check_origins: &str,
+    proxy_address_header: &str,
+    proxy_address_allow: &[String],
+) -> Result<(), ConfigError> {
+    if check_origins.len() > MAX_CHECK_ORIGINS_BYTES {
+        return Err(invalid(
+            &format!("{prefix}.check_origins"),
+            check_origins,
+            &format!("must be at most {MAX_CHECK_ORIGINS_BYTES} bytes"),
+        ));
+    }
+    if proxy_address_header.len() > 256 || proxy_address_header.contains(char::is_whitespace) {
+        return Err(invalid(
+            &format!("{prefix}.proxy_address_header"),
+            proxy_address_header,
+            "must be a valid HTTP header name or empty",
+        ));
+    }
+    if proxy_address_allow.len() > MAX_PROXY_ALLOW_ENTRIES {
+        return Err(invalid(
+            &format!("{prefix}.proxy_address_allow"),
+            &format!("{} entries", proxy_address_allow.len()),
+            &format!("must contain at most {MAX_PROXY_ALLOW_ENTRIES} entries"),
+        ));
+    }
+    for entry in proxy_address_allow {
+        if !is_valid_ip_or_cidr(entry) {
+            return Err(invalid(
+                &format!("{prefix}.proxy_address_allow"),
+                entry,
+                "must be a valid IP address or CIDR",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// MQTT-over-WebSocket listener.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WsListenerConf {
@@ -1400,6 +1558,21 @@ pub struct WsListenerConf {
     /// Deprecated. Ignored. The kernel always serves this listener.
     #[serde(default = "default_false")]
     pub native: bool,
+    /// Whether the WebSocket listener validates the HTTP Origin header.
+    #[serde(default = "default_false")]
+    pub check_origin_enable: bool,
+    /// Whether WebSocket upgrade requests without an Origin header are accepted.
+    #[serde(default = "default_true")]
+    pub allow_origin_absence: bool,
+    /// Comma-separated list of allowed Origin values for WebSocket upgrades.
+    #[serde(default = "default_ws_check_origins")]
+    pub check_origins: String,
+    /// HTTP header used to resolve the client IP behind trusted proxies.
+    #[serde(default)]
+    pub proxy_address_header: String,
+    /// Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.
+    #[serde(default = "default_proxy_address_allow")]
+    pub proxy_address_allow: Vec<String>,
 }
 
 // Reason: keeps the dashboard test console reachable without extra setup.
@@ -1418,6 +1591,11 @@ impl Default for WsListenerConf {
             bind: default_ws_bind(),
             path: default_ws_path(),
             native: false,
+            check_origin_enable: false,
+            allow_origin_absence: true,
+            check_origins: default_ws_check_origins(),
+            proxy_address_header: String::new(),
+            proxy_address_allow: default_proxy_address_allow(),
         }
     }
 }
@@ -1433,6 +1611,12 @@ impl WsListenerConf {
                 "must start with '/'",
             ));
         }
+        validate_ws_proxy_and_origins(
+            "listeners.ws",
+            &self.check_origins,
+            &self.proxy_address_header,
+            &self.proxy_address_allow,
+        )?;
         Ok(())
     }
 }
@@ -1476,6 +1660,21 @@ pub struct WssListenerConf {
     /// Source for the bind client identifier from the client certificate.
     #[serde(default = "default_cert_as")]
     pub peer_cert_as_clientid: String,
+    /// Whether the secure WebSocket listener validates the HTTP Origin header.
+    #[serde(default = "default_false")]
+    pub check_origin_enable: bool,
+    /// Whether secure WebSocket upgrade requests without an Origin header are accepted.
+    #[serde(default = "default_true")]
+    pub allow_origin_absence: bool,
+    /// Comma-separated list of allowed Origin values for secure WebSocket upgrades.
+    #[serde(default = "default_ws_check_origins")]
+    pub check_origins: String,
+    /// HTTP header used to resolve the client IP behind trusted proxies.
+    #[serde(default)]
+    pub proxy_address_header: String,
+    /// Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.
+    #[serde(default = "default_proxy_address_allow")]
+    pub proxy_address_allow: Vec<String>,
 }
 
 // Reason: TODO(parity): no canonical secure-WebSocket port is decided yet;
@@ -1499,6 +1698,11 @@ impl Default for WssListenerConf {
             fail_if_no_peer_cert: false,
             peer_cert_as_username: default_cert_as(),
             peer_cert_as_clientid: default_cert_as(),
+            check_origin_enable: false,
+            allow_origin_absence: true,
+            check_origins: default_ws_check_origins(),
+            proxy_address_header: String::new(),
+            proxy_address_allow: default_proxy_address_allow(),
         }
     }
 }
@@ -1538,6 +1742,12 @@ impl WssListenerConf {
             self.fail_if_no_peer_cert,
             self.verify_client_cert,
             &self.cacertfile,
+        )?;
+        validate_ws_proxy_and_origins(
+            "listeners.wss",
+            &self.check_origins,
+            &self.proxy_address_header,
+            &self.proxy_address_allow,
         )?;
         Ok(())
     }
@@ -3168,6 +3378,16 @@ fn list_field(name: &'static str, doc: &'static str) -> SchemaField {
     }
 }
 
+fn str_list_field(name: &'static str, default: &[&str], doc: &'static str) -> SchemaField {
+    SchemaField {
+        name,
+        field_type: "array",
+        default: serde_json::json!(default),
+        description: doc,
+        extra: serde_json::json!({"items": {"type": "string"}}),
+    }
+}
+
 fn superusers_field() -> SchemaField {
     SchemaField {
         name: "superusers",
@@ -3311,6 +3531,31 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                 ),
                 bool_field("ws.native", false, "Deprecated. Ignored. The kernel always serves this listener."),
                 bool_field(
+                    "ws.check_origin_enable",
+                    false,
+                    "Whether the WebSocket listener validates the HTTP Origin header.",
+                ),
+                bool_field(
+                    "ws.allow_origin_absence",
+                    true,
+                    "Whether WebSocket upgrade requests without an Origin header are accepted.",
+                ),
+                str_field(
+                    "ws.check_origins",
+                    "http://localhost:18083, http://127.0.0.1:18083",
+                    "Comma-separated list of allowed Origin values for WebSocket upgrades.",
+                ),
+                str_field(
+                    "ws.proxy_address_header",
+                    "",
+                    "HTTP header used to resolve the client IP behind trusted proxies.",
+                ),
+                str_list_field(
+                    "ws.proxy_address_allow",
+                    &["0.0.0.0/0", "::/0"],
+                    "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.",
+                ),
+                bool_field(
                     "wss.enabled",
                     false,
                     "Whether the secure WebSocket listener accepts connections.",
@@ -3368,6 +3613,31 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                     "disabled",
                     &["disabled", "cn", "dn"],
                     "Source for the bind client identifier from the client certificate.",
+                ),
+                bool_field(
+                    "wss.check_origin_enable",
+                    false,
+                    "Whether the secure WebSocket listener validates the HTTP Origin header.",
+                ),
+                bool_field(
+                    "wss.allow_origin_absence",
+                    true,
+                    "Whether secure WebSocket upgrade requests without an Origin header are accepted.",
+                ),
+                str_field(
+                    "wss.check_origins",
+                    "http://localhost:18083, http://127.0.0.1:18083",
+                    "Comma-separated list of allowed Origin values for secure WebSocket upgrades.",
+                ),
+                str_field(
+                    "wss.proxy_address_header",
+                    "",
+                    "HTTP header used to resolve the client IP behind trusted proxies.",
+                ),
+                str_list_field(
+                    "wss.proxy_address_allow",
+                    &["0.0.0.0/0", "::/0"],
+                    "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.",
                 ),
                 bool_field(
                     "api.enabled",

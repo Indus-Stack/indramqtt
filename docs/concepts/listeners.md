@@ -117,6 +117,42 @@ PY
 hello-listeners
 ```
 
+## WebSocket Origin and proxy headers
+
+The `ws` and `wss` listeners validate the HTTP `Origin` header and resolve client IP addresses from trusted proxy headers during the WebSocket handshake.
+
+```mermaid
+flowchart LR
+    Client["WebSocket client"] --> CheckOrigin{"check_origin_enable?"}
+    CheckOrigin -- "true, mismatch or disallowed absence" --> Reject403["HTTP 403 Forbidden"]
+    CheckOrigin -- "false or allowed" --> CheckProxy{"Peer in proxy_address_allow?"}
+    CheckProxy -- "yes, valid header IP" --> ResolvedIp["Use first untrusted header IP"]
+    CheckProxy -- "no, empty, or invalid" --> PeerIp["Keep socket peer IP"]
+    ResolvedIp --> Mqtt["MQTT session (${peerhost}, bans, client details)"]
+    PeerIp --> Mqtt
+```
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `check_origin_enable` | `false` | Enables HTTP `Origin` header validation on `ws` and `wss` upgrades. |
+| `allow_origin_absence` | `true` | Allows upgrade requests that omit the `Origin` header when origin checks are enabled. |
+| `check_origins` | `"http://localhost:18083, http://127.0.0.1:18083"` | Comma-separated list of allowed `Origin` values. |
+| `proxy_address_header` | `""` | HTTP header name (for example `"x-forwarded-for"`) carrying forwarded client IP addresses. |
+| `proxy_address_allow` | `["0.0.0.0/0", "::/0"]` | Trusted proxy IP addresses or CIDR ranges. |
+
+Configure these fields under `[listeners.ws]` or `[listeners.wss]` in `indra.toml`, or update them at runtime with `PUT /api/v5/listeners/{id}` (`ws:default` or `wss:default`).
+
+```toml no-test
+# Reason: illustrative snippet showing optional WebSocket origin and proxy settings.
+[listeners.ws]
+bind = "0.0.0.0:8083"
+check_origin_enable = true
+allow_origin_absence = false
+check_origins = "https://app.example, https://admin.example:8443"
+proxy_address_header = "x-forwarded-for"
+proxy_address_allow = ["127.0.0.1/32", "10.0.0.0/8"]
+```
+
 ## Limits
 
 - `listeners.tcp.max_connections` caps concurrent TCP clients. Default is 1000000. One million connections fits a large single-node deployment.

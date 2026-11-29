@@ -1052,30 +1052,204 @@ fn packet_cap(shared: &Shared) -> usize {
     (cap as usize).min(broker_session::MAX_PACKET_SIZE_WIRE as usize)
 }
 
+/// Per-handshake WebSocket origin and proxy header options read from
+/// `ListenerStore`.
+struct WsHandshakeOptions {
+    check_origin_enable: bool,
+    allow_origin_absence: bool,
+    check_origins: String,
+    proxy_address_header: String,
+    proxy_address_allow: Vec<String>,
+}
+
+impl Default for WsHandshakeOptions {
+    fn default() -> Self {
+        Self {
+            check_origin_enable: false,
+            allow_origin_absence: true,
+            check_origins: "http://localhost:18083, http://127.0.0.1:18083".to_string(),
+            proxy_address_header: String::new(),
+            proxy_address_allow: vec!["0.0.0.0/0".to_string(), "::/0".to_string()],
+        }
+    }
+}
+
+fn load_ws_handshake_options(shared: &Shared, listener_id: &str) -> WsHandshakeOptions {
+    let mut opts = WsHandshakeOptions::default();
+    let Some(record) = shared.listener_store.get(listener_id) else {
+        return opts;
+    };
+    let Some(ws) = record.websocket.as_ref().and_then(|v| v.as_object()) else {
+        return opts;
+    };
+    if let Some(v) = ws.get("check_origin_enable").and_then(|v| v.as_bool()) {
+        opts.check_origin_enable = v;
+    }
+    if let Some(v) = ws.get("allow_origin_absence").and_then(|v| v.as_bool()) {
+        opts.allow_origin_absence = v;
+    }
+    if let Some(v) = ws.get("check_origins").and_then(|v| v.as_str()) {
+        opts.check_origins = v.to_string();
+    }
+    if let Some(v) = ws.get("proxy_address_header").and_then(|v| v.as_str()) {
+        opts.proxy_address_header = v.to_string();
+    }
+    if let Some(arr) = ws.get("proxy_address_allow").and_then(|v| v.as_array()) {
+        opts.proxy_address_allow = arr
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect();
+    }
+    opts
+}
+
+enum IpCidr {
+    V4 { net: u32, mask: u32 },
+    V6 { net: u128, mask: u128 },
+}
+
+impl IpCidr {
+    fn parse(entry: &str) -> Option<Self> {
+        let trimmed = entry.trim();
+        if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+            return Some(match ip {
+                std::net::IpAddr::V4(v4) => Self::V4 {
+                    net: u32::from(v4),
+                    mask: u32::MAX,
+                },
+                std::net::IpAddr::V6(v6) => Self::V6 {
+                    net: u128::from(v6),
+                    mask: u128::MAX,
+                },
+            });
+        }
+        let (addr, prefix) = trimmed.split_once('/')?;
+        let ip = addr.trim().parse::<std::net::IpAddr>().ok()?;
+        let bits = prefix.trim().parse::<u8>().ok()?;
+        match ip {
+            std::net::IpAddr::V4(v4) if bits <= 32 => {
+                let mask = if bits == 0 { 0 } else { !0u32 << (32 - bits) };
+                Some(Self::V4 {
+                    net: u32::from(v4) & mask,
+                    mask,
+                })
+            }
+            std::net::IpAddr::V6(v6) if bits <= 128 => {
+                let mask = if bits == 0 { 0 } else { !0u128 << (128 - bits) };
+                Some(Self::V6 {
+                    net: u128::from(v6) & mask,
+                    mask,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn matches(&self, ip: std::net::IpAddr) -> bool {
+        match (self, ip) {
+            (Self::V4 { net, mask }, std::net::IpAddr::V4(v4)) => (u32::from(v4) & *mask) == *net,
+            (Self::V6 { net, mask }, std::net::IpAddr::V6(v6)) => (u128::from(v6) & *mask) == *net,
+            _ => false,
+        }
+    }
+}
+
+fn ws_origin_allowed(headers: &http::HeaderMap, opts: &WsHandshakeOptions) -> bool {
+    if !opts.check_origin_enable {
+        return true;
+    }
+    let Some(origin_val) = headers.get(http::header::ORIGIN) else {
+        return opts.allow_origin_absence;
+    };
+    let Ok(origin_str) = origin_val.to_str() else {
+        return false;
+    };
+    let origin = origin_str.trim().trim_end_matches('/');
+    if origin.is_empty() {
+        return false;
+    }
+    opts.check_origins
+        .split(',')
+        .map(|entry| entry.trim().trim_end_matches('/'))
+        .filter(|entry| !entry.is_empty())
+        .any(|allowed| allowed == "*" || origin.eq_ignore_ascii_case(allowed))
+}
+
+fn resolve_ws_client_ip(
+    headers: &http::HeaderMap,
+    peer_ip: std::net::IpAddr,
+    opts: &WsHandshakeOptions,
+) -> String {
+    let header_name = opts.proxy_address_header.trim();
+    if header_name.is_empty() || opts.proxy_address_allow.is_empty() {
+        return peer_ip.to_string();
+    }
+    let allow_cidrs: Vec<IpCidr> = opts
+        .proxy_address_allow
+        .iter()
+        .filter_map(|entry| IpCidr::parse(entry))
+        .collect();
+    if !allow_cidrs.iter().any(|cidr| cidr.matches(peer_ip)) {
+        return peer_ip.to_string();
+    }
+    let mut entries: Vec<&str> = Vec::new();
+    for val in headers.get_all(header_name) {
+        let Ok(raw) = val.to_str() else {
+            return peer_ip.to_string();
+        };
+        entries.extend(raw.split(',').map(str::trim));
+    }
+    if entries.is_empty() || entries.iter().all(|entry| entry.is_empty()) {
+        return peer_ip.to_string();
+    }
+    let mut leftmost_valid: Option<std::net::IpAddr> = None;
+    for entry in entries.iter().rev() {
+        let Ok(ip) = entry.parse::<std::net::IpAddr>() else {
+            return peer_ip.to_string();
+        };
+        if !allow_cidrs.iter().any(|cidr| cidr.matches(ip)) {
+            return ip.to_string();
+        }
+        leftmost_valid = Some(ip);
+    }
+    leftmost_valid.unwrap_or(peer_ip).to_string()
+}
+
+fn ws_error_response(status: u16, message: &str) -> http::Response<Option<String>> {
+    http::Response::builder()
+        .status(status)
+        .body(Some(message.to_string()))
+        .unwrap_or_else(|_| {
+            http::Response::builder()
+                .status(status)
+                .body(None)
+                // INVARIANT: Static HTTP error response with empty body is always valid HTTP.
+                .expect("empty error response builds")
+        })
+}
+
 /// Checks the WebSocket upgrade request.
-/// The path must match. The client must offer the `mqtt` subprotocol.
-/// The answer selects `mqtt`. A wrong path gets 404.
-/// A missing subprotocol gets 400.
+/// The path must match. When origin validation is enabled, the Origin
+/// header must match `check_origins` (or be absent when
+/// `allow_origin_absence` is true). The client must offer the `mqtt`
+/// subprotocol. The answer selects `mqtt`. A wrong path gets 404.
+/// A disallowed origin gets 403. A missing subprotocol gets 400.
 // The callback returns the HTTP response type of the library.
 // That type exceeds the lint limit. The signature is fixed.
 #[allow(clippy::result_large_err)]
 fn ws_upgrade_answer(
     req: &Request,
     path: &str,
+    opts: &WsHandshakeOptions,
+    peer_ip: std::net::IpAddr,
+    resolved_ip: &mut String,
     mut resp: Response,
 ) -> Result<Response, http::Response<Option<String>>> {
     if req.uri().path() != path {
-        let denied = http::Response::builder()
-            .status(404)
-            .body(Some("Unknown WS path".to_string()))
-            .unwrap_or_else(|_| {
-                http::Response::builder()
-                    .status(404)
-                    .body(None)
-                    // INVARIANT: Static 404 response with empty body is always valid HTTP.
-                    .expect("empty 404 builds")
-            });
-        return Err(denied);
+        return Err(ws_error_response(404, "Unknown WS path"));
+    }
+    if !ws_origin_allowed(req.headers(), opts) {
+        return Err(ws_error_response(403, "Origin not allowed"));
     }
     let wants_mqtt = req
         .headers()
@@ -1088,18 +1262,9 @@ fn ws_upgrade_answer(
         })
         .unwrap_or(false);
     if !wants_mqtt {
-        let denied = http::Response::builder()
-            .status(400)
-            .body(Some("mqtt subprotocol required".to_string()))
-            .unwrap_or_else(|_| {
-                http::Response::builder()
-                    .status(400)
-                    .body(None)
-                    // INVARIANT: Static 400 response with empty body is always valid HTTP.
-                    .expect("empty 400 builds")
-            });
-        return Err(denied);
+        return Err(ws_error_response(400, "mqtt subprotocol required"));
     }
+    *resolved_ip = resolve_ws_client_ip(req.headers(), peer_ip, opts);
     resp.headers_mut().insert(
         "Sec-WebSocket-Protocol",
         // INVARIANT: Static header value "mqtt" is valid ASCII and never fails to parse.
@@ -1150,11 +1315,15 @@ pub(super) async fn serve_native_ws(
         let accepted_at = Instant::now();
         tokio::spawn(async move {
             let _slot = slot;
+            let ws_opts = load_ws_handshake_options(&shared, "ws:default");
+            let mut resolved_ip = peer.ip().to_string();
             let mut ws = match tokio::time::timeout(
                 CONNECT_TIMEOUT,
                 tokio_tungstenite::accept_hdr_async_with_config(
                     HandshakeLimit::new(stream),
-                    |req: &Request, resp: Response| ws_upgrade_answer(req, &path, resp),
+                    |req: &Request, resp: Response| {
+                        ws_upgrade_answer(req, &path, &ws_opts, peer.ip(), &mut resolved_ip, resp)
+                    },
                     Some(ws_bound_config(cap)),
                 ),
             )
@@ -1179,7 +1348,7 @@ pub(super) async fn serve_native_ws(
             let io = WsIo::new(ws, cap);
             if let Err(e) = run_connection(
                 io,
-                peer.ip().to_string(),
+                resolved_ip,
                 conn_id,
                 shared,
                 "ws",
@@ -1256,11 +1425,15 @@ pub(super) async fn serve_native_wss(
                     }
                 };
             let peer_cert = peer_cert_fields(tls.get_ref().1.peer_certificates());
+            let ws_opts = load_ws_handshake_options(&shared, "wss:default");
+            let mut resolved_ip = peer.ip().to_string();
             let mut ws = match tokio::time::timeout(
                 CONNECT_TIMEOUT,
                 tokio_tungstenite::accept_hdr_async_with_config(
                     HandshakeLimit::new(tls),
-                    |req: &Request, resp: Response| ws_upgrade_answer(req, &path, resp),
+                    |req: &Request, resp: Response| {
+                        ws_upgrade_answer(req, &path, &ws_opts, peer.ip(), &mut resolved_ip, resp)
+                    },
                     Some(ws_bound_config(cap)),
                 ),
             )
@@ -1288,7 +1461,7 @@ pub(super) async fn serve_native_wss(
             let io = WsIo::new(ws, cap);
             if let Err(e) = run_connection(
                 io,
-                peer.ip().to_string(),
+                resolved_ip,
                 conn_id,
                 shared,
                 "wss",
