@@ -186,15 +186,28 @@ async fn recv(sock: &mut TcpStream) -> (u8, Vec<u8>) {
     (head[0], body)
 }
 
+/// Wait for the socket to close within `STEP`.
+/// A timeout names the calling line.
 async fn expect_closed(sock: &mut TcpStream) {
+    let location = std::panic::Location::caller();
     let mut buf = [0u8; 16];
-    let res = tokio::time::timeout(STEP, sock.read(&mut buf))
-        .await
-        .expect("eof timeout");
-    match res {
-        Ok(0) | Err(_) => {}
-        Ok(n) => panic!("expected closed socket, got {n} bytes"),
-    }
+    tokio::time::timeout(STEP, async move {
+        loop {
+            match sock.read(&mut buf).await {
+                Ok(0) => return,
+                Ok(_) => {}
+                Err(_) => return,
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|e| {
+        panic!(
+            "{}:{}: socket did not close within STEP: {e}",
+            location.file(),
+            location.line()
+        );
+    });
 }
 
 fn push_varint(mut n: usize, out: &mut Vec<u8>) {
