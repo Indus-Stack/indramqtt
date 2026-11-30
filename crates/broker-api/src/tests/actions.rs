@@ -1658,7 +1658,6 @@ async fn action_types_lists_documented_names() {
         "redis",
         "rabbitmq",
         "pulsar",
-        "rocketmq",
         "confluent_producer",
     ] {
         assert!(

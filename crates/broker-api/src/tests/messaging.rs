@@ -164,117 +164,6 @@ impl Mv03aRedisFake {
     }
 }
 
-/// One captured RocketMQ envelope of the MV-03a RocketMQ fake.
-#[cfg(test)]
-struct Mv03aRocketFake {
-    port: u16,
-    received: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
-    _task: tokio::task::JoinHandle<()>,
-    connections: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
-}
-
-#[cfg(test)]
-impl Drop for Mv03aRocketFake {
-    #[cfg(test)]
-    fn drop(&mut self) {
-        // Stop the listener and every accepted connection. A
-        // dropped fake must refuse the next publish, as a stopped
-        // server does. Finished handles are not kept.
-        self._task.abort();
-        let mut connections = self.connections.lock().expect("fake tracks connections");
-        for connection in connections.drain(..) {
-            connection.abort();
-        }
-    }
-}
-
-#[cfg(test)]
-impl Mv03aRocketFake {
-    #[cfg(test)]
-    async fn start() -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind fake");
-        Self::serve(listener).await
-    }
-
-    #[cfg(test)]
-    async fn start_on(port: u16) -> Self {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .expect("rebind fake");
-        Self::serve(listener).await
-    }
-
-    #[cfg(test)]
-    async fn serve(listener: tokio::net::TcpListener) -> Self {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let port = listener.local_addr().expect("fake addr").port();
-        let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let connections: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
-            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let task_received = std::sync::Arc::clone(&received);
-        let task_connections = std::sync::Arc::clone(&connections);
-        let task = tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let received = std::sync::Arc::clone(&task_received);
-                let connection = tokio::spawn(async move {
-                    let mut stream = stream;
-                    loop {
-                        let mut prefix = [0u8; 5];
-                        if stream.read_exact(&mut prefix).await.is_err() {
-                            return;
-                        }
-                        assert_eq!(prefix[0], 0x01, "envelope version");
-                        let len = u32::from_be_bytes([prefix[1], prefix[2], prefix[3], prefix[4]])
-                            as usize;
-                        let mut body = vec![0u8; len];
-                        if stream.read_exact(&mut body).await.is_err() {
-                            return;
-                        }
-                        let envelope: serde_json::Value =
-                            serde_json::from_slice(&body).expect("envelope is JSON");
-                        received.lock().expect("fake records").push(envelope);
-                        let ack = br#"{"code":0}"#;
-                        let mut framed = (ack.len() as u32).to_be_bytes().to_vec();
-                        framed.extend_from_slice(ack);
-                        if stream.write_all(&framed).await.is_err() {
-                            return;
-                        }
-                    }
-                });
-                let mut tracked = task_connections.lock().expect("fake tracks connections");
-                tracked.retain(|connection| !connection.is_finished());
-                tracked.push(connection);
-            }
-        });
-        Self {
-            port,
-            received,
-            _task: task,
-            connections,
-        }
-    }
-
-    #[cfg(test)]
-    async fn wait_for(&self, count: usize) -> Vec<serde_json::Value> {
-        for _ in 0..300 {
-            let got = self.received.lock().expect("fake reads").clone();
-            if got.len() >= count {
-                return got;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        panic!(
-            "rocketmq fake got {} envelopes, wanted {count}",
-            self.received.lock().expect("fake reads").len()
-        );
-    }
-}
-
 /// AMQP frame helpers for the MV-03a RabbitMQ fake: method frames
 /// carry class and method ids; content frames are captured raw.
 #[cfg(feature = "rabbitmq")]
@@ -949,212 +838,47 @@ async fn mv03a_redis_delivers_updates_and_recovers_through_the_broker() {
 }
 
 #[tokio::test]
-async fn mv03a_rocketmq_delivers_updates_and_recovers_through_the_broker() {
-    let _connector_guard = CONNECTOR_TEST_SERIAL.lock().await;
+async fn mv03a_rocketmq_is_pending_refuses_create() {
     let dir = unique_data_dir("mv03a-rocketmq");
     let registry = Arc::new(ConfigRegistry::load(&dir).expect("fresh data dir loads defaults"));
-    let fake = Mv03aRocketFake::start().await;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
-    let servers = format!("127.0.0.1:{}", fake.port);
 
-    let (status, _) = server
-        .post_auth(
-            "/api/v5/connectors",
-            json!({"type": "rocketmq", "name": "mv03a-rmq", "servers": servers,
-                       "access_key": "k", "secret_key": "s"}),
-            &token,
-        )
-        .await;
-    assert_eq!(status, 201);
+    // Item 1: v5 create connector refuses with ALREADY_EXISTS.
     let (status, body) = server
         .post_auth(
             "/api/v5/connectors",
-            json!({"type": "rocketmq", "name": "mv03a-rmq-half",
-                       "servers": servers, "access_key": "k"}),
+            json!({"type": "rocketmq", "name": "mv03a-rmq", "servers": "127.0.0.1:9999",
+                   "access_key": "k", "secret_key": "s"}),
             &token,
         )
         .await;
+    assert_eq!(status, 400, "create connector must refuse: {body}");
+    assert_eq!(body["code"], "ALREADY_EXISTS");
     assert_eq!(
-        status, 400,
-        "a half ACL pair refuses at build, tested here at create: {body}"
+        body["message"],
+        "connector type rocketmq is not available in this broker"
     );
-    let (status, _) = server
-            .post_auth(
-                "/api/v5/actions",
-                json!({"type": "rocketmq", "name": "mv03a-rmq-act",
-                       "connector": "mv03a-rmq",
-                       "parameters": {"topic": "events", "tag": "t1", "key": "${client_id}-${message_id}", "strategy": "key_dispatch"}}),
-                &token,
-            )
-            .await;
-    assert_eq!(status, 201);
-    let (status, _) = server
-        .post_auth(
-            "/api/v5/rules",
-            json!({"id": "mv03a-rmq-rule", "name": "mv03a-rmq-rule",
-                       "sql": "SELECT * FROM \"mv03a/rocketmq\"", "actions": ["mv03a-rmq-act"]}),
-            &token,
-        )
-        .await;
-    assert_eq!(status, 201);
 
-    mv02b_publish(
-        &server,
-        &token,
-        "mv03a/rocketmq",
-        "{\"client_id\":\"edge-5\"}",
-    )
-    .await;
-    let got = fake.wait_for(1).await;
-    assert_eq!(got[0]["topic"], json!("events"));
-    let messages = got[0]["messages"].as_array().expect("envelope messages");
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0]["system_properties"]["tag"], json!("t1"));
-    assert_eq!(
-        messages[0]["system_properties"]["keys"],
-        json!(["edge-5-0"])
-    );
-    assert!(
-        got[0]["authorization"]
-            .as_str()
-            .unwrap_or("")
-            .starts_with("MQ k:"),
-        "the keyed envelope carries a signature"
-    );
-    mv02b_wait_success(&server, &token, "mv03a-rmq-act", 1).await;
-
-    let (status, _) = server
-        .put_auth(
-            "/api/v5/actions/mv03a-rmq-act",
-            json!({"type": "rocketmq", "name": "mv03a-rmq-act",
-                       "connector": "mv03a-rmq",
-                       "parameters": {"topic": "events", "tag": "t2"}}),
-            &token,
-        )
-        .await;
-    assert_eq!(status, 200);
-    mv02b_publish(
-        &server,
-        &token,
-        "mv03a/rocketmq",
-        "{\"client_id\":\"edge-5\"}",
-    )
-    .await;
-    let got = fake.wait_for(2).await;
-    assert_eq!(
-        got[1]["messages"][0]["system_properties"]["tag"],
-        json!("t2")
-    );
-    mv02b_wait_success(&server, &token, "mv03a-rmq-act", 2).await;
-
+    // Item 2: v5 create action refuses with ALREADY_EXISTS.
     let (status, body) = server
-        .put_auth(
-            "/api/v5/actions/mv03a-rmq-act",
+        .post_auth(
+            "/api/v5/actions",
             json!({"type": "rocketmq", "name": "mv03a-rmq-act",
-                       "connector": "mv03a-rmq",
-                       "parameters": {"strategy": "bogus"}}),
+                   "connector": "mv03a-rmq",
+                   "parameters": {"topic": "events"}}),
             &token,
         )
         .await;
-    assert_eq!(status, 400, "an unknown strategy refuses: {body}");
-    mv02b_publish(
-        &server,
-        &token,
-        "mv03a/rocketmq",
-        "{\"client_id\":\"edge-5\"}",
-    )
-    .await;
-    let got = fake.wait_for(3).await;
+    assert_eq!(status, 400, "create action must refuse: {body}");
+    assert_eq!(body["code"], "ALREADY_EXISTS");
     assert_eq!(
-        got[2]["messages"][0]["system_properties"]["tag"],
-        json!("t2"),
-        "the refused update keeps the old target"
+        body["message"],
+        "connector type rocketmq is not available in this broker"
     );
-    mv02b_wait_success(&server, &token, "mv03a-rmq-act", 3).await;
 
-    let down_port = fake.port;
-    drop(fake);
-    mv02b_publish(
-        &server,
-        &token,
-        "mv03a/rocketmq",
-        "{\"client_id\":\"edge-5\"}",
-    )
-    .await;
-    mv03a_wait_failed(&server, &token, "mv03a-rmq-act", 1).await;
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    let fake = Mv03aRocketFake::start_on(down_port).await;
-    mv02b_publish(
-        &server,
-        &token,
-        "mv03a/rocketmq",
-        "{\"client_id\":\"edge-5\"}",
-    )
-    .await;
-    let got = fake.wait_for(1).await;
-    let bodies: Vec<String> = got
-        .iter()
-        .flat_map(|envelope| envelope["messages"].as_array().cloned().unwrap_or_default())
-        .filter_map(|message| {
-            use base64::Engine;
-            base64::engine::general_purpose::STANDARD
-                .decode(message["body_b64"].as_str().unwrap_or(""))
-                .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-        })
-        .collect();
-    assert!(
-        bodies.iter().any(|body| body.contains("edge-5")),
-        "the restart redelivers: {bodies:?}"
-    );
-    mv02b_wait_success(&server, &token, "mv03a-rmq-act", 4).await;
-
-    // A connector update through the production entry keeps delivery.
-    let (status, _) = server
-        .put_auth(
-            "/api/v5/connectors/mv03a-rmq",
-            json!({"type": "rocketmq", "name": "mv03a-rmq",
-                       "servers": format!("127.0.0.1:{}", fake.port),
-                       "access_key": "k", "secret_key": "s"}),
-            &token,
-        )
-        .await;
-    assert_eq!(status, 200);
-    // A restart keeps the stored connector and delivery resumes.
-    let restart_port = fake.port;
-    drop(fake);
     drop(server);
     drop(registry);
-    let reloaded = Arc::new(ConfigRegistry::load(&dir).expect("reload data dir"));
-    let (server, _state) = TestServer::start_with_registry(reloaded).await;
-    // The restart keeps the changed password. Use it.
-    let (status, body) = server
-        .post(
-            "/api/v5/login",
-            json!({"username": "admin", "password": "Adm1n-test-pass!"}),
-        )
-        .await;
-    assert_eq!(status, 200);
-    assert_eq!(body["must_change_password"], json!(false));
-    let token = body["token"].as_str().expect("login token").to_string();
-    let (status, _) = server
-        .get_auth("/api/v5/connectors/mv03a-rmq", &token)
-        .await;
-    assert_eq!(status, 200, "stored connector survives the restart");
-    let fake = Mv03aRocketFake::start_on(restart_port).await;
-    mv02b_publish(
-        &server,
-        &token,
-        "mv03a/rocketmq",
-        "{\"client_id\":\"edge-5\"}",
-    )
-    .await;
-    let got = fake.wait_for(1).await;
-    assert_eq!(got[0]["topic"], json!("events"));
-    mv02b_wait_success(&server, &token, "mv03a-rmq-act", 1).await;
-    drop(_state);
-    drop(server);
     std::fs::remove_dir_all(&dir).ok();
 }
 

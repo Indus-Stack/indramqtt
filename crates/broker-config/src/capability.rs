@@ -612,8 +612,8 @@ pub static KIND_ROWS: &[KindRow] = &[
         name: "rocketmq",
         aliases: &[],
         family: "message-broker",
-        owner: "MV-03a",
-        state: KindState::Ready,
+        owner: "RM-01",
+        state: KindState::Pending("RM-01"),
         connector: true,
         action: true,
         source: true,
@@ -1143,7 +1143,7 @@ mod tests {
         assert!(is_kind_ready("confluent"));
         assert!(is_kind_ready("rabbitmq"));
         assert!(is_kind_ready("pulsar"));
-        assert!(is_kind_ready("rocketmq"));
+        assert_eq!(kind_state("rocketmq"), Some(KindState::Pending("RM-01")));
         assert!(is_kind_ready("mqtt_bridge"));
         assert!(is_kind_ready("mqtt"));
         assert!(is_kind_ready("redis"));

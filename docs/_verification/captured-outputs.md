@@ -126,8 +126,6 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `connectors/redis.md` | 211 | `redis` |
 | `connectors/redshift.md` | 89 | `disconnected` |
 | `connectors/redshift.md` | 249 | `delivered` |
-| `connectors/rocketmq.md` | 96 | `ok` |
-| `connectors/rocketmq.md` | 224 | `rocketmq` |
 | `connectors/s3.md` | 97 | `ok` |
 | `connectors/s3_tables.md` | 69 | `refused` |
 | `connectors/snowflake.md` | 92 | `ok` |
@@ -251,4 +249,4 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `security/tls.md` | 93 | `ok` |
 | `security/tls.md` | 103 | `OK` |
 
-The run captured 235 blocks. Each output matches its page.
+The run captured 233 blocks. Each output matches its page.

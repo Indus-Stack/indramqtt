@@ -2288,26 +2288,7 @@ pub async fn build_connector(
             "confluent" | "confluent_kafka" | "confluent_cloud" => Err("connector kind `confluent` is not compiled in: missing feature `confluent`; rebuild with `--features confluent` or `--all-features`"
                 .to_string()),
             "rocketmq" | "rocket_mq" | "apache_rocketmq" => {
-                let config: broker_connectors_enterprise::RocketMqSinkConfig =
-                    serde_json::from_value(req.config.clone())
-                        .map_err(|e| format!("invalid rocketmq config: {e}"))?;
-                config
-                    .validate()
-                    .map_err(|e| format!("invalid rocketmq config: {e}"))?;
-                // All configs use the vendor path.
-                // Reason: the vendor server only speaks remoting.
-                let transport: std::sync::Arc<
-                    dyn broker_connectors_enterprise::rocketmq::RocketMqTransport,
-                > = std::sync::Arc::new(
-                    broker_connectors_enterprise::rocketmq::RemotingRocketMqTransport::new(
-                        &config,
-                    )
-                    .map_err(|e| format!("invalid rocketmq transport: {e}"))?,
-                );
-                let sink = broker_connectors_enterprise::RocketMqSink::new(config, transport)
-                    .map_err(|e| format!("invalid rocketmq sink: {e}"))?;
-                Ok(("rocketmq".to_string(), std::sync::Arc::new(sink)
-                    as std::sync::Arc<dyn broker_connectors::Sink>))
+                Err("connector type rocketmq is not available in this broker".to_string())
             }
             #[cfg(feature = "mongodb")]
             "mongodb" | "mongo" | "documentdb" => {

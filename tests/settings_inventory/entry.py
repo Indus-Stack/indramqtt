@@ -3271,39 +3271,11 @@ class InventoryEntry(unittest.TestCase):
                   "topic": "selected_topic", "access_key": access, "secret_key": secret,
                   "security_token": session, "batch_size": 1,
                   "buffer_capacity": 1, "linger_ms": 10, "timeout_ms": 1200}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
-        self.create_forwarding_action_rule(b, config, "inventoryqueuerule", "inventory/queue", {
-            "topic": "selected_topic", "tag": "selected-tag", "strategy": "key_dispatch", "key": "selected-key-${client_id}"})
-        for attempt in range(2):
-            if attempt:
-                b.stop()
-                b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventoryqueue")
-            self.assertEqual(status, 200)
-            kept = {key: value for key, value in config.items() if key not in ("secret_key", "security_token")}
-            self.assert_fields_kept(stored, kept)
-            self.assertEqual(stored.get("access_key"), access)
-            self.assertNotEqual(stored.get("secret_key"), secret)
-            self.assertNotEqual(stored.get("security_token"), session)
-            self.assertTrue(secret not in json.dumps(stored), "secret must not render in a read")
-            self.assertTrue(session not in json.dumps(stored), "security token must not render in a read")
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventoryqueue", {**config, "topic": "bad topic"})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventoryqueue") == (200, stored))
-            pub, ack = b.connect("queue-publisher-" + str(attempt))
-            self.assertEqual(ack, "0000")
-            payload = b'{"client_id":"payload-client","v":173}'
-            publish(b, pub, "inventory/queue", payload)
-            ext, body = captured.get(timeout=10)
-            self.assertEqual(ext.get("topic"), "selected_topic")
-            self.assertEqual(body, payload)
-            self.assertEqual(ext.get("AccessKey"), access)
-            self.assertTrue("Signature" in ext)
-            self.assertEqual(ext.get("SecurityToken"), session)
-            self.assertTrue("payload-client" in ext.get("properties", ""))
-            self.assertTrue("selected-tag" in ext.get("properties", ""))
-            self.assertTrue("selected-key" in ext.get("properties", ""))
-            while not captured.empty():
-                captured.get_nowait()
+        # rocketmq is pending (RM-01): create refuses with 400.
+        status, result = b.http("POST", "/api/v5/connectors", config)
+        self.assertEqual(status, 400)
+        self.assertEqual(result["code"], "ALREADY_EXISTS")
+        self.assertIn("not available in this broker", result["message"])
 
     # // AZ-01 inventory: current behaviour; owner MV-03b
     def test_rsa_stream_applies_identity_key_and_bytes_but_accepts_loopback_lookalikes(self):

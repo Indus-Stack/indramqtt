@@ -60,7 +60,7 @@ flowchart LR
 | rabbitmq | rabbit, amqp | message-broker | MV-03a | ready | yes | yes | yes | rabbitmq |
 | redis |  | message-broker | MV-03a | ready | yes | yes | yes | - |
 | redshift |  | relational | MV-02a | ready | yes | yes | yes | - |
-| rocketmq |  | message-broker | MV-03a | ready | yes | yes | yes | - |
+| rocketmq |  | message-broker | RM-01 | pending RM-01 | yes | yes | yes | - |
 | s3 | minio | object-store | MV-02d | ready | yes | yes | yes | s3 |
 | snowflake | snowflake_streaming, snowflake_aggregated | object-store | MV-02d | ready | yes | yes | yes | - |
 | sparkplug_b | sparkplug, spb | device | MV-03c | ready | yes | yes | yes | - |

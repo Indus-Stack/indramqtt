@@ -30,3 +30,13 @@ The stored connector record keeps the canonical type name.
 | `es` | `elasticsearch` | 201 Created | Ergonomic short alias for Elasticsearch connectors. |
 
 See the [Reference index](./index.md) for other API documentation.
+
+## Pending connector kinds
+
+A connector kind that is not yet ready in the MVP is pending until its owning ticket sets it `ready`.
+Create and update answer `400 ALREADY_EXISTS` and carry `connector type <kind> is not available in this broker`.
+Nothing is stored. Pending kinds are omitted from `action_types` and connector listings.
+
+| Kind | Ticket | State | Refusal |
+| --- | --- | --- | --- |
+| `rocketmq` | RM-01 | pending RM-01 | `connector type rocketmq is not available in this broker` |
