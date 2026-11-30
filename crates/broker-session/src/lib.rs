@@ -717,6 +717,11 @@ pub struct Qos2InboundEntry {
     pub retain: bool,
     pub arrival_at: std::time::Instant,
     pub payload: Bytes,
+    /// MQTT 5.0 properties from the original PUBLISH packet.
+    /// Preserved so that PUBREL delivery forwards them to subscribers.
+    pub v5_format: u8,
+    pub v5_expiry: Option<u32>,
+    pub v5_users: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// One QoS 2 downlink held from the moment it is written toward a

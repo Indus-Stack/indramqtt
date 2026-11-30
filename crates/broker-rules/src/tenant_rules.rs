@@ -1,5 +1,5 @@
 use crate::{split_into_connector, RuleAction, RuleEngineError};
-use broker_config::{canonical_rule_tenant, v5_action_sink_id};
+use broker_config::{canonical_rule_tenant, v5_action_sink_id, v5_action_sink_key, FullSnapshot};
 use broker_connectors::ConnectorManager;
 use std::sync::Arc;
 
@@ -67,6 +67,25 @@ pub fn validate_snapshot_rule_tenants(
                 )));
             }
         }
+    }
+    Ok(())
+}
+
+/// Validate snapshot rule tenants, then bind each snapshot action and
+/// connector to its tenant on the connector manager.
+pub fn bind_snapshot_tenants(
+    connectors: &Arc<ConnectorManager>,
+    snapshot: &FullSnapshot,
+) -> Result<(), RuleEngineError> {
+    validate_snapshot_rule_tenants(&snapshot.rules, &snapshot.actions, &snapshot.connectors)?;
+    for action in &snapshot.actions.actions {
+        let key = v5_action_sink_key(&action.id);
+        let tenant = canonical_rule_tenant(&action.tenant);
+        connectors.set_tenant(key, tenant);
+    }
+    for connector in &snapshot.connectors.connectors {
+        let tenant = canonical_rule_tenant(&connector.tenant);
+        connectors.set_tenant(&connector.id, tenant);
     }
     Ok(())
 }

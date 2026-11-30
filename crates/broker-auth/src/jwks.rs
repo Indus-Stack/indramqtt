@@ -607,9 +607,10 @@ impl JwksAuthenticator {
         Ok(())
     }
 
-    /// Verify the signature plus `exp` (always) and `iss`/`aud` (when
-    /// configured) against one cached key. Every refusal logs the `kid`
-    /// and the reason, never the token.
+    /// Verify the signature and `iss`/`aud` (when configured) against one
+    /// cached key. A present `exp` is checked; a missing `exp` verifies
+    /// with `expires_at = 0`, which callers read as no auth deadline.
+    /// Every refusal logs the `kid` and the reason, never the token.
     fn verify_with(
         &self,
         entry: &CachedKey,
@@ -627,6 +628,12 @@ impl JwksAuthenticator {
         })?;
         let mut validation = jsonwebtoken::Validation::new(alg);
         validation.leeway = self.inner.config.effective_skew();
+        // `exp` is not a required claim: a token without it carries no
+        // auth deadline. A present `exp` is still checked (`validate_exp`
+        // stays on), so expiry validation is not weakened. This matches spec
+        // item 2: JWT re-auth with no `exp` cancels the auth-expiry timer
+        // rather than failing the token.
+        validation.required_spec_claims.remove("exp");
         // `iss`/`aud` validate only when set (both default to `None`,
         // meaning skip); an empty configured value keeps the skip so
         // signature-plus-expiry deployments keep working.

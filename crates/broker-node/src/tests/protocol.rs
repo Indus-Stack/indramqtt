@@ -1356,8 +1356,8 @@ async fn publish_v5_delivery_carries_subscription_id() {
     let (meta, payload) = encode_publish_meta("id/topic", 0, 0, false, b"v");
     let (_, deliveries) = apply_publish(&publish_frame(62, 1, meta, payload), &shared).await;
     assert_eq!(deliveries.len(), 1);
-    let sub_id =
-        decode_publish_out_sub_id(&deliveries[0].1.metadata).expect("downlink meta decodes");
+    let sub_id = crate::v5_props::decode_publish_out_sub_id(&deliveries[0].1.metadata)
+        .expect("downlink meta decodes");
     assert_eq!(sub_id, 7);
 }
 
@@ -1392,14 +1392,15 @@ async fn publish_v5_delivery_forwards_properties() {
     );
     let (_, deliveries) = apply_publish(&publish_frame(62, 1, meta, payload), &shared).await;
     assert_eq!(deliveries.len(), 1);
-    let props = crate::decode_publish_out_props(&deliveries[0].1.metadata).expect("props decode");
+    let props =
+        crate::v5_props::decode_publish_out_props(&deliveries[0].1.metadata).expect("props decode");
     assert_eq!(props.format, 1);
     assert_eq!(props.expiry, Some(3600));
     assert_eq!(props.users.len(), 1);
     assert_eq!(props.users[0].0, b"k".to_vec());
     assert_eq!(props.users[0].1, b"v".to_vec());
-    let sub_id =
-        decode_publish_out_sub_id(&deliveries[0].1.metadata).expect("downlink meta decodes");
+    let sub_id = crate::v5_props::decode_publish_out_sub_id(&deliveries[0].1.metadata)
+        .expect("downlink meta decodes");
     assert_eq!(sub_id, 9);
 }
 
@@ -1500,8 +1501,8 @@ async fn subscribe_v5_options_isolate_two_tenants_through_broker() {
     let (_, deliveries) = apply_publish(&publish_frame(112, 4, meta, payload), &shared).await;
     assert_eq!(deliveries.len(), 1, "B delivers once");
     assert_eq!(deliveries[0].0, 112, "B's publish stays in B");
-    let sub_id =
-        decode_publish_out_sub_id(&deliveries[0].1.metadata).expect("downlink meta decodes");
+    let sub_id = crate::v5_props::decode_publish_out_sub_id(&deliveries[0].1.metadata)
+        .expect("downlink meta decodes");
     assert_eq!(sub_id, 6, "delivery carries B's identifier, never A's");
 }
 

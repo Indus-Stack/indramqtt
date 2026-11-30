@@ -676,7 +676,7 @@ pub fn is_qos0_publish_out(frame: &BrokerFrame) -> bool {
     let known_len = meta.len() == old_len
         || meta.len() == old_len + 2
         || meta.len() == old_len + 2 + 4
-        || meta.len() >= old_len + 2 + 4 + 7;
+        || meta.len() >= old_len + 2 + 4 + 4;
     if !known_len {
         return false;
     }
@@ -3177,18 +3177,32 @@ mod tests {
         assert!(super::is_qos0_publish_out(&qos0_frame(1, 9)));
         assert!(!super::is_qos0_publish_out(&qos1_frame(1, 9)));
         // A QoS 0 frame with the alias, the subscription identifier and
-        // forwarded MQTT 5 properties (format, expiry, one user pair) is
-        // sheddable too.
+        // forwarded MQTT 5 properties (format, expiry_presence, optional expiry,
+        // one user pair) is sheddable too.
         let mut meta = qos0_frame(1, 9).metadata.to_vec();
         meta.extend_from_slice(&0u16.to_be_bytes());
         meta.extend_from_slice(&7u32.to_be_bytes());
         meta.push(1);
-        meta.extend_from_slice(&0u32.to_be_bytes());
+        meta.push(0);
         meta.extend_from_slice(&1u16.to_be_bytes());
         meta.extend_from_slice(&[0, 1, b'k', 0, 1, b'v']);
-        let with_props = BrokerFrame::new(brokerlink::OpCode::PublishOut, 1, 0, meta, vec![9u8])
-            .expect("valid frame");
-        assert!(super::is_qos0_publish_out(&with_props));
+        let with_props_no_expiry =
+            BrokerFrame::new(brokerlink::OpCode::PublishOut, 1, 0, meta, vec![9u8])
+                .expect("valid frame");
+        assert!(super::is_qos0_publish_out(&with_props_no_expiry));
+        // Same with message expiry present.
+        let mut meta2 = qos0_frame(1, 9).metadata.to_vec();
+        meta2.extend_from_slice(&0u16.to_be_bytes());
+        meta2.extend_from_slice(&7u32.to_be_bytes());
+        meta2.push(1);
+        meta2.push(1);
+        meta2.extend_from_slice(&30u32.to_be_bytes());
+        meta2.extend_from_slice(&1u16.to_be_bytes());
+        meta2.extend_from_slice(&[0, 1, b'k', 0, 1, b'v']);
+        let with_props_expiry =
+            BrokerFrame::new(brokerlink::OpCode::PublishOut, 1, 0, meta2, vec![9u8])
+                .expect("valid frame");
+        assert!(super::is_qos0_publish_out(&with_props_expiry));
     }
 
     #[test]

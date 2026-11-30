@@ -2309,7 +2309,7 @@ impl RuleEngine {
             }
             None => None,
         };
-        self.validate_rule_action_tenants(&tenant, &actions)?;
+        tenant_rules::validate_rule_action_tenants(self.connectors(), tenant.as_str(), &actions)?;
         let (parsed_query, std_foreach, std_sources, std_has_wildcard, std_explicit_keys) =
             match &stripped_sql {
                 Some(sql) => {
@@ -2443,29 +2443,12 @@ impl RuleEngine {
     /// snapshot, in place on the same instance. Invalid stored rules
     /// fail loudly; metric counters reset to zero (see
     /// [`RuleEngine::from_snapshot`]).
-    fn validate_rule_action_tenants(
-        &self,
-        tenant: &str,
-        actions: &[RuleAction],
-    ) -> Result<(), RuleEngineError> {
-        tenant_rules::validate_rule_action_tenants(self.connectors(), tenant, actions)
-    }
-
     pub fn seed_from_registry(
         &self,
         registry: &Arc<broker_config::ConfigRegistry>,
     ) -> Result<(), RuleEngineError> {
         let snapshot = registry.snapshot();
-        validate_snapshot_rule_tenants(&snapshot.rules, &snapshot.actions, &snapshot.connectors)?;
-        for action in &snapshot.actions.actions {
-            let key = broker_config::v5_action_sink_key(&action.id);
-            let tenant = broker_config::canonical_rule_tenant(&action.tenant);
-            self.connectors().set_tenant(key, tenant);
-        }
-        for connector in &snapshot.connectors.connectors {
-            let tenant = broker_config::canonical_rule_tenant(&connector.tenant);
-            self.connectors().set_tenant(&connector.id, tenant);
-        }
+        tenant_rules::bind_snapshot_tenants(self.connectors(), &snapshot)?;
         self.seed_from_snapshot(&snapshot.rules)?;
         *self.registry.write() = Some(Arc::clone(registry));
         Ok(())
@@ -2795,7 +2778,7 @@ impl RuleEngine {
                 "tenant {tenant:?} is not valid (field `tenant`)"
             )));
         }
-        self.validate_rule_action_tenants(&tenant, &actions)?;
+        tenant_rules::validate_rule_action_tenants(self.connectors(), tenant.as_str(), &actions)?;
         let (parsed_query, std_foreach, std_sources, std_has_wildcard, std_explicit_keys) =
             match &stripped_sql {
                 Some(sql) => {

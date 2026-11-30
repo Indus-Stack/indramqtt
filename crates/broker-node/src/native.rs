@@ -1991,7 +1991,7 @@ struct PublishOutMeta<'a> {
 
 /// Decodes `TopicLen:16 | Topic | PacketId:16 | QoS | Retain | Dup`,
 /// then optionally `Alias:16`, then optionally `SubId:32`, then
-/// optionally `Format | Expiry:32 | UserCount:16 | pairs`.
+/// optionally `Format | ExpiryPresence | Expiry?:32 | UserCount:16 | pairs`.
 pub(crate) fn encoded_publish_out_len(frame: &BrokerFrame, level: u8) -> Option<usize> {
     let publish = decode_publish_out(&frame.metadata)?;
     let mut out = Vec::new();
@@ -2058,13 +2058,30 @@ fn decode_publish_out(meta: &[u8]) -> Option<PublishOutMeta<'_>> {
     if rest.is_empty() {
         return Some(parsed);
     }
-    if rest.len() < 7 {
+    if rest.len() < 2 {
         return None;
     }
     parsed.payload_format = rest[0];
-    parsed.message_expiry = u32::from_be_bytes([rest[1], rest[2], rest[3], rest[4]]);
-    let count = usize::from(u16::from_be_bytes([rest[5], rest[6]]));
-    rest = &rest[7..];
+    let presence = rest[1];
+    match presence {
+        0 => {
+            parsed.message_expiry = 0;
+            rest = &rest[2..];
+        }
+        1 => {
+            if rest.len() < 6 {
+                return None;
+            }
+            parsed.message_expiry = u32::from_be_bytes([rest[2], rest[3], rest[4], rest[5]]);
+            rest = &rest[6..];
+        }
+        _ => return None,
+    }
+    if rest.len() < 2 {
+        return None;
+    }
+    let count = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
+    rest = &rest[2..];
     for _ in 0..count {
         if rest.len() < 2 {
             return None;
@@ -3085,7 +3102,7 @@ async fn drain_inbound(
                         wire::encode_auth(reason, Some(&method), Some(&data), &mut sink.out.lock());
                         conn.reauth_deadline = Some(
                             Instant::now()
-                                + Duration::from_secs(reauth::DEFAULT_REAUTH_TIMEOUT_SECS),
+                                + Duration::from_secs(reauth::default_reauth_timeout_secs()),
                         );
                     }
                     reauth::Outcome::Success {
@@ -3171,7 +3188,7 @@ mod tests {
                 .subscription_id,
             7
         );
-        meta.extend_from_slice(&[1, 0, 0, 0, 60, 0, 1, 0, 1, b'k', 0, 1, b'v']);
+        meta.extend_from_slice(&[1, 1, 0, 0, 0, 60, 0, 1, 0, 1, b'k', 0, 1, b'v']);
         let full = decode_publish_out(&meta).expect("property form");
         assert_eq!((full.payload_format, full.message_expiry), (1, 60));
         assert_eq!(full.users, vec![(b"k".to_vec(), b"v".to_vec())]);

@@ -264,6 +264,33 @@ fn puback(packet_id: u16) -> Vec<u8> {
     ]
 }
 
+fn pubrec(packet_id: u16) -> Vec<u8> {
+    vec![
+        0x50,
+        0x02,
+        packet_id.to_be_bytes()[0],
+        packet_id.to_be_bytes()[1],
+    ]
+}
+
+fn pubcomp(packet_id: u16) -> Vec<u8> {
+    vec![
+        0x70,
+        0x02,
+        packet_id.to_be_bytes()[0],
+        packet_id.to_be_bytes()[1],
+    ]
+}
+
+fn pubrel(packet_id: u16) -> Vec<u8> {
+    vec![
+        0x62,
+        0x02,
+        packet_id.to_be_bytes()[0],
+        packet_id.to_be_bytes()[1],
+    ]
+}
+
 fn disconnect() -> Vec<u8> {
     vec![0xE0, 0x00]
 }
@@ -727,6 +754,126 @@ async fn live_inflight_message_expiry_drops_stale() {
         "delivery.dropped.expired should increase by 1"
     );
 
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn qos2_retransmit_dup_decrements_expiry() {
+    let kernel = boot().await;
+    let mqtt_port = kernel.mqtt_port;
+    let _api_port = kernel.api_port;
+
+    // Subscriber connects with clean=false, subscribes QoS 2.
+    let mut sub = mqtt_connect(mqtt_port, "client-qos2-sub", false, Some(3600)).await;
+    let sub_packet = subscribe(1, "test/qos2/expiry", 2);
+    let (cmd, body) = send_recv(&mut sub, &sub_packet).await;
+    assert_eq!(cmd, 0x90, "suback cmd: {cmd:02x}");
+    let (_pid, qos) = parse_suback(&body);
+    assert_eq!(qos, 2, "suback qos: {qos}");
+
+    // Publisher connects and publishes QoS 2 with MEI=30.
+    let mut pub_sock = mqtt_connect(mqtt_port, "client-qos2-pub", true, None).await;
+    let p = publish(
+        false,
+        2,
+        false,
+        50,
+        "test/qos2/expiry",
+        b"qos2-expiry-payload",
+        Some(30),
+    );
+    let (cmd, _body) = send_recv(&mut pub_sock, &p).await;
+    assert_eq!(cmd, 0x50, "pubrec for qos2: {cmd:02x}");
+
+    // Complete publisher QoS 2 handshake so broker delivers to subscriber.
+    let (cmd, _body) = send_recv(&mut pub_sock, &pubrel(50)).await;
+    assert_eq!(cmd, 0x70, "pubcomp for qos2: {cmd:02x}");
+    drop(pub_sock);
+
+    // Subscriber receives the initial PUBLISH (QoS 2, DUP=0, MEI=30).
+    let (cmd, body) = read_packet(&mut sub).await;
+    assert_eq!(cmd, 0x34, "initial publish cmd: {cmd:02x}");
+    let (_pid, topic, payload, expiry) = parse_publish(&body);
+    assert_eq!(topic, "test/qos2/expiry");
+    assert_eq!(payload, b"qos2-expiry-payload");
+    assert_eq!(expiry, Some(30), "initial expiry: {expiry:?}");
+
+    // Withhold PUBREC and disconnect.
+    send_only(&mut sub, &disconnect()).await;
+    drop(sub);
+
+    // Wait long enough for the expiry to decrement.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    // Reconnect with the same client_id (clean=false).
+    let mut sub2 = mqtt_connect(mqtt_port, "client-qos2-sub", false, Some(3600)).await;
+
+    // The broker should retransmit with DUP=1 and decremented MEI.
+    let (cmd, body) = read_packet(&mut sub2).await;
+    assert_eq!(cmd, 0x3C, "retransmit publish cmd: {cmd:02x}");
+    let (_pid, topic, payload, expiry) = parse_publish(&body);
+    assert_eq!(topic, "test/qos2/expiry");
+    assert_eq!(payload, b"qos2-expiry-payload");
+    assert!(
+        expiry.is_some_and(|e| e < 30),
+        "retransmitted expiry should be < 30, got {expiry:?}"
+    );
+
+    // Complete the QoS 2 flow: PUBREC, read PUBREL, send PUBCOMP.
+    let pid = packet_id_from_publish(&body);
+    send_only(&mut sub2, &pubrec(pid)).await;
+    let (cmd, _body) = read_packet(&mut sub2).await;
+    assert_eq!(cmd, 0x62, "pubrel cmd: {cmd:02x}");
+    send_only(&mut sub2, &pubcomp(pid)).await;
+
+    send_only(&mut sub2, &disconnect()).await;
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn omitted_mei_is_forwarded_absent() {
+    let kernel = boot().await;
+    let mqtt_port = kernel.mqtt_port;
+    let _api_port = kernel.api_port;
+
+    // Subscriber connects and subscribes.
+    let mut sub = mqtt_connect(mqtt_port, "client-noex-sub", true, None).await;
+    let sub_packet = subscribe(1, "test/noexpiry", 1);
+    let (cmd, body) = send_recv(&mut sub, &sub_packet).await;
+    assert_eq!(cmd, 0x90, "suback cmd: {cmd:02x}");
+    let (_pid, qos) = parse_suback(&body);
+    assert_eq!(qos, 1, "suback qos: {qos}");
+
+    // Publisher connects and publishes with no Message Expiry Interval.
+    let mut pub_sock = mqtt_connect(mqtt_port, "client-noex-pub", true, None).await;
+    let p = publish(
+        false,
+        1,
+        false,
+        60,
+        "test/noexpiry",
+        b"no-expiry-payload",
+        None,
+    );
+    let (cmd, _body) = send_recv(&mut pub_sock, &p).await;
+    assert_eq!(cmd, 0x40, "puback for no-expiry: {cmd:02x}");
+
+    // Subscriber receives the forwarded PUBLISH with no MEI property.
+    let (cmd, body) = read_packet(&mut sub).await;
+    assert_eq!(cmd, 0x32, "publish cmd: {cmd:02x}");
+    let (_pid, topic, payload, expiry) = parse_publish(&body);
+    assert_eq!(topic, "test/noexpiry");
+    assert_eq!(payload, b"no-expiry-payload");
+    assert!(
+        expiry.is_none(),
+        "forwarded expiry should be None, got {expiry:?}"
+    );
+
+    let puback_packet = puback(packet_id_from_publish(&body));
+    send_only(&mut sub, &puback_packet).await;
+
+    send_only(&mut sub, &disconnect()).await;
+    drop(pub_sock);
     kernel.finish().await;
 }
 

@@ -163,11 +163,12 @@ pub fn new_retained_store(
     let m = metrics.clone();
     let eng = engine.clone();
     retained_store.set_expiry_drop_hook(Arc::new(move |topic, qos, tenant| {
-        if tenant == broker_storage::DEFAULT_TENANT_ID {
-            record_expired_drop(&m, None, Some(&eng), topic.as_str(), u8::from(qos));
+        let rules = if tenant == broker_storage::DEFAULT_TENANT_ID {
+            Some(eng.as_ref())
         } else {
-            record_expired_drop(&m, None, None, topic.as_str(), u8::from(qos));
-        }
+            None
+        };
+        record_expired_drop(&m, None, rules, topic.as_str(), u8::from(qos));
     }));
     retained_store
 }
@@ -182,12 +183,12 @@ pub fn encode_retained_publish_out(
     payload: Bytes,
     expiry: Option<u32>,
 ) -> Option<BrokerFrame> {
-    let props = crate::PublishV5Props {
+    let props = crate::v5_props::PublishV5Props {
         format: 0,
         expiry,
         users: Vec::new(),
     };
-    crate::encode_publish_out_full_with_props(
+    crate::v5_props::encode_publish_out_full_with_props(
         conn_id,
         topic.as_str(),
         downlink_id,
@@ -226,12 +227,12 @@ pub fn encode_pending_replay_item(
                 return None;
             }
             let remaining_secs = entry.remaining_expiry_secs();
-            let props = crate::PublishV5Props {
+            let props = crate::v5_props::PublishV5Props {
                 format: 0,
                 expiry: remaining_secs,
                 users: Vec::new(),
             };
-            crate::encode_publish_out_full_with_props(
+            crate::v5_props::encode_publish_out_full_with_props(
                 conn_id,
                 entry.topic.as_str(),
                 entry.packet_id,
@@ -254,12 +255,12 @@ pub fn encode_pending_replay_item(
                 return None;
             }
             let remaining_secs = held.remaining_expiry_secs();
-            let props = crate::PublishV5Props {
+            let props = crate::v5_props::PublishV5Props {
                 format: 0,
                 expiry: remaining_secs,
                 users: Vec::new(),
             };
-            crate::encode_publish_out_full_with_props(
+            crate::v5_props::encode_publish_out_full_with_props(
                 conn_id,
                 held.topic.as_str(),
                 held.packet_id,
@@ -307,8 +308,9 @@ pub fn encode_offline_publish_out(
     queued: &QueuedMessage,
 ) -> Option<BrokerFrame> {
     let remaining_secs = queued.remaining_expiry_secs().unwrap_or(0);
+    let presence = (remaining_secs != 0) as u8;
     let topic_str = queued.topic.as_str();
-    let mut meta = Vec::with_capacity(2 + topic_str.len() + 2 + 3 + 2 + 4 + 1 + 4 + 2);
+    let mut meta = Vec::with_capacity(2 + topic_str.len() + 2 + 3 + 2 + 4 + 1 + 1 + 4 + 2);
     meta.extend_from_slice(&(topic_str.len() as u16).to_be_bytes());
     meta.extend_from_slice(topic_str.as_bytes());
     meta.extend_from_slice(&downlink_id.to_be_bytes());
@@ -318,7 +320,10 @@ pub fn encode_offline_publish_out(
     meta.extend_from_slice(&0u16.to_be_bytes()); // topic alias: 0 (full topic)
     meta.extend_from_slice(&0u32.to_be_bytes()); // subscription id: 0
     meta.push(0u8); // payload format: 0
-    meta.extend_from_slice(&remaining_secs.to_be_bytes()); // message expiry interval
+    meta.push(presence); // message expiry presence
+    if presence == 1 {
+        meta.extend_from_slice(&remaining_secs.to_be_bytes());
+    }
     meta.extend_from_slice(&0u16.to_be_bytes()); // user property count: 0
     BrokerFrame::new(
         OpCode::PublishOut,
