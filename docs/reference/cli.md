@@ -438,7 +438,7 @@ Example:
 indramqtt --config-dir /etc/indramqtt --coap-allow-insecure-network
 ```
 
-> **Not verified: see `../_verification/failures.md`.**
+Verified: `/work/target-ci/debug/indramqtt --help` exits 0 and shows `--coap-allow-insecure-network`. See `../_verified/cli/flag-coap-allow-insecure-network.json`.
 
 Notes:
 
