@@ -1095,16 +1095,28 @@ pub async fn kick_ns_clients(State(state): State<ApiState>, Path(ns): Path<Strin
 
 /// `GET /mt/ns/{ns}/metrics`: read one namespace meter set (TM-02).
 ///
-/// The broker tracks meters globally, not per tenant, and tenant
-/// metering is out of scope for this task. The route answers the
-/// documented shape with the true empty set (`{"metrics": {}}`), never
-/// a constant standing in for a measurement. Unknown namespaces answer
-/// 404 with code `NOT_FOUND`. Management-plane only.
+/// Returns live per-tenant byte and message counters tracked on the MQTT
+/// ingress and egress paths. Unknown namespaces answer 404 with code
+/// `NOT_FOUND`. Management-plane only.
 pub async fn ns_metrics(State(state): State<ApiState>, Path(ns): Path<String>) -> Response {
     if !state.namespaces.contains(&ns) {
         return ns_not_found(&ns);
     }
-    (StatusCode::OK, Json(serde_json::json!({ "metrics": {} }))).into_response()
+    let bytes_rx = state.metrics.tenant_bytes_received(&ns);
+    let bytes_tx = state.metrics.tenant_bytes_sent(&ns);
+    let msgs_rx = state.metrics.tenant_messages_received(&ns);
+    let msgs_tx = state.metrics.tenant_messages_sent(&ns);
+    let metrics = serde_json::json!({
+        "bytes.received": bytes_rx,
+        "bytes.sent": bytes_tx,
+        "messages.received": msgs_rx,
+        "messages.sent": msgs_tx,
+    });
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "metrics": metrics })),
+    )
+        .into_response()
 }
 
 /// Sets the live retained cap from one namespace config, when the
@@ -1819,7 +1831,8 @@ mod mt_tests {
                 .matches_in_tenant_counted(&topic, None, "tm02-iso-a");
         assert!(matched_a.iter().any(|s| s.client_id.as_ref() == "sub-a"));
         assert!(!matched_a.iter().any(|s| s.client_id.as_ref() == "sub-b"));
-        // Metrics answer the documented shape with a true empty set.
+        // Metrics answer the documented shape: live per-tenant counters,
+        // zero when nothing has flowed in the namespace.
         let (status, body) = server
             .send(
                 "GET",
@@ -1829,7 +1842,17 @@ mod mt_tests {
             )
             .await;
         assert_eq!(status, 200);
-        assert_eq!(body, serde_json::json!({"metrics": {}}));
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "metrics": {
+                    "bytes.received": 0,
+                    "bytes.sent": 0,
+                    "messages.received": 0,
+                    "messages.sent": 0,
+                }
+            })
+        );
         // Config stores and reads back exactly what the operator sent.
         let config = serde_json::json!({"session": {"max_sessions": 10}});
         let (status, body) = server

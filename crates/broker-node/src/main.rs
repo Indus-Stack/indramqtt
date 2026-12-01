@@ -6041,6 +6041,9 @@ impl InMemoryBrokerSink {
         self.metrics.inc_publish_sent_by(enqueued);
         self.metrics.inc_delivered_by(enqueued);
         self.metrics.inc_bytes_sent_by(enqueued_bytes);
+        self.metrics
+            .inc_tenant_bytes_sent_by(tenant, enqueued_bytes);
+        self.metrics.inc_tenant_messages_sent_by(tenant, enqueued);
     }
 }
 
@@ -8125,6 +8128,12 @@ async fn apply_publish(
     let tenant: &str = tenant_buf
         .as_deref()
         .unwrap_or(broker_session::tenant::DEFAULT_TENANT_ID);
+    // Per-tenant ingress metering (PV-10): attribute bytes and messages
+    // to the publisher's namespace at receive time.
+    shared
+        .metrics
+        .inc_tenant_bytes_received_by(tenant, frame.total_frame_len() as u64);
+    shared.metrics.inc_tenant_messages_received(tenant);
     // A `$delayed/<secs>/<topic>` publish is authorised on the inner
     // target topic: the rules, the databases and the webhook decide on the
     // topic that the message reaches, never on the marker name. The

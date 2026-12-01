@@ -16,9 +16,10 @@
 //!
 //! The broker stores the settings and serves the exposition from live
 //! counters. It runs no push client: `push_gateway.enable` only stores
-//! the operator intent. Query keys on the exposition (`mode`, `ns`,
-//! `only_global`) are accepted and ignored: one node holds every
-//! counter, so each mode reads the same values.
+//! the operator intent. Query key `ns` applies a namespace filter on
+//! `GET /prometheus/namespaced_stats` and `GET /prometheus/data_integration`.
+//! Query keys `mode` and `only_global` are accepted and ignored: one node
+//! holds every counter, so each mode reads the same values.
 
 use std::sync::Arc;
 
@@ -35,6 +36,8 @@ use broker_config::{
     ConfigRegistry, PrometheusCollector, PrometheusConf, PrometheusPushGatewayConf,
 };
 
+use crate::admin_users::AdminRole;
+use crate::api_auth::{resolve_credentials, ResolvedIdentity};
 use crate::ApiState;
 
 /// Stored exporter settings behind one short lock plus the registry.
@@ -564,7 +567,185 @@ fn validate_prometheus_accept(headers: &HeaderMap) -> Option<Response> {
     None
 }
 
-/// `GET /prometheus/stats`: text exposition of the node counters and
+/// Returns HTTP 401 when basic auth is required but no credentials are
+/// present.
+fn unauthorized_response() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [("content-type", "application/json")],
+        Json(serde_json::json!({
+            "code": "UNAUTHORIZED",
+            "message": "missing or invalid credentials",
+        })),
+    )
+        .into_response()
+}
+
+/// Authorize a namespace-scoped prometheus request.
+///
+/// Returns `None` when the caller is authorised, or `Some(Response)` with
+/// 403 when a namespaced administrator requests a foreign namespace.
+fn authorize_namespace(
+    _state: &ApiState,
+    identity: &ResolvedIdentity,
+    requested_ns: Option<&str>,
+) -> Option<Response> {
+    let role = &identity.info.role;
+    let caller_ns = role.tenant();
+    let is_global = matches!(role, AdminRole::Administrator | AdminRole::Viewer);
+
+    match requested_ns {
+        Some(ns) => {
+            if !is_global && caller_ns != Some(ns) {
+                // Namespaced caller requesting a foreign namespace -> 403.
+                return Some(
+                    (
+                        StatusCode::FORBIDDEN,
+                        [("content-type", "application/json")],
+                        Json(serde_json::json!({
+                            "code": "FORBIDDEN",
+                            "message": "namespace access denied",
+                        })),
+                    )
+                        .into_response(),
+                );
+            }
+            None
+        }
+        None => {
+            if !is_global {
+                // Namespaced caller with no `ns` param: scoped to their
+                // own namespace. Not a rejection; the exposition body
+                // filters to the caller's namespace.
+                None
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Resolves the set of namespaces to include in the namespaced exposition,
+/// applying the caller's namespace scope.
+///
+/// - Global administrator: all configured namespaces (or just `ns` when
+///   the `ns` query parameter is present).
+/// - Namespaced administrator/viewer: only their own namespace.
+/// - With basic auth disabled and no caller identity: every configured
+///   namespace (unauthenticated scrape sees all).
+/// - No namespaces configured: empty set.
+fn authorized_namespaces(
+    state: &ApiState,
+    identity: Option<&ResolvedIdentity>,
+    basic_auth_enabled: bool,
+) -> Vec<String> {
+    let role = identity.map(|i| &i.info.role);
+    let is_global = matches!(
+        role,
+        Some(AdminRole::Administrator) | Some(AdminRole::Viewer)
+    );
+    let caller_ns = role.and_then(|r| r.tenant());
+
+    if state.namespaces.is_empty() {
+        return Vec::new();
+    }
+
+    // With basic auth disabled there is no authenticated caller, so an
+    // unauthenticated scrape sees every configured namespace.
+    if !basic_auth_enabled && identity.is_none() {
+        return state.namespaces.managed_sorted();
+    }
+
+    let all: Vec<String> = state.namespaces.managed_sorted();
+    match (is_global, caller_ns) {
+        (true, _) => all,
+        (false, Some(ns)) => {
+            if all.contains(&ns.to_string()) {
+                vec![ns.to_string()]
+            } else {
+                Vec::new()
+            }
+        }
+        (false, None) => Vec::new(),
+    }
+}
+
+/// Per-namespace text exposition body for `GET /prometheus/namespaced_stats`.
+///
+/// Every sample carries `namespace="<ns>"`. When `filter_ns` is `Some`,
+/// only that namespace is included (caller already authorised). When no
+/// namespaces exist, the body contains no series lines.
+fn namespaced_exposition_body(
+    state: &ApiState,
+    caller: Option<&ResolvedIdentity>,
+    filter_ns: Option<&str>,
+    basic_auth_enabled: bool,
+) -> Response {
+    let namespaces = authorized_namespaces(state, caller, basic_auth_enabled);
+    let namespaces = match filter_ns {
+        Some(ns) => {
+            if namespaces.contains(&ns.to_string()) {
+                vec![ns.to_string()]
+            } else {
+                Vec::new()
+            }
+        }
+        None => namespaces,
+    };
+
+    let mut text = String::from("# Per-tenant metrics, one series per namespace.\n");
+    if namespaces.is_empty() {
+        text.push_str(
+            "# HELP indramqtt_bytes_received_total Bytes received for tenant namespace.\n\
+             # TYPE indramqtt_bytes_received_total counter\n\
+             # HELP indramqtt_bytes_sent_total Bytes sent for tenant namespace.\n\
+             # TYPE indramqtt_bytes_sent_total counter\n\
+             # HELP indramqtt_messages_received_total Messages received for tenant namespace.\n\
+             # TYPE indramqtt_messages_received_total counter\n\
+             # HELP indramqtt_messages_sent_total Messages sent for tenant namespace.\n\
+             # TYPE indramqtt_messages_sent_total counter\n",
+        );
+        return (
+            StatusCode::OK,
+            [("content-type", "text/plain; version=0.0.4")],
+            text,
+        )
+            .into_response();
+    }
+
+    for ns in &namespaces {
+        let bytes_rx = state.metrics.tenant_bytes_received(ns);
+        let bytes_tx = state.metrics.tenant_bytes_sent(ns);
+        let msgs_rx = state.metrics.tenant_messages_received(ns);
+        let msgs_tx = state.metrics.tenant_messages_sent(ns);
+        let sessions = state.sessions.active_client_ids_in_tenant(ns).len() as u64;
+
+        text.push_str(&format!(
+            "# HELP indramqtt_bytes_received_total Bytes received for tenant namespace.\n\
+             # TYPE indramqtt_bytes_received_total counter\n\
+             indramqtt_bytes_received_total{{namespace=\"{ns}\"}} {bytes_rx}\n\
+             # HELP indramqtt_bytes_sent_total Bytes sent for tenant namespace.\n\
+             # TYPE indramqtt_bytes_sent_total counter\n\
+             indramqtt_bytes_sent_total{{namespace=\"{ns}\"}} {bytes_tx}\n\
+             # HELP indramqtt_messages_received_total Messages received for tenant namespace.\n\
+             # TYPE indramqtt_messages_received_total counter\n\
+             indramqtt_messages_received_total{{namespace=\"{ns}\"}} {msgs_rx}\n\
+             # HELP indramqtt_messages_sent_total Messages sent for tenant namespace.\n\
+             # TYPE indramqtt_messages_sent_total counter\n\
+             indramqtt_messages_sent_total{{namespace=\"{ns}\"}} {msgs_tx}\n\
+             # HELP indramqtt_sessions_count Active sessions for tenant namespace.\n\
+             # TYPE indramqtt_sessions_count gauge\n\
+             indramqtt_sessions_count{{namespace=\"{ns}\"}} {sessions}\n"
+        ));
+    }
+
+    (
+        StatusCode::OK,
+        [("content-type", "text/plain; version=0.0.4")],
+        text,
+    )
+        .into_response()
+}
 /// gauges. Always 200 with `text/plain`. Management-plane only.
 pub async fn get_prometheus_stats(
     State(state): State<ApiState>,
@@ -591,13 +772,24 @@ pub async fn get_prometheus_auth(
     exposition_response(&state)
 }
 
-/// `GET /prometheus/data_integration`: same exposition as
-/// `/prometheus/stats`, for the reason above.
+/// `GET /prometheus/data_integration`: own-namespace-only namespaced
+/// series after basic auth (401) and namespace authorisation (403) checks.
 pub async fn get_prometheus_data_integration(
     State(state): State<ApiState>,
-    Query(_query): Query<PrometheusQuery>,
+    headers: HeaderMap,
+    Query(query): Query<PrometheusQuery>,
 ) -> Response {
-    exposition_response(&state)
+    let conf = state.prometheus.get();
+    if conf.enable_basic_auth {
+        let Some(identity) = resolve_credentials(&state, &headers) else {
+            return unauthorized_response();
+        };
+        if let Some(rejection) = authorize_namespace(&state, &identity, query.ns.as_deref()) {
+            return rejection;
+        }
+        return namespaced_exposition_body(&state, Some(&identity), query.ns.as_deref(), true);
+    }
+    namespaced_exposition_body(&state, None, query.ns.as_deref(), false)
 }
 
 /// `GET /prometheus/message_transformation`: same exposition as
@@ -609,13 +801,28 @@ pub async fn get_prometheus_message_transformation(
     exposition_response(&state)
 }
 
-/// `GET /prometheus/namespaced_stats`: same exposition as
-/// `/prometheus/stats`, for the reason above.
+/// `GET /prometheus/namespaced_stats`: per-namespace text exposition with
+/// `namespace="<ns>"` labels on every sample. Enforces basic auth and
+/// namespace isolation: global administrators see all namespaces,
+/// namespaced administrators see only their own (403 for foreign ns).
+/// With basic auth disabled an unauthenticated scrape sees every
+/// configured namespace.
 pub async fn get_prometheus_namespaced_stats(
     State(state): State<ApiState>,
-    Query(_query): Query<PrometheusQuery>,
+    headers: HeaderMap,
+    Query(query): Query<PrometheusQuery>,
 ) -> Response {
-    exposition_response(&state)
+    let conf = state.prometheus.get();
+    if conf.enable_basic_auth {
+        let Some(identity) = resolve_credentials(&state, &headers) else {
+            return unauthorized_response();
+        };
+        if let Some(rejection) = authorize_namespace(&state, &identity, query.ns.as_deref()) {
+            return rejection;
+        }
+        return namespaced_exposition_body(&state, Some(&identity), query.ns.as_deref(), true);
+    }
+    namespaced_exposition_body(&state, None, query.ns.as_deref(), false)
 }
 
 /// `GET /prometheus/schema_validation`: same exposition as
@@ -850,6 +1057,11 @@ mod tests {
     #[tokio::test]
     async fn exposition_serves_true_counters_as_text() {
         let state = standalone_state();
+        let body = Bytes::from(
+            serde_json::to_vec(&serde_json::json!({"enable_basic_auth": false}))
+                .expect("update is JSON"),
+        );
+        let _ = put_prometheus(State(state.clone()), body).await;
         state.metrics.inc_messages_received_by(5);
         state.metrics.inc_bytes_received_by(100);
         state.stats.set_connections(2);
@@ -866,12 +1078,12 @@ mod tests {
         assert!(text.contains("indramqtt_bytes_received_total 100\n"));
         assert!(text.contains("indramqtt_connections_count 2\n"));
         assert!(text.contains("indramqtt_retained_count 1\n"));
-        // Every area route serves the same true counters.
+        // Every area route except the namespaced exposition and
+        // data_integration serves the same true counters: data_integration
+        // renders per-namespace series instead of the global snapshot.
         for route in [
             get_prometheus_auth(State(state.clone()), HeaderMap::new(), query()).await,
-            get_prometheus_data_integration(State(state.clone()), query()).await,
             get_prometheus_message_transformation(State(state.clone()), query()).await,
-            get_prometheus_namespaced_stats(State(state.clone()), query()).await,
             get_prometheus_schema_validation(State(state.clone()), query()).await,
             get_prometheus_topic_metrics(State(state.clone()), query()).await,
         ] {
@@ -879,6 +1091,16 @@ mod tests {
             assert_eq!(status, StatusCode::OK);
             assert_eq!(area, text);
         }
+
+        // The namespaced exposition is text/plain and, with no namespaces
+        // configured, carries no tenant series.
+        let (ns_status, ns_content_type, ns_text) = read_text(
+            get_prometheus_namespaced_stats(State(state.clone()), HeaderMap::new(), query()).await,
+        )
+        .await;
+        assert_eq!(ns_status, StatusCode::OK);
+        assert_eq!(ns_content_type, "text/plain; version=0.0.4");
+        assert!(!ns_text.contains("namespace=\""));
     }
 
     #[test]

@@ -90,6 +90,11 @@ The snapshot struct carries these fields.
 | `tenant_conn_refused` | counter | count | One CONNECT refused by the per-tenant connection bound. | counter docs |
 | `tenant_sess_refused` | counter | count | One CONNECT refused by the per-tenant session bound. | counter docs |
 | `tenant_retained_dropped` | counter | count | One retained write dropped by the per-tenant retained bound. | counter docs |
+| `tenant_bytes_received` | counter | count | One ingress byte received for tenant `ns`. | counter docs |
+| `tenant_bytes_sent` | counter | count | One egress byte sent for tenant `ns`. | counter docs |
+| `tenant_messages_received` | counter | count | One ingress message received for tenant `ns`. | counter docs |
+| `tenant_messages_sent` | counter | count | One egress message sent for tenant `ns`. | counter docs |
+| `tenant_namespace_refusals` | counter | count | Counted by the broker. No HELP text names it. | unstated |
 
 ## Check that it works
 
