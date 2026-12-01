@@ -1864,6 +1864,87 @@ mod tests {
         }
     }
 
+    /// Find the line index of the closing brace for a test body starting at `start`.
+    /// This ignores braces inside string literals, char literals and `//` comments.
+    fn live_test_body_end(lines: &[&str], start: usize) -> usize {
+        if lines.is_empty() {
+            return 0;
+        }
+        let mut depth = 0i32;
+        let mut started = false;
+        let mut in_string = false;
+        let mut k = start;
+        while k < lines.len() {
+            let chars: Vec<char> = lines[k].chars().collect();
+            let mut idx = 0usize;
+            while idx < chars.len() {
+                let ch = chars[idx];
+                if in_string {
+                    if ch == '\\' {
+                        idx += 2;
+                        continue;
+                    }
+                    if ch == '"' {
+                        in_string = false;
+                    }
+                    idx += 1;
+                    continue;
+                }
+                if ch == '/' && idx + 1 < chars.len() && chars[idx + 1] == '/' {
+                    break;
+                }
+                if ch == '"' {
+                    in_string = true;
+                    idx += 1;
+                    continue;
+                }
+                if ch == '\'' {
+                    // Distinguish char literals from lifetimes such as `'a`.
+                    if idx + 1 < chars.len() && chars[idx + 1] == '\\' {
+                        idx += 2;
+                        while idx < chars.len() && chars[idx] != '\'' {
+                            idx += 1;
+                        }
+                        idx += 1;
+                        continue;
+                    }
+                    if idx + 2 < chars.len() && chars[idx + 1] != '\'' && chars[idx + 2] == '\'' {
+                        idx += 3;
+                        continue;
+                    }
+                    idx += 1;
+                    continue;
+                }
+                if ch == '{' {
+                    depth += 1;
+                    started = true;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+                idx += 1;
+            }
+            if started && depth <= 0 {
+                return k;
+            }
+            k += 1;
+        }
+        lines.len().saturating_sub(1)
+    }
+
+    #[test]
+    fn test_live_test_body_end_ignores_braces_in_literals_and_comments() {
+        let lines = [
+            "async fn test_qualify_example() {",
+            r#"    let s = "}";"#,
+            "    let c = '}';",
+            "    // }",
+            "    assert!(true);",
+            "}",
+            "fn next_fn() {}",
+        ];
+        assert_eq!(live_test_body_end(&lines, 0), 5);
+    }
+
     #[test]
     fn test_live_qualification_never_skips() {
         // Scan live tests for early exit.
@@ -1908,25 +1989,8 @@ mod tests {
                     if j >= lines.len() {
                         break;
                     }
-                    let mut depth = 0i32;
-                    let mut started = false;
-                    let mut k = j;
-                    while k < lines.len() {
-                        for ch in lines[k].chars() {
-                            if ch == '{' {
-                                depth += 1;
-                                started = true;
-                            } else if ch == '}' {
-                                depth -= 1;
-                            }
-                        }
-                        if started && depth <= 0 {
-                            break;
-                        }
-                        k += 1;
-                    }
+                    let end = live_test_body_end(&lines, j);
                     count += 1;
-                    let end = k.min(lines.len().saturating_sub(1));
                     for (off, &line) in lines.iter().enumerate().take(end + 1).skip(i) {
                         if line.trim_start().starts_with("//") {
                             continue;
@@ -1938,7 +2002,7 @@ mod tests {
                             bad.push(format!("{}:{} has bypass message", path.display(), off + 1));
                         }
                     }
-                    i = k + 1;
+                    i = end + 1;
                 }
             }
         }

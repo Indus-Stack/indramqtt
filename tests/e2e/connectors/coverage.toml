@@ -214,6 +214,9 @@ test = "greptimedb_buffer_capacity_fails_closed_through_broker"
 [items."greptimedb.timeout_ms"]
 test = "greptimedb_timeout_applied_through_broker"
 
+[items."greptimedb.collision_seq_column"]
+test = "greptimedb_collision_seq_column_through_broker"
+
 # kafka
 [items."kafka.bootstrap_servers"]
 test = "kafka_forward_through_broker"

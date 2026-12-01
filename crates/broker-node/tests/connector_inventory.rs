@@ -284,7 +284,7 @@ fn coverage_maps_every_required_item_to_a_real_test() {
     {
         let kind = connector["kind"].as_str().expect("kind name");
         let status = connector["status"].as_str().expect("status");
-        let required = kind == "webhook" || kind == "mqtt_bridge";
+        let required = matches!(kind, "webhook" | "mqtt_bridge" | "kafka" | "greptimedb");
         for item in connector["items"].as_array().expect("item list") {
             let id = item["id"].as_str().expect("item id");
             inventory_ids.insert(id.to_string());

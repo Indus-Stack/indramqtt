@@ -1403,3 +1403,86 @@ async fn greptimedb_persist_across_restart_through_broker() {
     drop_table(&client, &sql_url, &table).await;
     broker.finish().await;
 }
+
+/// Configured `collision_seq_column` overrides payload field with monotonic sequence.
+///
+/// Creates a v5 connector with `collision_seq_column = "seq"` and publishes two
+/// messages carrying `"seq": 999999`; the table stores `[1, 2]`.
+#[tokio::test]
+#[ignore = "needs a real server (see GREPTIMEDB_* env)"]
+async fn greptimedb_collision_seq_column_through_broker() {
+    let endpoint = qual_env("GREPTIMEDB_ENDPOINT");
+    let database = qual_env("GREPTIMEDB_DATABASE");
+    let base = check_ident(&qual_env("GREPTIMEDB_TABLE"));
+    let table = format!("{base}_collision_seq");
+    let client = reqwest::Client::builder()
+        // Reason: 30 s bounds one slow query.
+        // Source: pipeline timeout budget.
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("query client builds");
+    let sql_url = format!("{}/sql?db={database}", api_base(&endpoint));
+    drop_table(&client, &sql_url, &table).await;
+    ensure_ms_table(&client, &sql_url, &table).await;
+
+    let broker = TestBroker::start("").await;
+    let (status, body) = broker
+        .api(
+            reqwest::Method::POST,
+            "/api/v5/connectors",
+            json!({
+                "name": "ce2-greptime-collision-seq",
+                "type": "greptimedb",
+                "server": endpoint,
+                "database": database,
+                "table": table,
+                "format": "sql",
+                "precision": "ms",
+                "collision_seq_column": "seq",
+            }),
+        )
+        .await;
+    assert_eq!(status, 201, "v5 connector creates: {body}");
+    broker
+        .create_forward_rule(
+            "ce2-greptime-collision-seq-rule",
+            "ce2/greptime/collision_seq",
+            "ce2-greptime-collision-seq",
+        )
+        .await;
+
+    broker
+        .publish(
+            "ce2-greptime-collision-seq-pub1",
+            "ce2/greptime/collision_seq",
+            br#"{"device": "dev-c", "val": 1.0, "seq": 999999}"#,
+            0,
+        )
+        .await;
+    broker
+        .publish(
+            "ce2-greptime-collision-seq-pub2",
+            "ce2/greptime/collision_seq",
+            br#"{"device": "dev-c", "val": 2.0, "seq": 999999}"#,
+            0,
+        )
+        .await;
+    wait_count(&client, &sql_url, &table, 2).await;
+
+    let seqs = query_cells(
+        &sql_body(
+            &client,
+            &sql_url,
+            &format!("SELECT seq FROM {table} ORDER BY seq"),
+        )
+        .await,
+    );
+    assert_eq!(
+        seqs,
+        vec![1, 2],
+        "collision_seq_column must override payload seq: {seqs:?}"
+    );
+
+    drop_table(&client, &sql_url, &table).await;
+    broker.finish().await;
+}
