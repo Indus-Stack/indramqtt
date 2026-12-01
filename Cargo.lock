@@ -1666,6 +1666,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-openssl",
+ "tokio-postgres",
  "tokio-rustls",
  "tokio-tungstenite",
  "tokio-util",

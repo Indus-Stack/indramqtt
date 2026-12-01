@@ -642,3 +642,22 @@ test = "opc_ua_linger_through_broker"
 
 [items."opc_ua.timeout_ms"]
 not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 1081, reason = "DriverOpcUaTransport does not apply timeout_ms and no delay server exists in qual; accepted and stored via HTTP API" }
+
+# postgres
+[items."postgres.connection_url"]
+test = "postgres_auth_through_broker"
+
+[items."postgres.sql_template"]
+test = "postgres_forward_through_broker"
+
+[items."postgres.pool_size"]
+test = "postgres_pool_size_through_broker"
+
+[items."postgres.batch_size"]
+test = "postgres_batch_size_through_broker"
+
+[items."postgres.batch_timeout_ms"]
+test = "postgres_batch_timeout_through_broker"
+
+[items."postgres.tls"]
+test = "postgres_tls_through_api"

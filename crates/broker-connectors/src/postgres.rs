@@ -17,8 +17,8 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::Mutex as AsyncMutex;
+use std::time::{Duration, Instant};
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 fn default_pool_size() -> usize {
     10
@@ -888,60 +888,25 @@ impl PgTransport for DriverPgTransport {
 /// same wire protocol): the label only names the sink for display,
 /// delivery never branches on it.
 pub struct PostgreSqlSink {
+    core: Arc<PostgreSqlSinkCore>,
+}
+
+/// Shared sink state; the linger-flush task holds only a weak reference
+/// to it, so dropping the sink stops the task.
+struct PostgreSqlSinkCore {
     config: PostgreSqlSinkConfig,
     transport: Arc<dyn PgTransport>,
     buffer: parking_lot::Mutex<super::BatchQueue<Vec<Vec<u8>>>>,
     backoff: parking_lot::Mutex<super::BackoffState>,
     sent_batches: AtomicU64,
     rejected_rows: AtomicU64,
+    /// Notifies the linger task that new rows are available.
+    linger_notify: Arc<Notify>,
     kind: &'static str,
 }
 
-impl PostgreSqlSink {
-    pub fn new(config: PostgreSqlSinkConfig, transport: Arc<dyn PgTransport>) -> Result<Self> {
-        config.validate()?;
-        let linger = Duration::from_millis(config.batch_timeout_ms);
-        Ok(Self {
-            buffer: parking_lot::Mutex::new(super::BatchQueue::new(config.batch_size, linger)),
-            config,
-            transport,
-            backoff: parking_lot::Mutex::new(super::BackoffState::default()),
-            sent_batches: AtomicU64::new(0),
-            rejected_rows: AtomicU64::new(0),
-            kind: "postgres",
-        })
-    }
-
-    /// Name this sink for display (a PostgreSQL-protocol family kind
-    /// sharing the wire format). Delivery never branches on the label.
-    pub fn with_kind(mut self, kind: &'static str) -> Self {
-        self.kind = kind;
-        self
-    }
-
-    pub fn config(&self) -> &PostgreSqlSinkConfig {
-        &self.config
-    }
-
-    pub fn sent_batches(&self) -> u64 {
-        self.sent_batches.load(Ordering::Relaxed)
-    }
-
-    /// Rows the server refused with a data error and the sink dropped.
-    pub fn rejected_rows(&self) -> u64 {
-        self.rejected_rows.load(Ordering::Relaxed)
-    }
-
-    pub fn buffered_rows(&self) -> usize {
-        self.buffer.lock().len()
-    }
-
-    /// Flush buffered rows as one batch (no-op when empty). While
-    /// backing off, fails fast without touching the transport. A batch
-    /// the server rejects with a data error (bad row) is retried row by
-    /// row so one bad row cannot block the rows behind it; rejected rows
-    /// are counted and dropped, never restored.
-    pub async fn flush(&self) -> Result<()> {
+impl PostgreSqlSinkCore {
+    async fn flush(&self) -> Result<()> {
         self.backoff.lock().check()?;
         let (rows, oldest) = self.buffer.lock().take_batch();
         if rows.is_empty() {
@@ -949,8 +914,10 @@ impl PostgreSqlSink {
         }
         let mut guard = super::BatchGuard::new(rows, {
             let buffer = &self.buffer;
+            let linger_notify = &self.linger_notify;
             move |rows| {
                 buffer.lock().restore(rows, oldest);
+                linger_notify.notify_one();
             }
         });
         let sql = self.config.sql_template.clone();
@@ -1019,13 +986,74 @@ impl PostgreSqlSink {
             }
         }
     }
+}
+
+impl PostgreSqlSink {
+    pub fn new(config: PostgreSqlSinkConfig, transport: Arc<dyn PgTransport>) -> Result<Self> {
+        config.validate()?;
+        let linger = Duration::from_millis(config.batch_timeout_ms);
+        let core = Arc::new(PostgreSqlSinkCore {
+            buffer: parking_lot::Mutex::new(super::BatchQueue::new(config.batch_size, linger)),
+            config,
+            transport,
+            backoff: parking_lot::Mutex::new(super::BackoffState::default()),
+            sent_batches: AtomicU64::new(0),
+            rejected_rows: AtomicU64::new(0),
+            linger_notify: Arc::new(Notify::new()),
+            kind: "postgres",
+        });
+        spawn_linger_flush(&core, linger);
+        Ok(Self { core })
+    }
+
+    /// Name this sink for display (a PostgreSQL-protocol family kind
+    /// sharing the wire format). Delivery never branches on the label.
+    pub fn with_kind(mut self, kind: &'static str) -> Self {
+        // INVARIANT: with_kind runs before the sink is shared, so self is
+        // the sole owner of core and Arc::get_mut cannot fail.
+        Arc::get_mut(&mut self.core)
+            .expect("sink not shared yet") // INVARIANT: see comment above
+            .kind = kind;
+        self
+    }
+
+    pub fn config(&self) -> &PostgreSqlSinkConfig {
+        &self.core.config
+    }
+
+    pub fn sent_batches(&self) -> u64 {
+        self.core.sent_batches.load(Ordering::Relaxed)
+    }
+
+    /// Rows the server refused with a data error and the sink dropped.
+    pub fn rejected_rows(&self) -> u64 {
+        self.core.rejected_rows.load(Ordering::Relaxed)
+    }
+
+    pub fn buffered_rows(&self) -> usize {
+        self.core.buffer.lock().len()
+    }
+
+    /// Flush buffered rows as one batch (no-op when empty). While
+    /// backing off, fails fast without touching the transport. A batch
+    /// the server rejects with a data error (bad row) is retried row by
+    /// row so one bad row cannot block the rows behind it; rejected rows
+    /// are counted and dropped, never restored.
+    pub async fn flush(&self) -> Result<()> {
+        self.core.flush().await
+    }
 
     fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> bool {
-        self.buffer.lock().push(vec![
+        let was_empty = self.core.buffer.lock().is_empty();
+        let should_flush = self.core.buffer.lock().push(vec![
             topic.as_str().as_bytes().to_vec(),
             u8::from(qos).to_string().into_bytes(),
             payload.to_vec(),
-        ])
+        ]);
+        if was_empty {
+            self.core.linger_notify.notify_one();
+        }
+        should_flush
     }
 }
 
@@ -1053,12 +1081,141 @@ impl Sink for PostgreSqlSink {
     }
 
     fn pending_rows(&self) -> usize {
-        self.buffer.lock().len()
+        self.core.buffer.lock().len()
     }
 
     fn kind(&self) -> &'static str {
-        self.kind
+        self.core.kind
     }
+}
+
+/// Flush stale rows without waiting for new events: the timer runs only
+/// while rows are buffered. It arms when a row lands in an empty buffer
+/// or rows are restored after a failure; it ends when the buffer is
+/// empty. While backing off, it waits for the backoff window instead of
+/// spinning. The task holds only a weak reference to the sink state, so
+/// dropping the sink stops it; with no tokio runtime (sink built outside
+/// one) no task is spawned and flushing stays event-driven.
+fn spawn_linger_flush(core: &Arc<PostgreSqlSinkCore>, linger: Duration) {
+    if linger.is_zero() {
+        // Zero linger flushes on every push, and a zero period would
+        // panic tokio's interval.
+        return;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let weak = Arc::downgrade(core);
+    let notify = core.linger_notify.clone();
+
+    handle.spawn(async move {
+        const BACKOFF_POLL_INTERVAL: Duration = Duration::from_secs(1);
+        const ERROR_LOG_THROTTLE: Duration = Duration::from_secs(30);
+
+        let mut last_error: Option<String> = None;
+        let mut last_error_time: Option<Instant> = None;
+
+        loop {
+            // Snapshot buffer/backoff state, then drop the strong
+            // reference before any wait so a dropped sink is freed
+            // promptly instead of being pinned for up to 60 s.
+            let (has_rows, is_stale, in_backoff) = match weak.upgrade() {
+                None => break,
+                Some(core) => {
+                    let (has_rows, is_stale) = {
+                        let buffer = core.buffer.lock();
+                        (!buffer.is_empty(), buffer.is_stale())
+                    };
+                    let in_backoff = core.backoff.lock().check().is_err();
+                    drop(core);
+                    (has_rows, is_stale, in_backoff)
+                }
+            };
+
+            if !has_rows {
+                // Buffer empty: wait for notification of new rows.
+                // Use a long periodic sleep to re-check sink existence.
+                tokio::select! {
+                    _ = notify.notified() => continue,
+                    _ = tokio::time::sleep(Duration::from_secs(60)) => continue,
+                }
+            }
+
+            // Buffer has rows. Check backoff state.
+            if in_backoff {
+                // In backoff: wait for backoff window or new rows.
+                tokio::select! {
+                    _ = notify.notified() => continue,
+                    _ = tokio::time::sleep(BACKOFF_POLL_INTERVAL) => continue,
+                }
+            }
+
+            // Not in backoff. If stale, flush immediately; else wait for linger or new rows.
+            if !is_stale {
+                let timed_out = tokio::select! {
+                    _ = notify.notified() => false,
+                    _ = tokio::time::sleep(linger) => true,
+                };
+                if !timed_out {
+                    continue;
+                }
+                // Linger timeout: re-check staleness (a new row may have arrived).
+                let is_stale = match weak.upgrade() {
+                    None => break,
+                    Some(core) => {
+                        let stale = core.buffer.lock().is_stale();
+                        drop(core);
+                        stale
+                    }
+                };
+                if !is_stale {
+                    continue;
+                }
+                // Fall through to flush.
+            }
+
+            // Re-upgrade for the flush; holding the strong reference
+            // during `flush().await` is fine.
+            let Some(core) = weak.upgrade() else {
+                break;
+            };
+
+            // Flush stale batch.
+            let result = core.flush().await;
+
+            match result {
+                Ok(()) => {
+                    if last_error.is_some() {
+                        tracing::info!("postgres linger flush recovered");
+                        last_error = None;
+                        last_error_time = None;
+                    }
+                }
+                Err(e) => {
+                    let error_text = e.to_string();
+                    if error_text.contains("sink backing off after errors") {
+                        continue;
+                    }
+                    let now = Instant::now();
+                    let should_log = last_error
+                        .as_ref()
+                        .map(|last| last != &error_text)
+                        .unwrap_or(true)
+                        || last_error_time
+                            .map(|t| now.saturating_duration_since(t) > ERROR_LOG_THROTTLE)
+                            .unwrap_or(true);
+
+                    if should_log {
+                        tracing::warn!("postgres linger flush failed: {error_text}");
+                        last_error = Some(error_text);
+                        last_error_time = Some(now);
+                    }
+                    // Backoff is already recorded by flush(); the loop will
+                    // pick it up on the next iteration and wait.
+                }
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1071,14 +1228,14 @@ mod tests {
             sql_template: "INSERT INTO sensor_data (topic, qos, payload, recorded_at) VALUES ($1, $2, $3::jsonb, NOW())".to_string(),
             pool_size: 2,
             batch_size: 100,
-            batch_timeout_ms: 50,
+            batch_timeout_ms: 60_000,
         }
     }
 
     #[test]
     fn test_postgres_default_bound() {
         let (sink, _) = test_sink(test_config());
-        assert_eq!(sink.buffer.lock().capacity(), 10_000);
+        assert_eq!(sink.core.buffer.lock().capacity(), 10_000);
     }
 
     #[test]
@@ -1168,6 +1325,26 @@ mod tests {
             .unwrap();
         assert_eq!(transport.batches().len(), 1);
         assert_eq!(transport.batches()[0].rows.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_linger_flush_without_batch() {
+        // batch_size 100, batch_timeout_ms small: a lone row must still
+        // flush once the linger window elapses.
+        let mut config = test_config();
+        config.batch_timeout_ms = 50;
+        let (sink, transport) = test_sink(config);
+        let topic = Topic::new("t").unwrap();
+        sink.send(&topic, &Bytes::from_static(b"a"), QoS::AtMostOnce)
+            .await
+            .unwrap();
+        assert_eq!(sink.buffered_rows(), 1);
+        assert!(transport.batches().is_empty());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(sink.buffered_rows(), 0);
+        assert_eq!(transport.batches().len(), 1);
+        assert_eq!(transport.batches()[0].rows.len(), 1);
+        assert_eq!(sink.sent_batches(), 1);
     }
 
     #[tokio::test]

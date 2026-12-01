@@ -216,3 +216,6 @@ mongodb = { version = "3", default-features = false, features = ["compat-3-0-0",
 # The OPC-UA e2e helper reads node values back through this driver.
 # The version and features match crates/broker-connectors-enterprise.
 async-opcua = { version = "0.19", default-features = false, features = ["client"] }
+# The PostgreSQL e2e helper reads rows back through this driver.
+# The version matches crates/broker-connectors.
+tokio-postgres = { version = "0.7" }

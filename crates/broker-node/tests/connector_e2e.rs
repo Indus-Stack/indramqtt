@@ -36,5 +36,7 @@ mod opc_ua_e2e;
 mod opentsdb_e2e;
 #[path = "connector_e2e/pending_bound_e2e.rs"]
 mod pending_bound_e2e;
+#[path = "connector_e2e/postgres_e2e.rs"]
+mod postgres_e2e;
 #[path = "connector_e2e/shutdown_flush_e2e.rs"]
 mod shutdown_flush_e2e;
