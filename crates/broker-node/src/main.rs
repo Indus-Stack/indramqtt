@@ -5699,6 +5699,8 @@ fn apply_resolved_config(args: &mut Args, layered: &LayeredConfig) -> Result<(),
     }
     if set_by_a_layer("listeners.tls.verify_client_cert") {
         args.tls_verify_client_cert = Some(layered.config().listeners.tls.verify_client_cert);
+    }
+    if set_by_a_layer("gateway.coap_allow_insecure_network") {
         args.coap_allow_insecure_network =
             Some(layered.config().gateway.coap_allow_insecure_network);
     }
