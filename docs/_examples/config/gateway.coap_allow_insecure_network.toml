@@ -1,0 +1,38 @@
+[example]
+area = "config"
+item = "gateway.coap_allow_insecure_network"
+kind = "setting"
+expect = "coap delivered"
+expected = "With the value true, the gateway binds a non-loopback address, and a CoAP POST still reaches an MQTT subscriber. With false, the kernel refuses that bind."
+source = "`crates/broker-node/src/coap_auth.rs` check_coap_bind refuses a non-loopback bind unless the value is true."
+action = "Send a CoAP POST to `/ps/docs/coap` and read the MQTT subscriber."
+config = '''
+[gateway]
+coap_bind = "0.0.0.0:${COAP_PORT}"
+coap_allow_insecure_network = true
+'''
+display_config = '''
+[gateway]
+coap_bind = "0.0.0.0:5683"
+coap_allow_insecure_network = true
+'''
+script = '''
+from config_probe import *
+import os
+import socket
+sub, ack, props = connect("coap-sub", v5=True)
+subscribe(sub, "docs/coap", 0, v5=True)
+port = int(os.environ["COAP_PORT"])
+client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+client.settimeout(5)
+request = b"\x40\x02\x00\x01\xb2ps\x04docs\x04coap\xffcoap-payload"
+client.sendto(request, ("127.0.0.1", port))
+ack = client.recv(1024)
+assert ack[:4] == b"\x60\x44\x00\x01", ack
+head, body = packet(sub)
+assert head & 0xF0 == 0x30, head
+assert body.endswith(b"coap-payload"), body
+disconnect(sub)
+client.close()
+print("coap delivered")
+'''

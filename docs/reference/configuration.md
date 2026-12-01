@@ -64,7 +64,7 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `listeners.ws.allow_origin_absence` | bool | `true` | true \| false | Whether WebSocket upgrade requests without an Origin header are accepted. |  |
 | `listeners.ws.check_origins` | string | `"http://localhost:18083, http://127.0.0.1:18083"` | comma-separated origin URLs, max 4096 bytes | Comma-separated list of allowed Origin values for WebSocket upgrades. |  |
 | `listeners.ws.proxy_address_header` | string | `""` | HTTP header name or empty | HTTP header used to resolve the client IP behind trusted proxies. |  |
-| `listeners.ws.proxy_address_allow` | string list | `["0.0.0.0/0", "::/0"]` | 0..=64 IP or CIDR entries | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. |  |
+| `listeners.ws.proxy_address_allow` | string list | `[]` | 0..=64 IP or CIDR entries | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored. |  |
 | `listeners.wss.enabled` | bool | `false` | true \| false | Whether the secure WebSocket listener accepts connections. |  |
 | `listeners.wss.bind` | socket address string | `"0.0.0.0:8084"` | valid host:port, port 1..=65535 | Bind address for the secure WebSocket listener. |  |
 | `listeners.wss.path` | string | `"/mqtt"` | must start with '/' | HTTP path serving secure WebSocket traffic. |  |
@@ -81,7 +81,7 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `listeners.wss.allow_origin_absence` | bool | `true` | true \| false | Whether secure WebSocket upgrade requests without an Origin header are accepted. |  |
 | `listeners.wss.check_origins` | string | `"http://localhost:18083, http://127.0.0.1:18083"` | comma-separated origin URLs, max 4096 bytes | Comma-separated list of allowed Origin values for secure WebSocket upgrades. |  |
 | `listeners.wss.proxy_address_header` | string | `""` | HTTP header name or empty | HTTP header used to resolve the client IP behind trusted proxies. |  |
-| `listeners.wss.proxy_address_allow` | string list | `["0.0.0.0/0", "::/0"]` | 0..=64 IP or CIDR entries | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. |  |
+| `listeners.wss.proxy_address_allow` | string list | `[]` | 0..=64 IP or CIDR entries | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored. |  |
 | `listeners.api.enabled` | bool | `true` | true \| false | Whether the management REST API and dashboard serve requests. |  |
 | `listeners.api.bind` | socket address string | `"0.0.0.0:18083"` | valid host:port, port 1..=65535; empty disables the API | Bind address for the management REST API. Empty disables the API. |  |
 | **quotas** | | | | | |
@@ -130,6 +130,7 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `mcp.read_only` | bool | `false` | true \| false | Whether the MCP endpoint refuses mutating tool calls; only read-only tools stay available. |  |
 | **gateway** | | | | | |
 | `gateway.coap_bind` | socket address string | `""` | empty disables the gateway, else valid host:port | CoAP gateway UDP listen address. Empty disables the gateway. |  |
+| `gateway.coap_allow_insecure_network` | bool | `false` | true \| false | Allow the CoAP gateway to bind a non-loopback address. CoAP uses plain UDP, so passwords and session tokens are readable on the network. Set it only on a trusted network. |  |
 | **persistence** | | | | | |
 | `persistence.stream_dir` | path string | `""` | any directory; empty disables journaling | Durable stream journal directory. Empty disables journaling. |  |
 | **ldap** | | | | | |
@@ -1020,9 +1021,9 @@ Notes:
 
 ### `listeners.ws.proxy_address_allow`
 
-Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.
+Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.
 
-Type: `string list`. Default: `["0.0.0.0/0", "::/0"]`. Range: `0..=64 IP or CIDR entries`. Restart: `not proven`.
+Type: `string list`. Default: `[]`. Range: `0..=64 IP or CIDR entries`. Restart: `not proven`.
 
 Notes:
 
@@ -1496,9 +1497,9 @@ Notes:
 
 ### `listeners.wss.proxy_address_allow`
 
-Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.
+Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.
 
-Type: `string list`. Default: `["0.0.0.0/0", "::/0"]`. Range: `0..=64 IP or CIDR entries`. Restart: `not proven`.
+Type: `string list`. Default: `[]`. Range: `0..=64 IP or CIDR entries`. Restart: `not proven`.
 
 Notes:
 
@@ -1582,7 +1583,7 @@ check_origin_enable = false
 allow_origin_absence = true
 check_origins = "http://localhost:18083, http://127.0.0.1:18083"
 proxy_address_header = ""
-proxy_address_allow = ["0.0.0.0/0", "::/0"]
+proxy_address_allow = []
 
 [listeners.wss]
 enabled = false
@@ -1601,7 +1602,7 @@ check_origin_enable = false
 allow_origin_absence = true
 check_origins = "http://localhost:18083, http://127.0.0.1:18083"
 proxy_address_header = ""
-proxy_address_allow = ["0.0.0.0/0", "::/0"]
+proxy_address_allow = []
 
 ```
 
@@ -2311,12 +2312,26 @@ Expose the CoAP gateway.
 > [!WARNING]
 > Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
+### `gateway.coap_allow_insecure_network`
+
+`gateway.coap_allow_insecure_network` allows the CoAP gateway to bind an address that is not a loopback address. The default is `false`: the kernel refuses to start when `gateway.coap_bind` names such an address.
+
+CoAP uses plain UDP. Login passwords, connectionless credentials and session tokens are readable by any host that can see the traffic. Set this value to `true` only on a trusted network, for example a private device network behind a firewall. A protected transport (CoAP over DTLS) is planned after the MVP.
+
+Type: `bool`. Default: `false`. Range: `true | false`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
 Group file. The docs run boots this file.
 Boot fails on a bad value.
 
 ```toml test
 [gateway]
 coap_bind = ""
+coap_allow_insecure_network = false
 
 ```
 

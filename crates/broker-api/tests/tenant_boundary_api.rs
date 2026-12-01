@@ -35,9 +35,17 @@ fn token(state: &ApiState, username: &str, role: AdminRole) -> String {
     state.tokens.issue(username, role)
 }
 
-async fn call(base: &str, token: &str, method: Method, path: &str, body: Option<serde_json::Value>) -> StatusCode {
+async fn call(
+    base: &str,
+    token: &str,
+    method: Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> StatusCode {
     let client = reqwest::Client::new();
-    let mut req = client.request(method, format!("{base}{path}")).bearer_auth(token);
+    let mut req = client
+        .request(method, format!("{base}{path}"))
+        .bearer_auth(token);
     if let Some(body) = body {
         req = req.json(&body);
     }
@@ -47,18 +55,35 @@ async fn call(base: &str, token: &str, method: Method, path: &str, body: Option<
 #[tokio::test]
 async fn tenant_admin_cannot_delete_another_tenant() {
     let (base, state) = start_server().await;
-    let a = token(&state, "admin_a", AdminRole::TenantAdministrator("tenantA".into()));
+    let a = token(
+        &state,
+        "admin_a",
+        AdminRole::TenantAdministrator("tenantA".into()),
+    );
     let status = call(&base, &a, Method::DELETE, "/api/v5/mt/ns/tenantB", None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(state.namespaces.contains("tenantB"), "tenantB must survive the refused delete");
+    assert!(
+        state.namespaces.contains("tenantB"),
+        "tenantB must survive the refused delete"
+    );
 }
 
 #[tokio::test]
 async fn tenant_admin_cannot_create_or_delete_its_own_namespace() {
     let (base, state) = start_server().await;
-    let a = token(&state, "admin_a", AdminRole::TenantAdministrator("tenantA".into()));
-    assert_eq!(call(&base, &a, Method::DELETE, "/api/v5/mt/ns/tenantA", None).await, StatusCode::FORBIDDEN);
-    assert_eq!(call(&base, &a, Method::POST, "/api/v5/mt/ns/tenantC", None).await, StatusCode::FORBIDDEN);
+    let a = token(
+        &state,
+        "admin_a",
+        AdminRole::TenantAdministrator("tenantA".into()),
+    );
+    assert_eq!(
+        call(&base, &a, Method::DELETE, "/api/v5/mt/ns/tenantA", None).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&base, &a, Method::POST, "/api/v5/mt/ns/tenantC", None).await,
+        StatusCode::FORBIDDEN
+    );
     assert!(state.namespaces.contains("tenantA"));
     assert!(!state.namespaces.contains("tenantC"));
 }
@@ -66,12 +91,32 @@ async fn tenant_admin_cannot_create_or_delete_its_own_namespace() {
 #[tokio::test]
 async fn tenant_admin_cannot_use_organization_wide_namespace_routes() {
     let (base, state) = start_server().await;
-    let a = token(&state, "admin_a", AdminRole::TenantAdministrator("tenantA".into()));
+    let a = token(
+        &state,
+        "admin_a",
+        AdminRole::TenantAdministrator("tenantA".into()),
+    );
     let cases = [
-        (Method::DELETE, "/api/v5/mt/bulk_delete_ns", Some(json!(["tenantB"]))),
-        (Method::POST, "/api/v5/mt/bulk_export_ns_configs", Some(json!(["tenantB"]))),
-        (Method::POST, "/api/v5/mt/bulk_import_configs", Some(json!({}))),
-        (Method::POST, "/api/v5/mt/bulk_import_ns_configs", Some(json!({}))),
+        (
+            Method::DELETE,
+            "/api/v5/mt/bulk_delete_ns",
+            Some(json!(["tenantB"])),
+        ),
+        (
+            Method::POST,
+            "/api/v5/mt/bulk_export_ns_configs",
+            Some(json!(["tenantB"])),
+        ),
+        (
+            Method::POST,
+            "/api/v5/mt/bulk_import_configs",
+            Some(json!({})),
+        ),
+        (
+            Method::POST,
+            "/api/v5/mt/bulk_import_ns_configs",
+            Some(json!({})),
+        ),
         (Method::GET, "/api/v5/mt/ns_list", None),
         (Method::GET, "/api/v5/mt/ns_list_details", None),
         (Method::GET, "/api/v5/mt/managed_ns_list", None),
@@ -87,25 +132,64 @@ async fn tenant_admin_cannot_use_organization_wide_namespace_routes() {
 #[tokio::test]
 async fn tenant_admin_reaches_only_its_own_namespace_routes() {
     let (base, state) = start_server().await;
-    let a = token(&state, "admin_a", AdminRole::TenantAdministrator("tenantA".into()));
+    let a = token(
+        &state,
+        "admin_a",
+        AdminRole::TenantAdministrator("tenantA".into()),
+    );
     for sub in ["client_count", "client_list", "metrics", "config"] {
-        let own = call(&base, &a, Method::GET, &format!("/api/v5/mt/ns/tenantA/{sub}"), None).await;
+        let own = call(
+            &base,
+            &a,
+            Method::GET,
+            &format!("/api/v5/mt/ns/tenantA/{sub}"),
+            None,
+        )
+        .await;
         assert_ne!(own, StatusCode::FORBIDDEN, "own {sub}");
         assert_ne!(own, StatusCode::UNAUTHORIZED, "own {sub}");
-        let other = call(&base, &a, Method::GET, &format!("/api/v5/mt/ns/tenantB/{sub}"), None).await;
+        let other = call(
+            &base,
+            &a,
+            Method::GET,
+            &format!("/api/v5/mt/ns/tenantB/{sub}"),
+            None,
+        )
+        .await;
         assert_eq!(other, StatusCode::FORBIDDEN, "other {sub}");
     }
     assert_eq!(
-        call(&base, &a, Method::POST, "/api/v5/mt/ns/tenantB/kick_all_clients", None).await,
+        call(
+            &base,
+            &a,
+            Method::POST,
+            "/api/v5/mt/ns/tenantB/kick_all_clients",
+            None
+        )
+        .await,
         StatusCode::FORBIDDEN
     );
     assert_ne!(
-        call(&base, &a, Method::POST, "/api/v5/mt/ns/tenantA/kick_all_clients", None).await,
+        call(
+            &base,
+            &a,
+            Method::POST,
+            "/api/v5/mt/ns/tenantA/kick_all_clients",
+            None
+        )
+        .await,
         StatusCode::FORBIDDEN
     );
     // The namespace configuration holds the tenant's quotas.
     assert_eq!(
-        call(&base, &a, Method::PUT, "/api/v5/mt/ns/tenantA/config", Some(json!({}))).await,
+        call(
+            &base,
+            &a,
+            Method::PUT,
+            "/api/v5/mt/ns/tenantA/config",
+            Some(json!({}))
+        )
+        .await,
         StatusCode::FORBIDDEN
     );
 }
@@ -114,14 +198,21 @@ async fn tenant_admin_reaches_only_its_own_namespace_routes() {
 async fn global_admin_still_manages_namespaces() {
     let (base, state) = start_server().await;
     let g = token(&state, "global", AdminRole::Administrator);
-    assert_eq!(call(&base, &g, Method::DELETE, "/api/v5/mt/ns/tenantB", None).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        call(&base, &g, Method::DELETE, "/api/v5/mt/ns/tenantB", None).await,
+        StatusCode::NO_CONTENT
+    );
     assert!(!state.namespaces.contains("tenantB"));
 }
 
 #[tokio::test]
 async fn tenant_admin_cannot_manage_schema_validation_or_registry() {
     let (base, state) = start_server().await;
-    let a = token(&state, "admin_a", AdminRole::TenantAdministrator("tenantA".into()));
+    let a = token(
+        &state,
+        "admin_a",
+        AdminRole::TenantAdministrator("tenantA".into()),
+    );
     let validation = json!({
         "name": "steal", "topics": ["#"], "strategy": "any_pass",
         "failure_action": "drop", "log_failure": {"level": "info"},
@@ -129,12 +220,28 @@ async fn tenant_admin_cannot_manage_schema_validation_or_registry() {
     });
     let cases = [
         (Method::GET, "/api/v5/schema_validations", None),
-        (Method::POST, "/api/v5/schema_validations", Some(validation.clone())),
+        (
+            Method::POST,
+            "/api/v5/schema_validations",
+            Some(validation.clone()),
+        ),
         (Method::PUT, "/api/v5/schema_validations", Some(validation)),
-        (Method::DELETE, "/api/v5/schema_validations/validation/steal", None),
+        (
+            Method::DELETE,
+            "/api/v5/schema_validations/validation/steal",
+            None,
+        ),
         (Method::GET, "/api/v5/schema_registry", None),
-        (Method::POST, "/api/v5/schema_registry", Some(json!({"name": "s", "type": "json", "source": "{}"}))),
-        (Method::POST, "/api/v5/schema_registry_protobuf/bundle", None),
+        (
+            Method::POST,
+            "/api/v5/schema_registry",
+            Some(json!({"name": "s", "type": "json", "source": "{}"})),
+        ),
+        (
+            Method::POST,
+            "/api/v5/schema_registry_protobuf/bundle",
+            None,
+        ),
     ];
     for (method, path, body) in cases {
         let status = call(&base, &a, method.clone(), path, body).await;
@@ -146,5 +253,8 @@ async fn tenant_admin_cannot_manage_schema_validation_or_registry() {
 async fn global_admin_still_reads_schema_validations() {
     let (base, state) = start_server().await;
     let g = token(&state, "global", AdminRole::Administrator);
-    assert_eq!(call(&base, &g, Method::GET, "/api/v5/schema_validations", None).await, StatusCode::OK);
+    assert_eq!(
+        call(&base, &g, Method::GET, "/api/v5/schema_validations", None).await,
+        StatusCode::OK
+    );
 }

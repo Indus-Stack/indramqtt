@@ -64,6 +64,7 @@ indramqtt --config-dir /etc/indramqtt --check-config
 | `--cluster-seeds` | optional string | `unset` | `cluster.seed_nodes` | Join a cluster through seed nodes. |
 | `--cluster-bind` | string | `127.0.0.1:19883` | `cluster.bind` | Bind cluster discovery. |
 | `--coap-bind` | string | `empty (disabled)` | `gateway.coap_bind` | Listen for the CoAP gateway. |
+| `--coap-allow-insecure-network` | optional flag | `false` | `gateway.coap_allow_insecure_network` | Allow a non-loopback CoAP bind on a trusted network. |
 | `--stream-dir` | string | `empty (disabled)` | `persistence.stream_dir` | Journal publishes to this directory. |
 | `--rule-spill-dir` | optional string | `unset` | `rules_engine.spill_dir` | Spill rule ingress to this directory. |
 | `--delayed-max-secs` | integer | `86400` | `delayed.max_secs` | Bound delayed deferrals in seconds. |
@@ -422,6 +423,26 @@ Verified: `indramqtt --help` exits 0 and shows `--coap-bind`. See `../_verified/
 Notes:
 
 - Set the same value under `gateway.coap_bind`.
+- The drift test checks this flag against live `--help`.
+
+### `--coap-allow-insecure-network`
+
+Allow a non-loopback CoAP gateway bind on a trusted network.
+
+Kind: `optional flag`. Default: `false`. Setting: `gateway.coap_allow_insecure_network`.
+
+Example:
+
+```sh no-test
+# Presence in --help is checked. This call is illustrative.
+indramqtt --config-dir /etc/indramqtt --coap-allow-insecure-network
+```
+
+> **Not verified: see `../_verification/failures.md`.**
+
+Notes:
+
+- Set the same value under `gateway.coap_allow_insecure_network`.
 - The drift test checks this flag against live `--help`.
 
 ### `--stream-dir`

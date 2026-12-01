@@ -204,8 +204,8 @@
       "type": "string"
     },
     {
-      "default": "[\"0.0.0.0/0\", \"::/0\"]",
-      "doc": "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.",
+      "default": "[]",
+      "doc": "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.",
       "path": "listeners.ws.proxy_address_allow",
       "range": "0..=64 IP or CIDR entries",
       "type": "string list"
@@ -323,8 +323,8 @@
       "type": "string"
     },
     {
-      "default": "[\"0.0.0.0/0\", \"::/0\"]",
-      "doc": "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.",
+      "default": "[]",
+      "doc": "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.",
       "path": "listeners.wss.proxy_address_allow",
       "range": "0..=64 IP or CIDR entries",
       "type": "string list"
@@ -566,6 +566,13 @@
       "path": "gateway.coap_bind",
       "range": "empty disables the gateway, else valid host:port",
       "type": "socket address string"
+    },
+    {
+      "default": "false",
+      "doc": "Allow the CoAP gateway to bind a non-loopback address. CoAP uses plain UDP, so passwords and session tokens are readable on the network. Set it only on a trusted network.",
+      "path": "gateway.coap_allow_insecure_network",
+      "range": "true | false",
+      "type": "bool"
     },
     {
       "default": "\"\"",

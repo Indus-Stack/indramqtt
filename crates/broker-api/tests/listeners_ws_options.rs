@@ -59,7 +59,9 @@ async fn get_ws_and_wss_listeners_return_default_websocket_options() {
             json!("http://localhost:18083, http://127.0.0.1:18083")
         );
         assert_eq!(ws["proxy_address_header"], json!(""));
-        assert_eq!(ws["proxy_address_allow"], json!(["0.0.0.0/0", "::/0"]));
+        // No peer is a trusted proxy until the operator lists its CIDRs
+        // (PR #124 review, finding 7).
+        assert_eq!(ws["proxy_address_allow"], json!([]));
     }
 }
 

@@ -1060,3 +1060,12 @@ AssertionError: 10`.
   File "<stdin>", line 34, in <module>
 AssertionError: 60`.
 - Date: 2026-11-11.
+
+## DX2-056 item `gateway.coap_allow_insecure_network`
+
+- Input: the configuration in `docs/_examples/config/gateway.coap_allow_insecure_network.toml` and this action: Send a CoAP POST to `/ps/docs/coap` and read the MQTT subscriber.
+- Expected: With the value true, the gateway binds a non-loopback address, and a CoAP POST still reaches an MQTT subscriber. With false, the kernel refuses that bind. Source: `crates/broker-node/src/coap_auth.rs` check_coap_bind refuses a non-loopback bind unless the value is true.
+- Broker gave: `broker exited at boot: Error: "CoAP gateway bind 0.0.0.0:55885 is not a loopback address. CoAP uses plain UDP, so passwords and session tokens are readable on the network. Bind 127.0.0.1, or set gateway.coap_allow_insecure_network = true on a trusted network."
+; broker log: Error: "CoAP gateway bind 0.0.0.0:55885 is not a loopback address. CoAP uses plain UDP, so passwords and session tokens are readable on the network. Bind 127.0.0.1, or set gateway.coap_allow_insecure_network = true on a trusted network."
+`.
+- Date: 2026-12-01.
