@@ -289,6 +289,34 @@ fn login_scope_for_path(segments: &[&str]) -> Option<&'static str> {
     }
 }
 
+/// True when a tenant role may call the route (PR #124 review, findings 1
+/// and 2). Namespace management acts on the whole organization, so a tenant
+/// role reaches only these routes of its own namespace: the reads of
+/// `/mt/ns/{ns}/client_count`, `client_list`, `metrics` and `config`, and
+/// `POST /mt/ns/{ns}/kick_all_clients`. A tenant cannot change its own
+/// namespace configuration, because that holds its quotas. The schema
+/// registry and schema validation are global: a validation runs on the
+/// publishes of every tenant, so only a global role manages them.
+fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> bool {
+    let relative = path.strip_prefix("/api/v5").unwrap_or(path);
+    let segments: Vec<&str> = relative
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    let get = *method == axum::http::Method::GET;
+    match segments.as_slice() {
+        ["mt", "ns", ns, "client_count" | "client_list" | "metrics" | "config"] => {
+            *ns == tenant && get
+        }
+        ["mt", "ns", ns, "kick_all_clients"] => {
+            *ns == tenant && *method == axum::http::Method::POST
+        }
+        ["mt", ..] => false,
+        ["schema_registry" | "schema_registry_protobuf" | "schema_validations", ..] => false,
+        _ => true,
+    }
+}
+
 /// True when the effective scopes of a dashboard user allow the path.
 /// The function mirrors the API key access table. The login-only scopes
 /// replace the role-only rule of that table.
@@ -490,6 +518,11 @@ pub async fn require_api_auth(
             || is_mfa_self_service(&method, &path))
     {
         return forbidden();
+    }
+    if let Some(tenant) = info.role.tenant() {
+        if !tenant_may_call(tenant, &method, &path) {
+            return forbidden();
+        }
     }
 
     let audited = matches!(method.as_str(), "POST" | "PUT" | "DELETE");
