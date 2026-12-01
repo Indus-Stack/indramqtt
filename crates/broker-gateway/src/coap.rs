@@ -527,7 +527,7 @@ impl CoapGatewayHandler {
             return false;
         };
         let before = list.len();
-        list.retain(|o| !(o.peer == peer && &o.token == token));
+        list.retain(|o| !(o.peer == peer && o.token == *token));
         let removed = list.len() != before;
         if list.is_empty() {
             table.remove(topic);
