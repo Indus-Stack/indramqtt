@@ -264,19 +264,20 @@ impl broker_api::v5::listeners::ListenerController for NativeListenerController 
         Ok(())
     }
 
-    fn stop_listener(&self, id: &str) {
-        if let Some(handle) = self
+    fn stop_listener(&self, id: &str) -> Option<tokio::task::JoinHandle<()>> {
+        let stopped = self
             .handles
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(id)
-        {
+            .remove(id);
+        if let Some(handle) = stopped.as_ref() {
             handle.abort();
         }
         self.counts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(id);
+        stopped
     }
 
     fn connection_count(&self, id: &str) -> u64 {
