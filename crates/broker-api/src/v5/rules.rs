@@ -8487,7 +8487,12 @@ pub async fn update_connector(
     (StatusCode::OK, Json(body)).into_response()
 }
 
-pub async fn delete_connector(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
+pub async fn delete_connector(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+) -> Response {
     let _sink_guard = state.action_sink_lock.lock().await;
     // The path id accepts the bare id or the `{type}:{name}` key. No
     // fuzzy matching: any other form is 404. Read (C07-04) and replace
@@ -8501,24 +8506,23 @@ pub async fn delete_connector(State(state): State<ApiState>, Path(id): Path<Stri
     // reference stands. Both id forms count as a reference. The first
     // referencing owner is named in the refusal, mirroring the action
     // delete guard.
-    if let Some(rule_id) = state.engine.list_rules().iter().find_map(|rule| {
-        rule.actions
-            .iter()
-            .any(|action| {
-                matches!(
-                    action,
-                    broker_rules::RuleAction::ForwardConnector { connector_id }
-                    if connector_id == &bare || connector_id == &id
-                )
-            })
-            .then(|| rule.id.clone())
+    if let Some(rule) = state.engine.list_rules().into_iter().find(|rule| {
+        rule.actions.iter().any(|action| {
+            matches!(
+                action,
+                broker_rules::RuleAction::ForwardConnector { connector_id }
+                if connector_id == &bare || connector_id == &id
+            )
+        })
     }) {
-        return ApiError::BadRequest(format!(
-            "connector {id:?} is referenced by rule {rule_id:?}"
-        ))
-        .into_response();
+        let message = if super::connectors::tenant_visible(&rule.tenant, caller_tenant, ns_param) {
+            format!("connector {id:?} is referenced by rule {:?}", rule.id)
+        } else {
+            format!("connector {id:?} is referenced by a rule")
+        };
+        return ApiError::BadRequest(message).into_response();
     }
-    if let Some(action_id) = state.actions.snapshot().iter().find_map(|record| {
+    if let Some(record) = state.actions.snapshot().into_iter().find(|record| {
         let targets = [
             record.connector.as_str(),
             record
@@ -8528,13 +8532,15 @@ pub async fn delete_connector(State(state): State<ApiState>, Path(id): Path<Stri
                 .and_then(|v| v.as_str())
                 .unwrap_or(""),
         ];
-        (targets.contains(&bare.as_str()) || targets.contains(&id.as_str()))
-            .then(|| record.id.clone())
+        targets.contains(&bare.as_str()) || targets.contains(&id.as_str())
     }) {
-        return ApiError::BadRequest(format!(
-            "connector {id:?} is referenced by action {action_id:?}"
-        ))
-        .into_response();
+        let message = if super::connectors::tenant_visible(&record.tenant, caller_tenant, ns_param)
+        {
+            format!("connector {id:?} is referenced by action {:?}", record.id)
+        } else {
+            format!("connector {id:?} is referenced by an action")
+        };
+        return ApiError::BadRequest(message).into_response();
     }
     // TODO(parity): do sources reference connectors (ingress bindings), or
     // is the rule/action guard above the complete reference set? The

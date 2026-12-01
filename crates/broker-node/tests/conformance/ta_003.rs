@@ -4,6 +4,7 @@
 //! packets over real TCP sockets.
 
 use super::support::*;
+use std::time::Duration;
 
 /// Builds an MQTT 5 PUBLISH carrying a Subscription Identifier property.
 fn publish5_sub_id(topic: &str, packet_id: u16, qos: u8, sub_id: u32, payload: &[u8]) -> Vec<u8> {

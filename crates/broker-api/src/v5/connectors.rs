@@ -337,7 +337,7 @@ pub async fn delete_connector(
     if !tenant_visible(&tenant, ct, ns_param) {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     }
-    super::rules::delete_connector(State(state), Path(id)).await
+    super::rules::delete_connector(State(state), Path(id), ct, ns_param).await
 }
 
 /// `POST /api/v5/connectors_probe`: probe connector reachability.

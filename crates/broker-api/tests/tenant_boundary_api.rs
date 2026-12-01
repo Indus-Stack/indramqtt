@@ -307,3 +307,66 @@ async fn global_admin_still_reads_schema_validations() {
         StatusCode::OK
     );
 }
+
+#[tokio::test]
+async fn tenant_action_responses_hide_global_rule_ids() {
+    let (base, state) = start_server().await;
+    let tenant = token(
+        &state,
+        "admin_a",
+        AdminRole::TenantAdministrator("tenantA".into()),
+    );
+    let global = token(&state, "global", AdminRole::Administrator);
+    let http = reqwest::Client::new();
+
+    let response = http
+        .post(format!("{base}/api/v5/actions"))
+        .bearer_auth(&tenant)
+        .json(&json!({"name": "tenant-action", "type": "console"}))
+        .send()
+        .await
+        .expect("create tenant action");
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    // A global administrator can reference a tenant action from a global
+    // rule. That dependency must prevent deletion without exposing its ID.
+    let response = http
+        .post(format!("{base}/api/v5/rules"))
+        .bearer_auth(&global)
+        .json(&json!({
+            "name": "private-global-rule",
+            "sql": "SELECT * FROM \"test/tenant\"",
+            "actions": ["tenant-action"]
+        }))
+        .send()
+        .await
+        .expect("create global rule");
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    let response = http
+        .get(format!("{base}/api/v5/actions_summary"))
+        .bearer_auth(&tenant)
+        .send()
+        .await
+        .expect("read tenant summary");
+    assert_eq!(response.status(), StatusCode::OK);
+    let summary: serde_json::Value = response.json().await.expect("summary JSON");
+    let row = summary
+        .as_array()
+        .expect("summary list")
+        .iter()
+        .find(|row| row["name"] == "tenant-action")
+        .expect("tenant action row");
+    assert_eq!(row["rules"], json!([]));
+
+    let response = http
+        .delete(format!("{base}/api/v5/actions/tenant-action"))
+        .bearer_auth(&tenant)
+        .send()
+        .await
+        .expect("refused action delete");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let refusal: serde_json::Value = response.json().await.expect("refusal JSON");
+    assert_eq!(refusal["rules"], json!([]));
+    assert!(!refusal.to_string().contains("private-global-rule"));
+}
