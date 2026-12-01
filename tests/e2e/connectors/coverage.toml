@@ -661,3 +661,46 @@ test = "postgres_batch_timeout_through_broker"
 
 [items."postgres.tls"]
 test = "postgres_tls_through_api"
+# cassandra
+[items."cassandra.contact_points"]
+test = "cassandra_end_to_end_through_broker"
+[items."cassandra.keyspace"]
+test = "cassandra_end_to_end_through_broker"
+[items."cassandra.table_template"]
+test = "cassandra_end_to_end_through_broker"
+[items."cassandra.partition_key_template"]
+test = "cassandra_end_to_end_through_broker"
+[items."cassandra.cql_statement_template"]
+test = "cassandra_end_to_end_through_broker"
+[items."cassandra.consistency"]
+test = "cassandra_consistency_through_broker"
+[items."cassandra.consistency.One"]
+test = "cassandra_consistency_through_broker"
+[items."cassandra.consistency.Quorum"]
+test = "cassandra_consistency_through_broker"
+[items."cassandra.consistency.LocalQuorum"]
+test = "cassandra_consistency_through_broker"
+[items."cassandra.consistency.All"]
+test = "cassandra_consistency_through_broker"
+[items."cassandra.auth"]
+test = "cassandra_auth_through_broker"
+[items."cassandra.auth.None"]
+test = "cassandra_auth_through_broker"
+[items."cassandra.auth.Password"]
+test = "cassandra_auth_through_broker"
+[items."cassandra.ttl_secs"]
+test = "cassandra_ttl_through_broker"
+[items."cassandra.batch_size"]
+test = "cassandra_batch_size_through_broker"
+[items."cassandra.batch_bytes"]
+test = "cassandra_batch_bytes_through_broker"
+[items."cassandra.linger_ms"]
+test = "cassandra_linger_through_broker"
+[items."cassandra.max_retries"]
+test = "cassandra_retry_through_outage"
+[items."cassandra.initial_backoff_ms"]
+test = "cassandra_retry_through_outage"
+[items."cassandra.max_backoff_ms"]
+test = "cassandra_retry_through_outage"
+[items."cassandra.timeout_ms"]
+test = "cassandra_retry_through_outage"

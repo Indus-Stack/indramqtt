@@ -6,6 +6,8 @@
 //! It publishes on a real socket.
 //! It reads the result where a user sees it.
 
+#[path = "connector_e2e/cassandra_e2e.rs"]
+mod cassandra_e2e;
 #[path = "connector_e2e/e2e_support/mod.rs"]
 mod e2e_support;
 #[path = "connector_e2e/gcp_pubsub_e2e.rs"]

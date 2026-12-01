@@ -223,3 +223,6 @@ async-opcua = { version = "0.19", default-features = false, features = ["client"
 # The PostgreSQL e2e helper reads rows back through this driver.
 # The version matches crates/broker-connectors.
 tokio-postgres = { version = "0.7" }
+# The Cassandra e2e helper reads rows back through this driver.
+# The version matches crates/broker-connectors-enterprise.
+scylla = { version = "1.9" }
