@@ -73,8 +73,18 @@ async fn assert_allowed(broker: &TestBroker, body: serde_json::Value) {
 async fn connector_ssrf_create_deny_and_toggle() {
     let broker = TestBroker::start("").await;
 
-    // SSRF on: deny_hosts blocks blocked.internal for HTTP and MQTT.
-    put_rule_engine(&broker, ssrf_on(vec!["blocked.internal"])).await;
+    // SSRF on: deny_hosts blocks blocked.internal for HTTP and MQTT while allowed loopback passes fast.
+    put_rule_engine(
+        &broker,
+        json!({
+            "ssrf": {
+                "enable": true,
+                "deny_hosts": ["blocked.internal"],
+                "allow_cidrs": ["127.0.0.2/32"],
+            }
+        }),
+    )
+    .await;
 
     assert_refused(
         &broker,
@@ -84,7 +94,7 @@ async fn connector_ssrf_create_deny_and_toggle() {
     .await;
     assert_allowed(
         &broker,
-        json!({"type": "http", "name": "conn-http-ok", "url": "http://1.2.3.4/x"}),
+        json!({"type": "http", "name": "conn-http-ok", "url": "http://127.0.0.2:18083/x"}),
     )
     .await;
     assert_refused(
@@ -95,7 +105,7 @@ async fn connector_ssrf_create_deny_and_toggle() {
     .await;
     assert_allowed(
         &broker,
-        json!({"type": "mqtt", "name": "conn-mqtt-ok", "server": "1.2.3.4:1883"}),
+        json!({"type": "mqtt", "name": "conn-mqtt-ok", "server": "127.0.0.2:1883"}),
     )
     .await;
 
@@ -123,7 +133,7 @@ async fn connector_ssrf_create_deny_and_toggle() {
         json!({
             "ssrf": {
                 "enable": true,
-                "allow_cidrs": ["1.2.3.0/24"],
+                "allow_cidrs": ["127.0.0.2/32"],
                 "deny_cidrs": ["127.0.0.0/8"],
             }
         }),
@@ -131,7 +141,7 @@ async fn connector_ssrf_create_deny_and_toggle() {
     .await;
     assert_allowed(
         &broker,
-        json!({"type": "http", "name": "conn-allow-cidr", "url": "http://1.2.3.4/x"}),
+        json!({"type": "http", "name": "conn-allow-cidr", "url": "http://127.0.0.2:18083/x"}),
     )
     .await;
     assert_refused(
@@ -146,22 +156,32 @@ async fn connector_ssrf_create_deny_and_toggle() {
 async fn connector_ssrf_update_target_changed_guard() {
     let broker = TestBroker::start("").await;
 
-    // A connector to 1.2.3.4 while only blocked.internal is denied.
-    put_rule_engine(&broker, ssrf_on(vec!["blocked.internal"])).await;
+    // A connector to 127.0.0.2 while allow_cidrs permits it.
+    put_rule_engine(
+        &broker,
+        json!({
+            "ssrf": {
+                "enable": true,
+                "deny_hosts": ["blocked.internal"],
+                "allow_cidrs": ["127.0.0.2/32"],
+            }
+        }),
+    )
+    .await;
     assert_allowed(
         &broker,
-        json!({"type": "http", "name": "conn-update", "url": "http://1.2.3.4/x"}),
+        json!({"type": "http", "name": "conn-update", "url": "http://127.0.0.2:18083/x"}),
     )
     .await;
 
-    // Tighten policy so the stored target (1.2.3.4) is now denied. An
+    // Tighten policy so the stored target (127.0.0.2) is now denied. An
     // unchanged-target PUT must still answer 200 (target unchanged -> skip).
-    put_rule_engine(&broker, ssrf_on(vec!["1.2.3.4", "blocked.internal"])).await;
+    put_rule_engine(&broker, ssrf_on(vec!["127.0.0.2", "blocked.internal"])).await;
     let (status, resp) = broker
         .api(
             Method::PUT,
             "/api/v5/connectors/conn-update",
-            json!({"type": "http", "name": "conn-update", "url": "http://1.2.3.4/x"}),
+            json!({"type": "http", "name": "conn-update", "url": "http://127.0.0.2:18083/x"}),
         )
         .await;
     assert_eq!(
@@ -234,7 +254,17 @@ async fn connector_ssrf_create_uppercase_deny_hosts() {
 #[tokio::test]
 async fn connector_ssrf_create_wildcard_subdomain() {
     let broker = TestBroker::start("").await;
-    put_rule_engine(&broker, ssrf_on(vec!["*.blocked.internal"])).await;
+    put_rule_engine(
+        &broker,
+        json!({
+            "ssrf": {
+                "enable": true,
+                "deny_hosts": ["*.blocked.internal"],
+                "deny_cidrs": ["127.0.0.1/32"],
+            }
+        }),
+    )
+    .await;
     assert_refused(
         &broker,
         json!({"type": "http", "name": "conn-wildcard", "url": "http://sub.blocked.internal/x"}),
@@ -245,7 +275,7 @@ async fn connector_ssrf_create_wildcard_subdomain() {
     // deny_cidrs and allow_cidrs is empty.
     assert_allowed(
         &broker,
-        json!({"type": "http", "name": "conn-wildcard-ok", "url": "http://1.2.3.4/x"}),
+        json!({"type": "http", "name": "conn-wildcard-ok", "url": "http://127.0.0.2:18083/x"}),
     )
     .await;
 }
@@ -280,21 +310,31 @@ async fn connector_ssrf_create_deny_hosts_wins_over_allow_cidrs() {
 async fn connector_ssrf_update_enable_toggle_on_denied_target() {
     let broker = TestBroker::start("").await;
 
-    put_rule_engine(&broker, ssrf_on(vec!["blocked.internal"])).await;
+    put_rule_engine(
+        &broker,
+        json!({
+            "ssrf": {
+                "enable": true,
+                "deny_hosts": ["blocked.internal"],
+                "allow_cidrs": ["127.0.0.2/32"],
+            }
+        }),
+    )
+    .await;
     assert_allowed(
         &broker,
-        json!({"type": "http", "name": "conn-toggle", "url": "http://1.2.3.4/x"}),
+        json!({"type": "http", "name": "conn-toggle", "url": "http://127.0.0.2:18083/x"}),
     )
     .await;
 
-    // Tighten policy so the stored target (1.2.3.4) is now denied.
-    put_rule_engine(&broker, ssrf_on(vec!["1.2.3.4", "blocked.internal"])).await;
+    // Tighten policy so the stored target (127.0.0.2) is now denied.
+    put_rule_engine(&broker, ssrf_on(vec!["127.0.0.2", "blocked.internal"])).await;
 
     // Same target, toggling enable: target unchanged -> skip SSRF -> 200.
     let (status, resp) = put_connector(
         &broker,
         "conn-toggle",
-        json!({"type": "http", "name": "conn-toggle", "url": "http://1.2.3.4/x", "enable": false}),
+        json!({"type": "http", "name": "conn-toggle", "url": "http://127.0.0.2:18083/x", "enable": false}),
     )
     .await;
     assert_eq!(
@@ -305,7 +345,7 @@ async fn connector_ssrf_update_enable_toggle_on_denied_target() {
     let (status, resp) = put_connector(
         &broker,
         "conn-toggle",
-        json!({"type": "http", "name": "conn-toggle", "url": "http://1.2.3.4/x", "enable": true}),
+        json!({"type": "http", "name": "conn-toggle", "url": "http://127.0.0.2:18083/x", "enable": true}),
     )
     .await;
     assert_eq!(
@@ -318,16 +358,26 @@ async fn connector_ssrf_update_enable_toggle_on_denied_target() {
 #[tokio::test]
 async fn connector_ssrf_sibling_create_delete() {
     let broker = TestBroker::start("").await;
-    put_rule_engine(&broker, ssrf_on(vec!["blocked.internal"])).await;
+    put_rule_engine(
+        &broker,
+        json!({
+            "ssrf": {
+                "enable": true,
+                "deny_hosts": ["blocked.internal"],
+                "allow_cidrs": ["127.0.0.2/32", "127.0.0.3/32"],
+            }
+        }),
+    )
+    .await;
 
     assert_allowed(
         &broker,
-        json!({"type": "http", "name": "conn-sibling-1", "url": "http://1.2.3.4/x"}),
+        json!({"type": "http", "name": "conn-sibling-1", "url": "http://127.0.0.2:18083/x"}),
     )
     .await;
     assert_allowed(
         &broker,
-        json!({"type": "http", "name": "conn-sibling-2", "url": "http://1.2.3.5/x"}),
+        json!({"type": "http", "name": "conn-sibling-2", "url": "http://127.0.0.3:18083/x"}),
     )
     .await;
 

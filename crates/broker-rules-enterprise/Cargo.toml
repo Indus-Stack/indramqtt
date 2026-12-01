@@ -11,8 +11,8 @@ broker-protocol = { workspace = true }
 broker-connectors = { workspace = true, optional = true }
 bytes = { workspace = true }
 parking_lot = { workspace = true }
-# The same revision as broker-rules. Two revisions make two copies of the types.
-rekuiper-sql = { git = "https://github.com/Indus-Stack/rekuiper.git", rev = "afffe8c4154d458410940307c2b96f0495d5c031" }
+# Same release as broker-rules. Two versions make two copies of the types.
+rekuiper-sql = "2026.12.1"
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
