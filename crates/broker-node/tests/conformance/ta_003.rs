@@ -107,7 +107,56 @@ async fn ta_003_puback_ok_releases_inflight() {
 
     let (head, body) = recv(&mut sub).await;
     let live = parse_publish(head, &body);
+    let http = reqwest::Client::new();
+    let inflight_url = format!(
+        "http://127.0.0.1:{}/api/v5/clients/ta-003-ack-ok-sub/inflight_messages",
+        kernel.api_port
+    );
+    // Confirm the delivery is tracked before testing its removal.
+    let deadline = std::time::Instant::now() + STEP;
+    loop {
+        let response = http
+            .get(&inflight_url)
+            .bearer_auth(API_KEY)
+            .send()
+            .await
+            .expect("read inflight");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = response.json().await.expect("inflight JSON");
+        if body["data"]
+            .as_array()
+            .is_some_and(|items| items.len() == 1)
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "QoS 1 delivery must enter inflight"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     send(&mut sub, &ack(0x40, live.packet_id)).await;
+    // PUBACK has no response packet. Reconnecting before it is processed
+    // permits a legitimate replay, so wait for the session view to clear.
+    let deadline = std::time::Instant::now() + STEP;
+    loop {
+        let response = http
+            .get(&inflight_url)
+            .bearer_auth(API_KEY)
+            .send()
+            .await
+            .expect("read inflight after PUBACK");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = response.json().await.expect("inflight JSON");
+        if body["data"].as_array().is_some_and(Vec::is_empty) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "PUBACK must release the inflight entry"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     drop(sub);
 
     let mut resume = dial(kernel.mqtt_port).await;
