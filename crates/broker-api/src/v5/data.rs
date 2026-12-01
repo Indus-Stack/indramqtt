@@ -549,6 +549,7 @@ pub(crate) fn valid_backup_filename(name: &str) -> bool {
 fn created_at_rfc3339(secs: u64) -> String {
     match chrono::DateTime::from_timestamp(secs as i64, 0) {
         Some(time) => time.with_timezone(&chrono::Utc).to_rfc3339(),
+        // INVARIANT: Timestamp 0 is the Unix epoch and is always valid in chrono.
         None => chrono::DateTime::from_timestamp(0, 0)
             .expect("epoch exists")
             .with_timezone(&chrono::Utc)
@@ -811,6 +812,7 @@ mod tests {
                 id: "pg".to_string(),
                 connector_type: "pgsql".to_string(),
                 enable: true,
+                tenant: "default".to_string(),
                 config: SENTINEL.to_string(),
             });
         snapshot
@@ -855,6 +857,7 @@ mod tests {
             id: "act-1".to_string(),
             action_type: "log".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: SENTINEL.to_string(),
         });
         snapshot.sources.sources.push(broker_config::SourceEntry {

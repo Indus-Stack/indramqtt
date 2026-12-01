@@ -742,11 +742,19 @@ impl OpenTsdbSink {
             return Ok(());
         }
 
+        let mut guard = crate::BatchGuard::new(points, {
+            let queue = &self.queue;
+            move |points| {
+                queue.lock().restore(points, oldest);
+            }
+        });
+
         match self.config.protocol {
             OpenTsdbProtocol::Http => {
                 let gzip = self.config.compression == OpenTsdbCompression::Gzip;
-                match self.transport.put_http(&points, gzip).await {
+                match self.transport.put_http(guard.rows(), gzip).await {
                     Ok(summary) => {
+                        guard.complete();
                         self.backoff.lock().success();
                         self.sent
                             .fetch_add(summary.success as u64, Ordering::Relaxed);
@@ -754,22 +762,22 @@ impl OpenTsdbSink {
                     }
                     Err(e) => {
                         self.backoff.lock().failure();
-                        self.queue.lock().restore(points, oldest);
                         Err(e)
                     }
                 }
             }
             OpenTsdbProtocol::Telnet => {
-                let telnet_body = serialize_telnet_lines(&points);
+                let telnet_body = serialize_telnet_lines(guard.rows());
                 match self.transport.put_telnet(&telnet_body).await {
                     Ok(_) => {
+                        let count = guard.len() as u64;
+                        guard.complete();
                         self.backoff.lock().success();
-                        self.sent.fetch_add(points.len() as u64, Ordering::Relaxed);
+                        self.sent.fetch_add(count, Ordering::Relaxed);
                         Ok(())
                     }
                     Err(e) => {
                         self.backoff.lock().failure();
-                        self.queue.lock().restore(points, oldest);
                         Err(e)
                     }
                 }
@@ -800,6 +808,14 @@ impl Sink for OpenTsdbSink {
             self.flush().await?;
         }
         Ok(())
+    }
+
+    async fn flush(&self) -> Result<()> {
+        OpenTsdbSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.queue.lock().len()
     }
 
     fn kind(&self) -> &'static str {

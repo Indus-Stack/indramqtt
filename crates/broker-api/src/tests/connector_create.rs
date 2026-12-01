@@ -1108,23 +1108,29 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
         );
     }
 
-    // RocketMQ sink: validated without opening any socket.
+    // RocketMQ sink: pending kind, refused at build.
     let (status, created) = server
         .post_auth(
             "/api/v1/connectors",
             json!({"id": "rmq-1",
                        "kind": "rocketmq",
                        "config": {"endpoints": ["127.0.0.1:8081"],
-                                  "topic": "rocket-telemetry",
-                                  "tag_template": "${topic_segment_2}",
-                                  "access_key": "rocket-key",
-                                  "secret_key": "rocket-secret",
-                                  "batch_size": 128}}),
+                                 "topic": "rocket-telemetry",
+                                 "tag_template": "${topic_segment_2}",
+                                 "access_key": "rocket-key",
+                                 "secret_key": "rocket-secret",
+                                 "batch_size": 128}}),
             &token,
         )
         .await;
-    assert_eq!(status, 201);
-    assert_eq!(created["kind"], json!("rocketmq"));
+    assert_eq!(status, 400);
+    assert!(
+        created["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("connector type rocketmq is not available in this broker"),
+        "rocketmq must be refused, got: {created}"
+    );
 
     // Oracle sink: validated without touching ORDS.
     let (status, created) = server
@@ -1267,7 +1273,6 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
             "pulsar-1",
             "redis-sink-1",
             "redshift-1",
-            "rmq-1",
             "snowflake-1",
             "spb-1",
             "tdengine-1",
@@ -1294,7 +1299,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
         ] {
             assert_eq!(ids.contains(id), enabled, "gated connector {id} presence");
         }
-        let expected = 27
+        let expected = 26
             + (cfg!(feature = "s3") as usize)
             + (cfg!(feature = "azure_eventhubs") as usize)
             + (cfg!(feature = "dynamodb") as usize)
@@ -1518,7 +1523,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     assert_eq!(status, 200);
     // X1-09/X1-10: count follows the enabled gated features (29 always
     // plus each gated kind when its feature is on).
-    let expected = 27
+    let expected = 26
         + (cfg!(feature = "s3") as usize)
         + (cfg!(feature = "azure_eventhubs") as usize)
         + (cfg!(feature = "dynamodb") as usize)

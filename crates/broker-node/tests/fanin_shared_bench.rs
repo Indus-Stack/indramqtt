@@ -127,6 +127,7 @@ fn run_shared() -> (usize, f64, f64) {
                 false,
                 body.clone(),
                 Instant::now(),
+                None,
             );
             assert_eq!(
                 outcome,
@@ -175,6 +176,7 @@ fn run_symmetric() -> (usize, f64, f64) {
                 false,
                 body.clone(),
                 Instant::now(),
+                None,
             );
             assert_eq!(
                 outcome,

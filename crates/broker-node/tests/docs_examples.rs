@@ -360,9 +360,23 @@ fn run_shell(block: &Block, expect: Option<&Block>, broker: Option<&Broker>) -> 
     match expect {
         Some(want) => {
             if got.trim_end() != want.content.trim_end() {
+                let want_lines: Vec<&str> = want.content.trim_end().lines().collect();
+                let got_lines: Vec<&str> = got.trim_end().lines().collect();
+                let (exp, act) = want_lines
+                    .iter()
+                    .zip(got_lines.iter())
+                    .find(|(w, g)| w != g)
+                    .map(|(w, g)| ((*w).to_string(), (*g).to_string()))
+                    .unwrap_or_else(|| {
+                        if want_lines.len() > got_lines.len() {
+                            (want_lines[got_lines.len()].to_string(), String::new())
+                        } else {
+                            (String::new(), got_lines[want_lines.len()].to_string())
+                        }
+                    });
                 panic!(
-                    "{}:{}: output differs:\ngot:\n{}\nwant:\n{}",
-                    block.file, block.line, got, want.content
+                    "{}:{}: output differs at first differing line:\n  expected: {}\n  actual: {}",
+                    block.file, block.line, exp, act
                 );
             }
         }

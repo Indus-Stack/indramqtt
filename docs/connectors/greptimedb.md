@@ -322,6 +322,7 @@ ok
 - Timestamps scale to the `precision` value.
 - A dead server backs off and retries. The bounded queue sheds past its bound.
 - A server error code stops the batch with a failure.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

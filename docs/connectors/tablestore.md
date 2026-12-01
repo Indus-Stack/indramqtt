@@ -62,6 +62,7 @@ Example action:
 - A missing table, measurement or fields list answers 400 and names the field.
 - The action needs a primary key. Set `tags`, or a `${...}` timestamp.
 - A failed row batch counts one failed forward on the action.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 
@@ -158,8 +159,8 @@ Set `kind` to `tablestore` on the v1 route. The v1 route also accepts `ots` and 
 | `primary_keys` | yes | Non-empty array of primary-key mappings. Each mapping has `name`, `source`, and `data_type`. The v5 route fixes one string column `device_id` from `${client_id}`. |
 | `attribute_columns` | no | Array of attribute mappings. Each mapping has `name`, `source`, and `data_type`. Default empty. The v5 route fixes one double column `temperature` from `${payload.temperature}`. |
 | `batch_size` | no | Rows per flush. Default 200. A value of 0 is refused. `null` means no row limit. The v5 route fixes 1. |
-| `buffer_capacity` | no | Buffered row ceiling. Default 10000. A value of 0 is refused. `null` uses the finite default 10000; it never means unlimited. The v5 route fixes `null`. |
-| `linger_ms` | no | Linger flush window in ms. Default 100. A value below 1 reads as 1. The v5 route fixes 10. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. A value of 0 is refused. `null` uses the finite default 10000. |
+| `linger_ms` | no | Linger flush window in ms. Default 100. A value below 1 reads as 1. |
 | `timeout_ms` | no | Request deadline in ms. Default 5000. A value below 1 reads as 1. The v5 route also reads `timeout`. |
 
 The v1 route reads the full settings above. The v5 route reads the endpoint, the instance, the table, the access keys, and the timeout. It fixes the column map and the batch policy.

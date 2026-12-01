@@ -53,7 +53,9 @@ Per-user quotas ride on user creation: `max_connections`, `max_publish_rate`, `m
 | Rendered tenant id | 128 characters, no control characters | Caps map-key memory. |
 | Managed namespaces | 1024 | Caps management-plane memory. |
 
-## What a tenant administrator can do
+## Namespace management
+
+A global administrator manages the namespaces. A namespace operation acts on the whole organization, so a tenant role cannot create, list or delete namespaces.
 
 | Task | Call | Answer |
 |---|---|---|
@@ -70,6 +72,20 @@ Per-user quotas ride on user creation: `max_connections`, `max_publish_rate`, `m
 | Create a rule | `POST /api/v1/rules` with `"tenant": "{id}"` | 201 |
 
 Delete kicks each connected client first, then drops the tenant users, access rules, rule rows, and retained messages. A deleted tenant denies instead of serving stale rows.
+
+### What a tenant role can do
+
+A tenant administrator or tenant viewer reaches only these routes, and only for its own namespace. Every other `/api/v5/mt` route answers `403`, and so do the routes of another namespace.
+
+| Task | Call | Tenant administrator | Tenant viewer |
+|---|---|---|---|
+| Count clients | `GET /api/v5/mt/ns/{own}/client_count` | yes | yes |
+| List clients | `GET /api/v5/mt/ns/{own}/client_list` | yes | yes |
+| Read metrics | `GET /api/v5/mt/ns/{own}/metrics` | yes | yes |
+| Read config | `GET /api/v5/mt/ns/{own}/config` | yes | yes |
+| Kick every client | `POST /api/v5/mt/ns/{own}/kick_all_clients` | yes | no |
+
+A tenant role cannot change the namespace configuration, because it holds the quotas of the tenant. The schema registry and the schema validations are global, because a validation runs on the publishes of every tenant. Only a global role manages them.
 
 > [!NOTE]
 > API keys are global. The broker holds no per-tenant credential. Scope each call with the tenant parameter instead.

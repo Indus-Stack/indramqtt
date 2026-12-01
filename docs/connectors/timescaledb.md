@@ -133,6 +133,7 @@ timescaledb
 - The connect deadline is 5 seconds. The statement deadline is 10 seconds.
 - The connector runs behind the rule engine bounded queue. A slow server sheds load; it never stalls publishers.
 - The tier is community. The kind ships in the default build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

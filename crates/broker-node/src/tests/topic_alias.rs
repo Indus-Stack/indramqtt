@@ -51,7 +51,7 @@ fn encode_publish_meta_with_alias(
 /// pre-alias encodings).
 #[cfg(test)]
 fn decode_publish_out_alias(meta: &[u8]) -> u16 {
-    crate::decode_publish_out_alias(meta).expect("downlink meta decodes")
+    crate::v5_props::decode_publish_out_alias(meta).expect("downlink meta decodes")
 }
 
 #[tokio::test]

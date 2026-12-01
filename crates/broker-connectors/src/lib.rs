@@ -122,8 +122,8 @@ pub use rabbitmq::{
     RabbitMqTransport,
 };
 pub use redis::{
-    DriverRedisTransport, MemoryRedisTransport, RedisCommand, RedisCommandKind, RedisReply,
-    RedisSink, RedisSinkConfig, RedisTransport,
+    poison_redis_pool_for_test, DriverRedisTransport, MemoryRedisTransport, RedisCommand,
+    RedisCommandKind, RedisReply, RedisSink, RedisSinkConfig, RedisTransport,
 };
 #[cfg(feature = "s3")]
 pub use s3::{
@@ -185,6 +185,21 @@ pub trait Sink: Send + Sync {
     /// replaced or disabled sink loses no message.
     async fn flush(&self) -> Result<()> {
         Ok(())
+    }
+
+    /// Flush buffered rows at an orderly stop. The default calls flush.
+    async fn flush_at_stop(&self) -> Result<()> {
+        self.flush().await
+    }
+
+    /// Return the count of rows that wait in the queue.
+    fn pending_rows(&self) -> usize {
+        0
+    }
+
+    /// Return the count of rows that were dropped when the queue was full.
+    fn dropped_rows(&self) -> u64 {
+        0
     }
 
     /// Run one health check against the live target. The default runs no
@@ -600,6 +615,11 @@ pub struct ConnectorManager {
     /// live map with v5 connectors but not the v5 action name space, so
     /// a bare forward to one never attributes to a v5 action metric.
     v1_ids: parking_lot::RwLock<HashSet<String>>,
+    /// Tenant owner per registered connector or action dispatch key.
+    /// Management-plane only; never read on the publish path.
+    tenants: parking_lot::RwLock<HashMap<String, String>>,
+    /// Total count of rows that an orderly stop could not send.
+    unsent_rows: AtomicU64,
 }
 
 impl ConnectorManager {
@@ -695,19 +715,64 @@ impl ConnectorManager {
 
     pub fn unregister(&self, id: &str) -> bool {
         self.v1_ids.write().remove(id);
+        self.tenants.write().remove(id);
         self.connectors.write().remove(id).is_some()
     }
 
+    /// Record the owning tenant of a connector or action dispatch key.
+    pub fn set_tenant(&self, id: impl Into<String>, tenant: impl Into<String>) {
+        self.tenants.write().insert(id.into(), tenant.into());
+    }
+
+    /// Remove the tenant owner entry for a connector or action dispatch key.
+    pub fn remove_tenant(&self, id: &str) {
+        self.tenants.write().remove(id);
+    }
+
+    /// Return the owning tenant of a connector or action dispatch key.
+    pub fn tenant_of(&self, id: &str) -> Option<String> {
+        self.tenants.read().get(id).cloned()
+    }
+
     /// Flush every live sink once for an orderly lifecycle stop.
-    /// Reason: a buffered batch must reach its target before exit.
+    /// Runs flush_at_stop on all live sinks concurrently.
     pub async fn flush_all(&self) {
-        let sinks: Vec<Arc<dyn Sink>> = {
+        let sinks: Vec<(String, Arc<dyn Sink>)> = {
             let live = self.connectors.read();
-            live.values().map(|entry| Arc::clone(&entry.sink)).collect()
+            live.values()
+                .map(|entry| (entry.id.clone(), Arc::clone(&entry.sink)))
+                .collect()
         };
-        for sink in sinks {
-            let _ = sink.flush().await;
+        let futures = sinks.into_iter().map(|(connector, sink)| async move {
+            if let Err(error) = sink.flush_at_stop().await {
+                tracing::warn!(connector = %connector, error = %error, "connector flush failed");
+            }
+        });
+        futures::future::join_all(futures).await;
+    }
+
+    /// Add unsent rows to the manager total and log one warning per sink.
+    pub fn report_unsent(&self) -> usize {
+        let entries: Vec<(String, usize)> = {
+            let live = self.connectors.read();
+            live.values()
+                .map(|entry| (entry.id.clone(), entry.sink.pending_rows()))
+                .collect()
+        };
+        let mut sum = 0usize;
+        for (connector, rows) in entries {
+            if rows > 0 {
+                tracing::warn!(connector = %connector, rows = rows, "rows not sent at stop");
+                sum += rows;
+            }
         }
+        self.unsent_rows.fetch_add(sum as u64, Ordering::Relaxed);
+        sum
+    }
+
+    /// Read the total count of unsent rows recorded across stops.
+    pub fn unsent_rows(&self) -> u64 {
+        self.unsent_rows.load(Ordering::Relaxed)
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<dyn Sink>> {
@@ -764,6 +829,21 @@ impl ConnectorManager {
     }
 }
 
+/// Default queue capacity for waiting messages across all batching sinks.
+/// Reason: bounds in-memory backlog to prevent unbounded memory growth.
+/// Source: rulebook §2 accumulating bound and CB-01 pending bound.
+pub const DEFAULT_QUEUE_CAPACITY: usize = 10_000;
+
+/// Default linger duration for batching sinks when unspecified.
+/// Reason: batches messages during bursts while keeping single-message latency under 1 s.
+/// Source: CB-01 specification requirement 6.
+pub const DEFAULT_LINGER_DURATION: Duration = Duration::from_millis(100);
+
+/// Log throttle window for buffer full warnings.
+/// Reason: limit logging to at most one warning per second.
+/// Source: CB-01 specification requirement 4.
+pub const BUFFER_WARN_THROTTLE: Duration = Duration::from_secs(1);
+
 /// Size- and linger-bounded row buffer shared by batching sinks
 /// (Postgres, MySQL, ClickHouse, InfluxDB). Rows accumulate until the
 /// batch is full or the oldest row outlives the linger window; failures
@@ -773,20 +853,72 @@ pub struct BatchQueue<T> {
     oldest: Option<Instant>,
     max_rows: usize,
     linger: Duration,
+    capacity: usize,
+    dropped: u64,
+    last_warn: Option<Instant>,
+    connector_id: Option<String>,
 }
 
 impl<T> BatchQueue<T> {
     pub fn new(max_rows: usize, linger: Duration) -> Self {
+        Self::with_capacity(max_rows, linger, DEFAULT_QUEUE_CAPACITY)
+    }
+
+    pub fn with_capacity(max_rows: usize, linger: Duration, capacity: usize) -> Self {
         Self {
             rows: Vec::new(),
             oldest: None,
             max_rows: max_rows.max(1),
             linger,
+            capacity: capacity.max(1),
+            dropped: 0,
+            last_warn: None,
+            connector_id: None,
         }
     }
 
+    pub fn with_connector_id(mut self, id: impl Into<String>) -> Self {
+        self.connector_id = Some(id.into());
+        self
+    }
+
+    pub fn set_connector_id(&mut self, id: impl Into<String>) {
+        self.connector_id = Some(id.into());
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.rows.len() >= self.capacity
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
     /// Push one row; true means flush now (full or stale).
+    /// When the queue reaches capacity, the row is refused and dropped.
     pub fn push(&mut self, row: T) -> bool {
+        if self.rows.len() >= self.capacity {
+            self.dropped = self.dropped.saturating_add(1);
+            let now = Instant::now();
+            let should_warn = match self.last_warn {
+                Some(last) => now.duration_since(last) >= BUFFER_WARN_THROTTLE,
+                None => true,
+            };
+            if should_warn {
+                self.last_warn = Some(now);
+                let id = self.connector_id.as_deref().unwrap_or("connector");
+                tracing::warn!(
+                    connector = id,
+                    dropped = self.dropped,
+                    "batch queue buffer full, dropping message"
+                );
+            }
+            return false;
+        }
         if self.is_empty() {
             self.oldest = Some(Instant::now());
         }
@@ -823,6 +955,69 @@ impl<T> BatchQueue<T> {
         self.rows = rows;
         if self.oldest.is_none() {
             self.oldest = oldest;
+        }
+    }
+}
+
+/// Guard that owns rows taken from a [`BatchQueue`].
+/// Restores the rows in order when dropped without complete.
+pub struct BatchGuard<T, F: FnOnce(Vec<T>)> {
+    rows: Option<Vec<T>>,
+    restore: Option<F>,
+}
+
+impl<T, F: FnOnce(Vec<T>)> BatchGuard<T, F> {
+    /// Create one guard with rows and a restore closure.
+    pub fn new(rows: Vec<T>, restore: F) -> Self {
+        Self {
+            rows: Some(rows),
+            restore: Some(restore),
+        }
+    }
+
+    /// Return the rows as a slice.
+    pub fn rows(&self) -> &[T] {
+        match &self.rows {
+            Some(rows) => rows.as_slice(),
+            None => &[],
+        }
+    }
+
+    /// Update the rows that the guard restores on drop.
+    pub fn update_rows(&mut self, rows: Vec<T>) {
+        if let Some(current) = self.rows.as_mut() {
+            *current = rows;
+        }
+    }
+
+    /// Mark the batch as delivered. Dropping the guard restores nothing.
+    pub fn complete(&mut self) {
+        self.rows.take();
+        self.restore.take();
+    }
+}
+
+impl<T, F: FnOnce(Vec<T>)> std::ops::Deref for BatchGuard<T, F> {
+    type Target = [T];
+
+    fn deref(&self) -> &Self::Target {
+        self.rows()
+    }
+}
+
+impl<'a, T, F: FnOnce(Vec<T>)> IntoIterator for &'a BatchGuard<T, F> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows().iter()
+    }
+}
+
+impl<T, F: FnOnce(Vec<T>)> Drop for BatchGuard<T, F> {
+    fn drop(&mut self) {
+        if let (Some(rows), Some(restore)) = (self.rows.take(), self.restore.take()) {
+            restore(rows);
         }
     }
 }
@@ -974,6 +1169,7 @@ pub fn rfc3339_millis(millis: i64) -> String {
 /// the S3 and Kinesis signers and the Azure SharedKey/SAS signers).
 pub fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
     use hmac::Mac;
+    // INVARIANT: HMAC-SHA256 accepts any key length without error.
     let mut mac =
         hmac::Hmac::<sha2::Sha256>::new_from_slice(key).expect("hmac accepts any key length");
     mac.update(message);
@@ -993,6 +1189,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 /// the Alibaba Tablestore and RocketMQ signers.
 pub fn hmac_sha1(key: &[u8], message: &[u8]) -> Vec<u8> {
     use hmac::Mac;
+    // INVARIANT: HMAC-SHA1 accepts any key length without error.
     let mut mac =
         hmac::Hmac::<sha1::Sha1>::new_from_slice(key).expect("hmac accepts any key length");
     mac.update(message);
@@ -2406,5 +2603,232 @@ mod source_types_tests {
                 "tier field must not be in the response"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_connector_manager_flush_all_runs_in_parallel() {
+        struct HangingFlushSink;
+        #[async_trait]
+        impl Sink for HangingFlushSink {
+            async fn send(&self, _: &Topic, _: &Bytes, _: QoS) -> Result<()> {
+                Ok(())
+            }
+            async fn flush_at_stop(&self) -> Result<()> {
+                std::future::pending::<()>().await;
+                Ok(())
+            }
+            fn kind(&self) -> &'static str {
+                "hanging"
+            }
+        }
+
+        struct CountingFlushSink {
+            flushed: AtomicU64,
+        }
+        #[async_trait]
+        impl Sink for CountingFlushSink {
+            async fn send(&self, _: &Topic, _: &Bytes, _: QoS) -> Result<()> {
+                Ok(())
+            }
+            async fn flush_at_stop(&self) -> Result<()> {
+                self.flushed.fetch_add(42, Ordering::Relaxed);
+                Ok(())
+            }
+            fn kind(&self) -> &'static str {
+                "counting"
+            }
+        }
+
+        let manager = ConnectorManager::new();
+        manager.register("slow", Arc::new(HangingFlushSink));
+        let fast = Arc::new(CountingFlushSink {
+            flushed: AtomicU64::new(0),
+        });
+        manager.register("fast", fast.clone());
+
+        let _ = tokio::time::timeout(Duration::from_millis(200), manager.flush_all()).await;
+        assert_eq!(fast.flushed.load(Ordering::Relaxed), 42);
+    }
+
+    #[test]
+    fn test_batch_queue_defaults_and_rejection_when_full() {
+        let default_queue: BatchQueue<u32> = BatchQueue::new(100, Duration::from_secs(60));
+        assert_eq!(default_queue.capacity(), 10_000);
+
+        let mut queue: BatchQueue<u32> = BatchQueue::with_capacity(100, Duration::from_secs(60), 3)
+            .with_connector_id("test-conn");
+        assert_eq!(queue.capacity(), 3);
+        assert!(!queue.push(1));
+        assert!(!queue.push(2));
+        assert!(!queue.push(3));
+        assert_eq!(queue.len(), 3);
+        assert!(queue.is_full());
+        assert_eq!(queue.dropped(), 0);
+
+        // Queue reaches its bound: rejects new messages
+        assert!(!queue.push(4));
+        assert_eq!(queue.len(), 3);
+        assert_eq!(queue.dropped(), 1);
+
+        // Previously queued messages remain in order
+        let (rows, oldest) = queue.take_batch();
+        assert_eq!(rows, vec![1, 2, 3]);
+        assert_eq!(queue.len(), 0);
+        assert_eq!(queue.dropped(), 1);
+        queue.restore(rows, oldest);
+        assert_eq!(queue.len(), 3);
+
+        // Test warning throttling: at most 1 warning per second
+        let subscriber = std::sync::Arc::new(TestLogSubscriber::new());
+        tracing::subscriber::with_default(subscriber.clone(), || {
+            let mut throttled_queue: BatchQueue<u32> =
+                BatchQueue::with_capacity(10, Duration::from_secs(60), 1)
+                    .with_connector_id("warn-conn");
+            throttled_queue.push(1);
+            for i in 2..=6 {
+                throttled_queue.push(i);
+            }
+            assert_eq!(throttled_queue.dropped(), 5);
+        });
+        let logs = subscriber.logs.lock();
+        let warn_logs: Vec<&String> = logs
+            .iter()
+            .filter(|l| l.contains("batch queue buffer full"))
+            .collect();
+        assert_eq!(warn_logs.len(), 1, "warnings throttled to 1 per second");
+    }
+
+    #[test]
+    fn test_batch_guard_restores_on_drop_and_skips_on_complete() {
+        let mut queue: BatchQueue<u32> = BatchQueue::new(10, Duration::from_secs(60));
+        queue.push(1);
+        queue.push(2);
+        queue.push(3);
+        let (rows, oldest) = queue.take_batch();
+        assert_eq!(queue.len(), 0);
+        {
+            let _guard = BatchGuard::new(rows, |rows| {
+                queue.restore(rows, oldest);
+            });
+        }
+        assert_eq!(queue.len(), 3);
+        let (restored, oldest2) = queue.take_batch();
+        assert_eq!(restored, vec![1, 2, 3]);
+
+        {
+            let mut guard = BatchGuard::new(restored, |rows| {
+                queue.restore(rows, oldest2);
+            });
+            guard.complete();
+        }
+        assert_eq!(queue.len(), 0);
+    }
+
+    struct TestLogSubscriber {
+        logs: parking_lot::Mutex<Vec<String>>,
+    }
+
+    impl TestLogSubscriber {
+        fn new() -> Self {
+            Self {
+                logs: parking_lot::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl tracing::Subscriber for TestLogSubscriber {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn register_callsite(
+            &self,
+            _meta: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            tracing::subscriber::Interest::sometimes()
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut message = String::new();
+            let mut visitor = TestLogVisitor(&mut message);
+            event.record(&mut visitor);
+            let metadata = event.metadata();
+            let level = *metadata.level();
+            let target = metadata.target();
+            self.logs
+                .lock()
+                .push(format!("{level} {target}: {message}"));
+        }
+
+        fn enter(&self, _id: &tracing::span::Id) {}
+
+        fn exit(&self, _id: &tracing::span::Id) {}
+    }
+
+    struct TestLogVisitor<'a>(&'a mut String);
+
+    impl tracing::field::Visit for TestLogVisitor<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write;
+            let _ = write!(self.0, " {}={value:?}", field.name());
+        }
+
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            use std::fmt::Write;
+            let _ = write!(self.0, " {}={value}", field.name());
+        }
+    }
+
+    #[test]
+    fn test_connector_manager_report_unsent() {
+        let subscriber = Arc::new(TestLogSubscriber::new());
+        let _guard = tracing::subscriber::set_default(subscriber.clone());
+        tracing::callsite::rebuild_interest_cache();
+
+        struct PendingSink {
+            count: usize,
+        }
+        #[async_trait]
+        impl Sink for PendingSink {
+            async fn send(&self, _: &Topic, _: &Bytes, _: QoS) -> Result<()> {
+                Ok(())
+            }
+            fn pending_rows(&self) -> usize {
+                self.count
+            }
+            fn kind(&self) -> &'static str {
+                "pending"
+            }
+        }
+
+        let manager = ConnectorManager::new();
+        manager.register("sink-a", Arc::new(PendingSink { count: 10 }));
+        manager.register("sink-b", Arc::new(PendingSink { count: 0 }));
+        manager.register("sink-c", Arc::new(PendingSink { count: 5 }));
+
+        let total = manager.report_unsent();
+        assert_eq!(total, 15);
+        assert_eq!(manager.unsent_rows(), 15);
+
+        let logs = subscriber.logs.lock().clone();
+        assert!(logs.iter().any(|l| l.contains("rows not sent at stop")
+            && l.contains("sink-a")
+            && l.contains("10")));
+        assert!(logs.iter().any(|l| l.contains("rows not sent at stop")
+            && l.contains("sink-c")
+            && l.contains("5")));
+        assert!(!logs.iter().any(|l| l.contains("sink-b")));
+
+        let total2 = manager.report_unsent();
+        assert_eq!(total2, 15);
+        assert_eq!(manager.unsent_rows(), 30);
     }
 }

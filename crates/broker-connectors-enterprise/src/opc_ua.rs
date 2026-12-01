@@ -425,30 +425,35 @@ fn decode_exact<'a>(cursor: &mut &'a [u8], n: usize, what: &str) -> Result<&'a [
 
 fn decode_u16(cursor: &mut &[u8]) -> Result<u16> {
     Ok(u16::from_le_bytes(
+        // INVARIANT: decode_exact with length 2 guarantees a 2-byte slice.
         decode_exact(cursor, 2, "u16")?.try_into().expect("2 bytes"),
     ))
 }
 
 fn decode_u32(cursor: &mut &[u8]) -> Result<u32> {
     Ok(u32::from_le_bytes(
+        // INVARIANT: decode_exact with length 4 guarantees a 4-byte slice.
         decode_exact(cursor, 4, "u32")?.try_into().expect("4 bytes"),
     ))
 }
 
 fn decode_i32(cursor: &mut &[u8]) -> Result<i32> {
     Ok(i32::from_le_bytes(
+        // INVARIANT: decode_exact with length 4 guarantees a 4-byte slice.
         decode_exact(cursor, 4, "i32")?.try_into().expect("4 bytes"),
     ))
 }
 
 fn decode_u64(cursor: &mut &[u8]) -> Result<u64> {
     Ok(u64::from_le_bytes(
+        // INVARIANT: decode_exact with length 8 guarantees an 8-byte slice.
         decode_exact(cursor, 8, "u64")?.try_into().expect("8 bytes"),
     ))
 }
 
 fn decode_i64(cursor: &mut &[u8]) -> Result<i64> {
     Ok(i64::from_le_bytes(
+        // INVARIANT: decode_exact with length 8 guarantees an 8-byte slice.
         decode_exact(cursor, 8, "i64")?.try_into().expect("8 bytes"),
     ))
 }
@@ -502,6 +507,7 @@ pub fn decode_variant(cursor: &mut &[u8]) -> Result<OpcUaVariant> {
         4 => Ok(OpcUaVariant::Int16(i16::from_le_bytes(
             decode_exact(cursor, 2, "int16")?
                 .try_into()
+                // INVARIANT: decode_exact with length 2 guarantees a 2-byte slice.
                 .expect("2 bytes"),
         ))),
         5 => Ok(OpcUaVariant::UInt16(decode_u16(cursor)?)),
@@ -512,11 +518,13 @@ pub fn decode_variant(cursor: &mut &[u8]) -> Result<OpcUaVariant> {
         10 => Ok(OpcUaVariant::Float(f32::from_le_bytes(
             decode_exact(cursor, 4, "float")?
                 .try_into()
+                // INVARIANT: decode_exact with length 4 guarantees a 4-byte slice.
                 .expect("4 bytes"),
         ))),
         11 => Ok(OpcUaVariant::Double(f64::from_le_bytes(
             decode_exact(cursor, 8, "double")?
                 .try_into()
+                // INVARIANT: decode_exact with length 8 guarantees an 8-byte slice.
                 .expect("8 bytes"),
         ))),
         12 => Ok(OpcUaVariant::Text(decode_string(cursor)?)),
@@ -848,6 +856,11 @@ impl OpcUaSinkConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.buffer_capacity == Some(0) {
+            return Err(ConnectorError::Dispatch(
+                "opc-ua buffer_capacity must be >= 1".to_string(),
+            ));
+        }
         if !self.endpoint_url.starts_with("opc.tcp://") {
             return Err(ConnectorError::Dispatch(format!(
                 "opc-ua endpoint_url must start with opc.tcp://: {:?}",
@@ -911,11 +924,11 @@ impl OpcUaSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     pub fn effective_buffer(&self) -> usize {
-        self.buffer_capacity.unwrap_or(usize::MAX).max(1)
+        self.buffer_capacity.unwrap_or(10_000).max(1)
     }
 
     /// Render a subscription's publish topic for a node.
@@ -1157,10 +1170,20 @@ impl OpcUaTransport for DriverOpcUaTransport {
                 ConnectorError::Connection(format!("opc-ua driver connect failed: {e}"))
             })?;
         // Reason: the event loop drives keepalive and session
-        // renewal; dropping the handle detaches it, and the task
-        // ends with the session.
-        let _handle = event_loop.spawn();
-        if !session.wait_for_connection().await {
+        // renewal; if it exits before connecting (e.g. rejected
+        // credentials), `wait_for_connection` would never resolve.
+        let mut handle = event_loop.spawn();
+        let connected = tokio::select! {
+            ok = session.wait_for_connection() => ok,
+            status = &mut handle => {
+                let reason = match status {
+                    Ok(code) => format!("opc-ua driver session closed: {code}"),
+                    Err(err) => format!("opc-ua driver session task failed: {err}"),
+                };
+                return Err(ConnectorError::Connection(reason));
+            }
+        };
+        if !connected {
             return Err(ConnectorError::Connection(
                 "opc-ua driver session did not connect".to_string(),
             ));
@@ -1302,7 +1325,11 @@ impl OpcUaSink {
         config.validate()?;
         let linger = config.effective_linger();
         Ok(Self {
-            buffer: parking_lot::Mutex::new(BatchQueue::new(config.effective_batch_size(), linger)),
+            buffer: parking_lot::Mutex::new(BatchQueue::with_capacity(
+                config.effective_batch_size(),
+                linger,
+                config.effective_buffer(),
+            )),
             config,
             transport,
             backoff: parking_lot::Mutex::new(BackoffState::default()),
@@ -1342,10 +1369,16 @@ impl OpcUaSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let record_count = rows.len() as u64;
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
+        let record_count = guard.len() as u64;
         let result = async {
             self.transport.connect().await?;
-            for row in &rows {
+            for row in &guard {
                 self.transport
                     .write(&OpcUaWriteFrame {
                         node_id: row.node_id.clone(),
@@ -1359,13 +1392,13 @@ impl OpcUaSink {
         .await;
         match result {
             Ok(()) => {
+                guard.complete();
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
                 self.sent_records.fetch_add(record_count, Ordering::Relaxed);
                 Ok(())
             }
             Err(e) => {
-                self.buffer.lock().restore(rows, oldest);
                 self.backoff.lock().failure();
                 Err(e)
             }
@@ -1412,6 +1445,7 @@ impl OpcUaSink {
                 if let Some(v) = map.get("value") {
                     v
                 } else if map.len() == 1 {
+                    // INVARIANT: map length check guarantees at least one value exists.
                     map.values().next().unwrap()
                 } else {
                     &value
@@ -1449,6 +1483,14 @@ impl OpcUaSink {
 
 #[async_trait]
 impl Sink for OpcUaSink {
+    async fn flush(&self) -> Result<()> {
+        OpcUaSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         // Retry rows left by a failed flush once the backoff window has
         // passed. A new event is the trigger. Before the window ends, the
@@ -2110,5 +2152,25 @@ mod tests {
         }
         let _ = session.disconnect().await;
         eprintln!("qual done: rows={ROWS} restored simulation");
+    }
+
+    #[test]
+    fn test_opc_ua_default_bound_and_validation() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        config.buffer_capacity = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        assert_eq!(config.effective_buffer(), 10_000);
+
+        config.buffer_capacity = Some(0);
+        let err = config.validate().unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("opc-ua buffer_capacity must be >= 1"));
+
+        config.buffer_capacity = None;
+        let transport = Arc::new(MemoryOpcUaTransport::new());
+        let sink = OpcUaSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
     }
 }

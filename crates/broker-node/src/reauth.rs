@@ -16,7 +16,14 @@ use std::sync::Arc;
 /// Default bound for one re-authentication exchange, in seconds.
 /// Reason: the reply must arrive before the client gives up; 30 s matches
 /// the authentication timeout that the ticket fixes.
-pub const DEFAULT_REAUTH_TIMEOUT_SECS: u64 = 30;
+/// Override via the `REAUTH_TIMEOUT_SECS` environment variable so real-socket
+/// timeout tests can complete in under 3 seconds.
+pub fn default_reauth_timeout_secs() -> u64 {
+    std::env::var("REAUTH_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30)
+}
 
 /// Reason code that starts a re-authentication.
 pub const RC_REAUTHENTICATE: u8 = 0x19;

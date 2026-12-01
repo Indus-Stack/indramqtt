@@ -212,9 +212,13 @@ async fn mqtt_publish_notifies_coap_observer_over_udp() {
         .expect("bind observer socket");
     let client_addr = client.local_addr().expect("observer addr");
     let token = Bytes::from_static(b"ntfy");
-    assert!(shared
-        .coap
-        .register_observer("notify/topic", client_addr, token.clone()));
+    assert!(shared.coap.register_observer(
+        "notify/topic",
+        client_addr,
+        token.clone(),
+        None,
+        broker_api::v5::gateways::GatewayAuthStore::global().generation()
+    ));
     assert!(shared.coap.has_observers());
     bind_test_publisher(&shared, 90);
 
@@ -242,5 +246,62 @@ async fn mqtt_publish_notifies_coap_observer_over_udp() {
             .iter()
             .any(|o| o.number == broker_gateway::coap::option_number::OBSERVE),
         "notification must carry the Observe option"
+    );
+}
+
+/// PR #124 review, finding 6: an observer whose session ended (expired or
+/// never valid) gets no notification and leaves the table.
+#[tokio::test]
+async fn an_observer_with_an_ended_session_is_not_notified() {
+    let mut shared = test_shared();
+    let server = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("bind gateway socket");
+    let server = Arc::new(server);
+    shared.coap_socket = Some(server.clone());
+    let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("bind observer socket");
+    let client_addr = client.local_addr().expect("observer addr");
+    let generation = broker_api::v5::gateways::GatewayAuthStore::global().generation();
+    // A session that expires at once: the TTL is zero.
+    let expired = crate::coap_auth::CoapSessionTable::global()
+        .insert_session(
+            "ended-dev".to_string(),
+            std::time::Duration::ZERO,
+            generation,
+        )
+        .expect("session created");
+    assert!(shared.coap.register_observer(
+        "ended/topic",
+        client_addr,
+        Bytes::from_static(b"end1"),
+        Some(("ended-dev".to_string(), expired)),
+        generation
+    ));
+    assert!(shared.coap.register_observer(
+        "ended/topic",
+        client_addr,
+        Bytes::from_static(b"end2"),
+        Some(("ended-dev".to_string(), "no-such-token".to_string())),
+        generation
+    ));
+    bind_test_publisher(&shared, 91);
+    let (meta, payload) = encode_publish_meta("ended/topic", 7, 0, false, b"secret");
+    let _ = apply_publish(&publish_frame(91, 1, meta, payload), &shared).await;
+    let mut buf = [0u8; 2048];
+    let got = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        client.recv_from(&mut buf),
+    )
+    .await;
+    assert!(
+        got.is_err(),
+        "an observer with an ended session must not be notified"
+    );
+    assert_eq!(
+        shared.coap.observer_count(),
+        0,
+        "ended observers leave the table"
     );
 }

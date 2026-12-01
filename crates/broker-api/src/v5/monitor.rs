@@ -26,6 +26,7 @@ use serde::Deserialize;
 use std::collections::VecDeque;
 use std::sync::RwLock;
 
+use crate::admin_users::RecoverGuard;
 use crate::node_scope::resolve_node;
 use crate::ApiState;
 
@@ -143,7 +144,7 @@ impl MonitorHistory {
     /// Record one point. Constant-time: a single push plus at most one
     /// pop of the oldest point when the buffer is full.
     pub fn record(&self, sample: MonitorSample) {
-        let mut buffer = self.inner.write().expect("monitor store lock");
+        let mut buffer = self.inner.write().recover("monitor store lock");
         if buffer.len() >= MAX_MONITOR_SAMPLES {
             buffer.pop_front();
         }
@@ -178,7 +179,7 @@ impl MonitorHistory {
     /// `latest_secs` seconds (`time_stamp >= now - latest_secs`) are
     /// returned; otherwise every stored point is returned.
     pub fn list(&self, latest_secs: Option<u64>, now_secs: u64) -> Vec<MonitorSample> {
-        let buffer = self.inner.read().expect("monitor store lock");
+        let buffer = self.inner.read().recover("monitor store lock");
         let mut out: Vec<MonitorSample> = match latest_secs {
             Some(window) => {
                 let cutoff = now_secs.saturating_sub(window);
@@ -212,7 +213,7 @@ impl MonitorHistory {
     /// Drop every stored point. Always succeeds, even when nothing is
     /// stored.
     pub fn clear(&self) {
-        self.inner.write().expect("monitor store lock").clear();
+        self.inner.write().recover("monitor store lock").clear();
     }
 
     /// Newest stored point, if any. Constant-time: one short lock and
@@ -222,7 +223,7 @@ impl MonitorHistory {
     pub fn latest(&self) -> Option<MonitorSample> {
         self.inner
             .read()
-            .expect("monitor store lock")
+            .recover("monitor store lock")
             .back()
             .cloned()
     }
@@ -234,6 +235,15 @@ impl MonitorHistory {
         let buffer = self.inner.read().unwrap_or_else(|p| p.into_inner());
         let mut newest_first = buffer.iter().rev();
         (newest_first.next().cloned(), newest_first.next().cloned())
+    }
+
+    /// Poison the inner lock on purpose for recovery tests.
+    pub fn poison_for_test(&self) {
+        let _guard = match self.inner.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        panic!("poison monitor store lock");
     }
 
     /// Number of stored points (never above [`MAX_MONITOR_SAMPLES`]).

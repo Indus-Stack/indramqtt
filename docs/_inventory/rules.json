@@ -133,6 +133,7 @@
     "$events/message_dropped",
     "$events/message_publish",
     "$events/no_such_event",
+    "$events/schema_validation_failed",
     "$events/session_subscribed",
     "$events/session_unsubscribed",
     "description",
@@ -420,7 +421,19 @@
       "name": "rtrim"
     },
     {
+      "name": "schema_decode"
+    },
+    {
+      "name": "schema_encode"
+    },
+    {
       "name": "sha"
+    },
+    {
+      "name": "spb_decode"
+    },
+    {
+      "name": "spb_encode"
     },
     {
       "name": "split"

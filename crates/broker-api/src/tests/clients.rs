@@ -257,6 +257,7 @@ async fn inflight_lists_staged_delivery_empty_and_unknown() {
         payload: bytes::Bytes::from_static(b"hello"),
         enqueued_at: std::time::Instant::now(),
         publish_at_ms: None,
+        message_expiry_interval: None,
     }));
 
     let (status, body) = server
@@ -299,6 +300,7 @@ async fn inflight_is_paged_with_w0_helper() {
             payload: bytes::Bytes::from_static(b"x"),
             enqueued_at: std::time::Instant::now(),
             publish_at_ms: None,
+            message_expiry_interval: None,
         }));
     }
 
@@ -348,6 +350,7 @@ async fn mqueue_lists_staged_offline_empty_and_unknown() {
         retain: false,
         payload: bytes::Bytes::from_static(b"hello"),
         publish_at_ms: None,
+        message_expiry_interval: None,
     });
 
     let (status, body) = server
@@ -387,6 +390,7 @@ async fn mqueue_is_paged_with_w0_helper() {
             retain: false,
             payload: bytes::Bytes::from(vec![i]),
             publish_at_ms: None,
+            message_expiry_interval: None,
         });
     }
 

@@ -108,9 +108,9 @@ pub struct ListenerRecord {
     /// Stored TLS options. `certfile` and `keyfile` apply at the next
     /// start of a kernel TLS row; the rest only round-trip.
     pub ssl_options: Option<serde_json::Value>,
-    /// Stored WebSocket options. The kernel applies none of these keys,
-    /// and only defaults round-trip. A kernel WebSocket row takes its
-    /// path from the boot configuration.
+    /// Stored WebSocket options. Origin validation and trusted proxy
+    /// header options are applied by the kernel's `ws` and `wss`
+    /// listeners; other keys only round-trip.
     pub websocket: Option<serde_json::Value>,
 }
 
@@ -122,8 +122,9 @@ pub trait ListenerController: Send + Sync {
     /// Bind the socket of `record` and accept on it. Success is
     /// idempotent: an already-open listener answers `Ok`.
     fn start_listener(&self, record: &ListenerRecord) -> Result<(), String>;
-    /// Close the socket of `id`. An already-closed listener is a no-op.
-    fn stop_listener(&self, id: &str);
+    /// Abort the accept task of `id` and return it so lifecycle callers
+    /// can wait until the socket has actually closed.
+    fn stop_listener(&self, id: &str) -> Option<tokio::task::JoinHandle<()>>;
     /// Live connection count of one open listener. Rows the control
     /// does not serve report zero.
     fn connection_count(&self, id: &str) -> u64;
@@ -238,7 +239,13 @@ impl ListenerStore {
                 mountpoint: String::new(),
                 tcp_options: None,
                 ssl_options: None,
-                websocket: None,
+                websocket: Some(serde_json::json!({
+                    "check_origin_enable": conf.ws.check_origin_enable,
+                    "allow_origin_absence": conf.ws.allow_origin_absence,
+                    "check_origins": conf.ws.check_origins,
+                    "proxy_address_header": conf.ws.proxy_address_header,
+                    "proxy_address_allow": conf.ws.proxy_address_allow,
+                })),
             },
         );
         rows.insert(
@@ -261,7 +268,13 @@ impl ListenerStore {
                 mountpoint: String::new(),
                 tcp_options: None,
                 ssl_options: None,
-                websocket: None,
+                websocket: Some(serde_json::json!({
+                    "check_origin_enable": conf.wss.check_origin_enable,
+                    "allow_origin_absence": conf.wss.allow_origin_absence,
+                    "check_origins": conf.wss.check_origins,
+                    "proxy_address_header": conf.wss.proxy_address_header,
+                    "proxy_address_allow": conf.wss.proxy_address_allow,
+                })),
             },
         );
         *self.inner.write().unwrap_or_else(|p| p.into_inner()) = rows;
@@ -281,7 +294,7 @@ impl ListenerStore {
         let ids: Vec<String> = self.list().iter().map(|row| row.id.clone()).collect();
         for id in &ids {
             if let Some(control) = control.as_ref() {
-                control.stop_listener(id);
+                let _ = control.stop_listener(id);
             }
             if let Some(mut row) = self.get(id) {
                 row.running = false;
@@ -730,9 +743,10 @@ fn read_ssl_options(body: &serde_json::Value) -> SslOptionsRead {
     Ok((Some(options.clone()), cert, key_file))
 }
 
-/// Read the `websocket` options of a create or update body. Created
-/// rows stay stored only and the kernel applies none of these keys:
-/// every key must carry its documented default.
+/// Read the `websocket` options of a create or update body. Origin
+/// validation and trusted proxy header options are applied by the
+/// kernel's `ws` and `wss` listeners; other keys must carry their
+/// documented defaults.
 fn read_websocket(body: &serde_json::Value) -> Result<Option<serde_json::Value>, Box<Response>> {
     let Some(options) = body.get("websocket") else {
         return Ok(None);
@@ -756,18 +770,30 @@ fn read_websocket(body: &serde_json::Value) -> Result<Option<serde_json::Value>,
     }
     for (key, value) in map {
         let accepted = match key.as_str() {
-            "allow_origin_absence" => is_default_bool(value, true),
-            "check_origin_enable" => is_default_bool(value, false),
-            "check_origins" => {
-                is_default_str(value, "http://localhost:18083, http://127.0.0.1:18083")
-            }
+            "allow_origin_absence" => value.is_boolean(),
+            "check_origin_enable" => value.is_boolean(),
+            "check_origins" => value.as_str().is_some_and(|s| {
+                s.len() <= broker_config::schema::MAX_CHECK_ORIGINS_BYTES
+                    && !s.chars().any(char::is_control)
+            }),
             "compress" => is_default_bool(value, false),
             "fail_if_no_subprotocol" => is_default_bool(value, true),
             "idle_timeout" => is_default_str(value, "7200s"),
             "max_frame_size" => is_default_str(value, "infinity"),
             "mqtt_path" => is_default_str(value, "/mqtt"),
             "mqtt_piggyback" => is_default_str(value, "multiple"),
-            "proxy_address_header" => is_default_str(value, ""),
+            "proxy_address_header" => value.as_str().is_some_and(|s| {
+                s.len() <= 256
+                    && !s.chars().any(char::is_whitespace)
+                    && !s.chars().any(char::is_control)
+            }),
+            "proxy_address_allow" => value.as_array().is_some_and(|items| {
+                items.len() <= broker_config::schema::MAX_PROXY_ALLOW_ENTRIES
+                    && items.iter().all(|item| {
+                        item.as_str()
+                            .is_some_and(broker_config::schema::is_valid_ip_or_cidr)
+                    })
+            }),
             "proxy_port_header" => is_default_str(value, ""),
             "supported_subprotocols" => {
                 is_default_str(value, "mqtt, mqtt-v3, mqtt-v3.1.1, mqtt-v5")
@@ -1192,7 +1218,7 @@ pub async fn update_listener(
         if record.kernel_owned && record.running && bind != record.bind {
             match state.listener_store.controller() {
                 Some(control) => {
-                    control.stop_listener(&record.id);
+                    stop_accepting(control.as_ref(), &record.id).await;
                     let mut probe = record.clone();
                     probe.bind = bind.clone();
                     match control.start_listener(&probe) {
@@ -1222,7 +1248,7 @@ pub async fn update_listener(
         if record.kernel_owned {
             if !enable && record.running {
                 if let Some(control) = state.listener_store.controller() {
-                    control.stop_listener(&record.id);
+                    stop_accepting(control.as_ref(), &record.id).await;
                 }
                 record.running = false;
             }
@@ -1307,10 +1333,19 @@ pub async fn update_listener(
         }
     }
     if body.get("websocket").is_some() {
-        record.websocket = match read_websocket(&body) {
-            Ok(options) => options,
+        match read_websocket(&body) {
+            Ok(Some(serde_json::Value::Object(incoming))) => {
+                if let Some(serde_json::Value::Object(existing)) = record.websocket.as_mut() {
+                    for (key, value) in incoming {
+                        existing.insert(key, value);
+                    }
+                } else {
+                    record.websocket = Some(serde_json::Value::Object(incoming));
+                }
+            }
+            Ok(options) => record.websocket = options,
             Err(response) => return *response,
-        };
+        }
     }
     if body.get("ciphers").is_some() {
         if let Err(response) = check_ciphers(&body) {
@@ -1338,7 +1373,7 @@ pub async fn delete_listener(State(state): State<ApiState>, Path(id): Path<Strin
     };
     if record.kernel_owned && record.running {
         if let Some(control) = state.listener_store.controller() {
-            control.stop_listener(&record.id);
+            stop_accepting(control.as_ref(), &record.id).await;
         }
     }
     state.listener_store.remove(&id);
@@ -1363,6 +1398,14 @@ fn lifecycle_record(store: &ListenerStore, id: &str) -> Result<ListenerRecord, B
         ));
     }
     Ok(record)
+}
+
+/// Wait for the accept task to release its socket before reporting a
+/// lifecycle change or attempting to bind the same port again.
+async fn stop_accepting(control: &dyn ListenerController, id: &str) {
+    if let Some(handle) = control.stop_listener(id) {
+        let _ = handle.await;
+    }
 }
 
 /// `POST /listeners/{id}/start`: open the socket of one listener.
@@ -1401,7 +1444,7 @@ pub async fn stop_listener(State(state): State<ApiState>, Path(id): Path<String>
         return StatusCode::OK.into_response();
     }
     if let Some(control) = state.listener_store.controller() {
-        control.stop_listener(&record.id);
+        stop_accepting(control.as_ref(), &record.id).await;
     }
     record.running = false;
     state.listener_store.update(record);
@@ -1421,7 +1464,7 @@ pub async fn restart_listener(State(state): State<ApiState>, Path(id): Path<Stri
         ))
         .into_response();
     };
-    control.stop_listener(&record.id);
+    stop_accepting(control.as_ref(), &record.id).await;
     if let Err(detail) = control.start_listener(&record) {
         record.running = false;
         state.listener_store.update(record);
@@ -1570,19 +1613,20 @@ pub(crate) mod test_support {
             Ok(())
         }
 
-        fn stop_listener(&self, id: &str) {
-            if let Some(handle) = self
+        fn stop_listener(&self, id: &str) -> Option<tokio::task::JoinHandle<()>> {
+            let stopped = self
                 .handles
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .remove(id)
-            {
+                .remove(id);
+            if let Some(handle) = stopped.as_ref() {
                 handle.abort();
             }
             self.counts
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(id);
+            stopped
         }
 
         fn connection_count(&self, id: &str) -> u64 {

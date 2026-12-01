@@ -85,6 +85,7 @@ fn tenant_session_publish_deliver_bench() {
                 retain: false,
                 payload: payload.clone(),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             },
         );
         assert!(queued, "detached durable session must buffer");
@@ -172,6 +173,7 @@ fn tenant_session_hot_path_bench() {
                 retain: false,
                 payload: payload.clone(),
                 publish_at_ms: None,
+                message_expiry_interval: None,
             },
         );
         assert!(queued, "session must buffer");

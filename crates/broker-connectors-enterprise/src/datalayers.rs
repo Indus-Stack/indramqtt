@@ -775,13 +775,21 @@ impl DatalayersSink {
             return Ok(());
         }
 
+        let mut guard = broker_connectors::BatchGuard::new(records, {
+            let queue = &self.queue;
+            move |records| {
+                queue.lock().restore(records, oldest);
+            }
+        });
+
         let request = DatalayersWriteRequest {
             table: self.config.table.clone(),
-            records,
+            records: guard.rows().to_vec(),
         };
 
         match self.transport.write_batch(&request).await {
             Ok(_) => {
+                guard.complete();
                 self.backoff.lock().success();
                 self.sent
                     .fetch_add(request.records.len() as u64, Ordering::Relaxed);
@@ -789,7 +797,6 @@ impl DatalayersSink {
             }
             Err(e) => {
                 self.backoff.lock().failure();
-                self.queue.lock().restore(request.records, oldest);
                 Err(e)
             }
         }
@@ -798,6 +805,14 @@ impl DatalayersSink {
 
 #[async_trait]
 impl Sink for DatalayersSink {
+    async fn flush(&self) -> Result<()> {
+        DatalayersSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.queue.lock().len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, _qos: QoS) -> Result<()> {
         // Outer backlog bound (publish path): fail closed instead of
         // growing without bound. Single lock acquisition per message:

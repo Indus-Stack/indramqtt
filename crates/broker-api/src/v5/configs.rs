@@ -85,6 +85,8 @@ fn global_zone_view(state: &ApiState) -> serde_json::Value {
             "max_inflight": max_inflight,
             "max_mqueue_len": max_mqueue,
             "max_topic_alias": state.sessions.max_topic_alias(),
+            "max_awaiting_rel": state.sessions.max_awaiting_rel(),
+            "await_rel_timeout": broker_config::format_await_rel_timeout(state.sessions.await_rel_timeout()),
             "keepalive_multiplier": KEEPALIVE_MULTIPLIER,
         },
         "force_gc": {"enable": false},
@@ -212,7 +214,12 @@ fn apply_global_zone(
             .ok_or_else(|| "field `mqtt` must be an object".to_string())?;
         for key in map.keys() {
             match key.as_str() {
-                "max_inflight" | "max_mqueue_len" | "max_topic_alias" | "keepalive_multiplier" => {}
+                "max_inflight"
+                | "max_mqueue_len"
+                | "max_topic_alias"
+                | "keepalive_multiplier"
+                | "max_awaiting_rel"
+                | "await_rel_timeout" => {}
                 _ => {
                     return Err(format!(
                         "field `mqtt.{key}` is not available in this broker"
@@ -254,6 +261,36 @@ fn apply_global_zone(
                     "field `mqtt.keepalive_multiplier` holds {raw}, must be {KEEPALIVE_MULTIPLIER}"
                 ));
             }
+        }
+        if let Some(raw) = map.get("max_awaiting_rel") {
+            match raw.as_u64().and_then(|value| u32::try_from(value).ok()) {
+                Some(value) if value >= 1 => {
+                    current.max_awaiting_rel = value;
+                }
+                _ => {
+                    return Err(format!(
+                        "field `mqtt.max_awaiting_rel` holds {raw}, must be a positive integer"
+                    ));
+                }
+            }
+        }
+        if let Some(raw) = map.get("await_rel_timeout") {
+            let seconds = if let Some(value) = raw.as_u64() {
+                value
+            } else if let Some(text) = raw.as_str() {
+                broker_config::parse_settings_duration_to_ms(text)
+                    .map(|ms| ms / 1000)
+                    .ok_or_else(|| {
+                        format!(
+                            "field `mqtt.await_rel_timeout` holds {raw}, must be an integer (seconds) or a duration string like `300s`, `5m`"
+                        )
+                    })?
+            } else {
+                return Err(format!(
+                    "field `mqtt.await_rel_timeout` holds {raw}, must be an integer (seconds) or a duration string"
+                ));
+            };
+            current.await_rel_timeout = seconds;
         }
     }
     for block in ["force_gc", "force_shutdown", "durable_sessions"] {
@@ -315,6 +352,8 @@ fn commit_zone(state: &ApiState, next: GlobalZoneConf) -> Result<(), Box<Respons
         .sessions
         .set_max_offline_queue(next.max_mqueue_len.map(|len| len as usize));
     state.sessions.set_max_topic_alias(next.max_topic_alias);
+    state.sessions.set_max_awaiting_rel(next.max_awaiting_rel);
+    state.sessions.set_await_rel_timeout(next.await_rel_timeout);
     if let Err(error) = state.config.commit(ConfigRoot::GlobalZone(next)) {
         return Err(Box::new(update_failed(format!(
             "invalid global zone: {error}"
@@ -647,6 +686,8 @@ mod tests {
                 max_inflight: 48,
                 max_mqueue_len: None,
                 max_topic_alias: 7,
+                max_awaiting_rel: 100,
+                await_rel_timeout: 300,
             }))
             .expect("valid zone commits");
         registry.save().expect("registry saves");
@@ -656,6 +697,8 @@ mod tests {
         assert_eq!(zone.max_inflight, 48);
         assert_eq!(zone.max_mqueue_len, None);
         assert_eq!(zone.max_topic_alias, 7);
+        assert_eq!(zone.max_awaiting_rel, 100);
+        assert_eq!(zone.await_rel_timeout, 300);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

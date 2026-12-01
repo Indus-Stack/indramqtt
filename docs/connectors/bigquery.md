@@ -55,6 +55,7 @@ Example action:
 - A missing authentication block, dataset or table answers 400 and names the field.
 - Workload identity federation is refused with a clear error. Use a service account key or the attached account.
 - A failed insert counts one failed forward on the action.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 
@@ -151,7 +152,8 @@ Set `kind` to `bigquery` on the v1 API. The v1 route also accepts `bq` and `gbq`
 | `template_suffix` | no | Partition decorator. It accepts the table variables plus `${payload.<field>}`. The broker appends `$` and the rendered value to the table. The rendered value must use only `A-Z`, `a-z`, `0-9`, and `_`. |
 | `batch_size` | no | Rows per insert. Default 500. A value of 0 is refused. `null` means no row bound. |
 | `batch_bytes` | no | Buffered byte limit. Default 1048576. A value of 0 is refused. `null` means no byte bound. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 20. `null` means no linger bound. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. `null` means no linger bound. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries on transient faults. Default 4. `null` means no limit. A value of 0 means no retry. |
 | `initial_backoff_ms` | no | First retry delay. Default 100. Values below 1 become 1. |
 | `max_backoff_ms` | no | Retry delay ceiling. Default 2500. Values below 1 become 1. |

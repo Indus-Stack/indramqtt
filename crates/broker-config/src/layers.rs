@@ -250,6 +250,8 @@ pub struct CliOverrides {
     pub cluster_bind: Option<String>,
     /// `--coap-bind` -> `gateway.coap_bind`.
     pub coap_bind: Option<String>,
+    /// `--coap-allow-insecure-network` -> `gateway.coap_allow_insecure_network`.
+    pub coap_allow_insecure_network: Option<bool>,
     /// `--stream-dir` -> `persistence.stream_dir`.
     pub stream_dir: Option<String>,
     /// `--ldap-url` -> `ldap.server_url`.
@@ -329,36 +331,40 @@ pub struct CliOverrides {
 impl CliOverrides {
     /// Merge every explicitly passed flag into `table`, recording one
     /// provenance entry per dotted setting path.
-    fn apply_to(&self, table: &mut toml::Table, provenance: &mut HashMap<String, Layer>) {
-        set_str_path(table, provenance, "node.id", "--node-id", &self.node_id);
+    fn apply_to(
+        &self,
+        table: &mut toml::Table,
+        provenance: &mut HashMap<String, Layer>,
+    ) -> Result<(), ConfigError> {
+        set_str_path(table, provenance, "node.id", "--node-id", &self.node_id)?;
         set_str_path(
             table,
             provenance,
             "node.data_dir",
             "--data-dir",
             &self.data_dir,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "node.brokerlink_bind",
             "--brokerlink-bind",
             &self.brokerlink_bind,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "listeners.tcp.bind",
             "--bind",
             &self.bind,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "listeners.api.bind",
             "--api-bind",
             &self.api_bind,
-        );
+        )?;
         if self.allow_anonymous {
             insert_path(
                 table,
@@ -366,7 +372,7 @@ impl CliOverrides {
                 "auth.allow_anonymous",
                 toml::Value::Boolean(true),
                 "--allow-anonymous",
-            );
+            )?;
         }
         if let Some(value) = self.qos0_backlog {
             insert_path(
@@ -375,7 +381,7 @@ impl CliOverrides {
                 "session.max_qos0_backlog",
                 toml::Value::Integer(value as i64),
                 "--qos0-backlog",
-            );
+            )?;
         }
         set_str_path(
             table,
@@ -383,28 +389,28 @@ impl CliOverrides {
             "licence.license_key",
             "--license-key",
             &self.license_key,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "licence.trusted_keys_path",
             "--license-keys",
             &self.license_keys,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "licence.request_out",
             "--licence-request-out",
             &self.licence_request_out,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "licence.install_file",
             "--licence-install-file",
             &self.licence_install_file,
-        );
+        )?;
         if let Some(value) = self.licence_expiry_warn_days {
             insert_path(
                 table,
@@ -412,7 +418,7 @@ impl CliOverrides {
                 "licence.expiry_warn_days",
                 toml::Value::Integer(value as i64),
                 "--licence-expiry-warn-days",
-            );
+            )?;
         }
         if let Some(raw) = &self.cluster_seeds {
             insert_path(
@@ -421,7 +427,7 @@ impl CliOverrides {
                 "cluster.seed_nodes",
                 toml::Value::Array(split_list(raw)),
                 "--cluster-seeds",
-            );
+            )?;
         }
         set_str_path(
             table,
@@ -429,98 +435,98 @@ impl CliOverrides {
             "cluster.bind",
             "--cluster-bind",
             &self.cluster_bind,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "gateway.coap_bind",
             "--coap-bind",
             &self.coap_bind,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "persistence.stream_dir",
             "--stream-dir",
             &self.stream_dir,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "ldap.server_url",
             "--ldap-url",
             &self.ldap_url,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "ldap.base_dn",
             "--ldap-base-dn",
             &self.ldap_base_dn,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "ldap.bind_dn",
             "--ldap-bind-dn",
             &self.ldap_bind_dn,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "ldap.bind_password",
             "--ldap-bind-password",
             &self.ldap_bind_password,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "ldap.user_filter",
             "--ldap-user-filter",
             &self.ldap_user_filter,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "ldap.group_attribute",
             "--ldap-group-attribute",
             &self.ldap_group_attribute,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "ldap.required_group",
             "--ldap-required-group",
             &self.ldap_required_group,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "ldap.ca_cert_path",
             "--ldap-ca-cert",
             &self.ldap_ca_cert,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "kerberos.keytab_path",
             "--kerberos-keytab",
             &self.kerberos_keytab,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "kerberos.service_principal",
             "--kerberos-service-principal",
             &self.kerberos_service_principal,
-        );
+        )?;
         set_str_path(
             table,
             provenance,
             "kerberos.realm",
             "--kerberos-realm",
             &self.kerberos_realm,
-        );
+        )?;
         if let Some(raw) = &self.kerberos_allowed_realms {
             insert_path(
                 table,
@@ -528,7 +534,7 @@ impl CliOverrides {
                 "kerberos.allowed_realms",
                 toml::Value::Array(split_list(raw)),
                 "--kerberos-allowed-realms",
-            );
+            )?;
         }
         if let Some(value) = self.kerberos_clock_skew_secs {
             insert_path(
@@ -537,7 +543,7 @@ impl CliOverrides {
                 "kerberos.clock_skew_secs",
                 toml::Value::Integer(value as i64),
                 "--kerberos-clock-skew-secs",
-            );
+            )?;
         }
         set_str_path(
             table,
@@ -545,7 +551,7 @@ impl CliOverrides {
             "kerberos.role_map",
             "--kerberos-role-map",
             &self.kerberos_role_map,
-        );
+        )?;
         if let Some(value) = self.kerberos_replay_max {
             insert_path(
                 table,
@@ -553,7 +559,7 @@ impl CliOverrides {
                 "kerberos.replay_max_entries",
                 toml::Value::Integer(value as i64),
                 "--kerberos-replay-max",
-            );
+            )?;
         }
         if let Some(value) = self.qos1_inflight_window {
             insert_path(
@@ -562,7 +568,7 @@ impl CliOverrides {
                 "session.max_qos1_inflight",
                 toml::Value::Integer(value as i64),
                 "--qos1-inflight-window",
-            );
+            )?;
         }
         if let Some(value) = self.qos1_spill {
             insert_path(
@@ -571,7 +577,7 @@ impl CliOverrides {
                 "session.max_qos1_spill",
                 toml::Value::Integer(value as i64),
                 "--qos1-spill",
-            );
+            )?;
         }
         if let Some(ref value) = self.rule_spill_dir {
             insert_path(
@@ -580,7 +586,7 @@ impl CliOverrides {
                 "rules_engine.spill_dir",
                 toml::Value::String(value.clone()),
                 "--rule-spill-dir",
-            );
+            )?;
         }
         if let Some(ref value) = self.jwks_url {
             insert_path(
@@ -589,7 +595,7 @@ impl CliOverrides {
                 "jwks.url",
                 toml::Value::String(value.clone()),
                 "--jwks-url",
-            );
+            )?;
         }
         if let Some(ref value) = self.jwks_issuer {
             insert_path(
@@ -598,7 +604,7 @@ impl CliOverrides {
                 "jwks.issuer",
                 toml::Value::String(value.clone()),
                 "--jwks-issuer",
-            );
+            )?;
         }
         if let Some(ref value) = self.jwks_audience {
             insert_path(
@@ -607,7 +613,7 @@ impl CliOverrides {
                 "jwks.audience",
                 toml::Value::String(value.clone()),
                 "--jwks-audience",
-            );
+            )?;
         }
         if let Some(value) = self.jwks_refresh_period_secs {
             insert_path(
@@ -616,7 +622,7 @@ impl CliOverrides {
                 "jwks.refresh_period_secs",
                 toml::Value::Integer(value as i64),
                 "--jwks-refresh-period-secs",
-            );
+            )?;
         }
         if let Some(value) = self.jwks_fetch_timeout_ms {
             insert_path(
@@ -625,7 +631,7 @@ impl CliOverrides {
                 "jwks.fetch_timeout_ms",
                 toml::Value::Integer(value as i64),
                 "--jwks-fetch-timeout-ms",
-            );
+            )?;
         }
         if let Some(value) = self.jwks_refresh_timeout_ms {
             insert_path(
@@ -634,7 +640,7 @@ impl CliOverrides {
                 "jwks.refresh_timeout_ms",
                 toml::Value::Integer(value as i64),
                 "--jwks-refresh-timeout-ms",
-            );
+            )?;
         }
         if let Some(value) = self.jwks_cache_max_keys {
             insert_path(
@@ -643,7 +649,7 @@ impl CliOverrides {
                 "jwks.cache_max_keys",
                 toml::Value::Integer(value as i64),
                 "--jwks-cache-max-keys",
-            );
+            )?;
         }
         if let Some(value) = self.jwks_cache_ttl_secs {
             insert_path(
@@ -652,7 +658,7 @@ impl CliOverrides {
                 "jwks.cache_ttl_secs",
                 toml::Value::Integer(value as i64),
                 "--jwks-cache-ttl-secs",
-            );
+            )?;
         }
         if let Some(value) = self.jwks_clock_skew_secs {
             insert_path(
@@ -661,7 +667,7 @@ impl CliOverrides {
                 "jwks.clock_skew_secs",
                 toml::Value::Integer(value as i64),
                 "--jwks-clock-skew-secs",
-            );
+            )?;
         }
         if let Some(ref value) = self.jwks_ca_cert {
             insert_path(
@@ -670,7 +676,7 @@ impl CliOverrides {
                 "jwks.ca_cert",
                 toml::Value::String(value.clone()),
                 "--jwks-ca-cert",
-            );
+            )?;
         }
         if let Some(ref value) = self.dbauth_postgres_url {
             insert_path(
@@ -679,7 +685,7 @@ impl CliOverrides {
                 "dbauth.postgres_url",
                 toml::Value::String(value.clone()),
                 "--dbauth-postgres-url",
-            );
+            )?;
         }
         if let Some(ref value) = self.dbauth_mysql_url {
             insert_path(
@@ -688,7 +694,7 @@ impl CliOverrides {
                 "dbauth.mysql_url",
                 toml::Value::String(value.clone()),
                 "--dbauth-mysql-url",
-            );
+            )?;
         }
         if let Some(ref value) = self.dbauth_redis_url {
             insert_path(
@@ -697,7 +703,7 @@ impl CliOverrides {
                 "dbauth.redis_url",
                 toml::Value::String(value.clone()),
                 "--dbauth-redis-url",
-            );
+            )?;
         }
         if let Some(ref value) = self.dbauth_mongodb_url {
             insert_path(
@@ -706,7 +712,7 @@ impl CliOverrides {
                 "dbauth.mongodb_url",
                 toml::Value::String(value.clone()),
                 "--dbauth-mongodb-url",
-            );
+            )?;
         }
         if let Some(value) = self.dbauth_pool_size {
             insert_path(
@@ -715,7 +721,7 @@ impl CliOverrides {
                 "dbauth.pool_size",
                 toml::Value::Integer(value as i64),
                 "--dbauth-pool-size",
-            );
+            )?;
         }
         if let Some(value) = self.dbauth_connect_timeout_ms {
             insert_path(
@@ -724,7 +730,7 @@ impl CliOverrides {
                 "dbauth.connect_timeout_ms",
                 toml::Value::Integer(value as i64),
                 "--dbauth-connect-timeout-ms",
-            );
+            )?;
         }
         if let Some(value) = self.dbauth_read_timeout_ms {
             insert_path(
@@ -733,7 +739,7 @@ impl CliOverrides {
                 "dbauth.read_timeout_ms",
                 toml::Value::Integer(value as i64),
                 "--dbauth-read-timeout-ms",
-            );
+            )?;
         }
         if let Some(value) = self.dbauth_cache_size {
             insert_path(
@@ -742,7 +748,7 @@ impl CliOverrides {
                 "dbauth.cache_size",
                 toml::Value::Integer(value as i64),
                 "--dbauth-cache-size",
-            );
+            )?;
         }
         if let Some(value) = self.dbauth_cache_ttl_secs {
             insert_path(
@@ -751,7 +757,7 @@ impl CliOverrides {
                 "dbauth.cache_ttl_secs",
                 toml::Value::Integer(value as i64),
                 "--dbauth-cache-ttl-secs",
-            );
+            )?;
         }
         if let Some(ref value) = self.webhook_url {
             insert_path(
@@ -760,7 +766,7 @@ impl CliOverrides {
                 "webhook.url",
                 toml::Value::String(value.clone()),
                 "--webhook-url",
-            );
+            )?;
         }
         if let Some(value) = self.webhook_pool_size {
             insert_path(
@@ -769,7 +775,7 @@ impl CliOverrides {
                 "webhook.pool_size",
                 toml::Value::Integer(value as i64),
                 "--webhook-pool-size",
-            );
+            )?;
         }
         if let Some(value) = self.webhook_timeout_ms {
             insert_path(
@@ -778,7 +784,7 @@ impl CliOverrides {
                 "webhook.timeout_ms",
                 toml::Value::Integer(value as i64),
                 "--webhook-timeout-ms",
-            );
+            )?;
         }
         if let Some(value) = self.webhook_breaker_threshold {
             insert_path(
@@ -787,7 +793,7 @@ impl CliOverrides {
                 "webhook.breaker_threshold",
                 toml::Value::Integer(value as i64),
                 "--webhook-breaker-threshold",
-            );
+            )?;
         }
         if let Some(value) = self.webhook_breaker_reset_ms {
             insert_path(
@@ -796,7 +802,7 @@ impl CliOverrides {
                 "webhook.breaker_reset_ms",
                 toml::Value::Integer(value as i64),
                 "--webhook-breaker-reset-ms",
-            );
+            )?;
         }
         if let Some(value) = self.webhook_cache_size {
             insert_path(
@@ -805,7 +811,7 @@ impl CliOverrides {
                 "webhook.cache_size",
                 toml::Value::Integer(value as i64),
                 "--webhook-cache-size",
-            );
+            )?;
         }
         if let Some(value) = self.webhook_cache_ttl_secs {
             insert_path(
@@ -814,7 +820,7 @@ impl CliOverrides {
                 "webhook.cache_ttl_secs",
                 toml::Value::Integer(value as i64),
                 "--webhook-cache-ttl-secs",
-            );
+            )?;
         }
         if let Some(value) = self.delayed_max_secs {
             insert_path(
@@ -823,7 +829,7 @@ impl CliOverrides {
                 "delayed.max_secs",
                 toml::Value::Integer(value as i64),
                 "--delayed-max-secs",
-            );
+            )?;
         }
         if let Some(value) = self.topic_alias_maximum {
             insert_path(
@@ -832,7 +838,7 @@ impl CliOverrides {
                 "session.topic_alias_maximum",
                 toml::Value::Integer(value as i64),
                 "--topic-alias-maximum",
-            );
+            )?;
         }
         if let Some(value) = self.max_packet_size {
             insert_path(
@@ -841,7 +847,7 @@ impl CliOverrides {
                 "session.max_packet_size",
                 toml::Value::Integer(value as i64),
                 "--max-packet-size",
-            );
+            )?;
         }
         if let Some(value) = self.monitor_sample_secs {
             insert_path(
@@ -850,7 +856,16 @@ impl CliOverrides {
                 "observability.monitor_sample_secs",
                 toml::Value::Integer(value as i64),
                 "--monitor-sample-secs",
-            );
+            )?;
+        }
+        if let Some(value) = self.coap_allow_insecure_network {
+            insert_path(
+                table,
+                provenance,
+                "gateway.coap_allow_insecure_network",
+                toml::Value::Boolean(value),
+                "--coap-allow-insecure-network",
+            )?;
         }
         if let Some(value) = self.tls_verify_client_cert {
             insert_path(
@@ -859,7 +874,7 @@ impl CliOverrides {
                 "listeners.tls.verify_client_cert",
                 toml::Value::Boolean(value),
                 "--tls-verify-client-cert",
-            );
+            )?;
         }
         if let Some(value) = self.wss_verify_client_cert {
             insert_path(
@@ -868,8 +883,9 @@ impl CliOverrides {
                 "listeners.wss.verify_client_cert",
                 toml::Value::Boolean(value),
                 "--wss-verify-client-cert",
-            );
+            )?;
         }
+        Ok(())
     }
 }
 
@@ -890,7 +906,7 @@ fn set_str_path(
     path: &str,
     flag: &str,
     value: &Option<String>,
-) {
+) -> Result<(), ConfigError> {
     if let Some(text) = value {
         insert_path(
             table,
@@ -898,8 +914,9 @@ fn set_str_path(
             path,
             toml::Value::String(text.clone()),
             flag,
-        );
+        )?;
     }
+    Ok(())
 }
 
 /// Insert one canonical dotted-path value plus its flag provenance entry.
@@ -909,9 +926,10 @@ fn insert_path(
     path: &str,
     value: toml::Value,
     flag: &str,
-) {
-    set_path(table, path, value);
+) -> Result<(), ConfigError> {
+    set_path(table, path, value)?;
     provenance.insert(path.to_string(), Layer::Flag(flag.to_string()));
+    Ok(())
 }
 
 /// The resolved startup configuration plus the winning layer per setting.
@@ -1097,8 +1115,8 @@ fn load_layered_from(
     // Layer 5: explicitly passed command-line flags.
     let mut flag_table = toml::Table::new();
     let mut flag_provenance: HashMap<String, Layer> = HashMap::new();
-    cli.apply_to(&mut flag_table, &mut flag_provenance);
-    merge_layer(&mut merged, &mut provenance, &flag_table, &flag_provenance);
+    cli.apply_to(&mut flag_table, &mut flag_provenance)?;
+    merge_layer(&mut merged, &mut provenance, &flag_table, &flag_provenance)?;
 
     refuse_unsupported_license_file(&merged, &provenance)?;
 
@@ -1209,13 +1227,14 @@ fn merge_layer(
     provenance: &mut HashMap<String, Layer>,
     overlay: &toml::Table,
     overlay_provenance: &HashMap<String, Layer>,
-) {
+) -> Result<(), ConfigError> {
     for (path, layer) in overlay_provenance {
         if let Some(value) = get_path(overlay, path) {
-            set_path(base, path, value.clone());
+            set_path(base, path, value.clone())?;
             provenance.insert(path.clone(), layer.clone());
         }
     }
+    Ok(())
 }
 
 /// Check one file's table: every leaf must name a known setting and hold
@@ -1251,6 +1270,10 @@ fn check_table(
                 // `BrokerConfig::validate`, not the layer kind checker.
             }
             leaf => {
+                if prefixes.contains(&dotted) {
+                    // Path is a known section prefix. Later layers check conflicts.
+                    continue;
+                }
                 let Some(kind) = kinds.get(dotted.as_str()) else {
                     return Err(load_error(
                         file,
@@ -1380,7 +1403,7 @@ fn merge_env_value(
         _ => layer.describe(),
     };
     let value = env_toml_value(path, &var, raw, kinds)?;
-    set_path(merged, path, value);
+    set_path(merged, path, value)?;
     provenance.insert(path.to_string(), layer.clone());
     Ok(())
 }
@@ -1402,20 +1425,26 @@ fn get_path<'a>(table: &'a toml::Table, path: &str) -> Option<&'a toml::Value> {
 }
 
 /// Write one canonical dotted path into a nested table, creating parents.
-fn set_path(table: &mut toml::Table, path: &str, value: toml::Value) {
+fn set_path(table: &mut toml::Table, path: &str, value: toml::Value) -> Result<(), ConfigError> {
     let parts: Vec<&str> = path.split('.').collect();
     let mut current = table;
     for (index, part) in parts.iter().enumerate() {
         if index + 1 == parts.len() {
             current.insert((*part).to_string(), value.clone());
-            return;
+            return Ok(());
         }
-        current = current
+        let Some(next) = current
             .entry((*part).to_string())
             .or_insert_with(|| toml::Value::Table(toml::Table::new()))
             .as_table_mut()
-            .expect("path parents are always tables");
+        else {
+            return Err(ConfigError::Invalid(format!(
+                "path parent '{part}' in '{path}' is not a table"
+            )));
+        };
+        current = next;
     }
+    Ok(())
 }
 
 /// Attribute a merged-document validation failure to the layer that set
@@ -2069,6 +2098,7 @@ mod tests {
             cluster_seeds: Some("a:1".into()),
             cluster_bind: Some("127.0.0.1:1".into()),
             coap_bind: Some("127.0.0.1:1".into()),
+            coap_allow_insecure_network: None,
             stream_dir: Some("d".into()),
             ldap_url: Some("u".into()),
             ldap_base_dn: Some("b".into()),
@@ -2123,7 +2153,7 @@ mod tests {
         };
         let mut table = toml::Table::new();
         let mut provenance: HashMap<String, Layer> = HashMap::new();
-        cli.apply_to(&mut table, &mut provenance);
+        assert!(cli.apply_to(&mut table, &mut provenance).is_ok());
         let catalogue = catalogue_kinds();
         let mut missing: Vec<&String> = provenance
             .keys()
@@ -2242,6 +2272,62 @@ mod tests {
         let resolved = load_layered(&dir, &CliOverrides::default()).expect("aliases load");
         assert_eq!(resolved.config().rules_engine.window_channel_depth, 128);
         assert_eq!(resolved.config().listeners.ws.bind, "127.0.0.1:18083");
+        scrub(&dir);
+    }
+
+    #[test]
+    fn ws_and_wss_origin_and_proxy_settings_load_from_toml() {
+        let _serial = ENV_SERIAL.lock().expect("env serial");
+        let _ambient = EnvGuard::clear_all_indra();
+        let dir = unique_dir("ws-proxy-allow");
+        write(
+            &dir,
+            "indra.toml",
+            "[listeners.ws]\n\
+             check_origin_enable = true\n\
+             allow_origin_absence = false\n\
+             check_origins = \"https://app.example\"\n\
+             proxy_address_header = \"x-forwarded-for\"\n\
+             proxy_address_allow = []\n\
+             [listeners.wss]\n\
+             check_origin_enable = true\n\
+             allow_origin_absence = true\n\
+             check_origins = \"https://wss.example\"\n\
+             proxy_address_header = \"x-real-ip\"\n\
+             proxy_address_allow = [\"127.0.0.1/32\", \"::1/128\"]\n",
+        );
+        let resolved = load_layered(&dir, &CliOverrides::default()).expect("ws/wss settings load");
+        assert!(resolved.config().listeners.ws.check_origin_enable);
+        assert!(!resolved.config().listeners.ws.allow_origin_absence);
+        assert_eq!(
+            resolved.config().listeners.ws.check_origins,
+            "https://app.example"
+        );
+        assert_eq!(
+            resolved.config().listeners.ws.proxy_address_header,
+            "x-forwarded-for"
+        );
+        assert!(resolved
+            .config()
+            .listeners
+            .ws
+            .proxy_address_allow
+            .is_empty());
+
+        assert!(resolved.config().listeners.wss.check_origin_enable);
+        assert!(resolved.config().listeners.wss.allow_origin_absence);
+        assert_eq!(
+            resolved.config().listeners.wss.check_origins,
+            "https://wss.example"
+        );
+        assert_eq!(
+            resolved.config().listeners.wss.proxy_address_header,
+            "x-real-ip"
+        );
+        assert_eq!(
+            resolved.config().listeners.wss.proxy_address_allow,
+            vec!["127.0.0.1/32".to_string(), "::1/128".to_string()]
+        );
         scrub(&dir);
     }
 

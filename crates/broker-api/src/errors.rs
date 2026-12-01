@@ -65,6 +65,8 @@ pub enum ApiError {
     InvalidParameter(String),
     /// Monitor query the node cannot serve, named `BAD_RPC` by the spec.
     BadRpc(String),
+    /// Multipart form data validation failed.
+    BadFormData(String),
 }
 
 impl ApiError {
@@ -73,6 +75,7 @@ impl ApiError {
         match self {
             Self::NotFound(_) => "NOT_FOUND",
             Self::BadRequest(_) => "BAD_REQUEST",
+            Self::BadFormData(_) => "BAD_FORM_DATA",
             Self::ClientIdNotFound(_) => "CLIENTID_NOT_FOUND",
             Self::BadUsernameOrPwd(_) => "BAD_USERNAME_OR_PWD",
             Self::NamePwdError(_) => "NAME_PWD_ERROR",
@@ -120,6 +123,7 @@ impl ApiError {
             | Self::InternalError(message)
             | Self::StoreNotReady(message)
             | Self::InvalidParameter(message)
+            | Self::BadFormData(message)
             | Self::BadRpc(message) => message,
         }
     }
@@ -142,6 +146,7 @@ impl ApiError {
             | Self::StoreNotReady(_) => StatusCode::BAD_REQUEST,
             Self::InvalidParameter(_) => StatusCode::BAD_REQUEST,
             Self::BadRpc(_) => StatusCode::BAD_REQUEST,
+            Self::BadFormData(_) => StatusCode::BAD_REQUEST,
             Self::BadUsernameOrPwd(_) | Self::NamePwdError(_) | Self::Unauthorized(_) => {
                 StatusCode::UNAUTHORIZED
             }
@@ -177,6 +182,7 @@ impl ApiError {
             Self::StoreNotReady(_) => Self::StoreNotReady(message),
             Self::InvalidParameter(_) => Self::InvalidParameter(message),
             Self::BadRpc(_) => Self::BadRpc(message),
+            Self::BadFormData(_) => Self::BadFormData(message),
         }
     }
 }
@@ -234,6 +240,7 @@ mod tests {
             ApiError::StoreNotReady("store not ready".to_string()),
             ApiError::InvalidParameter("invalid parameter".to_string()),
             ApiError::BadRpc("bad rpc".to_string()),
+            ApiError::BadFormData("bad form data".to_string()),
         ]
     }
 
@@ -262,6 +269,7 @@ mod tests {
             ("STORE_NOT_READY", StatusCode::BAD_REQUEST),
             ("INVALID_PARAMETER", StatusCode::BAD_REQUEST),
             ("BAD_RPC", StatusCode::BAD_REQUEST),
+            ("BAD_FORM_DATA", StatusCode::BAD_REQUEST),
         ];
         let variants = every_variant();
         assert_eq!(variants.len(), expected.len());
@@ -355,6 +363,7 @@ mod tests {
             ApiError::StoreNotReady(_) => "STORE_NOT_READY",
             ApiError::InvalidParameter(_) => "INVALID_PARAMETER",
             ApiError::BadRpc(_) => "BAD_RPC",
+            ApiError::BadFormData(_) => "BAD_FORM_DATA",
         }
     }
 

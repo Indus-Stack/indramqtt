@@ -48,6 +48,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 
+use crate::admin_users::RecoverGuard;
 use crate::pagination::{meta_page, paginate, PageParams};
 use crate::ApiState;
 
@@ -119,6 +120,7 @@ pub struct AuditEntry {
     pub http_status_code: u16,
     pub duration_ms: u64,
     pub tenant: String,
+    pub http_request: Option<serde_json::Value>,
 }
 
 impl AuditEntry {
@@ -141,6 +143,9 @@ impl AuditEntry {
         if !self.source_ip.trim().is_empty() {
             entry["source_ip"] = serde_json::Value::String(self.source_ip.clone());
         }
+        if let Some(http_request) = &self.http_request {
+            entry["http_request"] = http_request.clone();
+        }
         entry
     }
 }
@@ -162,6 +167,7 @@ pub struct AuditRecordInput {
     pub http_status_code: u16,
     pub duration_ms: u64,
     pub tenant: String,
+    pub http_request: Option<serde_json::Value>,
 }
 
 /// Bounded audit ring behind one short lock.
@@ -214,6 +220,7 @@ impl AuditLog {
             http_status_code: input.http_status_code,
             duration_ms: input.duration_ms,
             tenant,
+            http_request: input.http_request,
         };
         let Ok(mut ring) = self.inner.try_write() else {
             self.dropped_contention.fetch_add(1, Ordering::Relaxed);
@@ -245,11 +252,20 @@ impl AuditLog {
     /// ring reads as an empty list, never an error. Takes one short
     /// read lock and clones at most the capped ring once per request.
     pub fn query(&self, filter: &AuditFilter) -> Vec<AuditEntry> {
-        let ring = self.inner.read().expect("audit log lock");
+        let ring = self.inner.read().recover("audit log lock");
         ring.iter()
             .filter(|entry| filter.matches(entry))
             .cloned()
             .collect()
+    }
+
+    /// Poison the inner lock on purpose for recovery tests.
+    pub fn poison_for_test(&self) {
+        let _guard = match self.inner.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        panic!("poison audit log lock");
     }
 }
 
@@ -690,6 +706,7 @@ mod tests {
             http_status_code: if result == OUTCOME_SUCCESS { 200 } else { 400 },
             duration_ms: 1,
             tenant: broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+            http_request: None,
         }
     }
 

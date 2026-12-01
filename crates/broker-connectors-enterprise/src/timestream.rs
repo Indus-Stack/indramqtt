@@ -232,7 +232,7 @@ impl TimestreamSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Template variables for one event.
@@ -775,7 +775,15 @@ impl TimestreamSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let mut pending: Vec<TimestreamRow> = rows;
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+            }
+        });
+        let mut pending: Vec<TimestreamRow> = guard.to_vec();
         let total = pending.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
@@ -787,7 +795,8 @@ impl TimestreamSink {
                 match self.build_record(row) {
                     Ok(record) => records.push(record),
                     Err(e) => {
-                        return self.restore_err(pending, oldest, taken_bytes, e);
+                        self.backoff.lock().failure();
+                        return Err(e);
                     }
                 }
             }
@@ -798,6 +807,7 @@ impl TimestreamSink {
             };
             match self.transport.write_records(&request).await {
                 Ok(response) if response.rejected.is_empty() => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
                     self.sent_records.fetch_add(total, Ordering::Relaxed);
@@ -805,15 +815,11 @@ impl TimestreamSink {
                 }
                 Ok(response) => {
                     if attempt >= max_retries {
-                        return self.restore_err(
-                            pending,
-                            oldest,
-                            taken_bytes,
-                            ConnectorError::Connection(format!(
-                                "timestream {} rejections after {attempt} retries",
-                                response.rejected.len()
-                            )),
-                        );
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(format!(
+                            "timestream {} rejections after {attempt} retries",
+                            response.rejected.len()
+                        )));
                     }
                     attempt += 1;
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
@@ -823,38 +829,22 @@ impl TimestreamSink {
                         .into_iter()
                         .filter_map(|index| pending.get(index).cloned())
                         .collect();
+                    guard.update_rows(pending.clone());
                 }
                 Err(ConnectorError::Connection(message)) => {
                     if attempt >= max_retries {
-                        return self.restore_err(
-                            pending,
-                            oldest,
-                            taken_bytes,
-                            ConnectorError::Connection(message),
-                        );
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(message));
                     }
                     attempt += 1;
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(pending, oldest, taken_bytes, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<TimestreamRow>,
-        oldest: Option<std::time::Instant>,
-        bytes: usize,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.queue.restore(rows, oldest);
-        buffer.bytes = buffer.bytes.saturating_add(bytes);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one event. Returns true when the batch is
@@ -919,6 +909,10 @@ impl Sink for TimestreamSink {
             self.flush().await?;
         }
         Ok(())
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
     }
 
     fn kind(&self) -> &'static str {
@@ -1238,6 +1232,7 @@ mod tests {
         assert!(matches!(err, ConnectorError::Connection(_)));
         assert_eq!(transport.calls(), 1);
         assert_eq!(sink.buffered_rows(), 1);
+        assert_eq!(sink.pending_rows(), 1);
         assert!(sink.flush().await.is_err());
         assert_eq!(transport.calls(), 1);
     }
@@ -1256,5 +1251,15 @@ mod tests {
         .unwrap();
         let err = sink.flush().await.expect_err("empty measures must fail");
         assert!(matches!(err, ConnectorError::Dispatch(_)));
+    }
+
+    #[test]
+    fn test_timestream_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockTimestreamTransport::default());
+        let sink = TimestreamSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

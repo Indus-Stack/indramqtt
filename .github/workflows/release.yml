@@ -109,8 +109,36 @@ jobs:
         if: always()
         run: docker compose down -v
 
+  build-binary:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - name: Build release binary
+        run: cargo build --release --locked --target x86_64-unknown-linux-gnu -p broker-node --features full --bin indramqtt
+      - name: Package release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-gnu/release/indramqtt dist/indramqtt
+          ./dist/indramqtt --version
+          tar -czf indramqtt-${{ needs.verify.outputs.version }}-x86_64-unknown-linux-gnu.tar.gz -C dist indramqtt
+          sha256sum indramqtt-*.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: indramqtt-binary
+          path: |
+            indramqtt-*.tar.gz
+            SHA256SUMS
+          if-no-files-found: error
+
   github-release:
-    needs: [verify, publish-image, smoke-published-image]
+    needs: [verify, publish-image, smoke-published-image, build-binary]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -123,10 +151,17 @@ jobs:
         run: |
           cp RELEASE_NOTES_2026.11.md "$RUNNER_TEMP/release-body.md"
           printf '\n## Published image digest\n\n`indusstack/indramqtt@%s`\n' "$DIGEST" >> "$RUNNER_TEMP/release-body.md"
+      - uses: actions/download-artifact@v4
+        with:
+          name: indramqtt-binary
+          path: dist
       - name: Create GitHub prerelease
         uses: softprops/action-gh-release@v3
         with:
           name: IndraMQTT Beta 2026.11
           body_path: ${{ runner.temp }}/release-body.md
           prerelease: true
+          files: |
+            dist/indramqtt-*.tar.gz
+            dist/SHA256SUMS
           make_latest: false

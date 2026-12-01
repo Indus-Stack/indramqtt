@@ -290,6 +290,7 @@ ok
 - `table` fits one fixed CQL shape per action. A template table is not supported.
 - A dead server backs off and retries. The bounded queue sheds past its bound.
 - Token-aware routing needs the `partition_key` template.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 
@@ -335,7 +336,8 @@ Set `kind` to `cassandra` on the v1 API. The v1 route also accepts `scylla` and 
 | `ttl_secs` | no | Row TTL in seconds. It needs a fifth `?` marker for `USING TTL ?`. Default is none. |
 | `batch_size` | no | Rows per batch. Default 100. A value of 0 is refused. `null` means no row bound. |
 | `batch_bytes` | no | Buffered byte limit. Default 1048576. A value of 0 is refused. `null` means no byte bound. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 10. `null` means no linger bound. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. `null` means no linger bound. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries on transient faults. Default 4. `null` means no limit. A value of 0 means no retry. |
 | `initial_backoff_ms` | no | First retry delay. Default 100. Values below 1 become 1. |
 | `max_backoff_ms` | no | Retry delay ceiling. Default 2000. Values below 1 become 1. |

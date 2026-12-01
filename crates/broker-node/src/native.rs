@@ -11,7 +11,9 @@
 //! connection of the edge. Only the transport is different.
 
 #[path = "reauth.rs"]
-mod reauth;
+pub(crate) mod reauth;
+
+use super::enhanced_auth::{self, ConnectAuthOutcome, StepAuthOutcome};
 
 use super::{
     decode_session_binding_full, detach, handle_inbound_frame_with, merge_egress_batch,
@@ -262,19 +264,20 @@ impl broker_api::v5::listeners::ListenerController for NativeListenerController 
         Ok(())
     }
 
-    fn stop_listener(&self, id: &str) {
-        if let Some(handle) = self
+    fn stop_listener(&self, id: &str) -> Option<tokio::task::JoinHandle<()>> {
+        let stopped = self
             .handles
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(id)
-        {
+            .remove(id);
+        if let Some(handle) = stopped.as_ref() {
             handle.abort();
         }
         self.counts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(id);
+        stopped
     }
 
     fn connection_count(&self, id: &str) -> u64 {
@@ -1050,29 +1053,205 @@ fn packet_cap(shared: &Shared) -> usize {
     (cap as usize).min(broker_session::MAX_PACKET_SIZE_WIRE as usize)
 }
 
+/// Per-handshake WebSocket origin and proxy header options read from
+/// `ListenerStore`.
+struct WsHandshakeOptions {
+    check_origin_enable: bool,
+    allow_origin_absence: bool,
+    check_origins: String,
+    proxy_address_header: String,
+    proxy_address_allow: Vec<String>,
+}
+
+impl Default for WsHandshakeOptions {
+    fn default() -> Self {
+        Self {
+            check_origin_enable: false,
+            allow_origin_absence: true,
+            check_origins: "http://localhost:18083, http://127.0.0.1:18083".to_string(),
+            proxy_address_header: String::new(),
+            // PR #124 review, finding 7: no trusted proxy until listed.
+            proxy_address_allow: Vec::new(),
+        }
+    }
+}
+
+fn load_ws_handshake_options(shared: &Shared, listener_id: &str) -> WsHandshakeOptions {
+    let mut opts = WsHandshakeOptions::default();
+    let Some(record) = shared.listener_store.get(listener_id) else {
+        return opts;
+    };
+    let Some(ws) = record.websocket.as_ref().and_then(|v| v.as_object()) else {
+        return opts;
+    };
+    if let Some(v) = ws.get("check_origin_enable").and_then(|v| v.as_bool()) {
+        opts.check_origin_enable = v;
+    }
+    if let Some(v) = ws.get("allow_origin_absence").and_then(|v| v.as_bool()) {
+        opts.allow_origin_absence = v;
+    }
+    if let Some(v) = ws.get("check_origins").and_then(|v| v.as_str()) {
+        opts.check_origins = v.to_string();
+    }
+    if let Some(v) = ws.get("proxy_address_header").and_then(|v| v.as_str()) {
+        opts.proxy_address_header = v.to_string();
+    }
+    if let Some(arr) = ws.get("proxy_address_allow").and_then(|v| v.as_array()) {
+        opts.proxy_address_allow = arr
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect();
+    }
+    opts
+}
+
+enum IpCidr {
+    V4 { net: u32, mask: u32 },
+    V6 { net: u128, mask: u128 },
+}
+
+impl IpCidr {
+    fn parse(entry: &str) -> Option<Self> {
+        let trimmed = entry.trim();
+        if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+            return Some(match ip {
+                std::net::IpAddr::V4(v4) => Self::V4 {
+                    net: u32::from(v4),
+                    mask: u32::MAX,
+                },
+                std::net::IpAddr::V6(v6) => Self::V6 {
+                    net: u128::from(v6),
+                    mask: u128::MAX,
+                },
+            });
+        }
+        let (addr, prefix) = trimmed.split_once('/')?;
+        let ip = addr.trim().parse::<std::net::IpAddr>().ok()?;
+        let bits = prefix.trim().parse::<u8>().ok()?;
+        match ip {
+            std::net::IpAddr::V4(v4) if bits <= 32 => {
+                let mask = if bits == 0 { 0 } else { !0u32 << (32 - bits) };
+                Some(Self::V4 {
+                    net: u32::from(v4) & mask,
+                    mask,
+                })
+            }
+            std::net::IpAddr::V6(v6) if bits <= 128 => {
+                let mask = if bits == 0 { 0 } else { !0u128 << (128 - bits) };
+                Some(Self::V6 {
+                    net: u128::from(v6) & mask,
+                    mask,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn matches(&self, ip: std::net::IpAddr) -> bool {
+        match (self, ip) {
+            (Self::V4 { net, mask }, std::net::IpAddr::V4(v4)) => (u32::from(v4) & *mask) == *net,
+            (Self::V6 { net, mask }, std::net::IpAddr::V6(v6)) => (u128::from(v6) & *mask) == *net,
+            _ => false,
+        }
+    }
+}
+
+fn ws_origin_allowed(headers: &http::HeaderMap, opts: &WsHandshakeOptions) -> bool {
+    if !opts.check_origin_enable {
+        return true;
+    }
+    let Some(origin_val) = headers.get(http::header::ORIGIN) else {
+        return opts.allow_origin_absence;
+    };
+    let Ok(origin_str) = origin_val.to_str() else {
+        return false;
+    };
+    let origin = origin_str.trim().trim_end_matches('/');
+    if origin.is_empty() {
+        return false;
+    }
+    opts.check_origins
+        .split(',')
+        .map(|entry| entry.trim().trim_end_matches('/'))
+        .filter(|entry| !entry.is_empty())
+        .any(|allowed| allowed == "*" || origin.eq_ignore_ascii_case(allowed))
+}
+
+fn resolve_ws_client_ip(
+    headers: &http::HeaderMap,
+    peer_ip: std::net::IpAddr,
+    opts: &WsHandshakeOptions,
+) -> String {
+    let header_name = opts.proxy_address_header.trim();
+    if header_name.is_empty() || opts.proxy_address_allow.is_empty() {
+        return peer_ip.to_string();
+    }
+    let allow_cidrs: Vec<IpCidr> = opts
+        .proxy_address_allow
+        .iter()
+        .filter_map(|entry| IpCidr::parse(entry))
+        .collect();
+    if !allow_cidrs.iter().any(|cidr| cidr.matches(peer_ip)) {
+        return peer_ip.to_string();
+    }
+    let mut entries: Vec<&str> = Vec::new();
+    for val in headers.get_all(header_name) {
+        let Ok(raw) = val.to_str() else {
+            return peer_ip.to_string();
+        };
+        entries.extend(raw.split(',').map(str::trim));
+    }
+    if entries.is_empty() || entries.iter().all(|entry| entry.is_empty()) {
+        return peer_ip.to_string();
+    }
+    let mut leftmost_valid: Option<std::net::IpAddr> = None;
+    for entry in entries.iter().rev() {
+        let Ok(ip) = entry.parse::<std::net::IpAddr>() else {
+            return peer_ip.to_string();
+        };
+        if !allow_cidrs.iter().any(|cidr| cidr.matches(ip)) {
+            return ip.to_string();
+        }
+        leftmost_valid = Some(ip);
+    }
+    leftmost_valid.unwrap_or(peer_ip).to_string()
+}
+
+fn ws_error_response(status: u16, message: &str) -> http::Response<Option<String>> {
+    http::Response::builder()
+        .status(status)
+        .body(Some(message.to_string()))
+        .unwrap_or_else(|_| {
+            http::Response::builder()
+                .status(status)
+                .body(None)
+                // INVARIANT: Static HTTP error response with empty body is always valid HTTP.
+                .expect("empty error response builds")
+        })
+}
+
 /// Checks the WebSocket upgrade request.
-/// The path must match. The client must offer the `mqtt` subprotocol.
-/// The answer selects `mqtt`. A wrong path gets 404.
-/// A missing subprotocol gets 400.
+/// The path must match. When origin validation is enabled, the Origin
+/// header must match `check_origins` (or be absent when
+/// `allow_origin_absence` is true). The client must offer the `mqtt`
+/// subprotocol. The answer selects `mqtt`. A wrong path gets 404.
+/// A disallowed origin gets 403. A missing subprotocol gets 400.
 // The callback returns the HTTP response type of the library.
 // That type exceeds the lint limit. The signature is fixed.
 #[allow(clippy::result_large_err)]
 fn ws_upgrade_answer(
     req: &Request,
     path: &str,
+    opts: &WsHandshakeOptions,
+    peer_ip: std::net::IpAddr,
+    resolved_ip: &mut String,
     mut resp: Response,
 ) -> Result<Response, http::Response<Option<String>>> {
     if req.uri().path() != path {
-        let denied = http::Response::builder()
-            .status(404)
-            .body(Some("Unknown WS path".to_string()))
-            .unwrap_or_else(|_| {
-                http::Response::builder()
-                    .status(404)
-                    .body(None)
-                    .expect("empty 404 builds")
-            });
-        return Err(denied);
+        return Err(ws_error_response(404, "Unknown WS path"));
+    }
+    if !ws_origin_allowed(req.headers(), opts) {
+        return Err(ws_error_response(403, "Origin not allowed"));
     }
     let wants_mqtt = req
         .headers()
@@ -1085,19 +1264,12 @@ fn ws_upgrade_answer(
         })
         .unwrap_or(false);
     if !wants_mqtt {
-        let denied = http::Response::builder()
-            .status(400)
-            .body(Some("mqtt subprotocol required".to_string()))
-            .unwrap_or_else(|_| {
-                http::Response::builder()
-                    .status(400)
-                    .body(None)
-                    .expect("empty 400 builds")
-            });
-        return Err(denied);
+        return Err(ws_error_response(400, "mqtt subprotocol required"));
     }
+    *resolved_ip = resolve_ws_client_ip(req.headers(), peer_ip, opts);
     resp.headers_mut().insert(
         "Sec-WebSocket-Protocol",
+        // INVARIANT: Static header value "mqtt" is valid ASCII and never fails to parse.
         "mqtt".parse().expect("static header parses"),
     );
     Ok(resp)
@@ -1145,11 +1317,15 @@ pub(super) async fn serve_native_ws(
         let accepted_at = Instant::now();
         tokio::spawn(async move {
             let _slot = slot;
+            let ws_opts = load_ws_handshake_options(&shared, "ws:default");
+            let mut resolved_ip = peer.ip().to_string();
             let mut ws = match tokio::time::timeout(
                 CONNECT_TIMEOUT,
                 tokio_tungstenite::accept_hdr_async_with_config(
                     HandshakeLimit::new(stream),
-                    |req: &Request, resp: Response| ws_upgrade_answer(req, &path, resp),
+                    |req: &Request, resp: Response| {
+                        ws_upgrade_answer(req, &path, &ws_opts, peer.ip(), &mut resolved_ip, resp)
+                    },
                     Some(ws_bound_config(cap)),
                 ),
             )
@@ -1174,7 +1350,7 @@ pub(super) async fn serve_native_ws(
             let io = WsIo::new(ws, cap);
             if let Err(e) = run_connection(
                 io,
-                peer.ip().to_string(),
+                resolved_ip,
                 conn_id,
                 shared,
                 "ws",
@@ -1251,11 +1427,15 @@ pub(super) async fn serve_native_wss(
                     }
                 };
             let peer_cert = peer_cert_fields(tls.get_ref().1.peer_certificates());
+            let ws_opts = load_ws_handshake_options(&shared, "wss:default");
+            let mut resolved_ip = peer.ip().to_string();
             let mut ws = match tokio::time::timeout(
                 CONNECT_TIMEOUT,
                 tokio_tungstenite::accept_hdr_async_with_config(
                     HandshakeLimit::new(tls),
-                    |req: &Request, resp: Response| ws_upgrade_answer(req, &path, resp),
+                    |req: &Request, resp: Response| {
+                        ws_upgrade_answer(req, &path, &ws_opts, peer.ip(), &mut resolved_ip, resp)
+                    },
                     Some(ws_bound_config(cap)),
                 ),
             )
@@ -1283,7 +1463,7 @@ pub(super) async fn serve_native_wss(
             let io = WsIo::new(ws, cap);
             if let Err(e) = run_connection(
                 io,
-                peer.ip().to_string(),
+                resolved_ip,
                 conn_id,
                 shared,
                 "wss",
@@ -1813,7 +1993,7 @@ struct PublishOutMeta<'a> {
 
 /// Decodes `TopicLen:16 | Topic | PacketId:16 | QoS | Retain | Dup`,
 /// then optionally `Alias:16`, then optionally `SubId:32`, then
-/// optionally `Format | Expiry:32 | UserCount:16 | pairs`.
+/// optionally `Format | ExpiryPresence | Expiry?:32 | UserCount:16 | pairs`.
 pub(crate) fn encoded_publish_out_len(frame: &BrokerFrame, level: u8) -> Option<usize> {
     let publish = decode_publish_out(&frame.metadata)?;
     let mut out = Vec::new();
@@ -1880,13 +2060,30 @@ fn decode_publish_out(meta: &[u8]) -> Option<PublishOutMeta<'_>> {
     if rest.is_empty() {
         return Some(parsed);
     }
-    if rest.len() < 7 {
+    if rest.len() < 2 {
         return None;
     }
     parsed.payload_format = rest[0];
-    parsed.message_expiry = u32::from_be_bytes([rest[1], rest[2], rest[3], rest[4]]);
-    let count = usize::from(u16::from_be_bytes([rest[5], rest[6]]));
-    rest = &rest[7..];
+    let presence = rest[1];
+    match presence {
+        0 => {
+            parsed.message_expiry = 0;
+            rest = &rest[2..];
+        }
+        1 => {
+            if rest.len() < 6 {
+                return None;
+            }
+            parsed.message_expiry = u32::from_be_bytes([rest[2], rest[3], rest[4], rest[5]]);
+            rest = &rest[6..];
+        }
+        _ => return None,
+    }
+    if rest.len() < 2 {
+        return None;
+    }
+    let count = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
+    rest = &rest[2..];
     for _ in 0..count {
         if rest.len() < 2 {
             return None;
@@ -2103,13 +2300,10 @@ fn bind_request(
     let is_scram = props
         .as_ref()
         .and_then(|p| p.auth_method.as_deref())
-        .is_some_and(|m| m.eq_ignore_ascii_case("SCRAM-SHA-256"));
+        .is_some_and(enhanced_auth::is_scram_method);
     let auth_data = props.as_ref().and_then(|p| p.auth_data.clone());
     let scram_user = if is_scram {
-        auth_data
-            .as_deref()
-            .and_then(|d| std::str::from_utf8(d).ok())
-            .and_then(|s| reauth::parameter(s, "n"))
+        enhanced_auth::scram_username(auth_data.as_deref())
     } else {
         None
     };
@@ -2480,6 +2674,7 @@ where
 
     // An abnormal end of an accepted connection is a disconnect without
     // DISCONNECT: the kernel publishes the will.
+    enhanced_auth::pending_table().remove(conn_id);
     let fire_will = matches!(stop, Stop::Abnormal) && conn.connected;
     guard.released = true;
     release_connection(
@@ -2598,7 +2793,22 @@ async fn drain_inbound(
             // TODO(parity): the rulebook does not decide whether the
             // will fires on a size refusal. Current choice keeps the
             // abnormal close, so the will fires.
-            if conn.level == 5 {
+            //
+            // An oversize CONNECT arrives before the CONNECT is decoded,
+            // so `conn.level` is still the default (4). Peek the protocol
+            // level from the raw CONNECT bytes so an MQTT 5 client gets
+            // DISCONNECT 0x95 while a 3.1.1 client is closed with no
+            // packet. When too few bytes have arrived to identify the
+            // version yet, treat as non-v5 and close immediately.
+            let is_v5 = if conn.connected {
+                conn.level == 5
+            } else if inbuf.len() >= header.header_len + 7 {
+                &inbuf[header.header_len + 2..header.header_len + 6] == b"MQTT"
+                    && inbuf[header.header_len + 6] == 5
+            } else {
+                false
+            };
+            if is_v5 {
                 wire::encode_disconnect_v5(0x95, &mut sink.out.lock());
             }
             return Ok(Some(Stop::Abnormal));
@@ -2610,121 +2820,74 @@ async fn drain_inbound(
         let packet = inbuf.split_to(header.packet_len()).freeze();
         let body = packet.slice(header.header_len..);
         if !conn.connected && conn.pending_connect.is_some() {
+            if header.kind == kind::DISCONNECT {
+                wire::decode_disconnect(&body, conn.level)?;
+                enhanced_auth::pending_table().remove(conn.conn_id);
+                return Ok(Some(Stop::Clean));
+            }
             if header.kind != kind::AUTH {
+                enhanced_auth::pending_table().remove(conn.conn_id);
                 return Err(WireError::Malformed(
                     "expected AUTH during initial authentication",
                 ));
             }
             let auth = wire::decode_auth(&body, conn.level)?;
-            if auth.reason == reauth::RC_REAUTHENTICATE {
-                // Behaviour 8: If a client sends AUTH Reason Code 0x19 during initial CONNECT authentication,
-                // the broker sends CONNACK with Reason Code 0x82.
-                let props = ConnackProperties::default();
-                wire::encode_connack_v5(
-                    false,
-                    reauth::RC_BAD_AUTH_METHOD,
-                    &props,
-                    &mut sink.out.lock(),
-                );
-                return Ok(Some(Stop::Clean));
-            }
-            if auth.reason == reauth::RC_CONTINUE_AUTHENTICATION {
-                let Some(pending) = conn.reauth.take() else {
-                    let props = ConnackProperties::default();
+            let (_connect, mut request) =
+                // INVARIANT: pending_connect was checked is_some above.
+                conn.pending_connect.take().expect("pending connect");
+            let outcome = enhanced_auth::handle_connect_auth_step(
+                shared,
+                conn.conn_id,
+                conn.auth_method.as_deref(),
+                request.username.as_deref(),
+                &auth,
+            );
+            match outcome {
+                StepAuthOutcome::Success {
+                    method,
+                    server_final,
+                    username,
+                } => {
+                    *sink.pending_connack_auth.lock() = Some((Some(method), Some(server_final)));
+                    request.enhanced_auth_verified = true;
+                    if request.username.is_none() {
+                        request.username = Some(username);
+                    }
+                    conn.reauth_deadline = None;
+                    let Some(frame) = conn.frame(OpCode::BindConnection, Vec::new(), Bytes::new())
+                    else {
+                        return Err(WireError::Malformed("frame"));
+                    };
+                    let handled = handle_inbound_frame_with(
+                        frame,
+                        shared,
+                        tx,
+                        sink,
+                        bound,
+                        waker,
+                        Some(&request),
+                    )
+                    .await;
+                    if handled.is_err() {
+                        return Ok(Some(Stop::Abnormal));
+                    }
+                    if sink.accepted.load(Ordering::Relaxed) {
+                        conn.connected = true;
+                        conn.closing = shared.conns.closing_flag(conn.conn_id);
+                    } else {
+                        return Ok(Some(Stop::Clean));
+                    }
+                    continue;
+                }
+                StepAuthOutcome::Reject { reason } => {
                     wire::encode_connack_v5(
                         false,
-                        reauth::RC_NOT_AUTHORIZED,
-                        &props,
-                        &mut sink.out.lock(),
-                    );
-                    return Ok(Some(Stop::Clean));
-                };
-                let reauth::State::Scram(state) = pending.state;
-                let scram_username = state.username.clone();
-                let (_connect, mut request) =
-                    // INVARIANT: pending_connect was populated when the exchange started.
-                    conn.pending_connect.take().expect("pending connect");
-                if request
-                    .username
-                    .as_deref()
-                    .is_some_and(|claimed| claimed != scram_username)
-                {
-                    wire::encode_connack_v5(
-                        false,
-                        reauth::RC_NOT_AUTHORIZED,
+                        reason,
                         &ConnackProperties::default(),
                         &mut sink.out.lock(),
                     );
                     return Ok(Some(Stop::Clean));
                 }
-                let outcome = reauth::finish_scram(
-                    shared,
-                    conn.conn_id,
-                    &conn.client_id,
-                    state,
-                    auth.properties.auth_data.as_deref(),
-                    false,
-                )
-                .await;
-                match outcome {
-                    reauth::Outcome::Success {
-                        method,
-                        data,
-                        expires_at,
-                    } => {
-                        *sink.pending_connack_auth.lock() = Some((method, data));
-                        request.enhanced_auth_verified = true;
-                        if request.username.is_none() {
-                            request.username = Some(scram_username);
-                        }
-                        conn.reauth_deadline = None;
-                        conn.auth_expiry = auth_expiry_instant(expires_at);
-                        let Some(frame) =
-                            conn.frame(OpCode::BindConnection, Vec::new(), Bytes::new())
-                        else {
-                            return Err(WireError::Malformed("frame"));
-                        };
-                        let handled = handle_inbound_frame_with(
-                            frame,
-                            shared,
-                            tx,
-                            sink,
-                            bound,
-                            waker,
-                            Some(&request),
-                        )
-                        .await;
-                        if handled.is_err() {
-                            return Ok(Some(Stop::Abnormal));
-                        }
-                        if sink.accepted.load(Ordering::Relaxed) {
-                            conn.connected = true;
-                            conn.closing = shared.conns.closing_flag(conn.conn_id);
-                        } else {
-                            return Ok(Some(Stop::Clean));
-                        }
-                        continue;
-                    }
-                    _ => {
-                        let props = ConnackProperties::default();
-                        wire::encode_connack_v5(
-                            false,
-                            reauth::RC_NOT_AUTHORIZED,
-                            &props,
-                            &mut sink.out.lock(),
-                        );
-                        return Ok(Some(Stop::Clean));
-                    }
-                }
-            } else {
-                let props = ConnackProperties::default();
-                wire::encode_connack_v5(
-                    false,
-                    reauth::RC_BAD_AUTH_METHOD,
-                    &props,
-                    &mut sink.out.lock(),
-                );
-                return Ok(Some(Stop::Clean));
             }
         }
         if !conn.connected && header.kind == kind::AUTH {
@@ -2781,183 +2944,55 @@ async fn drain_inbound(
                 );
                 conn.client_id = request.client_id.clone();
                 let bind_tenant = request_tenant(shared, &request);
-                if let Some(method) = conn.auth_method.as_deref() {
-                    if method.eq_ignore_ascii_case("JWT") {
-                        let auth_data = connect
-                            .properties
-                            .as_ref()
-                            .and_then(|p| p.auth_data.as_deref());
-                        let Some(data) = auth_data else {
+                match enhanced_auth::start_connect_auth(
+                    shared,
+                    conn.conn_id,
+                    &conn.client_id,
+                    &bind_tenant,
+                    &connect,
+                    connect.username.as_deref(),
+                )
+                .await
+                {
+                    ConnectAuthOutcome::NotRequested => {}
+                    ConnectAuthOutcome::Verified {
+                        username,
+                        acls,
+                        expires_at,
+                    } => {
+                        request.username = username;
+                        let verified_tenant = request_tenant(shared, &request);
+                        if verified_tenant != bind_tenant {
                             wire::encode_connack_v5(
                                 false,
-                                reauth::RC_NOT_AUTHORIZED,
+                                enhanced_auth::RC_BAD_USER_OR_PASSWORD,
                                 &ConnackProperties::default(),
                                 &mut sink.out.lock(),
                             );
                             return Ok(Some(Stop::Clean));
-                        };
-                        let Ok(token) = std::str::from_utf8(data) else {
-                            wire::encode_connack_v5(
-                                false,
-                                reauth::RC_NOT_AUTHORIZED,
-                                &ConnackProperties::default(),
-                                &mut sink.out.lock(),
-                            );
-                            return Ok(Some(Stop::Clean));
-                        };
-                        let Some(jwks) = shared.jwks.as_ref() else {
-                            wire::encode_connack_v5(
-                                false,
-                                reauth::RC_NOT_AUTHORIZED,
-                                &ConnackProperties::default(),
-                                &mut sink.out.lock(),
-                            );
-                            return Ok(Some(Stop::Clean));
-                        };
-                        let tenant = &bind_tenant;
-                        match jwks
-                            .verify_token_in_tenant(tenant, &conn.client_id, token)
-                            .await
-                        {
-                            Ok(verified) => {
-                                let now = std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .map(|elapsed| elapsed.as_secs())
-                                    .unwrap_or(0);
-                                if verified.expires_at > 0 && verified.expires_at <= now {
-                                    wire::encode_connack_v5(
-                                        false,
-                                        reauth::RC_NOT_AUTHORIZED,
-                                        &ConnackProperties::default(),
-                                        &mut sink.out.lock(),
-                                    );
-                                    return Ok(Some(Stop::Clean));
-                                }
-                                let Some(payload_b64) = token.split('.').nth(1) else {
-                                    wire::encode_connack_v5(
-                                        false,
-                                        reauth::RC_NOT_AUTHORIZED,
-                                        &ConnackProperties::default(),
-                                        &mut sink.out.lock(),
-                                    );
-                                    return Ok(Some(Stop::Clean));
-                                };
-                                let Some(payload_bytes) = reauth::decode_base64(payload_b64) else {
-                                    wire::encode_connack_v5(
-                                        false,
-                                        reauth::RC_NOT_AUTHORIZED,
-                                        &ConnackProperties::default(),
-                                        &mut sink.out.lock(),
-                                    );
-                                    return Ok(Some(Stop::Clean));
-                                };
-                                let Ok(claims) =
-                                    serde_json::from_slice::<serde_json::Value>(&payload_bytes)
-                                else {
-                                    wire::encode_connack_v5(
-                                        false,
-                                        reauth::RC_NOT_AUTHORIZED,
-                                        &ConnackProperties::default(),
-                                        &mut sink.out.lock(),
-                                    );
-                                    return Ok(Some(Stop::Clean));
-                                };
-                                if let Some(claim_cid) =
-                                    claims.get("client_id").and_then(|v| v.as_str())
-                                {
-                                    if claim_cid != conn.client_id {
-                                        wire::encode_connack_v5(
-                                            false,
-                                            reauth::RC_NOT_AUTHORIZED,
-                                            &ConnackProperties::default(),
-                                            &mut sink.out.lock(),
-                                        );
-                                        return Ok(Some(Stop::Clean));
-                                    }
-                                }
-                                if !verified.subject.is_empty() {
-                                    if let Some(claimed) = connect.username.as_deref() {
-                                        if claimed != verified.subject {
-                                            wire::encode_connack_v5(
-                                                false,
-                                                reauth::RC_NOT_AUTHORIZED,
-                                                &ConnackProperties::default(),
-                                                &mut sink.out.lock(),
-                                            );
-                                            return Ok(Some(Stop::Clean));
-                                        }
-                                    }
-                                    request.username = Some(verified.subject);
-                                } else {
-                                    request.username = None;
-                                }
-                                let verified_tenant = request_tenant(shared, &request);
-                                if verified_tenant != bind_tenant {
-                                    wire::encode_connack_v5(
-                                        false,
-                                        reauth::RC_NOT_AUTHORIZED,
-                                        &ConnackProperties::default(),
-                                        &mut sink.out.lock(),
-                                    );
-                                    return Ok(Some(Stop::Clean));
-                                }
-                                request.pending_acls = reauth::to_session_acls(verified.acls);
-                                request.enhanced_auth_verified = true;
-                                conn.auth_expiry = auth_expiry_instant(
-                                    (verified.expires_at > 0).then_some(verified.expires_at),
-                                );
-                            }
-                            Err(_) => {
-                                wire::encode_connack_v5(
-                                    false,
-                                    reauth::RC_NOT_AUTHORIZED,
-                                    &ConnackProperties::default(),
-                                    &mut sink.out.lock(),
-                                );
-                                return Ok(Some(Stop::Clean));
-                            }
                         }
-                    } else if method.eq_ignore_ascii_case("SCRAM-SHA-256") {
-                        let auth_data = connect
-                            .properties
-                            .as_ref()
-                            .and_then(|p| p.auth_data.as_deref());
-                        let tenant = &bind_tenant;
-                        let outcome =
-                            reauth::begin_scram(shared, tenant, auth_data, &mut conn.reauth);
-                        match outcome {
-                            reauth::Outcome::Continue {
-                                reason,
-                                method,
-                                data,
-                            } => {
-                                wire::encode_auth(
-                                    reason,
-                                    Some(&method),
-                                    Some(&data),
-                                    &mut sink.out.lock(),
-                                );
-                                conn.reauth_deadline = Some(
-                                    Instant::now()
-                                        + Duration::from_secs(reauth::DEFAULT_REAUTH_TIMEOUT_SECS),
-                                );
-                                conn.pending_connect = Some((connect, request));
-                                continue;
-                            }
-                            _ => {
-                                wire::encode_connack_v5(
-                                    false,
-                                    reauth::RC_NOT_AUTHORIZED,
-                                    &ConnackProperties::default(),
-                                    &mut sink.out.lock(),
-                                );
-                                return Ok(Some(Stop::Clean));
-                            }
-                        }
-                    } else {
+                        request.pending_acls = acls;
+                        request.enhanced_auth_verified = true;
+                        conn.auth_expiry = auth_expiry_instant(expires_at);
+                    }
+                    ConnectAuthOutcome::Continue { method, data } => {
+                        wire::encode_auth(
+                            enhanced_auth::RC_CONTINUE_AUTHENTICATION,
+                            Some(&method),
+                            Some(&data),
+                            &mut sink.out.lock(),
+                        );
+                        conn.reauth_deadline = Some(
+                            Instant::now()
+                                + Duration::from_secs(enhanced_auth::ENHANCED_AUTH_TTL_SECS),
+                        );
+                        conn.pending_connect = Some((connect, request));
+                        continue;
+                    }
+                    ConnectAuthOutcome::Reject { reason } => {
                         wire::encode_connack_v5(
                             false,
-                            reauth::RC_BAD_AUTH_METHOD,
+                            reason,
                             &ConnackProperties::default(),
                             &mut sink.out.lock(),
                         );
@@ -3069,7 +3104,7 @@ async fn drain_inbound(
                         wire::encode_auth(reason, Some(&method), Some(&data), &mut sink.out.lock());
                         conn.reauth_deadline = Some(
                             Instant::now()
-                                + Duration::from_secs(reauth::DEFAULT_REAUTH_TIMEOUT_SECS),
+                                + Duration::from_secs(reauth::default_reauth_timeout_secs()),
                         );
                     }
                     reauth::Outcome::Success {
@@ -3155,7 +3190,7 @@ mod tests {
                 .subscription_id,
             7
         );
-        meta.extend_from_slice(&[1, 0, 0, 0, 60, 0, 1, 0, 1, b'k', 0, 1, b'v']);
+        meta.extend_from_slice(&[1, 1, 0, 0, 0, 60, 0, 1, 0, 1, b'k', 0, 1, b'v']);
         let full = decode_publish_out(&meta).expect("property form");
         assert_eq!((full.payload_format, full.message_expiry), (1, 60));
         assert_eq!(full.users, vec![(b"k".to_vec(), b"v".to_vec())]);

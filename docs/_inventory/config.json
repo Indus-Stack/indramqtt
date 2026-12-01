@@ -177,6 +177,41 @@
     },
     {
       "default": "false",
+      "doc": "Whether the WebSocket listener validates the HTTP Origin header.",
+      "path": "listeners.ws.check_origin_enable",
+      "range": "true | false",
+      "type": "bool"
+    },
+    {
+      "default": "true",
+      "doc": "Whether WebSocket upgrade requests without an Origin header are accepted.",
+      "path": "listeners.ws.allow_origin_absence",
+      "range": "true | false",
+      "type": "bool"
+    },
+    {
+      "default": "\"http://localhost:18083, http://127.0.0.1:18083\"",
+      "doc": "Comma-separated list of allowed Origin values for WebSocket upgrades.",
+      "path": "listeners.ws.check_origins",
+      "range": "comma-separated origin URLs, max 4096 bytes",
+      "type": "string"
+    },
+    {
+      "default": "\"\"",
+      "doc": "HTTP header used to resolve the client IP behind trusted proxies.",
+      "path": "listeners.ws.proxy_address_header",
+      "range": "HTTP header name or empty",
+      "type": "string"
+    },
+    {
+      "default": "[]",
+      "doc": "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.",
+      "path": "listeners.ws.proxy_address_allow",
+      "range": "0..=64 IP or CIDR entries",
+      "type": "string list"
+    },
+    {
+      "default": "false",
       "doc": "Whether the secure WebSocket listener accepts connections.",
       "path": "listeners.wss.enabled",
       "range": "true | false",
@@ -258,6 +293,41 @@
       "path": "listeners.wss.native",
       "range": "true | false",
       "type": "bool"
+    },
+    {
+      "default": "false",
+      "doc": "Whether the secure WebSocket listener validates the HTTP Origin header.",
+      "path": "listeners.wss.check_origin_enable",
+      "range": "true | false",
+      "type": "bool"
+    },
+    {
+      "default": "true",
+      "doc": "Whether secure WebSocket upgrade requests without an Origin header are accepted.",
+      "path": "listeners.wss.allow_origin_absence",
+      "range": "true | false",
+      "type": "bool"
+    },
+    {
+      "default": "\"http://localhost:18083, http://127.0.0.1:18083\"",
+      "doc": "Comma-separated list of allowed Origin values for secure WebSocket upgrades.",
+      "path": "listeners.wss.check_origins",
+      "range": "comma-separated origin URLs, max 4096 bytes",
+      "type": "string"
+    },
+    {
+      "default": "\"\"",
+      "doc": "HTTP header used to resolve the client IP behind trusted proxies.",
+      "path": "listeners.wss.proxy_address_header",
+      "range": "HTTP header name or empty",
+      "type": "string"
+    },
+    {
+      "default": "[]",
+      "doc": "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.",
+      "path": "listeners.wss.proxy_address_allow",
+      "range": "0..=64 IP or CIDR entries",
+      "type": "string list"
     },
     {
       "default": "true",
@@ -496,6 +566,13 @@
       "path": "gateway.coap_bind",
       "range": "empty disables the gateway, else valid host:port",
       "type": "socket address string"
+    },
+    {
+      "default": "false",
+      "doc": "Allow the CoAP gateway to bind a non-loopback address. CoAP uses plain UDP, so passwords and session tokens are readable on the network. Set it only on a trusted network.",
+      "path": "gateway.coap_allow_insecure_network",
+      "range": "true | false",
+      "type": "bool"
     },
     {
       "default": "\"\"",

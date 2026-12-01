@@ -36,6 +36,7 @@ fn offline_queue_disconnect_reconnect_bench() {
                 retain: false,
                 payload,
                 publish_at_ms: None,
+                message_expiry_interval: None,
             },
             None,
         );

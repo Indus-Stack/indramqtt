@@ -326,12 +326,18 @@ impl InfluxDbSinkInner {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = crate::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
         let mut body = String::new();
-        for row in &rows {
+        for row in guard.rows() {
             body.push_str(&row.line);
             body.push('\n');
         }
-        let response = self
+        let response = match self
             .client
             .post(self.write_url())
             .query(&[
@@ -345,9 +351,16 @@ impl InfluxDbSinkInner {
             .timeout(self.config.request_timeout())
             .send()
             .await
-            .map_err(|e| ConnectorError::Connection(format!("influxdb write failed: {e}")))?;
+        {
+            Ok(res) => res,
+            Err(e) => {
+                self.backoff.lock().failure();
+                return Err(ConnectorError::Connection(format!(
+                    "influxdb write failed: {e}"
+                )));
+            }
+        };
         if !response.status().is_success() {
-            self.buffer.lock().restore(rows, oldest);
             self.backoff.lock().failure();
             return Err(ConnectorError::Dispatch(format!(
                 "influxdb {} answered {}",
@@ -355,6 +368,7 @@ impl InfluxDbSinkInner {
                 response.status()
             )));
         }
+        guard.complete();
         self.backoff.lock().success();
         self.sent_batches.fetch_add(1, Ordering::Relaxed);
         Ok(())
@@ -402,6 +416,14 @@ impl Sink for InfluxDbSink {
             self.flush().await?;
         }
         Ok(())
+    }
+
+    async fn flush(&self) -> Result<()> {
+        InfluxDbSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.inner.buffer.lock().len()
     }
 
     fn kind(&self) -> &'static str {
@@ -482,6 +504,12 @@ mod tests {
         assert_eq!(escape_field_string("\\"), "\\\\");
         // A raw line feed or carriage return never ends the record.
         assert_eq!(escape_field_string("a\nb\rc").lines().count(), 1);
+    }
+
+    #[test]
+    fn test_influxdb_default_bound() {
+        let sink = InfluxDbSink::new(test_config("http://localhost:8086"), test_client()).unwrap();
+        assert_eq!(sink.inner.buffer.lock().capacity(), 10_000);
     }
 
     #[test]

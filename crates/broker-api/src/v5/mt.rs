@@ -699,6 +699,53 @@ pub fn apply_stored_retained_caps(
 /// The entry goes last, so a failed step can be repeated with the same
 /// delete call.
 async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
+    for rule in state.engine.list_rules() {
+        if rule.tenant == tenant {
+            state.engine.remove_rule(&rule.id).map_err(|error| {
+                format!(
+                    "cannot drop rule {:?} of tenant {tenant:?}: {error}",
+                    rule.id
+                )
+            })?;
+        }
+    }
+    let _sink_guard = state.action_sink_lock.lock().await;
+    let mut actions_changed = false;
+    for action in state.actions.snapshot() {
+        if action.tenant == tenant {
+            let key = broker_config::v5_action_sink_key(&action.id);
+            state.engine.connectors().unregister(&key);
+            state
+                .actions
+                .set_wiring(&action.id, super::actions::ActionWiring::None);
+            if state.actions.remove(&action.id) {
+                actions_changed = true;
+            }
+        }
+    }
+    if actions_changed {
+        state
+            .actions
+            .persist()
+            .map_err(|error| format!("cannot persist actions for tenant {tenant:?}: {error}"))?;
+    }
+    let mut connectors_changed = false;
+    for conn in state.connectors.snapshot() {
+        let id = super::connectors::connector_id_of(&conn);
+        if !id.is_empty() && state.connectors.tenant_of(id) == tenant {
+            state.engine.connectors().unregister(id);
+            if state.connectors.remove(id) {
+                connectors_changed = true;
+            }
+        }
+    }
+    if connectors_changed {
+        state
+            .connectors
+            .persist()
+            .map_err(|error| format!("cannot persist connectors for tenant {tenant:?}: {error}"))?;
+    }
+    broker_rules::tenant_kv::clear_tenant(tenant);
     state
         .retained
         .clear_tenant(tenant)
@@ -1150,7 +1197,52 @@ pub async fn bulk_export_ns_configs(State(state): State<ApiState>, body: bytes::
     for ns in &namespaces {
         if state.namespaces.contains(ns) {
             if let Some(entry) = state.namespaces.get(ns) {
-                out.insert(ns.clone(), entry.config);
+                let mut ns_doc = match entry.config {
+                    serde_json::Value::Object(map) => map,
+                    _ => serde_json::Map::new(),
+                };
+                let connectors: Vec<serde_json::Value> = state
+                    .connectors
+                    .snapshot()
+                    .iter()
+                    .filter(|c| {
+                        state
+                            .connectors
+                            .tenant_of(super::connectors::connector_id_of(c))
+                            == *ns
+                    })
+                    .map(|c| super::connectors::render_connector_for_api(c, &state.engine))
+                    .collect();
+                let actions: Vec<serde_json::Value> = state
+                    .actions
+                    .snapshot()
+                    .iter()
+                    .filter(|a| a.tenant == *ns)
+                    .map(|a| {
+                        let wiring = state.actions.wiring_of(&a.id);
+                        a.to_json_with_health(&wiring, None)
+                    })
+                    .collect();
+                let rules: Vec<serde_json::Value> = state
+                    .engine
+                    .list_rules()
+                    .iter()
+                    .filter(|r| r.tenant == *ns)
+                    .map(super::rules::rule_to_v5)
+                    .collect();
+                if !connectors.is_empty() {
+                    ns_doc.insert(
+                        "connectors".to_string(),
+                        serde_json::Value::Array(connectors),
+                    );
+                }
+                if !actions.is_empty() {
+                    ns_doc.insert("actions".to_string(), serde_json::Value::Array(actions));
+                }
+                if !rules.is_empty() {
+                    ns_doc.insert("rules".to_string(), serde_json::Value::Array(rules));
+                }
+                out.insert(ns.clone(), serde_json::Value::Object(ns_doc));
             }
         }
     }
@@ -1292,6 +1384,50 @@ pub async fn bulk_import_ns_configs(State(state): State<ApiState>, body: bytes::
             return ApiError::BadRequest(message).into_response();
         }
         apply_ns_retained_cap(&state, ns, config);
+        let mut ns_query = std::collections::HashMap::new();
+        ns_query.insert("ns".to_string(), ns.clone());
+        if let Some(connectors) = config.get("connectors").and_then(|v| v.as_array()) {
+            for conn in connectors {
+                let resp = super::connectors::create_connector(
+                    State(state.clone()),
+                    axum::extract::Query(ns_query.clone()),
+                    None,
+                    Json(conn.clone()),
+                )
+                .await;
+                if !resp.status().is_success() {
+                    return resp;
+                }
+            }
+        }
+        if let Some(actions) = config.get("actions").and_then(|v| v.as_array()) {
+            for act in actions {
+                let resp = super::actions::create_action(
+                    State(state.clone()),
+                    axum::extract::Query(ns_query.clone()),
+                    None,
+                    Json(act.clone()),
+                )
+                .await;
+                if !resp.status().is_success() {
+                    return resp;
+                }
+            }
+        }
+        if let Some(rules) = config.get("rules").and_then(|v| v.as_array()) {
+            for rule in rules {
+                let resp = super::rules::create_rule(
+                    State(state.clone()),
+                    axum::extract::Query(ns_query.clone()),
+                    None,
+                    Json(rule.clone()),
+                )
+                .await;
+                if !resp.status().is_success() {
+                    return resp;
+                }
+            }
+        }
     }
     (StatusCode::OK, Json(configs)).into_response()
 }
@@ -1901,6 +2037,7 @@ mod mt_tests {
                 topic.clone(),
                 broker_protocol::QoS::AtMostOnce,
                 bytes::Bytes::from_static(b"old"),
+                None,
                 "t-purge",
             )
             .await

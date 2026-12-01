@@ -247,7 +247,7 @@ impl MssqlSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Resolve + sanitize the destination table: template variables
@@ -1291,14 +1291,22 @@ impl MssqlSink {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+            }
+        });
         let mut groups: Vec<(String, Vec<MssqlRowItem>)> = Vec::new();
-        for row in &rows {
+        for row in &guard {
             match groups.iter_mut().find(|(table, _)| table == &row.table) {
                 Some((_, items)) => items.push(row.item.clone()),
                 None => groups.push((row.table.clone(), vec![row.item.clone()])),
             }
         }
-        let record_count = rows.len() as u64;
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
         loop {
@@ -1311,6 +1319,7 @@ impl MssqlSink {
             }
             match outcome {
                 Ok(()) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches
                         .fetch_add(groups.len() as u64, Ordering::Relaxed);
@@ -1322,6 +1331,7 @@ impl MssqlSink {
                         // The batch did not reach the target. Drop it
                         // and clear the backoff so the next event dials
                         // again.
+                        guard.complete();
                         self.backoff.lock().success();
                         return Err(ConnectorError::Connection(message));
                     }
@@ -1329,24 +1339,11 @@ impl MssqlSink {
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(rows, oldest, taken_bytes, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<MssqlRow>,
-        oldest: Option<std::time::Instant>,
-        bytes: usize,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.queue.restore(rows, oldest);
-        buffer.bytes = buffer.bytes.saturating_add(bytes);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one event. Returns true when the batch is
@@ -1386,6 +1383,14 @@ impl MssqlSink {
 
 #[async_trait]
 impl Sink for MssqlSink {
+    async fn flush(&self) -> Result<()> {
+        MssqlSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
@@ -2243,5 +2248,15 @@ mod tests {
             }
         }
         eprintln!("qual done: rows={ROWS} table={table} database={database}");
+    }
+
+    #[test]
+    fn test_mssql_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockMssqlTransport::default());
+        let sink = MssqlSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

@@ -126,6 +126,7 @@ disconnected
 - A missing `parameters.sql` is refused with 400.
 - A `role` other than `normal` is refused with 400.
 - A dead server counts each fire as failed. The broker keeps serving.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

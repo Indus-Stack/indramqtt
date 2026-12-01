@@ -35,7 +35,7 @@
 // conformance checker pins it.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -72,6 +72,7 @@ pub struct ActionRecord {
     pub name: String,
     pub action_type: String,
     pub enable: bool,
+    pub tenant: String,
     pub connector: String,
     pub parameters: serde_json::Value,
     pub resource_opts: serde_json::Value,
@@ -103,7 +104,7 @@ impl ActionRecord {
         self.to_json_with_health(wiring, None)
     }
 
-    fn to_json_with_health(
+    pub(crate) fn to_json_with_health(
         &self,
         wiring: &ActionWiring,
         health: Option<&broker_connectors::SinkHealth>,
@@ -155,6 +156,10 @@ impl ActionRecord {
             serde_json::Value::String(self.action_type.clone()),
         );
         obj.insert("enable".to_string(), serde_json::Value::Bool(self.enable));
+        obj.insert(
+            "namespace".to_string(),
+            super::connectors::tenant_to_namespace_json(&self.tenant),
+        );
         obj.insert(
             "connector".to_string(),
             serde_json::Value::String(self.connector.clone()),
@@ -291,6 +296,7 @@ fn split_action_body(
         name: id,
         action_type: kind,
         enable,
+        tenant: "default".to_string(),
         connector,
         parameters,
         resource_opts,
@@ -425,6 +431,7 @@ impl ActionStore {
                     name: bare,
                     action_type: entry.action_type.clone(),
                     enable: entry.enable,
+                    tenant: broker_config::canonical_rule_tenant(&entry.tenant),
                     connector,
                     parameters,
                     resource_opts,
@@ -638,6 +645,7 @@ impl ActionStore {
                     id: record.id.clone(),
                     action_type: record.action_type.clone(),
                     enable: record.enable,
+                    tenant: record.tenant.clone(),
                     config: serde_json::to_string(&serde_json::Value::Object(doc))
                         .unwrap_or_else(|_| "{}".to_string()),
                 }
@@ -654,7 +662,7 @@ impl ActionStore {
     /// state) are memory-only and persist as a no-op. Uses the stored
     /// rewrite so already-stored unavailable records stay readable
     /// while a new removed kind is still refused.
-    fn persist(&self) -> Result<(), broker_config::ConfigError> {
+    pub(crate) fn persist(&self) -> Result<(), broker_config::ConfigError> {
         let registry = self
             .registry
             .read()
@@ -708,10 +716,24 @@ fn is_known_action_type(kind: &str) -> bool {
 /// as `[]`, never an error. The reference API documents no paging, so the
 /// route takes none. Unknown query parameters are ignored.
 /// Management-plane only; publish and deliver never touch this store.
-pub async fn list_actions(State(state): State<ApiState>) -> Response {
+pub async fn list_actions(
+    State(state): State<ApiState>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
+) -> Response {
+    let only_global = match super::connectors::parse_only_global(query.get("only_global")) {
+        Ok(val) => val,
+        Err(resp) => return *resp,
+    };
+    let ct = super::connectors::caller_tenant(caller.as_ref());
+    let ns_param = query.get("ns").map(String::as_str);
     let records = state.actions.snapshot();
     let rows: Vec<serde_json::Value> = records
         .iter()
+        .filter(|record| {
+            super::connectors::tenant_visible(&record.tenant, ct, ns_param)
+                && (!only_global || record.tenant == "default")
+        })
         .map(|record| {
             let health = action_health(&state, &record.id);
             record.to_json_with_health(&state.actions.wiring_of(&record.id), health.as_ref())
@@ -744,8 +766,20 @@ fn action_health(state: &ApiState, id: &str) -> Option<broker_connectors::SinkHe
 /// and deliver never touch this store.
 pub async fn create_action(
     State(state): State<ApiState>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
+    let ct = super::connectors::caller_tenant(caller.as_ref());
+    let ns_param = query.get("ns").map(String::as_str);
+    let body_tenant = body
+        .get("tenant")
+        .or_else(|| body.get("namespace"))
+        .and_then(|v| v.as_str());
+    let tenant = match super::connectors::resolve_write_tenant(&state, ct, ns_param, body_tenant) {
+        Ok(t) => t,
+        Err(resp) => return *resp,
+    };
     // KC-00: create of a known kind that is not `ready` keeps the
     // reference error code for this operation, `ALREADY_EXISTS`.
     if let Some(kind) = body.get("type").and_then(|v| v.as_str()) {
@@ -760,10 +794,11 @@ pub async fn create_action(
             }
         }
     }
-    let entry = match split_action_body(&body, None) {
+    let mut entry = match split_action_body(&body, None) {
         Ok(entry) => entry,
         Err(reason) => return ApiError::AlreadyExists(reason).into_response(),
     };
+    entry.tenant = tenant;
     let id = entry.id.clone();
     let enable = entry.enable;
     // Serialise the generation with every other action and connector
@@ -818,6 +853,10 @@ pub async fn create_action(
             // fire attributes through lock-free atomics (management-plane
             // swap; the publish path only loads).
             state.engine.ensure_action_metrics(&key);
+            state
+                .engine
+                .connectors()
+                .set_tenant(key.clone(), &entry.tenant);
             if let Err(error) = state.actions.persist() {
                 // MV-01/R2: a persistence failure keeps the old
                 // generation. The create had published nothing live
@@ -912,11 +951,22 @@ pub async fn create_action(
 /// 404 with the documented error code, not an empty body; an action
 /// still referenced by a rule is rejected with a client-error status.
 /// Management-plane only; publish and deliver never touch this store.
-pub async fn delete_action(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
+pub async fn delete_action(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
+) -> Response {
+    let ct = super::connectors::caller_tenant(caller.as_ref());
+    let ns_param = query.get("ns").map(String::as_str);
     // Serialise the generation with every other action and connector
     // sink write.
     let _sink_guard = state.action_sink_lock.lock().await;
-    let Some(stored) = state.actions.get_any(&id) else {
+    let Some(stored) = state
+        .actions
+        .get_any(&id)
+        .filter(|r| super::connectors::tenant_visible(&r.tenant, ct, ns_param))
+    else {
         return ApiError::NotFound(format!("action {id:?} not found")).into_response();
     };
     let bare = stored.id.clone();
@@ -928,7 +978,8 @@ pub async fn delete_action(State(state): State<ApiState>, Path(id): Path<String>
     // dropped while the reference stands. Rules name their forward
     // target by the action dispatch key, so both the key form and the
     // older bare/typed forms count as a reference. The answer carries
-    // the documented `rules` array with every referencing rule id.
+    // the documented `rules` array with visible referencing rule ids.
+    let mut hidden_reference = false;
     let referencing: Vec<String> = state
         .engine
         .list_rules()
@@ -945,15 +996,25 @@ pub async fn delete_action(State(state): State<ApiState>, Path(id): Path<String>
                 )
             })
         })
-        .map(|rule| rule.id.clone())
+        .filter_map(|rule| {
+            if super::connectors::tenant_visible(&rule.tenant, ct, ns_param) {
+                Some(rule.id.clone())
+            } else {
+                hidden_reference = true;
+                None
+            }
+        })
         .collect();
-    if !referencing.is_empty() {
-        let first = referencing.first().cloned().unwrap_or_default();
+    if hidden_reference || !referencing.is_empty() {
+        let message = referencing.first().map_or_else(
+            || format!("action {id:?} is referenced by a rule"),
+            |first| format!("action {id:?} is referenced by rule {first:?}"),
+        );
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
                 "code": "BAD_REQUEST",
-                "message": format!("action {id:?} is referenced by rule {first:?}"),
+                "message": message,
                 "rules": referencing,
             })),
         )
@@ -1016,8 +1077,19 @@ pub async fn delete_action(State(state): State<ApiState>, Path(id): Path<String>
 /// ignored (no query is extracted). Management-plane only: one short
 /// read lock cloning at most one small record per request, and publish
 /// and deliver never touch this store.
-pub async fn get_action(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
-    match state.actions.get_any(&id) {
+pub async fn get_action(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
+) -> Response {
+    let ct = super::connectors::caller_tenant(caller.as_ref());
+    let ns_param = query.get("ns").map(String::as_str);
+    match state
+        .actions
+        .get_any(&id)
+        .filter(|r| super::connectors::tenant_visible(&r.tenant, ct, ns_param))
+    {
         Some(entry) => {
             let wiring = state.actions.wiring_of(&entry.id);
             let health = action_health(&state, &entry.id);
@@ -1063,12 +1135,20 @@ pub async fn get_action(State(state): State<ApiState>, Path(id): Path<String>) -
 pub async fn update_action(
     State(state): State<ApiState>,
     Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
+    let ct = super::connectors::caller_tenant(caller.as_ref());
+    let ns_param = query.get("ns").map(String::as_str);
     // Serialise the generation with every other action and connector
     // sink write. Staged build, persist and swap form one generation.
     let _sink_guard = state.action_sink_lock.lock().await;
-    let Some(stored) = state.actions.get_any(&id) else {
+    let Some(stored) = state
+        .actions
+        .get_any(&id)
+        .filter(|r| super::connectors::tenant_visible(&r.tenant, ct, ns_param))
+    else {
         return ApiError::NotFound(format!("action {id:?} not found")).into_response();
     };
     let bare = stored.id.clone();
@@ -1095,10 +1175,11 @@ pub async fn update_action(
         }
         broker_config::secrets::restore_masked_secrets(&mut body, &old);
     }
-    let entry = match split_action_body(&body, Some(&bare)) {
+    let mut entry = match split_action_body(&body, Some(&bare)) {
         Ok(entry) => entry,
         Err(reason) => return ApiError::BadRequest(reason).into_response(),
     };
+    entry.tenant = stored.tenant.clone();
     if super::rules::kind_refusal(&entry.action_type).is_some() {
         super::rules::raise_unavailable_kind_alarm(&state, &entry.action_type);
     }
@@ -1128,6 +1209,10 @@ pub async fn update_action(
     // W3-05: keep the metric record registered across replaces (counters
     // survive a config replace; only delete or reset zeroes them).
     state.engine.ensure_action_metrics(&key);
+    state
+        .engine
+        .connectors()
+        .set_tenant(key.clone(), &entry.tenant);
     if let Err(error) = state.actions.persist() {
         // MV-01/R2: a persistence failure keeps the old generation.
         // Nothing swapped under the dispatch key yet, so the old sink
@@ -1570,12 +1655,26 @@ async fn apply_action_operation(state: &ApiState, id: &str, operation: &str) -> 
 /// and `only_global` are ignored. Management-plane only: one bounded
 /// snapshot clone per request, and publish and deliver never touch
 /// this store.
-pub async fn get_actions_summary(State(state): State<ApiState>) -> Response {
+pub async fn get_actions_summary(
+    State(state): State<ApiState>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
+) -> Response {
+    let only_global = match super::connectors::parse_only_global(query.get("only_global")) {
+        Ok(val) => val,
+        Err(resp) => return *resp,
+    };
+    let ct = super::connectors::caller_tenant(caller.as_ref());
+    let ns_param = query.get("ns").map(String::as_str);
     let rules_snapshot = state.engine.list_rules();
     let rows: Vec<serde_json::Value> = state
         .actions
         .snapshot()
         .iter()
+        .filter(|record| {
+            super::connectors::tenant_visible(&record.tenant, ct, ns_param)
+                && (!only_global || record.tenant == "default")
+        })
         .map(|record| {
             let wiring = state.actions.wiring_of(&record.id);
             let health = action_health(&state, &record.id);
@@ -1586,15 +1685,16 @@ pub async fn get_actions_summary(State(state): State<ApiState>) -> Response {
             let linked: Vec<serde_json::Value> = rules_snapshot
                 .iter()
                 .filter(|rule| {
-                    rule.actions.iter().any(|action| {
-                        matches!(
-                            action,
-                            broker_rules::RuleAction::ForwardConnector { connector_id }
-                            if connector_id == &record.id
-                            || connector_id == &key
-                            || connector_id == &format!("{}:{}", record.action_type, record.id)
-                        )
-                    })
+                    super::connectors::tenant_visible(&rule.tenant, ct, ns_param)
+                        && rule.actions.iter().any(|action| {
+                            matches!(
+                                action,
+                                broker_rules::RuleAction::ForwardConnector { connector_id }
+                                if connector_id == &record.id
+                                || connector_id == &key
+                                || connector_id == &format!("{}:{}", record.action_type, record.id)
+                            )
+                        })
                 })
                 .map(|rule| serde_json::Value::String(rule.id.clone()))
                 .collect();
@@ -1630,6 +1730,7 @@ mod tests {
             name: id.to_string(),
             action_type: "webhook".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             connector: String::new(),
             parameters: serde_json::json!({}),
             resource_opts: serde_json::json!({}),
@@ -1663,6 +1764,7 @@ mod tests {
             name: "act-1".to_string(),
             action_type: "webhook".to_string(),
             enable: false,
+            tenant: "default".to_string(),
             connector: "webhook:up".to_string(),
             parameters: serde_json::json!({"topic": "out/1"}),
             resource_opts: serde_json::json!({}),
@@ -1751,6 +1853,7 @@ mod tests {
                 id: "act-1".to_string(),
                 action_type: "no_such_kind_xyz".to_string(),
                 enable: true,
+                tenant: "default".to_string(),
                 config: "{}".to_string(),
             }],
         };
@@ -1801,6 +1904,7 @@ mod tests {
             name: "a".to_string(),
             action_type: "webhook".to_string(),
             enable: false,
+            tenant: "default".to_string(),
             connector: String::new(),
             parameters: serde_json::json!({"topic": "events"}),
             resource_opts: serde_json::json!({}),

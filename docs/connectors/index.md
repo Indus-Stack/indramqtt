@@ -79,7 +79,7 @@ Direction `out` means the broker writes to the system. State `implemented` means
 | `azure_blob` | out | An Azure storage account and container. | implemented |
 | `tablestore` | out | An Alibaba TableStore instance. | implemented, not verified against the live service |
 | `confluent` | out | A Kafka cluster with Schema Registry. | implemented |
-| `rocketmq` | out | An Apache RocketMQ broker. | implemented |
+| `rocketmq` | out | An Apache RocketMQ broker. | pending (not in the MVP) |
 
 > [!NOTE]
 > `disk_log` is `tested end to end` because a repository test writes 5000 rows through a real directory, kills mid-write, and reads the log back. Every other row stays `implemented` until a repository test proves it with a real server. The docs run checks the validation step for each page, not the send path.
@@ -151,7 +151,7 @@ curl -X POST http://127.0.0.1:18083/api/v5/connectors/hook-1/stop \
 
 ## Check that it works
 
-Ask the broker for its action type names. The list holds the 38 action type names that the check below asserts. It holds none of `aws_iot`, `azure_iot`, `oci_streaming` and `cassandra`.
+Ask the broker for its action type names. The list holds the 37 action type names that the check below asserts. It holds none of `aws_iot`, `azure_iot`, `oci_streaming`, `cassandra` and `rocketmq`.
 
 ```toml test
 [node]
@@ -180,7 +180,7 @@ req = urllib.request.Request(
     headers={"Authorization": f"Bearer {key}"})
 with urllib.request.urlopen(req, timeout=5) as res:
     names = set(json.load(res))
-assert names == {"alloydb", "aws_timestream", "azure_blob_storage", "azure_event_hub_producer", "bigquery", "clickhouse", "cockroachdb", "couchbase", "datalayers", "disk_log", "doris", "dynamo", "elasticsearch", "gcp_pubsub_producer", "greptimedb", "http", "influxdb", "iotdb", "kinesis", "mongodb", "mqtt", "kafka_producer", "redis", "rabbitmq", "pulsar", "rocketmq", "confluent_producer", "mysql", "opents", "oracle", "pgsql", "redshift", "s3", "snowflake", "snowflake_streaming", "sqlserver", "tablestore", "tdengine"}, names
+assert names == {"alloydb", "aws_timestream", "azure_blob_storage", "azure_event_hub_producer", "bigquery", "clickhouse", "cockroachdb", "couchbase", "datalayers", "disk_log", "doris", "dynamo", "elasticsearch", "gcp_pubsub_producer", "greptimedb", "http",     "influxdb", "iotdb", "kinesis", "mongodb", "mqtt", "kafka_producer", "redis", "rabbitmq", "pulsar", "confluent_producer", "mysql", "opents", "oracle", "pgsql", "redshift", "s3", "snowflake", "snowflake_streaming", "sqlserver", "tablestore", "tdengine"}, names
 for pending in ("aws_iot", "azure_iot", "oci_streaming", "cassandra"):
     assert pending not in names, pending
 print("ok")

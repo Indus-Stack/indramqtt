@@ -44,8 +44,8 @@ Set `kind` to `azure_iot` on the v1 API. The v1 route also accepts `azure_iothub
 | `direct_methods_enabled` | no | Default true. The `direct_methods` key is a v5 alias. The TLS transport subscribes `$iothub/methods/POST/#` on connect when true. |
 | `twin_sync_enabled` | no | Default true. The `twin_sync` key is a v5 alias. The TLS transport subscribes `$iothub/twin/PATCH/properties/desired/#` on connect when true. |
 | `batch_size` | no | Rows per flush. Default 500 on v1. The v5 route defaults to 1. A value of 0 is refused. |
-| `buffer_capacity` | no | Max buffered rows. Default is none, which means no bound. A full buffer returns a connection error. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 50 on v1. The v5 route defaults to 10. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. A value of 0 is refused. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. |
 | `max_retries` | no | Retries on throttles and connection errors. Default 5 on v1. The v5 route defaults to 3. `null` means no limit. A value of 0 means no retry. |
 | `timeout_ms` | no | Request deadline. Default 5000. Values clamp to at least 1. |
 | `connect_timeout_ms` | no | TCP connect deadline. Default 5000. Values clamp to at least 1. |
@@ -171,6 +171,7 @@ ok
 - A connection error retries to `max_retries`. Backoff starts at 100ms and doubles to 2000ms. A failed flush restores the rows in order and engages backoff.
 - The buffer holds at most `buffer_capacity` rows. A full buffer returns a connection error. The connector runs behind the rule engine bounded queue, so a slow hub never stalls publishers.
 - The tier is enterprise. The kind needs the `azure_iot` feature build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

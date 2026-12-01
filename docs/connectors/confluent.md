@@ -189,7 +189,8 @@ Set `kind` to `confluent` on the v1 API. The v1 route also accepts `confluent_ka
 | `schema_registry` | no | Object with `endpoint`, `api_key`, `api_secret`, and `schema_id`. The endpoint must start with `http://` or `https://`. The key and secret must not be empty. Each value gets the magic byte `0x00` and the big-endian schema id ahead of the payload. The sink does not register a schema at send time. |
 | `partitions` | no | Partition count for murmur2 routing. The default is 12. A value of 0 is refused. A null key goes to partition 0. |
 | `batch_size` | no | Records per flush. The default is 500. A value of 0 is refused. `null` means no row bound. |
-| `buffer_capacity` | no | Record buffer bound. The default is none, which is no bound. When the buffer holds this many records, a send fails with a connection error. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. A value of 0 is refused. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. |
 | `timeout_ms` | no | Driver request and socket deadline. The default is 5000. A value below 1 becomes 1. |
 
 The v5 route reads `bootstrap_servers`, `bootstrap_hosts`, `server`, or `servers` as one string. It removes a leading `http://` or `tcp://`. The default is `127.0.0.1:9092`. It reads `topic_template` or `topic` (default `telemetry-events`) and `timeout_ms`, `timeout`, or `request_timeout_ms`. It requires `api_key` or `username` and `api_secret` or `password`. It fixes `auth_mechanism` to `plain`, `security_protocol` to `SASL_SSL`, `partition_key_template` to `${client_id}`, `schema_registry` to none, `partitions` to 1, `batch_size` to 1, and `buffer_capacity` to none. It registers the name and the alias `confluent:name`.

@@ -1571,7 +1571,7 @@ impl SparkplugSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 }
 
@@ -1637,10 +1637,15 @@ impl SparkplugBSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let record_count = rows.len() as u64;
-        let mut failed: Option<ConnectorError> = None;
-        for (topic, payload) in &rows {
-            match self
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
+        let record_count = guard.len() as u64;
+        for (topic, payload) in guard.rows() {
+            if let Err(e) = self
                 .transport
                 .publish(&SparkplugFrame {
                     topic: topic.clone(),
@@ -1648,28 +1653,15 @@ impl SparkplugBSink {
                 })
                 .await
             {
-                Ok(()) => {}
-                Err(e) => {
-                    failed = Some(e);
-                    break;
-                }
-            }
-        }
-        match failed {
-            None => {
-                self.backoff.lock().success();
-                self.sent_batches.fetch_add(1, Ordering::Relaxed);
-                self.sent_records.fetch_add(record_count, Ordering::Relaxed);
-                Ok(())
-            }
-            Some(e) => {
-                // All-or-nothing like the sibling sinks: the whole batch
-                // is restored (at-least-once on retry).
-                self.buffer.lock().restore(rows, oldest);
                 self.backoff.lock().failure();
-                Err(e)
+                return Err(e);
             }
         }
+        guard.complete();
+        self.backoff.lock().success();
+        self.sent_batches.fetch_add(1, Ordering::Relaxed);
+        self.sent_records.fetch_add(record_count, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Validate + buffer one event: the topic must parse as Sparkplug
@@ -1733,6 +1725,14 @@ impl SparkplugBSink {
 
 #[async_trait]
 impl Sink for SparkplugBSink {
+    async fn flush(&self) -> Result<()> {
+        SparkplugBSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
@@ -2819,5 +2819,23 @@ mod tests {
         let _ = sub_client.disconnect().await;
 
         eprintln!("qual cleanup: disconnected subscriber {sub_id}, bridge {bridge_id}; no retained state (retain=false)");
+    }
+
+    #[test]
+    fn test_sparkplug_b_default_bound() {
+        let config = SparkplugSinkConfig {
+            topic_prefix: None,
+            tier: "enterprise".to_string(),
+            batch_size: Some(100),
+            linger_ms: None,
+            timeout_ms: None,
+            mqtt_url: None,
+            client_id: None,
+            max_aliases: None,
+        };
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MemorySparkplugTransport::new());
+        let sink = SparkplugBSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
     }
 }

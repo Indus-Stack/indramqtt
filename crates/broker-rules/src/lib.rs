@@ -34,12 +34,17 @@ pub mod std_sql;
 /// `FUNCTIONS.md`, implementations registered as user functions on the
 /// streaming engine's public registry. No engine source is changed.
 pub mod stdlib;
+/// Per-tenant key-value store for `kv_store_*` SQL functions (PV-09).
+pub mod tenant_kv;
+pub mod tenant_rules;
+pub use tenant_rules::validate_snapshot_rule_tenants;
 
 /// RX-01 embeddable rule-task runtime: broker rules on rekuiper's runtime
 /// (bounded [`rekuiper_core::StreamBus`] feed, per-rule tasks, sink bridge).
 /// Bounds, the ingress [`rekuiper_core::StreamRecord`] conversion and the
 /// [`runtime::RuleOutputSink`] bridge trait live here.
 pub mod runtime;
+pub mod schema_serde;
 
 /// The streaming-SQL function catalog (name, category, aggregate flag,
 /// arity, example) served to the dashboard SQL studio.
@@ -2304,19 +2309,7 @@ impl RuleEngine {
             }
             None => None,
         };
-        // R-TENANT: a connector forward carries no tenant label. Refuse
-        // one outside the default tenant after the SQL `INTO connector`
-        // desugar, so every create, replace, boot and reload path is
-        // gated at the engine.
-        if tenant != "default"
-            && actions
-                .iter()
-                .any(|action| matches!(action, RuleAction::ForwardConnector { .. }))
-        {
-            return Err(RuleEngineError::InvalidRule(format!(
-                "rule tenant {tenant:?} cannot forward to connector actions"
-            )));
-        }
+        tenant_rules::validate_rule_action_tenants(self.connectors(), tenant.as_str(), &actions)?;
         let (parsed_query, std_foreach, std_sources, std_has_wildcard, std_explicit_keys) =
             match &stripped_sql {
                 Some(sql) => {
@@ -2454,7 +2447,9 @@ impl RuleEngine {
         &self,
         registry: &Arc<broker_config::ConfigRegistry>,
     ) -> Result<(), RuleEngineError> {
-        self.seed_from_snapshot(&registry.snapshot().rules)?;
+        let snapshot = registry.snapshot();
+        tenant_rules::bind_snapshot_tenants(self.connectors(), &snapshot)?;
+        self.seed_from_snapshot(&snapshot.rules)?;
         *self.registry.write() = Some(Arc::clone(registry));
         Ok(())
     }
@@ -2479,25 +2474,31 @@ impl RuleEngine {
     fn seed_from_snapshot(&self, conf: &broker_config::RulesConf) -> Result<(), RuleEngineError> {
         conf.validate()
             .map_err(|e| RuleEngineError::InvalidRule(format!("invalid rules snapshot: {e}")))?;
-        // Refuse a non-default forward before the clear, so a rejected
-        // reload or restore keeps the running rules. The per-entry gate
-        // below still covers a direct create or replace.
         for entry in &conf.rules {
             let tenant = broker_config::canonical_rule_tenant(&entry.tenant);
-            let explicit = entry.actions.iter().any(|action| {
-                matches!(
-                    action,
-                    broker_config::RuleActionEntry::ForwardConnector { .. }
-                )
-            });
-            let from_sql = match &entry.sql_query {
-                Some(sql) => split_into_connector(sql)?.1.is_some(),
-                None => false,
-            };
-            if tenant != "default" && (explicit || from_sql) {
-                return Err(RuleEngineError::InvalidRule(format!(
-                    "rule tenant {tenant:?} cannot forward to connector actions"
-                )));
+            if tenant == "default" {
+                continue;
+            }
+            for action in &entry.actions {
+                if let broker_config::RuleActionEntry::ForwardConnector { connector_id } = action {
+                    if self.connectors().tenant_of(connector_id).as_deref() != Some(tenant.as_str())
+                    {
+                        return Err(RuleEngineError::InvalidRule(format!(
+                            "rule tenant {tenant:?} cannot forward to connector {connector_id:?}"
+                        )));
+                    }
+                }
+            }
+            if let Some(sql) = &entry.sql_query {
+                if let Some(connector_id) = split_into_connector(sql)?.1 {
+                    if self.connectors().tenant_of(&connector_id).as_deref()
+                        != Some(tenant.as_str())
+                    {
+                        return Err(RuleEngineError::InvalidRule(format!(
+                            "rule tenant {tenant:?} cannot forward to connector {connector_id:?}"
+                        )));
+                    }
+                }
             }
         }
         for (_, task) in self.rule_tasks.write().drain() {
@@ -2771,19 +2772,13 @@ impl RuleEngine {
             }
             None => None,
         };
-        // R-TENANT: a connector forward carries no tenant label. Refuse
-        // one outside the default tenant after the SQL `INTO connector`
-        // desugar, so every create, replace, boot and reload path is
-        // gated at the engine.
-        if tenant != "default"
-            && actions
-                .iter()
-                .any(|action| matches!(action, RuleAction::ForwardConnector { .. }))
-        {
+        let tenant = broker_config::canonical_rule_tenant(&tenant);
+        if !broker_config::is_valid_rule_tenant(&tenant) {
             return Err(RuleEngineError::InvalidRule(format!(
-                "rule tenant {tenant:?} cannot forward to connector actions"
+                "tenant {tenant:?} is not valid (field `tenant`)"
             )));
         }
+        tenant_rules::validate_rule_action_tenants(self.connectors(), tenant.as_str(), &actions)?;
         let (parsed_query, std_foreach, std_sources, std_has_wildcard, std_explicit_keys) =
             match &stripped_sql {
                 Some(sql) => {
@@ -3837,9 +3832,9 @@ async fn rule_feeder_loop(config: RuleFeederConfig) {
         let Some(feeder) = runtime::split_stream_record(stream_record.data) else {
             continue;
         };
-        // One task serves one tenant. Records of other tenants
-        // never enter the feed.
-        if feeder.tenant != tenant {
+        // Global rules (`default`) evaluate all tenants; tenant rules
+        // evaluate only their own tenant.
+        if tenant != "default" && feeder.tenant != tenant {
             continue;
         }
         if !topic_filter.matches(&feeder.topic) {
@@ -3892,6 +3887,7 @@ async fn rule_feeder_loop(config: RuleFeederConfig) {
             record: record.clone(),
             payload_raw: None,
             rule_id: rule_id.clone(),
+            tenant: tenant.clone(),
             ..Default::default()
         };
         let _guard = stdlib::RuleContextGuard::enter(ctx);
@@ -4023,7 +4019,9 @@ impl RuleEngine {
             rules
                 .values()
                 .filter(|rule| {
-                    rule.enabled && rule.tenant == tenant && rule_matches_ingress(rule, topic)
+                    rule.enabled
+                        && (rule.tenant == tenant || rule.tenant == "default")
+                        && rule_matches_ingress(rule, topic)
                 })
                 .cloned()
                 .collect()
@@ -4180,7 +4178,9 @@ impl RuleEngine {
                     rules
                         .values()
                         .filter(|r| {
-                            r.enabled && r.tenant == tenant && rule_matches_ingress(r, &event.topic)
+                            r.enabled
+                                && (r.tenant == tenant || r.tenant == "default")
+                                && rule_matches_ingress(r, &event.topic)
                         })
                         .cloned()
                         .collect()
@@ -4207,7 +4207,7 @@ impl RuleEngine {
                     for data in outputs {
                         run_actions_in_tenant(
                             &rule.id,
-                            tenant,
+                            &rule.tenant,
                             &rule.actions,
                             &event.topic,
                             data,
@@ -4976,7 +4976,7 @@ fn apply_implicit_group_window(stmt: &mut SelectStmt) {
 /// Function names the broker never serves (the deferred schema-registry
 /// family, out of the MVP). A static call fails rule creation with
 /// `InvalidRule` naming the function; the API answers 400.
-const REFUSED_SQL_FUNCTIONS: &[&str] = &["schema_encode", "schema_decode"];
+const REFUSED_SQL_FUNCTIONS: &[&str] = &[];
 
 /// True when `expr` is a string literal; returns its text.
 fn literal_text(expr: &Expr) -> Option<&str> {
@@ -4994,6 +4994,12 @@ fn check_one_call(name: &str, args: &[Expr]) -> Result<(), String> {
     let lower = name.to_ascii_lowercase();
     if REFUSED_SQL_FUNCTIONS.contains(&lower.as_str()) {
         return Err(format!("unsupported function {name:?} (field `sql_query`)"));
+    }
+    if (lower == "schema_encode" || lower == "schema_decode") && !(2..=3).contains(&args.len()) {
+        return Err(format!(
+            "function {name:?} requires 2 or 3 arguments, got {} (field `sql_query`)",
+            args.len()
+        ));
     }
     if lower == "hash" {
         if let Some(algo) = args.first().and_then(literal_text) {
@@ -6149,6 +6155,7 @@ fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> Vec<Byte
             &rule.parsed_query,
             payload,
             &rule.id,
+            &rule.tenant,
             Some(topic),
             Some(qos),
         )
@@ -6162,12 +6169,17 @@ fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> Vec<Byte
         qos: Some(qos as u8),
         record: record.clone(),
         payload_raw: std::str::from_utf8(payload).ok().map(str::to_string),
+        payload_bytes: Some(payload.clone()),
         rule_id: rule.id.clone(),
+        tenant: rule.tenant.clone(),
         ..Default::default()
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);
+    if stdlib::current_eval_failed() {
+        return Vec::new();
+    }
     match Evaluator::eval_select(stmt, &record) {
-        Some(projected) => {
+        Some(projected) if !stdlib::current_eval_failed() => {
             let mut projected: serde_json::Map<String, serde_json::Value> =
                 projected.into_iter().collect();
             strip_injected_keys(
@@ -6234,7 +6246,7 @@ fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> Vec<Byte
                 }
             }
         }
-        None => Vec::new(),
+        _ => Vec::new(),
     }
 }
 
@@ -6253,6 +6265,7 @@ fn apply_sql(
     parsed: &Option<SelectStmt>,
     payload: &Bytes,
     rule_id: &str,
+    tenant: &str,
     topic: Option<&Topic>,
     qos: Option<QoS>,
 ) -> Option<Bytes> {
@@ -6276,12 +6289,17 @@ fn apply_sql(
         qos: qos.map(|q| q as u8),
         record: record.clone(),
         payload_raw: std::str::from_utf8(payload).ok().map(str::to_string),
+        payload_bytes: Some(payload.clone()),
         rule_id: rule_id.to_string(),
+        tenant: tenant.to_string(),
         ..Default::default()
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);
+    if stdlib::current_eval_failed() {
+        return None;
+    }
     match Evaluator::eval_select(stmt, &record) {
-        Some(projected) => {
+        Some(projected) if !stdlib::current_eval_failed() => {
             // Keep the evaluator's projection order in the JSON object.
             // The projection is serialized. Input spacing is not
             // preserved on this path.
@@ -6300,7 +6318,7 @@ fn apply_sql(
             }
         }
         // WHERE predicate false: rule does not fire.
-        None => None,
+        _ => None,
     }
 }
 

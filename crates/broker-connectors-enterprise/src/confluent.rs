@@ -263,6 +263,11 @@ impl ConfluentKafkaConfig {
                 "confluent batch_size must be >= 1".to_string(),
             ));
         }
+        if self.buffer_capacity == Some(0) {
+            return Err(ConnectorError::Dispatch(
+                "confluent buffer_capacity must be >= 1".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -271,7 +276,7 @@ impl ConfluentKafkaConfig {
     }
 
     pub(crate) fn effective_buffer(&self) -> usize {
-        self.buffer_capacity.unwrap_or(usize::MAX)
+        self.buffer_capacity.unwrap_or(10_000).max(1)
     }
 }
 
@@ -2226,5 +2231,17 @@ mod tests {
             "qual cleanup: deleted topics {avro_topic}, {json_topic}; \
              registry subjects {avro_subject}, {json_subject} retained"
         );
+    }
+
+    #[test]
+    fn test_confluent_default_bound_and_validation() {
+        let mut config = test_config();
+        assert_eq!(config.effective_buffer(), 10_000);
+
+        config.buffer_capacity = Some(0);
+        let err = config.validate().unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("confluent buffer_capacity must be >= 1"));
     }
 }

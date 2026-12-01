@@ -26,6 +26,8 @@ pub struct Metrics {
     messages_received: AtomicU64,
     messages_forwarded: AtomicU64,
     messages_dropped: AtomicU64,
+    validation_succeeded: AtomicU64,
+    validation_failed: AtomicU64,
     rules_executed: AtomicU64,
     connections_active: AtomicI64,
     // Packet families (W1 `/metrics`, `/stats`, `/monitor_current`).
@@ -82,6 +84,11 @@ pub struct Metrics {
     // left untracked. Each also bumps `inflight_dropped` so the old
     // untracked-delivery alert keeps firing.
     inflight_spill_evicted: AtomicU64,
+    // MQTT 5.0 Message Expiry Interval: messages dropped from offline
+    // queues, inflight windows, retained stores or QoS 2 outbound entries
+    // because they exceeded their expiry before delivery. Bumped exactly
+    // where the expiry filter drops a stale message.
+    delivery_dropped_expired: AtomicU64,
     // Rule ingress queue spill-to-disk outcomes (B4-07). Each bumps
     // where its event is already being spilled, replayed, refused or
     // recovered; overflows that happened before still happen, they are
@@ -123,6 +130,8 @@ pub struct MetricsSnapshot {
     pub messages_received: u64,
     pub messages_forwarded: u64,
     pub messages_dropped: u64,
+    pub validation_succeeded: u64,
+    pub validation_failed: u64,
     pub rules_executed: u64,
     pub connections_active: i64,
     pub connect_received: u64,
@@ -149,6 +158,9 @@ pub struct MetricsSnapshot {
     pub inflight_spilled: u64,
     pub inflight_spill_replayed: u64,
     pub inflight_spill_evicted: u64,
+    // MQTT 5.0 Message Expiry: messages dropped because they exceeded
+    // their expiry before delivery.
+    pub delivery_dropped_expired: u64,
     pub rule_spill_spilled: u64,
     pub rule_spill_replayed: u64,
     pub rule_spill_dropped: u64,
@@ -195,6 +207,16 @@ impl Metrics {
         self.messages_dropped.fetch_add(1, Ordering::Relaxed) + 1
     }
 
+    /// One message that passed all schema validation checks.
+    pub fn inc_validation_succeeded(&self) -> u64 {
+        self.validation_succeeded.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// One message that failed schema validation checks.
+    pub fn inc_validation_failed(&self) -> u64 {
+        self.validation_failed.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     /// One rule whose filter matched at ingress (regardless of actions).
     pub fn inc_rules_executed(&self) -> u64 {
         self.inc_rules_executed_by(1)
@@ -228,6 +250,14 @@ impl Metrics {
 
     pub fn messages_dropped(&self) -> u64 {
         self.messages_dropped.load(Ordering::Relaxed)
+    }
+
+    pub fn validation_succeeded(&self) -> u64 {
+        self.validation_succeeded.load(Ordering::Relaxed)
+    }
+
+    pub fn validation_failed(&self) -> u64 {
+        self.validation_failed.load(Ordering::Relaxed)
     }
 
     pub fn rules_executed(&self) -> u64 {
@@ -475,6 +505,15 @@ impl Metrics {
         self.inflight_spill_evicted.fetch_add(n, Ordering::Relaxed) + n
     }
 
+    /// One message dropped because its MQTT 5.0 Message Expiry Interval
+    /// elapsed before delivery (offline queue, inflight window, retained
+    /// store or QoS 2 outbound entry).
+    pub fn inc_delivery_dropped_expired(&self) -> u64 {
+        self.delivery_dropped_expired
+            .fetch_add(1, Ordering::Relaxed)
+            + 1
+    }
+
     /// One rule-ingress event appended to the on-disk spill buffer
     /// instead of erroring (B4-07).
     pub fn inc_rule_spill_spilled(&self) -> u64 {
@@ -710,6 +749,10 @@ impl Metrics {
         self.inflight_spill_evicted.load(Ordering::Relaxed)
     }
 
+    pub fn delivery_dropped_expired(&self) -> u64 {
+        self.delivery_dropped_expired.load(Ordering::Relaxed)
+    }
+
     pub fn rule_spill_spilled(&self) -> u64 {
         self.rule_spill_spilled.load(Ordering::Relaxed)
     }
@@ -756,6 +799,8 @@ impl Metrics {
             messages_received: self.messages_received(),
             messages_forwarded: self.messages_forwarded(),
             messages_dropped: self.messages_dropped(),
+            validation_succeeded: self.validation_succeeded(),
+            validation_failed: self.validation_failed(),
             rules_executed: self.rules_executed(),
             connections_active: self.connections_active(),
             connect_received: self.connect_received(),
@@ -782,6 +827,9 @@ impl Metrics {
             inflight_spilled: self.inflight_spilled(),
             inflight_spill_replayed: self.inflight_spill_replayed(),
             inflight_spill_evicted: self.inflight_spill_evicted(),
+            // MQTT 5.0 Message Expiry: messages dropped because they
+            // exceeded their expiry before delivery.
+            delivery_dropped_expired: self.delivery_dropped_expired(),
             rule_spill_spilled: self.rule_spill_spilled(),
             rule_spill_replayed: self.rule_spill_replayed(),
             rule_spill_dropped: self.rule_spill_dropped(),

@@ -108,6 +108,13 @@
           "setting": "gateway.coap_bind"
         },
         {
+          "default": "false",
+          "effect": "Allow a non-loopback CoAP bind on a trusted network.",
+          "flag": "--coap-allow-insecure-network",
+          "kind": "optional flag",
+          "setting": "gateway.coap_allow_insecure_network"
+        },
+        {
           "default": "empty (disabled)",
           "effect": "Journal publishes to this directory.",
           "flag": "--stream-dir",

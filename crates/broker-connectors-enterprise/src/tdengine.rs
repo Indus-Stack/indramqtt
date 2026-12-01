@@ -305,7 +305,7 @@ impl TdengineSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Template variables for one event (`${client_id}` from the JSON
@@ -971,7 +971,11 @@ impl TdengineSink {
         let linger = config.effective_linger();
         Ok(Self {
             buffer: parking_lot::Mutex::new(TdBuffer {
-                queue: BatchQueue::new(config.effective_batch_size(), linger),
+                queue: BatchQueue::with_capacity(
+                    config.effective_batch_size(),
+                    linger,
+                    config.effective_buffer_capacity(),
+                ),
                 bytes: 0,
             }),
             config,
@@ -1080,9 +1084,17 @@ impl TdengineSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let statements: Vec<TdengineRow> = rows.iter().map(|row| row.row.clone()).collect();
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+            }
+        });
+        let statements: Vec<TdengineRow> = guard.iter().map(|row| row.row.clone()).collect();
         let sql = render_insert(&self.config.stable_name, &statements);
-        let record_count = rows.len() as u64;
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
         loop {
@@ -1092,6 +1104,7 @@ impl TdengineSink {
                 .await
             {
                 Ok(_) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
                     self.sent_records.fetch_add(record_count, Ordering::Relaxed);
@@ -1099,35 +1112,18 @@ impl TdengineSink {
                 }
                 Err(ConnectorError::Connection(message)) => {
                     if attempt >= max_retries {
-                        return self.restore_err(
-                            rows,
-                            oldest,
-                            taken_bytes,
-                            ConnectorError::Connection(message),
-                        );
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(message));
                     }
                     attempt += 1;
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(rows, oldest, taken_bytes, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<TdRow>,
-        oldest: Option<std::time::Instant>,
-        bytes: usize,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.queue.restore(rows, oldest);
-        buffer.bytes = buffer.bytes.saturating_add(bytes);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one event. Returns true when the batch is
@@ -1164,6 +1160,14 @@ fn tags_len(tags: &[String]) -> usize {
 
 #[async_trait]
 impl Sink for TdengineSink {
+    async fn flush(&self) -> Result<()> {
+        TdengineSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
@@ -1693,5 +1697,16 @@ mod tests {
         assert!(matches!(err, ConnectorError::Dispatch(_)));
         assert_eq!(transport.calls(), 1);
         assert_eq!(sink.buffered_rows(), 1);
+    }
+
+    #[test]
+    fn test_tdengine_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        assert_eq!(config.effective_buffer_capacity(), 10_000);
+        let transport = Arc::new(MockTdengineTransport::default());
+        let sink = TdengineSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

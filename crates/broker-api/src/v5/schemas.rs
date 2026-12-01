@@ -1496,6 +1496,7 @@ pub async fn get_schema(Path(name): Path<String>) -> Response {
             }
         }
     };
+    // INVARIANT: The schema is a valid serde_json Value and always serializes to JSON string.
     let body = serde_json::to_string(&schema).expect("schema value serializes");
     (
         StatusCode::OK,

@@ -788,10 +788,7 @@ async fn sa09_cluster_entry_stays_single_node() {
         let scratch = std::env::temp_dir().join(format!("indramqtt-{tag}-data"));
         let config_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
         std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-        let bl_port = ephemeral_port();
-        let mqtt_port = ephemeral_port();
-        let ws_port = ephemeral_port();
-        let api_port = ephemeral_port();
+        let (bl_port, mqtt_port, ws_port, api_port) = distinct_ports();
         std::fs::write(
             config_dir.join("indra.toml"),
             format!(
@@ -974,9 +971,7 @@ async fn tm09_tenant_client_reads_through_sockets_and_api() {
     let config_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
     std::fs::create_dir_all(&config_dir).expect("create temp config dir");
 
-    let bl_port = ephemeral_port();
-    let mqtt_port = ephemeral_port();
-    let api_port = ephemeral_port();
+    let (bl_port, mqtt_port, _, api_port) = distinct_ports();
     std::fs::write(
         config_dir.join("indra.toml"),
         format!(

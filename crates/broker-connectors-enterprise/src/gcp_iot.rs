@@ -200,7 +200,7 @@ impl GcpIotConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     pub fn effective_buffer(&self) -> usize {
@@ -782,7 +782,11 @@ impl GcpIotSink {
             config.token_lifetime_secs,
         ));
         Ok(Self {
-            buffer: parking_lot::Mutex::new(BatchQueue::new(config.effective_batch_size(), linger)),
+            buffer: parking_lot::Mutex::new(BatchQueue::with_capacity(
+                config.effective_batch_size(),
+                linger,
+                config.effective_buffer(),
+            )),
             config,
             transport,
             token_cache,
@@ -806,6 +810,10 @@ impl GcpIotSink {
 
     pub fn buffered_rows(&self) -> usize {
         self.buffer.lock().len()
+    }
+
+    pub fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().dropped()
     }
 
     /// Device-JWT mints so far, via the token cache. The
@@ -832,14 +840,20 @@ impl GcpIotSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let record_count = rows.len() as u64;
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
         let mut renewed_once = false;
         loop {
             let token = self.token_cache.token_now()?;
             let mut outcome: Result<()> = Ok(());
-            for row in &rows {
+            for row in &guard {
                 if let Err(e) = self.transport.publish(&row.topic, &row.body, &token).await {
                     outcome = Err(e);
                     break;
@@ -847,6 +861,7 @@ impl GcpIotSink {
             }
             match outcome {
                 Ok(()) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
                     self.sent_records.fetch_add(record_count, Ordering::Relaxed);
@@ -860,28 +875,18 @@ impl GcpIotSink {
                 }
                 Err(ConnectorError::Connection(message)) => {
                     if attempt >= max_retries {
-                        return self.restore_err(rows, oldest, ConnectorError::Connection(message));
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(message));
                     }
                     attempt += 1;
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(rows, oldest, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<GcpIotRow>,
-        oldest: Option<std::time::Instant>,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.restore(rows, oldest);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one telemetry event on the device topic.
@@ -907,6 +912,18 @@ impl GcpIotSink {
 
 #[async_trait]
 impl Sink for GcpIotSink {
+    async fn flush(&self) -> Result<()> {
+        GcpIotSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
+    }
+
+    fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().dropped()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
@@ -1866,5 +1883,16 @@ mod tests {
         broker_connectors::mqtt_bridge::encode_remaining_length(body.len(), &mut frame)?;
         frame.extend_from_slice(&body);
         Ok(frame)
+    }
+
+    #[test]
+    fn test_gcp_iot_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        assert_eq!(config.effective_buffer(), 10_000);
+        let transport = Arc::new(MockGcpIotTransport::new());
+        let sink = GcpIotSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
     }
 }

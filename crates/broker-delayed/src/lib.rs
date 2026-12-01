@@ -127,6 +127,12 @@ pub struct DelayedEntry {
     /// the same tenant the entry was scheduled in (MT-02). Defaults to
     /// the default tenant for entries persisted before tenancy.
     pub publisher_tenant: String,
+    /// MQTT 5.0 payload format indicator (0 or 1).
+    pub v5_format: u8,
+    /// MQTT 5.0 message expiry interval in seconds.
+    pub v5_expiry: Option<u32>,
+    /// MQTT 5.0 user properties.
+    pub v5_users: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// Why a schedule request was refused. Counters for every variant live
@@ -336,6 +342,16 @@ fn encode_entry(entry: &DelayedEntry) -> String {
     // of the file bytes at the 1 MiB cap. Encoded on the publish path
     // before ack; decoded once at reload and once per fire.
     let payload_b64 = base64::engine::general_purpose::STANDARD.encode(&entry.payload);
+    let v5_users_json: Vec<serde_json::Value> = entry
+        .v5_users
+        .iter()
+        .map(|(k, v)| {
+            serde_json::json!({
+                "k": String::from_utf8_lossy(k).to_string(),
+                "v": String::from_utf8_lossy(v).to_string(),
+            })
+        })
+        .collect();
     let value = serde_json::json!({
         "id": entry.id,
         "deliver_at_ms": entry.deliver_at_ms,
@@ -347,6 +363,9 @@ fn encode_entry(entry: &DelayedEntry) -> String {
         "publisher": entry.publisher,
         "username": entry.username,
         "publisher_tenant": entry.publisher_tenant,
+        "v5_format": entry.v5_format,
+        "v5_expiry": entry.v5_expiry,
+        "v5_users": v5_users_json,
     });
     serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string())
 }
@@ -432,6 +451,28 @@ fn decode_entry(value: &serde_json::Value) -> Option<DelayedEntry> {
         publisher,
         username,
         publisher_tenant,
+        v5_format: value
+            .get("v5_format")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u8)
+            .unwrap_or(0),
+        v5_expiry: value
+            .get("v5_expiry")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32),
+        v5_users: value
+            .get("v5_users")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let k = item.get("k")?.as_str()?;
+                        let v = item.get("v")?.as_str()?;
+                        Some((k.as_bytes().to_vec(), v.as_bytes().to_vec()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -912,6 +953,9 @@ mod tests {
             publisher: None,
             username: None,
             publisher_tenant: broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+            v5_format: 0,
+            v5_expiry: None,
+            v5_users: Vec::new(),
         }
     }
 

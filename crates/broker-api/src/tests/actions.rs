@@ -198,6 +198,7 @@ async fn sb16_action_limit_create_file_and_boot() {
             id: format!("limit-action-{index:04}"),
             action_type: "console".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: "{}".to_string(),
         })
         .collect();
@@ -1657,7 +1658,6 @@ async fn action_types_lists_documented_names() {
         "redis",
         "rabbitmq",
         "pulsar",
-        "rocketmq",
         "confluent_producer",
     ] {
         assert!(

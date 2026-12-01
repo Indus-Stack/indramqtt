@@ -502,8 +502,8 @@ async fn tm04_rule_output_stays_in_own_tenant_through_broker_path() {
     assert_eq!(rows[0].1, "tm04-a-sub");
 }
 
-/// Rule from before tenancy serves the default tenant.
-/// It fires for default ingress and never for other tenants.
+/// Rule from before tenancy (tenant `default`) is a global rule.
+/// It fires for default ingress and for other tenants.
 #[tokio::test]
 async fn tm04_legacy_rule_serves_default_tenant_through_broker_path() {
     let router = Arc::new(Router::new());
@@ -544,9 +544,11 @@ async fn tm04_legacy_rule_serves_default_tenant_through_broker_path() {
             &sink_obj,
         )
         .await;
-    assert_eq!(fired, 0);
+    assert_eq!(fired, 1);
     let rows = sink.delivered.lock().unwrap().clone();
-    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].0, "default");
     assert_eq!(rows[0].1, "tm04-legacy-sub");
+    assert_eq!(rows[1].0, "default");
+    assert_eq!(rows[1].1, "tm04-legacy-sub");
 }

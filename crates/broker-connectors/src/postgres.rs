@@ -857,6 +857,7 @@ impl PgTransport for DriverPgTransport {
             if guard.is_none() {
                 *guard = Some(self.dial().await?);
             }
+            // INVARIANT: the guard always holds an active connection after initialization.
             let client = guard.as_ref().expect("connected");
             match Self::execute_rows(client, &batch.sql, &batch.rows).await {
                 Ok(()) => return Ok(()),
@@ -946,13 +947,20 @@ impl PostgreSqlSink {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = super::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
         let sql = self.config.sql_template.clone();
         let batch = PgBatch {
             sql: sql.clone(),
-            rows,
+            rows: guard.to_vec(),
         };
         match self.transport.execute_batch(&batch).await {
             Ok(()) => {
+                guard.complete();
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
                 Ok(())
@@ -963,11 +971,11 @@ impl PostgreSqlSink {
                     _ => false,
                 };
                 if !data_error {
-                    self.buffer.lock().restore(batch.rows, oldest);
                     self.backoff.lock().failure();
                     return Err(e);
                 }
                 if batch.rows.len() == 1 {
+                    guard.complete();
                     self.rejected_rows.fetch_add(1, Ordering::Relaxed);
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
@@ -995,13 +1003,14 @@ impl PostgreSqlSink {
                             } else {
                                 let rest: Vec<Vec<Vec<u8>>> =
                                     batch.rows.into_iter().skip(index).collect();
-                                self.buffer.lock().restore(rest, oldest);
+                                guard.update_rows(rest);
                                 self.backoff.lock().failure();
                                 return Err(row_error);
                             }
                         }
                     }
                 }
+                guard.complete();
                 self.rejected_rows.fetch_add(rejected, Ordering::Relaxed);
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
@@ -1039,6 +1048,14 @@ impl Sink for PostgreSqlSink {
         self.flush().await
     }
 
+    async fn flush(&self) -> super::Result<()> {
+        PostgreSqlSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
+    }
+
     fn kind(&self) -> &'static str {
         self.kind
     }
@@ -1056,6 +1073,12 @@ mod tests {
             batch_size: 100,
             batch_timeout_ms: 50,
         }
+    }
+
+    #[test]
+    fn test_postgres_default_bound() {
+        let (sink, _) = test_sink(test_config());
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
     }
 
     #[test]

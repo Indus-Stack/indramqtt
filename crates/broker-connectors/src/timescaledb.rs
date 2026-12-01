@@ -739,6 +739,7 @@ impl TimescaleDbTransport for DriverTimescaleDbTransport {
             if guard.is_none() {
                 *guard = Some(self.dial().await?);
             }
+            // INVARIANT: the guard always holds an active connection after initialization.
             let client = guard.as_ref().expect("connected");
             match Self::execute_rows(client, &batch.sql, &batch.rows).await {
                 Ok(()) => return Ok(()),
@@ -811,18 +812,24 @@ impl TimescaleDbSink {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = crate::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
         let batch = TimescaleBatch {
             sql: self.config.sql_template.clone(),
-            rows,
+            rows: guard.to_vec(),
         };
         match self.transport.execute_batch(&batch).await {
             Ok(()) => {
+                guard.complete();
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             }
             Err(e) => {
-                self.buffer.lock().restore(batch.rows, oldest);
                 self.backoff.lock().failure();
                 Err(e)
             }
@@ -874,6 +881,14 @@ impl Sink for TimescaleDbSink {
         Ok(())
     }
 
+    async fn flush(&self) -> Result<()> {
+        TimescaleDbSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
+    }
+
     fn kind(&self) -> &'static str {
         "timescaledb"
     }
@@ -922,6 +937,13 @@ mod tests {
             batch_size: 200,
             batch_timeout_ms: 50,
         }
+    }
+
+    #[test]
+    fn test_timescaledb_default_bound() {
+        let transport = Arc::new(MockTimescaleTransport::new());
+        let sink = TimescaleDbSink::new(test_config(), transport).unwrap();
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
     }
 
     #[test]

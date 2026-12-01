@@ -60,6 +60,11 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `listeners.ws.bind` | socket address string | `"0.0.0.0:8083"` | valid host:port, port 1..=65535 | Bind address for the MQTT-over-WebSocket listener. |  |
 | `listeners.ws.path` | string | `"/mqtt"` | must start with '/' | HTTP path serving MQTT-over-WebSocket traffic. |  |
 | `listeners.ws.native` | bool | `false` | true \| false | Deprecated. Ignored. The kernel always serves this listener. |  |
+| `listeners.ws.check_origin_enable` | bool | `false` | true \| false | Whether the WebSocket listener validates the HTTP Origin header. |  |
+| `listeners.ws.allow_origin_absence` | bool | `true` | true \| false | Whether WebSocket upgrade requests without an Origin header are accepted. |  |
+| `listeners.ws.check_origins` | string | `"http://localhost:18083, http://127.0.0.1:18083"` | comma-separated origin URLs, max 4096 bytes | Comma-separated list of allowed Origin values for WebSocket upgrades. |  |
+| `listeners.ws.proxy_address_header` | string | `""` | HTTP header name or empty | HTTP header used to resolve the client IP behind trusted proxies. |  |
+| `listeners.ws.proxy_address_allow` | string list | `[]` | 0..=64 IP or CIDR entries | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored. |  |
 | `listeners.wss.enabled` | bool | `false` | true \| false | Whether the secure WebSocket listener accepts connections. |  |
 | `listeners.wss.bind` | socket address string | `"0.0.0.0:8084"` | valid host:port, port 1..=65535 | Bind address for the secure WebSocket listener. |  |
 | `listeners.wss.path` | string | `"/mqtt"` | must start with '/' | HTTP path serving secure WebSocket traffic. |  |
@@ -72,6 +77,11 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `listeners.wss.peer_cert_as_username` | string | `"disabled"` | disabled \| cn \| dn | Source for the bind username from the client certificate. |  |
 | `listeners.wss.peer_cert_as_clientid` | string | `"disabled"` | disabled \| cn \| dn | Source for the bind client identifier from the client certificate. |  |
 | `listeners.wss.native` | bool | `false` | true \| false | Deprecated. Ignored. The kernel always serves this listener. |  |
+| `listeners.wss.check_origin_enable` | bool | `false` | true \| false | Whether the secure WebSocket listener validates the HTTP Origin header. |  |
+| `listeners.wss.allow_origin_absence` | bool | `true` | true \| false | Whether secure WebSocket upgrade requests without an Origin header are accepted. |  |
+| `listeners.wss.check_origins` | string | `"http://localhost:18083, http://127.0.0.1:18083"` | comma-separated origin URLs, max 4096 bytes | Comma-separated list of allowed Origin values for secure WebSocket upgrades. |  |
+| `listeners.wss.proxy_address_header` | string | `""` | HTTP header name or empty | HTTP header used to resolve the client IP behind trusted proxies. |  |
+| `listeners.wss.proxy_address_allow` | string list | `[]` | 0..=64 IP or CIDR entries | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored. |  |
 | `listeners.api.enabled` | bool | `true` | true \| false | Whether the management REST API and dashboard serve requests. |  |
 | `listeners.api.bind` | socket address string | `"0.0.0.0:18083"` | valid host:port, port 1..=65535; empty disables the API | Bind address for the management REST API. Empty disables the API. |  |
 | **quotas** | | | | | |
@@ -120,6 +130,7 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `mcp.read_only` | bool | `false` | true \| false | Whether the MCP endpoint refuses mutating tool calls; only read-only tools stay available. |  |
 | **gateway** | | | | | |
 | `gateway.coap_bind` | socket address string | `""` | empty disables the gateway, else valid host:port | CoAP gateway UDP listen address. Empty disables the gateway. |  |
+| `gateway.coap_allow_insecure_network` | bool | `false` | true \| false | Allow the CoAP gateway to bind a non-loopback address. CoAP uses plain UDP, so passwords and session tokens are readable on the network. Set it only on a trusted network. |  |
 | **persistence** | | | | | |
 | `persistence.stream_dir` | path string | `""` | any directory; empty disables journaling | Durable stream journal directory. Empty disables journaling. |  |
 | **ldap** | | | | | |
@@ -964,6 +975,61 @@ Notes:
 - A wrong type fails validation.
 - Related settings sit in the same group.
 
+### `listeners.ws.check_origin_enable`
+
+Whether the WebSocket listener validates the HTTP Origin header.
+
+Type: `bool`. Default: `false`. Range: `true | false`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
+### `listeners.ws.allow_origin_absence`
+
+Whether WebSocket upgrade requests without an Origin header are accepted.
+
+Type: `bool`. Default: `true`. Range: `true | false`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
+### `listeners.ws.check_origins`
+
+Comma-separated list of allowed Origin values for WebSocket upgrades.
+
+Type: `string`. Default: `"http://localhost:18083, http://127.0.0.1:18083"`. Range: `comma-separated origin URLs, max 4096 bytes`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
+### `listeners.ws.proxy_address_header`
+
+HTTP header used to resolve the client IP behind trusted proxies.
+
+Type: `string`. Default: `""`. Range: `HTTP header name or empty`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
+### `listeners.ws.proxy_address_allow`
+
+Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.
+
+Type: `string list`. Default: `[]`. Range: `0..=64 IP or CIDR entries`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
 ### `listeners.wss.enabled`
 
 `listeners.wss.enabled` enables the secure WebSocket listener. The default `false` keeps the port closed. Set `true` with a certificate and a key. The broker then accepts TLS WebSocket handshakes on `listeners.wss.bind`. Boot fails when the certificate or the key is missing.
@@ -1385,6 +1451,61 @@ Notes:
 - A wrong type fails validation.
 - Related settings sit in the same group.
 
+### `listeners.wss.check_origin_enable`
+
+Whether the secure WebSocket listener validates the HTTP Origin header.
+
+Type: `bool`. Default: `false`. Range: `true | false`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
+### `listeners.wss.allow_origin_absence`
+
+Whether secure WebSocket upgrade requests without an Origin header are accepted.
+
+Type: `bool`. Default: `true`. Range: `true | false`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
+### `listeners.wss.check_origins`
+
+Comma-separated list of allowed Origin values for secure WebSocket upgrades.
+
+Type: `string`. Default: `"http://localhost:18083, http://127.0.0.1:18083"`. Range: `comma-separated origin URLs, max 4096 bytes`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
+### `listeners.wss.proxy_address_header`
+
+HTTP header used to resolve the client IP behind trusted proxies.
+
+Type: `string`. Default: `""`. Range: `HTTP header name or empty`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
+### `listeners.wss.proxy_address_allow`
+
+Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.
+
+Type: `string list`. Default: `[]`. Range: `0..=64 IP or CIDR entries`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
 ### `listeners.api.enabled`
 
 > [!WARNING]
@@ -1458,6 +1579,11 @@ enabled = true
 bind = "0.0.0.0:8083"
 path = "/mqtt"
 native = false
+check_origin_enable = false
+allow_origin_absence = true
+check_origins = "http://localhost:18083, http://127.0.0.1:18083"
+proxy_address_header = ""
+proxy_address_allow = []
 
 [listeners.wss]
 enabled = false
@@ -1472,6 +1598,11 @@ fail_if_no_peer_cert = false
 peer_cert_as_username = "disabled"
 peer_cert_as_clientid = "disabled"
 native = false
+check_origin_enable = false
+allow_origin_absence = true
+check_origins = "http://localhost:18083, http://127.0.0.1:18083"
+proxy_address_header = ""
+proxy_address_allow = []
 
 ```
 
@@ -2181,12 +2312,18 @@ Expose the CoAP gateway.
 > [!WARNING]
 > Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
+### `gateway.coap_allow_insecure_network`
+
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+
 Group file. The docs run boots this file.
 Boot fails on a bad value.
 
 ```toml test
 [gateway]
 coap_bind = ""
+coap_allow_insecure_network = false
 
 ```
 

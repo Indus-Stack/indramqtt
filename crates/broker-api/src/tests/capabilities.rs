@@ -237,6 +237,7 @@ async fn strict_registry_commit_refuses_removed_kind_through_reload() {
             id: "reload-s3t".to_string(),
             connector_type: "s3_tables".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: "{}".to_string(),
         });
     let (status, body) = server
@@ -255,6 +256,7 @@ async fn strict_registry_commit_refuses_removed_kind_through_reload() {
         id: "reload-s3t".to_string(),
         action_type: "s3tables".to_string(),
         enable: true,
+        tenant: "default".to_string(),
         config: "{}".to_string(),
     });
     let (status, body) = server
@@ -287,6 +289,7 @@ async fn strict_registry_commit_refuses_removed_kind_through_reload() {
             id: "commit-s3t".to_string(),
             connector_type: "s3_tables".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: "{}".to_string(),
         }],
     };
@@ -300,6 +303,7 @@ async fn strict_registry_commit_refuses_removed_kind_through_reload() {
             id: "commit-s3t".to_string(),
             action_type: "s3_tables".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: "{}".to_string(),
         }],
     };

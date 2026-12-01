@@ -44,7 +44,8 @@ Set `kind` to `azure_eventhubs` on the v1 API. The v1 route also accepts `azure`
 | `token_ttl_secs` | no | SAS token lifetime. Default 3600. Values clamp to at least 1. |
 | `batch_size` | no | Events per batch. Default 100. A value of 0 is refused. `null` means no row bound. |
 | `batch_bytes` | no | Batch byte limit. Default 1048576. A value of 0 is refused. `null` means no byte bound. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 20. `null` means no time bound. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. `null` means no time bound. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries on 429 and 503. Default 4. `null` means no limit. A value of 0 means no retry. |
 | `initial_backoff_ms` | no | First retry delay. Default 100. Values clamp to at least 1. |
 | `max_backoff_ms` | no | Retry delay ceiling. Default 2500. Values clamp to at least 1. |
@@ -176,6 +177,7 @@ ok
 - Backoff starts at `initial_backoff_ms` and doubles to `max_backoff_ms`. A fresh SAS token covers each attempt and uses `token_ttl_secs`.
 - The connector runs behind the rule engine bounded queue. A slow endpoint sheds load; it never stalls publishers.
 - The tier is enterprise. The kind needs the `azure_eventhubs` feature build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

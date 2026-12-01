@@ -15,6 +15,7 @@ pub mod kerberos;
 pub mod ldap;
 pub mod node_cache;
 pub mod psk;
+pub mod scram;
 pub mod settings;
 #[cfg(test)]
 pub mod test_directory_server;
@@ -78,6 +79,22 @@ pub enum AuthError {
 
 pub type Result<T> = std::result::Result<T, AuthError>;
 
+/// Outcome of one SASL enhanced-authentication step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnhancedAuthStep {
+    /// Server challenge to send in an AUTH (0x18) packet.
+    Continue {
+        method: String,
+        server_first: Vec<u8>,
+        state: scram::ScramServerState,
+    },
+    /// Authentication succeeded with optional server-final data.
+    Success {
+        method: String,
+        server_final: Option<Vec<u8>>,
+    },
+}
+
 #[async_trait]
 pub trait Authenticator: Send + Sync {
     async fn authenticate(
@@ -86,6 +103,29 @@ pub trait Authenticator: Send + Sync {
         username: Option<&str>,
         password: Option<&[u8]>,
     ) -> Result<()>;
+
+    /// Begins an MQTT 5.0 enhanced authentication exchange.
+    async fn enhanced_auth_start(
+        &self,
+        _client_id: &str,
+        _method: &str,
+        _auth_data: Option<&[u8]>,
+    ) -> Result<EnhancedAuthStep> {
+        Err(AuthError::AuthenticationFailed(
+            "enhanced authentication method is not supported".to_string(),
+        ))
+    }
+
+    /// Continues an MQTT 5.0 enhanced authentication exchange.
+    async fn enhanced_auth_continue(
+        &self,
+        _state: scram::ScramServerState,
+        _auth_data: Option<&[u8]>,
+    ) -> Result<EnhancedAuthStep> {
+        Err(AuthError::AuthenticationFailed(
+            "enhanced authentication method is not supported".to_string(),
+        ))
+    }
 }
 
 #[async_trait]
@@ -903,6 +943,7 @@ pub struct UserQuotas {
 struct UserEntry {
     verifier: PasswordVerifier,
     quotas: UserQuotas,
+    scram: Option<scram::ScramCredentials>,
 }
 
 impl MemoryAuth {
@@ -1073,6 +1114,7 @@ impl MemoryAuth {
                 UserEntry {
                     verifier: PasswordVerifier::Locked,
                     quotas: UserQuotas::default(),
+                    scram: None,
                 },
             );
             state
@@ -1327,6 +1369,7 @@ impl MemoryAuth {
                         max_publish_rate: entry.max_publish_rate,
                         max_publish_burst: entry.max_publish_burst,
                     },
+                    scram: None,
                 },
             );
         }
@@ -1525,6 +1568,7 @@ impl MemoryAuth {
                 "mqtt_users.users password for {username:?} cannot be hashed with {algorithm:?} (field `password_hash`)"
             ))
         })?;
+        let scram = scram::derive_credentials(&password);
         {
             let mut tenants = self.tenants_mut();
             if !tenants.contains_key(key) {
@@ -1560,7 +1604,14 @@ impl MemoryAuth {
                 .get(&username)
                 .map(|entry| entry.quotas.clone())
                 .unwrap_or_default();
-            state.users.insert(username, UserEntry { verifier, quotas });
+            state.users.insert(
+                username,
+                UserEntry {
+                    verifier,
+                    quotas,
+                    scram,
+                },
+            );
         }
         zero_bytes(&mut password);
         // Every tenant persists (TM-01): the exported root carries all
@@ -1731,6 +1782,7 @@ impl MemoryAuth {
                     UserEntry {
                         verifier,
                         quotas: UserQuotas::default(),
+                        scram: None,
                     },
                 );
             }
@@ -2731,9 +2783,95 @@ impl Authenticator for MemoryAuth {
         self.authenticate_in_tenant(DEFAULT_TENANT_ID, client_id, username, password)
             .await
     }
+
+    async fn enhanced_auth_start(
+        &self,
+        _client_id: &str,
+        method: &str,
+        auth_data: Option<&[u8]>,
+    ) -> Result<EnhancedAuthStep> {
+        let data = auth_data.ok_or_else(|| {
+            AuthError::AuthenticationFailed("missing SCRAM client-first data".to_string())
+        })?;
+        self.scram_start_in_tenant(DEFAULT_TENANT_ID, method, data)
+    }
+
+    async fn enhanced_auth_continue(
+        &self,
+        state: scram::ScramServerState,
+        auth_data: Option<&[u8]>,
+    ) -> Result<EnhancedAuthStep> {
+        let data = auth_data.ok_or_else(|| {
+            AuthError::AuthenticationFailed("missing SCRAM client-final data".to_string())
+        })?;
+        let server_final = self.scram_finish_in_tenant(&state.tenant, &state, data)?;
+        Ok(EnhancedAuthStep::Success {
+            method: state.algorithm.method_name().to_string(),
+            server_final: Some(server_final),
+        })
+    }
 }
 
 impl MemoryAuth {
+    /// Starts a SCRAM-SHA-256 or SCRAM-SHA-512 challenge for a user in `tenant`.
+    pub fn scram_start_in_tenant(
+        &self,
+        tenant: &str,
+        method: &str,
+        client_first_bytes: &[u8],
+    ) -> Result<EnhancedAuthStep> {
+        let alg = scram::ScramAlgorithm::from_method(method).ok_or_else(|| {
+            AuthError::AuthenticationFailed(format!("unsupported SCRAM method: {method}"))
+        })?;
+        let client_first = scram::parse_client_first(client_first_bytes).ok_or_else(|| {
+            AuthError::AuthenticationFailed("malformed SCRAM client-first-message".to_string())
+        })?;
+        let key = tenant_key(tenant);
+        if !is_default_tenant(key) && !is_valid_tenant_id(key) {
+            return Err(AuthError::AuthenticationFailed(
+                "invalid tenant id".to_string(),
+            ));
+        }
+        let tenants = self.tenants.read();
+        let entry = tenants
+            .get(key)
+            .and_then(|state| state.users.get(&client_first.username))
+            .ok_or_else(|| AuthError::AuthenticationFailed("unknown user for SCRAM".to_string()))?;
+        let creds = entry.scram.as_ref().ok_or_else(|| {
+            AuthError::AuthenticationFailed("user has no SCRAM credentials".to_string())
+        })?;
+        let (server_first, state) =
+            scram::build_server_first(alg, key, &client_first, creds.for_algorithm(alg));
+        Ok(EnhancedAuthStep::Continue {
+            method: alg.method_name().to_string(),
+            server_first,
+            state,
+        })
+    }
+
+    /// Verifies a SCRAM client-final-message for a user in `tenant`.
+    pub fn scram_finish_in_tenant(
+        &self,
+        tenant: &str,
+        state: &scram::ScramServerState,
+        client_final_bytes: &[u8],
+    ) -> Result<Vec<u8>> {
+        let key = tenant_key(tenant);
+        let tenants = self.tenants.read();
+        let entry = tenants
+            .get(key)
+            .and_then(|t| t.users.get(&state.username))
+            .ok_or_else(|| AuthError::AuthenticationFailed("unknown user for SCRAM".to_string()))?;
+        let creds = entry.scram.as_ref().ok_or_else(|| {
+            AuthError::AuthenticationFailed("user has no SCRAM credentials".to_string())
+        })?;
+        scram::verify_client_final(
+            state,
+            creds.for_algorithm(state.algorithm),
+            client_final_bytes,
+        )
+        .ok_or_else(|| AuthError::AuthenticationFailed("invalid SCRAM client proof".to_string()))
+    }
     /// Authenticate one credential pair in one tenant (MT-06): the same
     /// username in two tenants is two independent identities with
     /// independent password hashes. The default tenant keeps today's

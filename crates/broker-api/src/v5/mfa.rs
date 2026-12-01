@@ -137,7 +137,7 @@ fn caller_may_target(caller: &crate::v5::auth::TokenInfo, body: &[u8]) -> Option
                 .into_response(),
         );
     }
-    let scopes = crate::v5::auth::effective_user_scopes(caller.role, &caller.scopes);
+    let scopes = crate::v5::auth::effective_user_scopes(caller.role.clone(), &caller.scopes);
     if scopes.iter().any(|scope| scope == "mfa_management") {
         return None;
     }
