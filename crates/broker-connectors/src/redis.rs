@@ -387,7 +387,11 @@ static SHARED_REDIS_CONNS: OnceLock<SharedRedisPool> = OnceLock::new();
 // Rebuilds reuse it, so an update sends no new handshake.
 fn shared_redis_conn(key: &str) -> SharedRedisConnection {
     let pool = SHARED_REDIS_CONNS.get_or_init(|| StdMutex::new(HashMap::new()));
-    let mut guard = pool.lock().expect("redis pool holds the lock");
+    // The guarded map contains plain data. Recover the poisoned lock.
+    let mut guard = match pool.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
     if let Some(shared) = guard.get(key) {
         return Arc::clone(shared);
     }
@@ -396,6 +400,16 @@ fn shared_redis_conn(key: &str) -> SharedRedisConnection {
         guard.insert(key.to_string(), Arc::clone(&fresh));
     }
     fresh
+}
+
+/// Poison the shared Redis pool lock for tests.
+pub fn poison_redis_pool_for_test() {
+    let pool = SHARED_REDIS_CONNS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let _guard = match pool.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    panic!("poison redis pool lock for test");
 }
 
 /// Build a driver command from one [`RedisCommand`]: the first argv

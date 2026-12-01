@@ -55,6 +55,7 @@ Example action:
 - A missing account, user, key, server, database, schema or pipe answers 400 and names the field.
 - The reference `pipe` becomes the streaming channel name. This mapping is marked for a later parity check.
 - A failed row batch counts one failed forward on the action.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 
@@ -163,7 +164,8 @@ Set `kind` to `snowflake` on the v1 route. The v1 route also accepts `snow` and 
 | `column_mappings` | no | Object of column name to value template. Each value accepts `${topic}`, `${client_id}`, `${qos}`, `${timestamp}`, and `${payload.<field>}`. Default empty, which uses the payload object keys. The v5 route fixes an empty map. |
 | `batch_size` | no | Rows per flush. Default 500. A value of 0 is refused. `null` means no row limit. The v5 route fixes 1. |
 | `batch_bytes` | no | Byte limit for one buffer. Default 4194304 (4 MiB). A value of 0 is refused. `null` means no byte limit. The v5 route fixes 4194304. |
-| `linger_ms` | no | Age in ms that makes a buffered row stale. Default 20. `null` means no time bound. The v5 route fixes 10. |
+| `linger_ms` | no | Age in ms that makes a buffered row stale. Default 100. `null` means no time bound. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries of one failed batch. Default 4. `null` means no retry limit. A value of 0 means no retry. The v5 route fixes 3. |
 | `initial_backoff_ms` | no | Base retry delay in ms. Default 100. A value below 1 reads as 1. The v5 route fixes 100. |
 | `max_backoff_ms` | no | Retry delay ceiling in ms. Default 3000. A value below 1 reads as 1. The v5 route fixes 2000. |

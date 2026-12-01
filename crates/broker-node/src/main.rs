@@ -20,7 +20,7 @@ use broker_session::{
 };
 use broker_storage::stream::{DurableStreamStore, StreamConfig};
 use broker_storage::OfflineQueueStore;
-use broker_storage::{MemoryStore, RetainedStore};
+use broker_storage::{now_ms, RetainedStore};
 #[cfg(test)]
 use brokerlink::FramedTransport;
 use brokerlink::{BrokerFrame, BrokerLinkTransport, OpCode};
@@ -29,6 +29,13 @@ use clap::Parser;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+mod await_rel;
+mod coap_auth;
+mod expiry;
+use expiry::encode_retained_publish_out;
+/// Test harness for the removed link server (R3): drives kernel
+/// frame logic over loopback sockets in tests only.
+mod enhanced_auth;
 /// Shared JWKS fixtures (B5-02): single-sourced in
 /// `crates/broker-auth/src/jwks_test_support.rs` (test-only in both crates),
 /// included here with `#[path]` so there is one copy of the
@@ -37,12 +44,17 @@ use std::sync::Arc;
 #[cfg(test)]
 #[path = "../../broker-auth/src/jwks_test_support.rs"]
 mod jwks_test_support;
-/// Test harness for the removed link server (R3): drives kernel
-/// frame logic over loopback sockets in tests only.
 #[cfg(test)]
 mod link_harness;
 mod native;
+mod recovery;
+mod schema_validation;
 mod source_runtime;
+mod v5_props;
+
+pub(crate) use recovery::{
+    copy_startup_locks_to_api_state, load_defaults_registry_fallback, update_startup_locks,
+};
 /// Test directory server (LDAP). Single-sourced in
 /// `crates/broker-auth/src/test_directory_server.rs` (test-only in both
 /// crates), included here with `#[path]` so there is one copy of the
@@ -967,6 +979,7 @@ fn session_binding_reply(
         Bytes::from(meta),
         Bytes::new(),
     )
+    // INVARIANT: SessionBinding reply frame size is within frame size limits.
     .expect("SessionBinding reply within size bounds")
 }
 
@@ -1011,6 +1024,7 @@ fn session_binding_reply_with_v5(
         Bytes::from(meta),
         Bytes::new(),
     )
+    // INVARIANT: SessionBinding reply frame size is within frame size limits.
     .expect("SessionBinding reply within size bounds")
 }
 
@@ -4429,7 +4443,7 @@ fn route_publish_out_deliveries(
 }
 
 #[derive(Clone)]
-struct Shared {
+pub(crate) struct Shared {
     sessions: Arc<SessionManager>,
     router: Arc<Router>,
     conns: Arc<ConnTable>,
@@ -4757,7 +4771,8 @@ struct Shared {
     /// it into `ApiState` so the endpoint reports the running
     /// configuration instead of defaults. One short read lock per API
     /// boot; never touched on the per-message path.
-    api_listeners: Arc<std::sync::RwLock<Option<Arc<broker_config::schema::ListenersConf>>>>,
+    pub(crate) api_listeners:
+        Arc<std::sync::RwLock<Option<Arc<broker_config::schema::ListenersConf>>>>,
     /// Live listener directory for the v5 listener routes (AP-02):
     /// stored configuration plus the running flag and the socket
     /// control of the kernel-owned rows. Seeded from the boot
@@ -4769,7 +4784,7 @@ struct Shared {
     /// Resolved startup layers for `explain` (SY-02): the winning layer
     /// per setting. `serve_api` shares it into `ApiState` so explain
     /// reports the file, variable or flag that set each value.
-    api_startup_config: Arc<std::sync::RwLock<Option<Arc<LayeredConfig>>>>,
+    pub(crate) api_startup_config: Arc<std::sync::RwLock<Option<Arc<LayeredConfig>>>>,
     /// Per-tenant limit defaults and overrides (TM-06). Defaults come
     /// from the file configuration. Overrides come from the namespace
     /// config. The connect path reads the effective triple. The publish
@@ -4826,7 +4841,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let sessions = Arc::new(SessionManager::new());
         let router = Arc::new(Router::new());
         let conns = Arc::new(ConnTable::default());
@@ -4861,7 +4876,7 @@ impl Shared {
         // NO MQTT LOOPBACK: rule republishes route straight into the local
         // router/mailboxes through this in-memory sink. The same sink
         // serves window-flush republish actions (INDRA-213).
-        let retained: Arc<dyn RetainedStore> = Arc::new(MemoryStore::new());
+        let retained: Arc<dyn RetainedStore> = expiry::new_retained_store(&metrics, &engine);
         let retainer_config = Arc::new(broker_api::v5::retainer::RetainerConfigStore::new());
         let tenant_limits = Arc::new(broker_session::tenant_limits::TenantLimitStore::default());
         let retain_writer = RetainWriter {
@@ -4886,6 +4901,7 @@ impl Shared {
         // Pre-seed end-to-end streaming pipelines connecting Ingress Source -> Rule SQL -> Connector Sink
         let _ = engine.create_rule(
             "factory-telemetry-to-kafka".to_string(),
+            // INVARIANT: Static topic filter "sensors/+/telemetry" is valid syntax.
             TopicFilter::new("sensors/+/telemetry").unwrap(),
             Some("SELECT payload.temperature as temp, payload.pressure as pressure, clientid FROM \"sensors/+/telemetry\" WHERE payload.temperature > 25".to_string()),
             true,
@@ -4895,6 +4911,7 @@ impl Shared {
         );
         let _ = engine.create_rule(
             "critical-alerts-to-webhook".to_string(),
+            // INVARIANT: Static topic filter "sensors/+/alerts" is valid syntax.
             TopicFilter::new("sensors/+/alerts").unwrap(),
             Some("SELECT payload.level as alert_level, payload.msg as message, clientid FROM \"sensors/+/alerts\" WHERE payload.level = 'CRITICAL'".to_string()),
             true,
@@ -4904,6 +4921,7 @@ impl Shared {
         );
         let _ = engine.create_rule(
             "telemetry-to-postgres".to_string(),
+            // INVARIANT: Static topic filter "sensors/+/telemetry" is valid syntax.
             TopicFilter::new("sensors/+/telemetry").unwrap(),
             Some(
                 "SELECT payload.temperature as temp, clientid FROM \"sensors/+/telemetry\""
@@ -5164,7 +5182,12 @@ async fn deliver_delayed_entry(shared: &Shared, entry: DelayedEntry) {
     // The publisher's tenant rides into the deferred pipeline (MT-02):
     // fan-out after the timer stays inside the same tenant it was
     // scheduled in.
-    let deliveries = ingress_pipeline_with_publisher(
+    let v5_props = v5_props::PublishV5Props {
+        format: entry.v5_format,
+        expiry: entry.v5_expiry,
+        users: entry.v5_users,
+    };
+    let deliveries = ingress_pipeline_with_publisher_and_props(
         shared,
         &topic,
         qos,
@@ -5172,6 +5195,7 @@ async fn deliver_delayed_entry(shared: &Shared, entry: DelayedEntry) {
         &payload,
         entry.publisher.as_deref(),
         &entry.publisher_tenant,
+        &v5_props,
     )
     .await;
     let mut enqueued = 0u64;
@@ -5207,7 +5231,7 @@ fn defaults_registry() -> Arc<ConfigRegistry> {
         "indramqtt-kernel-{nanos}-{}-{slot}",
         std::process::id()
     ));
-    Arc::new(ConfigRegistry::load(&dir).expect("validated defaults always load"))
+    Arc::new(load_defaults_registry_fallback(&dir))
 }
 
 /// Load the kernel config registry from `data_dir`.
@@ -5758,7 +5782,14 @@ impl RetainWriter {
     /// dropped while replacements still land. The hard cap in
     /// `broker_storage::MAX_RETAINED_MESSAGES` always applies inside the
     /// store. Retained state never crosses tenants.
-    async fn apply(&self, topic: &Topic, qos: QoS, payload: &Bytes, tenant: &str) {
+    async fn apply(
+        &self,
+        topic: &Topic,
+        qos: QoS,
+        payload: &Bytes,
+        tenant: &str,
+        message_expiry_interval: Option<u32>,
+    ) {
         if payload.is_empty() {
             if let Err(e) = self.retained.clear_retained_in_tenant(topic, tenant).await {
                 warn!("Retained clear failed for {}: {}", topic.as_str(), e);
@@ -5814,7 +5845,13 @@ impl RetainWriter {
             } else {
                 match self
                     .retained
-                    .set_retained_in_tenant_checked(topic.clone(), qos, payload.clone(), tenant)
+                    .set_retained_in_tenant_checked(
+                        topic.clone(),
+                        qos,
+                        payload.clone(),
+                        message_expiry_interval,
+                        tenant,
+                    )
                     .await
                 {
                     Ok(broker_storage::RetainedWriteOutcome::Stored) => {
@@ -5881,13 +5918,20 @@ impl BrokerSink for InMemoryBrokerSink {
         qos: QoS,
         retain: bool,
     ) -> Result<(), broker_rules::RuleEngineError> {
+        schema_validation::validate_republish(
+            topic.as_str(),
+            &payload,
+            &self.metrics,
+            &self.engine,
+        )
+        .await?;
         self.fan_out(
             tenant,
             topic,
             payload,
             qos,
             retain,
-            &PublishV5Props::default(),
+            &v5_props::PublishV5Props::default(),
         )
         .await;
         Ok(())
@@ -5900,9 +5944,17 @@ impl BrokerSink for InMemoryBrokerSink {
         tenant: &str,
         message: broker_rules::RepublishMessage,
     ) -> Result<(), broker_rules::RuleEngineError> {
-        let props = PublishV5Props {
+        schema_validation::validate_republish(
+            message.topic.as_str(),
+            &message.payload,
+            &self.metrics,
+            &self.engine,
+        )
+        .await?;
+        let props = v5_props::PublishV5Props {
             format: message.properties.payload_format,
-            expiry: message.properties.message_expiry,
+            expiry: (message.properties.message_expiry != 0)
+                .then_some(message.properties.message_expiry),
             users: message
                 .properties
                 .user_properties
@@ -5933,7 +5985,7 @@ impl InMemoryBrokerSink {
         payload: Bytes,
         qos: QoS,
         retain: bool,
-        props: &PublishV5Props,
+        props: &v5_props::PublishV5Props,
     ) {
         let _retained_sub_gate = if retain {
             Some(self.retained_subscribe_gate.write().await)
@@ -5942,7 +5994,7 @@ impl InMemoryBrokerSink {
         };
         if retain {
             self.retain_writer
-                .apply(&topic, qos, &payload, tenant)
+                .apply(&topic, qos, &payload, tenant, props.expiry)
                 .await;
         }
         // Rule output must not fire delivery events. It routes here,
@@ -6502,36 +6554,6 @@ where
 /// `0x97` Quota Exceeded and registers nothing.
 /// `$share/<group>/` prefixes are split before routing, ACL checks,
 /// retained fetch, and cluster announce so every downstream stage sees
-/// the plain inner filter. Retained deliveries carry `retain = true` at
-/// `min(subscription QoS, stored QoS)`.
-fn encode_retained_publish_out(
-    conn_id: u64,
-    topic: &Topic,
-    downlink_id: u16,
-    effective_qos: u8,
-    sub_id: u32,
-    payload: Bytes,
-) -> Option<BrokerFrame> {
-    let topic_str = topic.as_str();
-    let sub_id = if sub_id <= broker_router::MAX_SUBSCRIPTION_ID {
-        sub_id
-    } else {
-        0
-    };
-    let mut meta = Vec::with_capacity(2 + topic_str.len() + 2 + 3 + 2 + 4);
-    meta.extend_from_slice(&(topic_str.len() as u16).to_be_bytes());
-    meta.extend_from_slice(topic_str.as_bytes());
-    meta.extend_from_slice(&downlink_id.to_be_bytes());
-    meta.push(effective_qos);
-    meta.push(1u8); // retain: replayed retained state
-    meta.push(0u8);
-    meta.extend_from_slice(&protocol_v5::encode_topic_alias(0));
-    if sub_id != 0 {
-        meta.extend_from_slice(&sub_id.to_be_bytes());
-    }
-    BrokerFrame::new(OpCode::PublishOut, conn_id, 0, Bytes::from(meta), payload).ok()
-}
-
 fn make_pending_retained(
     msg: &broker_storage::StoredMessage,
     effective_qos: u8,
@@ -6547,6 +6569,7 @@ fn make_pending_retained(
         qos,
         payload: msg.payload.clone(),
         sub_id,
+        message_expiry_interval: msg.message_expiry_interval,
     }
 }
 
@@ -7073,6 +7096,7 @@ async fn apply_subscribe(
                     effective,
                     sub_id,
                     msg.payload.clone(),
+                    msg.message_expiry_interval,
                 ) else {
                     continue;
                 };
@@ -7141,12 +7165,15 @@ async fn apply_subscribe(
                             if let Some(session) = owner.as_ref() {
                                 let Some((pid, outcome)) = session
                                     .try_alloc_qos1_downlink_v5_checked_for_conn(
-                                        expected_conn_id,
-                                        msg.topic.clone(),
-                                        QoS::AtLeastOnce,
-                                        true,
-                                        msg.payload.clone(),
-                                        std::time::Instant::now(),
+                                        broker_session::Qos1DownlinkAlloc {
+                                            expected_conn_id,
+                                            topic: msg.topic.clone(),
+                                            qos: QoS::AtLeastOnce,
+                                            retain: true,
+                                            payload: msg.payload.clone(),
+                                            enqueued_at: std::time::Instant::now(),
+                                            message_expiry_interval: msg.message_expiry_interval,
+                                        },
                                     )
                                 else {
                                     if expected_conn_id
@@ -7188,6 +7215,8 @@ async fn apply_subscribe(
                                     msg.topic.clone(),
                                     true,
                                     msg.payload.clone(),
+                                    None,
+                                    msg.message_expiry_interval,
                                 )
                             else {
                                 if expected_conn_id
@@ -7222,6 +7251,7 @@ async fn apply_subscribe(
                             effective,
                             sub_id,
                             msg.payload,
+                            msg.message_expiry_interval,
                         ) {
                             filter_retained.push(routed);
                         } else if let Some(session) = owner.as_ref() {
@@ -7557,21 +7587,25 @@ async fn replay_offline_client(frame: &BrokerFrame, client_id: &str, shared: &Sh
             None => {
                 #[cfg(test)]
                 {
-                    match shared.sessions.get(client_id).filter(|s| {
-                        let cur = *s.conn_id.read();
-                        cur == Some(frame.header.conn_id)
-                            || (cur.is_none() && s.ended_at_ms.read().is_none())
-                    }) {
-                        Some(s) => {
-                            let expected = (*s.conn_id.read()).map(|_| frame.header.conn_id);
-                            (s, expected)
-                        }
+                    match expiry::lookup_replay_session(
+                        &shared.sessions,
+                        client_id,
+                        frame.header.conn_id,
+                    ) {
+                        Some(pair) => pair,
                         None => return 0,
                     }
                 }
                 #[cfg(not(test))]
                 {
-                    return 0;
+                    match expiry::lookup_replay_session(
+                        &shared.sessions,
+                        client_id,
+                        frame.header.conn_id,
+                    ) {
+                        Some(pair) => pair,
+                        None => return 0,
+                    }
                 }
             }
         };
@@ -7659,37 +7693,13 @@ fn resume_replay_locked(
             }
             continue;
         }
-        let routed = match &item {
-            broker_session::PendingReplayItem::Qos1 { entry, .. } => {
-                let topic_str = entry.topic.as_str();
-                let mut meta = Vec::with_capacity(2 + topic_str.len() + 2 + 3);
-                meta.extend_from_slice(&(topic_str.len() as u16).to_be_bytes());
-                meta.extend_from_slice(topic_str.as_bytes());
-                meta.extend_from_slice(&entry.packet_id.to_be_bytes());
-                meta.push(u8::from(entry.qos));
-                meta.push(u8::from(entry.retain));
-                meta.push(1u8); // dup: redelivery of an unacked downlink
-                BrokerFrame::new(
-                    OpCode::PublishOut,
-                    conn_id,
-                    0,
-                    Bytes::from(meta),
-                    entry.payload.clone(),
-                )
-                .ok()
-            }
-            broker_session::PendingReplayItem::Qos2(held) => encode_publish_out_with_dup(
-                conn_id,
-                held.topic.as_str(),
-                held.packet_id,
-                2,
-                held.retain,
-                true,
-                0,
-                &held.payload,
-            ),
-        };
-        let Some(routed) = routed else {
+        let Some(routed) = expiry::encode_pending_replay_item(
+            &item,
+            session,
+            &shared.metrics,
+            &shared.engine,
+            conn_id,
+        ) else {
             continue;
         };
         if v5_encoded_packet_too_large(session, &routed) {
@@ -7758,12 +7768,15 @@ fn resume_pending_retained_locked(
             0u16
         } else if effective == 1 {
             let Some((pid, outcome)) = session.try_alloc_qos1_downlink_v5_checked_for_conn(
-                expected_conn_id,
-                item.topic.clone(),
-                QoS::AtLeastOnce,
-                true,
-                item.payload.clone(),
-                std::time::Instant::now(),
+                broker_session::Qos1DownlinkAlloc {
+                    expected_conn_id,
+                    topic: item.topic.clone(),
+                    qos: QoS::AtLeastOnce,
+                    retain: true,
+                    payload: item.payload.clone(),
+                    enqueued_at: std::time::Instant::now(),
+                    message_expiry_interval: item.message_expiry_interval,
+                },
             ) else {
                 session.push_front_pending_retained(item);
                 break;
@@ -7776,6 +7789,8 @@ fn resume_pending_retained_locked(
                 item.topic.clone(),
                 true,
                 item.payload.clone(),
+                None,
+                item.message_expiry_interval,
             ) else {
                 session.push_front_pending_retained(item);
                 break;
@@ -7789,6 +7804,7 @@ fn resume_pending_retained_locked(
             effective,
             item.sub_id,
             item.payload.clone(),
+            item.message_expiry_interval,
         ) else {
             if effective == 1 {
                 let _ = session.ack_inflight(downlink_id);
@@ -7841,6 +7857,10 @@ fn replay_queued_offline_locked(
     let mut retained = session.take_offline_retained().into_iter();
     let mut unrouted: Vec<QueuedMessage> = Vec::new();
     while let Some(queued) = retained.next() {
+        if expiry::check_and_drop_expired_queued(&queued, session, &shared.metrics, &shared.engine)
+        {
+            continue;
+        }
         if expected_conn_id.is_some_and(|cid| *session.conn_id.read() != Some(cid)) {
             unrouted.push(queued);
             unrouted.extend(retained);
@@ -7865,7 +7885,8 @@ fn replay_queued_offline_locked(
                     retain: queued.retain,
                     payload: queued.payload.clone(),
                     enqueued_at: std::time::Instant::now(),
-                    publish_at_ms: None,
+                    publish_at_ms: queued.publish_at_ms,
+                    message_expiry_interval: queued.message_expiry_interval,
                 }) {
                     Some(InflightTrackOutcome::Tracked) => pid,
                     Some(InflightTrackOutcome::Spilled) => {
@@ -7884,6 +7905,8 @@ fn replay_queued_offline_locked(
                     queued.topic.clone(),
                     queued.retain,
                     queued.payload.clone(),
+                    queued.publish_at_ms,
+                    queued.message_expiry_interval,
                 ) {
                     Some((pid, true)) => pid,
                     Some((pid, false)) => {
@@ -7900,23 +7923,9 @@ fn replay_queued_offline_locked(
                 }
             }
         };
-        let topic_str = queued.topic.as_str();
-        let mut meta = Vec::with_capacity(2 + topic_str.len() + 2 + 3);
-        meta.extend_from_slice(&(topic_str.len() as u16).to_be_bytes());
-        meta.extend_from_slice(topic_str.as_bytes());
-        meta.extend_from_slice(&downlink_id.to_be_bytes());
-        meta.push(u8::from(queued.qos));
-        meta.push(u8::from(queued.retain));
-        meta.push(0u8);
-        let routed = match BrokerFrame::new(
-            OpCode::PublishOut,
-            conn_id,
-            0, // stamped per-destination by ConnTable::route
-            Bytes::from(meta),
-            queued.payload.clone(),
-        ) {
-            Ok(routed) => routed,
-            Err(_) => {
+        let routed = match expiry::encode_offline_publish_out(conn_id, downlink_id, &queued) {
+            Some(routed) => routed,
+            None => {
                 if queued.qos == QoS::AtLeastOnce && downlink_id != 0 {
                     let _ = session.ack_inflight(downlink_id);
                 } else if queued.qos == QoS::ExactlyOnce && downlink_id != 0 {
@@ -8489,12 +8498,30 @@ async fn apply_publish(
         return (ack, Vec::new());
     }
 
+    let val_outcome =
+        schema_validation::validate_publish(shared, frame, &topic, qos, &publisher_session).await;
+    if val_outcome != schema_validation::ValidationOutcome::Pass {
+        let ack = match (val_outcome, qos) {
+            (schema_validation::ValidationOutcome::Drop, QoS::AtLeastOnce) => {
+                pub_ack_reply(frame, packet_id, 0)
+            }
+            (schema_validation::ValidationOutcome::Drop, QoS::ExactlyOnce) => {
+                qos2_reply(OpCode::PubRecOut, frame, packet_id)
+            }
+            _ => None,
+        };
+        return (ack, Vec::new());
+    }
+
     // QoS 2 inbound first phase (D1-01): record the packet id against the
     // publisher session and reply PUBREC. A repeat of the same id before
     // PUBREL is a duplicate: reply PUBREC again without storing or
     // routing a second time. Nothing routes until PUBREL arrives.
     if qos == QoS::ExactlyOnce {
-        return apply_qos2_publish(frame, shared, &topic_str, topic, packet_id, retain).await;
+        return apply_qos2_publish(
+            frame, shared, &topic_str, topic, packet_id, retain, &v5_props,
+        )
+        .await;
     }
 
     // Delayed delivery: ack now (the publisher must not stall), defer
@@ -8504,7 +8531,7 @@ async fn apply_publish(
     if shared.delayed.is_enabled() {
         if let Some((delay_secs, inner)) = strip_delayed_prefix(&topic_str) {
             return apply_delayed_publish(
-                frame, shared, delay_secs, inner, qos, retain, packet_id, tenant,
+                frame, shared, delay_secs, inner, qos, retain, packet_id, tenant, &v5_props,
             )
             .await;
         }
@@ -8587,6 +8614,7 @@ async fn apply_delayed_publish(
     retain: bool,
     packet_id: u16,
     publisher_tenant: &str,
+    v5_props: &v5_props::PublishV5Props,
 ) -> (Option<BrokerFrame>, Vec<(u64, BrokerFrame)>) {
     let inner_topic = match Topic::new(inner.to_string()) {
         Ok(topic) => topic,
@@ -8607,7 +8635,7 @@ async fn apply_delayed_publish(
         // still exists so `hash_clientid` stays stable across the defer.
         // The deferred fan-out stays inside the publisher's tenant (MT-02).
         let publisher = shared.sessions.client_id_for_conn(frame.header.conn_id);
-        let deliveries = ingress_pipeline_with_publisher(
+        let deliveries = ingress_pipeline_with_publisher_and_props(
             shared,
             &inner_topic,
             qos,
@@ -8615,6 +8643,7 @@ async fn apply_delayed_publish(
             &frame.payload,
             publisher.as_deref(),
             publisher_tenant,
+            v5_props,
         )
         .await;
         forward_cluster(shared, &inner_topic, qos, &frame.payload, publisher_tenant).await;
@@ -8681,6 +8710,10 @@ async fn apply_delayed_publish(
         // The publisher's tenant rides into the deferred pipeline (MT-02):
         // fan-out after the timer stays inside the same tenant.
         publisher_tenant: publisher_tenant.to_string(),
+        // Preserve MQTT 5.0 properties from the original publish.
+        v5_format: v5_props.format,
+        v5_expiry: v5_props.expiry,
+        v5_users: v5_props.users.clone(),
     };
     match shared.delayed.persist_and_schedule(entry, delay_secs) {
         Ok(()) => {
@@ -8716,6 +8749,7 @@ async fn apply_qos2_publish(
     topic: Topic,
     packet_id: u16,
     retain: bool,
+    v5_props: &v5_props::PublishV5Props,
 ) -> (Option<BrokerFrame>, Vec<(u64, BrokerFrame)>) {
     if packet_id == 0 {
         return (None, Vec::new());
@@ -8741,15 +8775,46 @@ async fn apply_qos2_publish(
     let stored = session.store_qos2_inbound(
         packet_id,
         Qos2InboundEntry {
+            arrival_at: std::time::Instant::now(),
             topic,
             retain,
             payload: frame.payload.clone(),
+            v5_format: v5_props.format,
+            v5_expiry: v5_props.expiry,
+            v5_users: v5_props.users.clone(),
         },
     );
     if !stored {
-        // Full window (not a duplicate, checked above): no PUBREC so the
-        // publisher retries instead of wedging the session.
-        return (None, Vec::new());
+        // Distinguish between duplicate (packet id already held) and
+        // bound-reached (per-session limit exceeded).
+        let cnt = session.awaiting_rel_cnt.load(Ordering::Relaxed);
+        let max = session.max_awaiting_rel();
+        if cnt < max {
+            // Duplicate: the packet id was already held; bound not full.
+            if session.protocol_version() == 5 {
+                // MQTT 5.0: reply PUBREC with reason code 0x00.
+                return (
+                    qos2_reply_with_reason(OpCode::PubRecOut, frame, packet_id, 0x00),
+                    Vec::new(),
+                );
+            }
+            // MQTT 3.1.1: accept the duplicate, no PUBREC needed.
+            return (None, Vec::new());
+        } else {
+            // Bound reached: the per-session limit has been exceeded.
+            if session.protocol_version() == 5 {
+                // MQTT 5.0: reply PUBREC with reason code 0x93 (max outstanding
+                // messages exceeded). The publisher retries with a new packet id.
+                return (
+                    qos2_reply_with_reason(OpCode::PubRecOut, frame, packet_id, 0x93),
+                    Vec::new(),
+                );
+            }
+            // MQTT 3.1.1: close the TCP connection without sending PUBREC.
+            // The edge will terminate the connection.
+            order_unbound_close(shared, frame.header.conn_id);
+            return (None, Vec::new());
+        }
     }
     let _ = topic_str;
     (qos2_reply(OpCode::PubRecOut, frame, packet_id), Vec::new())
@@ -8814,7 +8879,12 @@ async fn apply_qos2_pubrel(
             if delay_secs == 0 {
                 // B4-02: the QoS 2 publisher id is the PUBREL sender, so the
                 // deferred fan-out hashes the same key as immediate delivery.
-                let deliveries = ingress_pipeline_with_publisher(
+                let v5_props = v5_props::PublishV5Props {
+                    format: stored.v5_format,
+                    expiry: stored.v5_expiry,
+                    users: stored.v5_users.clone(),
+                };
+                let deliveries = ingress_pipeline_with_publisher_and_props(
                     shared,
                     &inner_topic,
                     QoS::ExactlyOnce,
@@ -8822,6 +8892,7 @@ async fn apply_qos2_pubrel(
                     &stored.payload,
                     Some(client_id.as_str()),
                     &publisher_tenant,
+                    &v5_props,
                 )
                 .await;
                 forward_cluster(
@@ -8851,9 +8922,13 @@ async fn apply_qos2_pubrel(
                     let _ = session.store_qos2_inbound(
                         packet_id,
                         Qos2InboundEntry {
+                            arrival_at: std::time::Instant::now(),
                             topic: stored.topic.clone(),
                             retain: stored.retain,
                             payload: stored.payload.clone(),
+                            v5_format: stored.v5_format,
+                            v5_expiry: stored.v5_expiry,
+                            v5_users: stored.v5_users.clone(),
                         },
                     );
                     return (None, deliveries);
@@ -8883,6 +8958,10 @@ async fn apply_qos2_pubrel(
                 // The publisher's tenant rides into the deferred pipeline:
                 // fan-out after the timer stays inside the same tenant.
                 publisher_tenant: publisher_tenant.clone(),
+                // Preserve MQTT 5.0 properties from the original publish.
+                v5_format: stored.v5_format,
+                v5_expiry: stored.v5_expiry,
+                v5_users: stored.v5_users.clone(),
             };
             if let Err(e) = shared.delayed.persist_and_schedule(entry, delay_secs) {
                 // The scheduler already bumped the matching drop counter;
@@ -8895,7 +8974,12 @@ async fn apply_qos2_pubrel(
         }
     }
     // B4-02: QoS 2 second phase hashes the original publisher id.
-    let deliveries = ingress_pipeline_with_publisher(
+    let v5_props = v5_props::PublishV5Props {
+        format: stored.v5_format,
+        expiry: stored.v5_expiry,
+        users: stored.v5_users.clone(),
+    };
+    let deliveries = ingress_pipeline_with_publisher_and_props(
         shared,
         &stored.topic,
         QoS::ExactlyOnce,
@@ -8903,6 +8987,7 @@ async fn apply_qos2_pubrel(
         &stored.payload,
         Some(client_id.as_str()),
         &publisher_tenant,
+        &v5_props,
     )
     .await;
     forward_cluster(
@@ -9105,7 +9190,7 @@ async fn ingress_pipeline_with_publisher(
     publisher: Option<&str>,
     publisher_tenant: &str,
 ) -> Vec<(u64, BrokerFrame)> {
-    let empty = PublishV5Props::default();
+    let empty = v5_props::PublishV5Props::default();
     ingress_pipeline_with_publisher_and_props(
         shared,
         topic,
@@ -9132,7 +9217,7 @@ async fn ingress_pipeline_with_publisher_and_props(
     payload: &Bytes,
     publisher: Option<&str>,
     publisher_tenant: &str,
-    v5: &PublishV5Props,
+    v5: &v5_props::PublishV5Props,
 ) -> Vec<(u64, BrokerFrame)> {
     // Message transformations (W3-32) run first on ingress, before
     // retained writes and rule dispatch, so retained state and rules
@@ -9187,7 +9272,7 @@ async fn ingress_pipeline_with_publisher_and_props(
             let gate = shared.retained_subscribe_gate.write().await;
             shared
                 .retain_writer
-                .apply(topic, qos, payload, publisher_tenant)
+                .apply(topic, qos, payload, publisher_tenant, v5.expiry)
                 .await;
             Some(gate)
         } else {
@@ -9481,6 +9566,14 @@ async fn run_coap_gateway(shared: Shared, socket: Arc<tokio::net::UdpSocket>) {
             Ok(req) => req,
             Err(_) => continue,
         };
+        if req.is_connection_path() {
+            coap_auth::handle_connection(&shared, &req, peer, &socket).await;
+            continue;
+        }
+        if let Some(err_resp) = coap_auth::check_request_auth(&shared, &req).await {
+            let _ = socket.send_to(&err_resp.encode(), peer).await;
+            continue;
+        }
         match req.code {
             CoapCode::POST | CoapCode::PUT => {
                 let Some(topic_str) = CoapGatewayHandler::coap_topic(&req) else {
@@ -9894,7 +9987,7 @@ fn build_downlink_frames_with_publisher(
     publisher_tenant: &str,
     engine: Option<&Arc<RuleEngine>>,
 ) -> Vec<(u64, BrokerFrame)> {
-    let empty = PublishV5Props::default();
+    let empty = v5_props::PublishV5Props::default();
     build_downlink_frames_with_publisher_and_props(
         router,
         sessions,
@@ -9927,7 +10020,7 @@ fn build_downlink_frames_with_publisher_and_props(
     payload: &Bytes,
     publisher: Option<&str>,
     publisher_tenant: &str,
-    v5: &PublishV5Props,
+    v5: &v5_props::PublishV5Props,
     engine: Option<&Arc<RuleEngine>>,
 ) -> Vec<(u64, BrokerFrame)> {
     let qos_raw = u8::from(qos);
@@ -10024,6 +10117,7 @@ fn build_downlink_frames_with_publisher_and_props(
                                 delivered_retain,
                                 shared.clone(),
                                 std::time::Instant::now(),
+                                v5.expiry,
                             ) else {
                                 metrics.inc_inflight_dropped();
                                 continue;
@@ -10039,11 +10133,23 @@ fn build_downlink_frames_with_publisher_and_props(
                                     metrics.inc_inflight_spill_evicted();
                                 }
                             }
+                            if expiry::check_and_drop_expired_inflight(
+                                &session,
+                                downlink_id,
+                                metrics,
+                                engine.map(|e| &**e),
+                                topic_str,
+                                effective,
+                            ) {
+                                continue;
+                            }
                         } else if effective == 2 {
                             let Some((pid, tracked)) = session.try_alloc_qos2_outbound_v5_checked(
                                 topic.clone(),
                                 delivered_retain,
                                 shared.clone(),
+                                Some(broker_storage::now_ms()),
+                                v5.expiry,
                             ) else {
                                 metrics.inc_inflight_dropped();
                                 continue;
@@ -10051,6 +10157,15 @@ fn build_downlink_frames_with_publisher_and_props(
                             downlink_id = pid;
                             if !tracked {
                                 metrics.inc_inflight_dropped();
+                            }
+                            if expiry::check_and_drop_expired_qos2_outbound(
+                                &session,
+                                downlink_id,
+                                metrics,
+                                engine.map(|e| &**e),
+                                topic_str,
+                            ) {
+                                continue;
                             }
                         }
                         // B4-05 outbound aliases: assign (or reuse) one
@@ -10072,7 +10187,7 @@ fn build_downlink_frames_with_publisher_and_props(
                                 .or_else(|| session.assign_outbound_alias(topic))
                                 .unwrap_or(0)
                         };
-                        if let Some(frame) = encode_publish_out_full_with_props(
+                        if let Some(frame) = v5_props::encode_publish_out_full_with_props(
                             conn_id,
                             topic_str,
                             downlink_id,
@@ -10139,7 +10254,8 @@ fn build_downlink_frames_with_publisher_and_props(
                                     qos: QoS::try_from(effective).unwrap_or(QoS::AtMostOnce),
                                     retain: delivered_retain,
                                     payload: shared.clone(),
-                                    publish_at_ms: None,
+                                    publish_at_ms: Some(now_ms()),
+                                    message_expiry_interval: v5.expiry,
                                 },
                                 sessions.max_offline_queue(),
                             );
@@ -10184,7 +10300,7 @@ fn build_downlink_frames_with_publisher_and_props(
                 // router-registered conn_id (same no-local/RAP/sub-id
                 // semantics as the session path above).
                 let downlink_id = if effective == 0 { 0u16 } else { 1u16 };
-                if let Some(frame) = encode_publish_out_full_with_props(
+                if let Some(frame) = v5_props::encode_publish_out_full_with_props(
                     sub.conn_id,
                     topic_str,
                     downlink_id,
@@ -10374,11 +10490,14 @@ fn encode_publish_out(
         payload.clone(),
     )
     .ok()?;
-    debug_assert_eq!(decode_publish_out_alias(&frame.metadata), Some(0));
-    debug_assert_eq!(decode_publish_out_sub_id(&frame.metadata), Some(0));
+    debug_assert_eq!(v5_props::decode_publish_out_alias(&frame.metadata), Some(0));
     debug_assert_eq!(
-        decode_publish_out_props(&frame.metadata),
-        Some(PublishV5Props::default())
+        v5_props::decode_publish_out_sub_id(&frame.metadata),
+        Some(0)
+    );
+    debug_assert_eq!(
+        v5_props::decode_publish_out_props(&frame.metadata),
+        Some(v5_props::PublishV5Props::default())
     );
     Some(frame)
 }
@@ -10429,153 +10548,18 @@ fn encode_publish_out_with_dup(
         payload.clone(),
     )
     .ok()?;
-    debug_assert_eq!(decode_publish_out_alias(&frame.metadata), Some(alias));
-    debug_assert_eq!(decode_publish_out_sub_id(&frame.metadata), Some(0));
     debug_assert_eq!(
-        decode_publish_out_props(&frame.metadata),
-        Some(PublishV5Props::default())
+        v5_props::decode_publish_out_alias(&frame.metadata),
+        Some(alias)
     );
-    Some(frame)
-}
-
-/// Encode one `PublishOut` frame with its X1-03 subscription identifier
-/// (0 = absent, never encoded as a property on version-4 sockets; the
-/// edge omits the property when 0 so 3.1.1 bytes stay identical).
-/// `sub_id` is one matching subscription's identifier (bounded by
-/// [`broker_router::MAX_SUBSCRIPTION_ID`]); a delivery matching N
-/// filters fans out as N frames each carrying its own identifier, so one
-/// frame never accumulates an unbounded id list. One frame per match
-/// keeps the pre-v5 fan-out, so version-4 duplicates stay unchanged.
-#[allow(clippy::too_many_arguments)]
-fn encode_publish_out_full(
-    conn_id: u64,
-    topic: &str,
-    packet_id: u16,
-    qos: u8,
-    retain: bool,
-    dup: bool,
-    alias: u16,
-    sub_id: u32,
-    payload: &Bytes,
-) -> Option<BrokerFrame> {
-    let empty = PublishV5Props::default();
-    encode_publish_out_full_with_props(
-        conn_id, topic, packet_id, qos, retain, dup, alias, sub_id, payload, &empty,
-    )
-}
-
-/// Encode one `PublishOut` frame with its X1-03 subscription identifier
-/// plus the forwarded v5 properties (payload format, message expiry,
-/// user properties). Empty properties encode exactly like
-/// [`encode_publish_out_full`] (bytes identical); non-empty properties
-/// append `Format:8 | Expiry:32be | UserCount:16be | pairs' after the
-/// `SubId:32be` trailer. The edge omits the whole section toward
-/// version-4 sockets so 3.1.1 bytes stay identical, and version-5
-/// sockets observe what the publisher sent. User pairs are bounded by
-/// [`MAX_PUBLISH_V5_USERS`] / [`MAX_PUBLISH_V5_STRING`] (fail closed:
-/// over-bound properties fall back to no properties, never half a
-/// section).
-#[allow(clippy::too_many_arguments)]
-fn encode_publish_out_full_with_props(
-    conn_id: u64,
-    topic: &str,
-    packet_id: u16,
-    qos: u8,
-    retain: bool,
-    dup: bool,
-    alias: u16,
-    sub_id: u32,
-    payload: &Bytes,
-    v5: &PublishV5Props,
-) -> Option<BrokerFrame> {
-    if v5.is_empty() {
-        if sub_id == 0 || sub_id > broker_router::MAX_SUBSCRIPTION_ID {
-            return encode_publish_out_with_dup(
-                conn_id, topic, packet_id, qos, retain, dup, alias, payload,
-            );
-        }
-        let mut meta = Vec::with_capacity(2 + topic.len() + 2 + 3 + 2 + 4);
-        meta.extend_from_slice(&(topic.len() as u16).to_be_bytes());
-        meta.extend_from_slice(topic.as_bytes());
-        meta.extend_from_slice(&packet_id.to_be_bytes());
-        meta.push(qos);
-        meta.push(u8::from(retain));
-        meta.push(u8::from(dup));
-        meta.extend_from_slice(&protocol_v5::encode_topic_alias(alias));
-        meta.extend_from_slice(&sub_id.to_be_bytes());
-        let frame = BrokerFrame::new(
-            OpCode::PublishOut,
-            conn_id,
-            0, // stamped per-destination by ConnTable::route
-            Bytes::from(meta),
-            payload.clone(),
-        )
-        .ok()?;
-        debug_assert_eq!(decode_publish_out_alias(&frame.metadata), Some(alias));
-        debug_assert_eq!(decode_publish_out_sub_id(&frame.metadata), Some(sub_id));
-        debug_assert_eq!(
-            decode_publish_out_props(&frame.metadata),
-            Some(PublishV5Props::default())
-        );
-        return Some(frame);
-    }
-    if v5.format != 0 && v5.format != 1 {
-        return encode_publish_out_full(
-            conn_id, topic, packet_id, qos, retain, dup, alias, sub_id, payload,
-        );
-    }
-    if v5.users.len() > MAX_PUBLISH_V5_USERS {
-        return encode_publish_out_full(
-            conn_id, topic, packet_id, qos, retain, dup, alias, sub_id, payload,
-        );
-    }
-    for (k, val) in &v5.users {
-        if k.is_empty() || k.len() > MAX_PUBLISH_V5_STRING || val.len() > MAX_PUBLISH_V5_STRING {
-            return encode_publish_out_full(
-                conn_id, topic, packet_id, qos, retain, dup, alias, sub_id, payload,
-            );
-        }
-        if std::str::from_utf8(k).is_err() || std::str::from_utf8(val).is_err() {
-            return encode_publish_out_full(
-                conn_id, topic, packet_id, qos, retain, dup, alias, sub_id, payload,
-            );
-        }
-    }
-    let mut meta =
-        Vec::with_capacity(2 + topic.len() + 2 + 3 + 2 + 4 + 1 + 4 + 2 + v5.users.len() * 8);
-    meta.extend_from_slice(&(topic.len() as u16).to_be_bytes());
-    meta.extend_from_slice(topic.as_bytes());
-    meta.extend_from_slice(&packet_id.to_be_bytes());
-    meta.push(qos);
-    meta.push(u8::from(retain));
-    meta.push(u8::from(dup));
-    meta.extend_from_slice(&protocol_v5::encode_topic_alias(alias));
-    let stored_sub = if sub_id == 0 || sub_id > broker_router::MAX_SUBSCRIPTION_ID {
-        0u32
-    } else {
-        sub_id
-    };
-    meta.extend_from_slice(&stored_sub.to_be_bytes());
-    meta.push(v5.format);
-    meta.extend_from_slice(&v5.expiry.to_be_bytes());
-    meta.extend_from_slice(&(v5.users.len() as u16).to_be_bytes());
-    for (k, val) in &v5.users {
-        meta.extend_from_slice(&(k.len() as u16).to_be_bytes());
-        meta.extend_from_slice(k);
-        meta.extend_from_slice(&(val.len() as u16).to_be_bytes());
-        meta.extend_from_slice(val);
-    }
-    let frame = BrokerFrame::new(
-        OpCode::PublishOut,
-        conn_id,
-        0, // stamped per-destination by ConnTable::route
-        Bytes::from(meta),
-        payload.clone(),
-    )
-    .ok()?;
-    debug_assert_eq!(decode_publish_out_alias(&frame.metadata), Some(alias));
-    debug_assert_eq!(decode_publish_out_sub_id(&frame.metadata), Some(stored_sub));
-    debug_assert_eq!(decode_publish_out_props(&frame.metadata), Some(v5.clone()));
+    debug_assert_eq!(
+        v5_props::decode_publish_out_sub_id(&frame.metadata),
+        Some(0)
+    );
+    debug_assert_eq!(
+        v5_props::decode_publish_out_props(&frame.metadata),
+        Some(v5_props::PublishV5Props::default())
+    );
     Some(frame)
 }
 
@@ -11277,39 +11261,9 @@ fn encode_subscribe_meta_v5(packet_id: u16, client_id: &str, subs: &[(&str, u8, 
 /// protocol error, DISCONNECT 0x94). A zero-length topic is accepted only
 /// when the alias section is present (alias-by-reference); otherwise the
 /// topic must be non-empty as before.
-/// Largest v5 publish user-properties section accepted on the
-/// BrokerLink publish path (X1-03, bytes). Reason: one publish section
-/// must leave room for the topic, ids and alias inside the 65535-byte
-/// BrokerLink meta cap; 4 KiB covers realistic inbound properties while
-/// failing oversized blocks closed instead of routing half a publish.
-/// At most 16 pairs (mirrors the edge `MAX_V5_USER_PROPS` bound).
-const MAX_PUBLISH_V5_SECTION_LEN: usize = 4096;
-const MAX_PUBLISH_V5_USERS: usize = 16;
-const MAX_PUBLISH_V5_STRING: usize = 1024;
-
-/// X1-03 inbound v5 publish properties carried toward delivery.
-/// `format` is the payload-format indicator (0|1), `expiry` the
-/// message-expiry interval (seconds, carried without enforcement: the
-/// task scope is decode-and-forward), and `users` the bounded
-/// user-property pairs.
-/// Reason: the specification requires decode/forward of these
-/// properties; they ride the `PublishOut` meta trailing section so a
-/// version-5 subscriber observes what the publisher sent, while
-/// version-4 deliveries omit them (bytes identical).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct PublishV5Props {
-    format: u8,
-    expiry: u32,
-    users: Vec<(Vec<u8>, Vec<u8>)>,
-}
-
-impl PublishV5Props {
-    fn is_empty(&self) -> bool {
-        self.format == 0 && self.expiry == 0 && self.users.is_empty()
-    }
-}
-
-fn decode_publish_meta(meta: &[u8]) -> Option<(String, u16, u8, bool, u16, bool, PublishV5Props)> {
+fn decode_publish_meta(
+    meta: &[u8],
+) -> Option<(String, u16, u8, bool, u16, bool, v5_props::PublishV5Props)> {
     if meta.len() < 2 + 2 + 3 {
         return None;
     }
@@ -11329,7 +11283,7 @@ fn decode_publish_meta(meta: &[u8]) -> Option<(String, u16, u8, bool, u16, bool,
     } else if meta.len() != old_len && meta.len() != new_len {
         return None;
     } else {
-        PublishV5Props::default()
+        v5_props::PublishV5Props::default()
     };
     if meta.len() < 2 + topic_len + 2 + 3 {
         return None;
@@ -11378,12 +11332,12 @@ fn decode_publish_meta(meta: &[u8]) -> Option<(String, u16, u8, bool, u16, bool,
 /// Parse one X1-03 v5 publish trailing section (`Alias:16be |
 /// Format:8 | Expiry:32be | UserCount:16be | pairs') after the fixed
 /// publish head. `None` on any truncation or over-bound value.
-fn decode_publish_v5_section(meta: &[u8], topic_len: usize) -> Option<PublishV5Props> {
+fn decode_publish_v5_section(meta: &[u8], topic_len: usize) -> Option<v5_props::PublishV5Props> {
     let old_len = 2 + topic_len + 2 + 3;
     if meta.len() < old_len + 2 + 1 + 4 + 2 {
         return None;
     }
-    if meta.len() > old_len + 2 + MAX_PUBLISH_V5_SECTION_LEN {
+    if meta.len() > old_len + 2 + v5_props::MAX_PUBLISH_V5_SECTION_LEN {
         return None;
     }
     let base = 2 + topic_len;
@@ -11391,14 +11345,14 @@ fn decode_publish_v5_section(meta: &[u8], topic_len: usize) -> Option<PublishV5P
     if format != 0 && format != 1 {
         return None;
     }
-    let expiry = u32::from_be_bytes([
+    let expiry = Some(u32::from_be_bytes([
         meta[base + 8],
         meta[base + 9],
         meta[base + 10],
         meta[base + 11],
-    ]);
+    ]));
     let user_count = u16::from_be_bytes([meta[base + 12], meta[base + 13]]) as usize;
-    if user_count > MAX_PUBLISH_V5_USERS {
+    if user_count > v5_props::MAX_PUBLISH_V5_USERS {
         return None;
     }
     let mut cursor = base + 14;
@@ -11408,7 +11362,10 @@ fn decode_publish_v5_section(meta: &[u8], topic_len: usize) -> Option<PublishV5P
             return None;
         }
         let k_len = u16::from_be_bytes([meta[cursor], meta[cursor + 1]]) as usize;
-        if k_len == 0 || k_len > MAX_PUBLISH_V5_STRING || meta.len() < cursor + 2 + k_len + 2 {
+        if k_len == 0
+            || k_len > v5_props::MAX_PUBLISH_V5_STRING
+            || meta.len() < cursor + 2 + k_len + 2
+        {
             return None;
         }
         let key = meta[cursor + 2..cursor + 2 + k_len].to_vec();
@@ -11417,7 +11374,7 @@ fn decode_publish_v5_section(meta: &[u8], topic_len: usize) -> Option<PublishV5P
         }
         cursor += 2 + k_len;
         let v_len = u16::from_be_bytes([meta[cursor], meta[cursor + 1]]) as usize;
-        if v_len > MAX_PUBLISH_V5_STRING || meta.len() < cursor + 2 + v_len {
+        if v_len > v5_props::MAX_PUBLISH_V5_STRING || meta.len() < cursor + 2 + v_len {
             return None;
         }
         let value = meta[cursor + 2..cursor + 2 + v_len].to_vec();
@@ -11430,7 +11387,7 @@ fn decode_publish_v5_section(meta: &[u8], topic_len: usize) -> Option<PublishV5P
     if cursor != meta.len() {
         return None;
     }
-    Some(PublishV5Props {
+    Some(v5_props::PublishV5Props {
         format,
         expiry,
         users,
@@ -11674,140 +11631,6 @@ fn resolve_inbound_alias_topic(
     }
 }
 
-/// Read the outbound alias out of a `PublishOut` downlink frame.
-/// Pre-alias frames (old length) read as alias 0. Read by the edge on
-/// delivery, verified by the kernel write path (`encode_publish_out_with_dup`
-/// round-trips it back here), and by the B4-05 tests. X1-03 frames carry
-/// a trailing subscription identifier (`old_len + 2 + 4`) and read the
-/// same alias bytes; X1-03 forwarded-property frames carry a further
-/// v5 section and read the same alias bytes.
-fn decode_publish_out_alias(meta: &[u8]) -> Option<u16> {
-    if meta.len() < 7 {
-        return None;
-    }
-    let topic_len = u16::from_be_bytes([meta[0], meta[1]]) as usize;
-    let old_len = 2 + topic_len + 2 + 3;
-    if meta.len() == old_len {
-        return Some(0);
-    }
-    if meta.len() >= old_len + 2 {
-        if meta.len() < old_len + 2 {
-            return None;
-        }
-        let base = 2 + topic_len;
-        if meta.len() < base + 7 {
-            return None;
-        }
-        return Some(u16::from_be_bytes([meta[base + 5], meta[base + 6]]));
-    }
-    None
-}
-
-/// Read the X1-03 subscription identifier out of a `PublishOut`
-/// downlink frame. Pre-alias and alias-only frames read as 0 (absent,
-/// so version-4 sockets observe no property). Over-maximum values read
-/// as 0 (fail closed, never a stored invalid identifier). Forwarded
-/// v5-property frames read the same trailer bytes.
-fn decode_publish_out_sub_id(meta: &[u8]) -> Option<u32> {
-    if meta.len() < 7 {
-        return None;
-    }
-    let topic_len = u16::from_be_bytes([meta[0], meta[1]]) as usize;
-    let old_len = 2 + topic_len + 2 + 3;
-    if meta.len() == old_len || meta.len() == old_len + 2 {
-        return Some(0);
-    }
-    if meta.len() >= old_len + 2 + 4 {
-        let base = 2 + topic_len;
-        let raw = u32::from_be_bytes([
-            meta[base + 7],
-            meta[base + 8],
-            meta[base + 9],
-            meta[base + 10],
-        ]);
-        if raw > broker_router::MAX_SUBSCRIPTION_ID {
-            return Some(0);
-        }
-        return Some(raw);
-    }
-    None
-}
-
-/// Read the X1-03 forwarded v5 properties out of a `PublishOut`
-/// downlink frame. Pre-alias, alias-only and alias-plus-sub-id frames
-/// read as the default (no properties). Forwarded frames carry
-/// `Format:8 | Expiry:32be | UserCount:16be | pairs' after the
-/// `SubId:32be` trailer; truncation or over-bound values fail the
-/// frame (`None`).
-fn decode_publish_out_props(meta: &[u8]) -> Option<PublishV5Props> {
-    if meta.len() < 7 {
-        return None;
-    }
-    let topic_len = u16::from_be_bytes([meta[0], meta[1]]) as usize;
-    let old_len = 2 + topic_len + 2 + 3;
-    if meta.len() == old_len || meta.len() == old_len + 2 || meta.len() == old_len + 2 + 4 {
-        return Some(PublishV5Props::default());
-    }
-    if meta.len() < old_len + 2 + 4 + 1 + 4 + 2 {
-        return None;
-    }
-    if meta.len() > old_len + 2 + 4 + MAX_PUBLISH_V5_SECTION_LEN {
-        return None;
-    }
-    let base = 2 + topic_len;
-    let format = meta[base + 11];
-    if format != 0 && format != 1 {
-        return None;
-    }
-    let expiry = u32::from_be_bytes([
-        meta[base + 12],
-        meta[base + 13],
-        meta[base + 14],
-        meta[base + 15],
-    ]);
-    let user_count = u16::from_be_bytes([meta[base + 16], meta[base + 17]]) as usize;
-    if user_count > MAX_PUBLISH_V5_USERS {
-        return None;
-    }
-    let mut cursor = base + 18;
-    let mut users = Vec::with_capacity(user_count);
-    for _ in 0..user_count {
-        if meta.len() < cursor + 2 {
-            return None;
-        }
-        let k_len = u16::from_be_bytes([meta[cursor], meta[cursor + 1]]) as usize;
-        if k_len == 0 || k_len > MAX_PUBLISH_V5_STRING || meta.len() < cursor + 2 + k_len + 2 {
-            return None;
-        }
-        let key = meta[cursor + 2..cursor + 2 + k_len].to_vec();
-        if std::str::from_utf8(&key).is_err() {
-            return None;
-        }
-        cursor += 2 + k_len;
-        if meta.len() < cursor + 2 {
-            return None;
-        }
-        let v_len = u16::from_be_bytes([meta[cursor], meta[cursor + 1]]) as usize;
-        if v_len > MAX_PUBLISH_V5_STRING || meta.len() < cursor + 2 + v_len {
-            return None;
-        }
-        let value = meta[cursor + 2..cursor + 2 + v_len].to_vec();
-        if std::str::from_utf8(&value).is_err() {
-            return None;
-        }
-        users.push((key, value));
-        cursor += 2 + v_len;
-    }
-    if cursor != meta.len() {
-        return None;
-    }
-    Some(PublishV5Props {
-        format,
-        expiry,
-        users,
-    })
-}
-
 /// Decode `UnbindMeta` into the client id.
 fn decode_unbind_meta(meta: &[u8]) -> Option<String> {
     decode_unbind_meta_full(meta).map(|(client_id, _)| client_id)
@@ -11915,6 +11738,7 @@ async fn shutdown(shared: &Shared) {
         shared.engine.connectors().flush_all(),
     )
     .await;
+    shared.engine.connectors().report_unsent();
     // Flush durable state. Each append already flushes and fsyncs, so
     // only the directory entry still needs a sync for renames.
     if let Some(store) = shared.sessions.offline_store() {
@@ -12151,9 +11975,6 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
     // SY-02: share the boot-resolved listeners and startup provenance so
     // `GET /listeners` and `explain` report the running configuration
     // instead of defaults. `None` in tests keeps the defaults behaviour.
-    if let Some(listeners) = shared.api_listeners.read().expect("listeners lock").clone() {
-        state.listeners = listeners;
-    }
     // AP-02: share the live listener directory so the v5 listener routes
     // read the boot configuration plus the running flags the kernel
     // controls, and management writes reach the bound sockets.
@@ -12162,19 +11983,7 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
     // boot values. One `Arc` clone; the handler takes two atomic loads
     // per request.
     state.mcp = shared.mcp.clone();
-    if let Some(startup) = shared
-        .api_startup_config
-        .read()
-        .expect("startup config lock")
-        .clone()
-    {
-        // MC-02: apply the `mcp` section to the management switch.
-        // Disabled answers 404 on `POST /mcp`. Read-only lists and runs
-        // read tools only.
-        let mcp = startup.config().mcp.clone();
-        state.mcp.apply(mcp.enabled, mcp.read_only);
-        *state.startup_config.write().expect("startup config lock") = Some(startup);
-    }
+    copy_startup_locks_to_api_state(&shared, &mut state);
     let conns = shared.conns.clone();
     tokio::spawn(async move {
         while let Some(frame) = edge_rx.recv().await {
@@ -12734,18 +12543,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // the live session manager, so kept values bound new sessions from
     // the first connection. A fresh registry holds defaults, so skip it
     // and keep the layered session config (file and `INDRA_` vars).
-    {
-        let zone = shared.config.snapshot().global_zone.clone();
-        if zone != broker_config::GlobalZoneConf::default() {
-            shared
-                .sessions
-                .set_max_qos1_inflight(zone.max_inflight as usize);
-            shared
-                .sessions
-                .set_max_offline_queue(zone.max_mqueue_len.map(|len| len as usize));
-            shared.sessions.set_max_topic_alias(zone.max_topic_alias);
-        }
+    let zone = shared.config.snapshot().global_zone.clone();
+    if zone != broker_config::GlobalZoneConf::default() {
+        shared
+            .sessions
+            .set_max_qos1_inflight(zone.max_inflight as usize);
+        shared
+            .sessions
+            .set_max_offline_queue(zone.max_mqueue_len.map(|len| len as usize));
+        shared.sessions.set_max_topic_alias(zone.max_topic_alias);
+        shared.sessions.set_max_awaiting_rel(zone.max_awaiting_rel);
+        shared
+            .sessions
+            .set_await_rel_timeout(zone.await_rel_timeout);
     }
+    // PV-11: start the awaiting-PUBREL expiration timer loop.
+    // The timer checks every 30 s (or min(30s, live_timeout)) whether any
+    // stored QoS 2 inbound message has exceeded await_rel_timeout and drops
+    // it if so. Reads the live timeout from the session manager on every
+    // sweep so runtime PUT updates take effect without restart.
+    await_rel::run_await_rel_loop(shared.sessions.clone(), shared.metrics.clone());
     // Rule spill buffer (B4-07): opt-in via `rules_engine.spill_dir`, before
     // the rules seed so the restored rules land in the engine that will
     // serve them. Empty keeps today's memory-only `DropOldest` input.
@@ -12776,6 +12593,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 broker_rules_enterprise::attach(&engine);
                 let _ = engine.create_rule(
                     "factory-telemetry-to-kafka".to_string(),
+                    // INVARIANT: Static topic filter "sensors/+/telemetry" is valid syntax.
                     TopicFilter::new("sensors/+/telemetry").unwrap(),
                     Some("SELECT payload.temperature as temp, payload.pressure as pressure, clientid FROM \"sensors/+/telemetry\" WHERE payload.temperature > 25".to_string()),
                     true,
@@ -12785,6 +12603,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 let _ = engine.create_rule(
                     "critical-alerts-to-webhook".to_string(),
+                    // INVARIANT: Static topic filter "sensors/+/alerts" is valid syntax.
                     TopicFilter::new("sensors/+/alerts").unwrap(),
                     Some("SELECT payload.level as alert_level, payload.msg as message, clientid FROM \"sensors/+/alerts\" WHERE payload.level = 'CRITICAL'".to_string()),
                     true,
@@ -12794,6 +12613,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 let _ = engine.create_rule(
                     "telemetry-to-postgres".to_string(),
+                    // INVARIANT: Static topic filter "sensors/+/telemetry" is valid syntax.
                     TopicFilter::new("sensors/+/telemetry").unwrap(),
                     Some(
                         "SELECT payload.temperature as temp, clientid FROM \"sensors/+/telemetry\""
@@ -13181,11 +13001,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // flag is the bind the kernel actually listens on.
         let mut listeners = cfg.listeners.clone();
         listeners.api.bind = args.api_bind.clone();
-        *shared.api_listeners.write().expect("listeners lock") = Some(Arc::new(listeners));
-        *shared
-            .api_startup_config
-            .write()
-            .expect("startup config lock") = Some(Arc::new(layered.clone()));
+        update_startup_locks(&shared, listeners, layered.clone());
         let api_shared = shared.clone();
         tokio::spawn(async move {
             if let Err(e) = serve_api(listener, api_shared).await {

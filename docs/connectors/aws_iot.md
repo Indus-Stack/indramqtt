@@ -39,8 +39,8 @@ Set `kind` to `aws_iot`. The broker also accepts `aws_iot_core`. It stores the k
 | `topic_mappings` | yes | Non-empty array of `local_topic` to `remote_topic` rows with an optional `direction`. A blank topic is refused. A remote topic with `+` or `#` is refused. |
 | `shadow_sync` | no | Object with `thing_name_template`. An empty template is refused. |
 | `batch_size` | no | Rows per flush. Default 250. A value of 0 is refused. |
-| `buffer_capacity` | no | Max buffered rows. Default is none, which means no bound. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 50. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. A value of 0 is refused. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. |
 | `max_retries` | no | Retries on throttles and disconnects. Default 5. `null` means no limit. A value of 0 means no retry. |
 | `timeout_ms` | no | Request deadline. Default 5000. Minimum 1. |
 | `connect_timeout_ms` | no | TCP connect deadline. Default 5000. Minimum 1. |
@@ -148,6 +148,7 @@ ok
 - A throttled or dropped batch retries with backoff. A rejected batch restores rows in order and backs off. Backoff waits 2s, then doubles to 30s.
 - The connector runs behind the rule engine bounded queue. A slow cloud endpoint sheds load; it never stalls publishers.
 - The tier is enterprise. The kind needs the `aws_iot` feature build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

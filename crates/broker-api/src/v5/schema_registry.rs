@@ -22,7 +22,7 @@
 
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
+    http::{header::HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -92,6 +92,12 @@ pub enum SchemaInsertError {
     Full,
 }
 
+/// Update failure: schema not found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaUpdateError {
+    NotFound,
+}
+
 /// Bounded schema directory, persisted through the config core.
 /// One map behind one lock. Reads take a short lock.
 /// Publish and deliver never take this lock.
@@ -130,6 +136,7 @@ impl SchemaRegistryStore {
     fn seed_from_snapshot(&self, conf: &broker_config::SchemasConf) {
         let mut map = self.inner.write().recover("schema store lock");
         map.clear();
+        broker_rules::schema_serde::clear_schemas();
         for entry in &conf.schemas {
             // Protobuf stores raw text. It is not JSON. The other
             // kinds store parsed JSON.
@@ -156,6 +163,7 @@ impl SchemaRegistryStore {
                 );
                 continue;
             }
+            broker_rules::schema_serde::register_schema(&entry.name, &entry.schema_type, &parsed);
             map.insert(
                 entry.name.clone(),
                 SchemaRecord {
@@ -194,17 +202,38 @@ impl SchemaRegistryStore {
         if map.len() >= MAX_SCHEMAS {
             return Err(SchemaInsertError::Full);
         }
+        broker_rules::schema_serde::register_schema(&entry.name, &entry.schema_type, &entry.schema);
         map.insert(entry.name.clone(), entry.clone());
+        Ok(entry)
+    }
+
+    /// Update one entry by name. Fails if unknown.
+    pub fn update(
+        &self,
+        name: &str,
+        entry: SchemaRecord,
+    ) -> Result<SchemaRecord, SchemaUpdateError> {
+        let mut map = self.inner.write().recover("schema store lock");
+        if !map.contains_key(name) {
+            return Err(SchemaUpdateError::NotFound);
+        }
+        broker_rules::schema_serde::register_schema(&entry.name, &entry.schema_type, &entry.schema);
+        map.insert(name.to_string(), entry.clone());
         Ok(entry)
     }
 
     /// Remove one entry by name. Returns false for unknown names.
     pub fn remove(&self, name: &str) -> bool {
-        self.inner
+        let removed = self
+            .inner
             .write()
             .recover("schema store lock")
             .remove(name)
-            .is_some()
+            .is_some();
+        if removed {
+            broker_rules::schema_serde::unregister_schema(name);
+        }
+        removed
     }
 
     /// Export the store as a checked config root. Entries sort by name
@@ -484,6 +513,402 @@ pub async fn get_schema_registry(
     match state.schema_registry.get(&name) {
         Some(record) => (StatusCode::OK, Json(record.to_json())).into_response(),
         None => ApiError::NotFound(format!("schema {name:?} not found")).into_response(),
+    }
+}
+
+/// `PUT /api/v5/schema_registry/:name`: checked update.
+/// Parses the schema before it updates it. Unknown schemas return 404.
+pub async fn update_schema_registry(
+    State(state): State<ApiState>,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
+    if state.schema_registry.get(&name).is_none() {
+        return ApiError::NotFound(format!("schema {name:?} not found")).into_response();
+    }
+    let value: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(found) => found,
+        Err(err) => {
+            return ApiError::BadRequest(format!("invalid schema body: {err}")).into_response();
+        }
+    };
+    let mut entry = match parse_schema_request(&value) {
+        Ok(found) => found,
+        Err(reason) => return ApiError::BadRequest(reason).into_response(),
+    };
+    entry.name = name.clone();
+    match state.schema_registry.update(&name, entry) {
+        Ok(stored) => {
+            if let Err(error) = state.schema_registry.persist() {
+                return schema_persist_error(error);
+            }
+            (StatusCode::OK, Json(stored.to_json())).into_response()
+        }
+        Err(SchemaUpdateError::NotFound) => {
+            ApiError::NotFound(format!("schema {name:?} not found")).into_response()
+        }
+    }
+}
+
+/// Helper to parse multipart/form-data for protobuf bundles.
+type MultipartBundle = (HashMap<String, String>, Option<Vec<u8>>);
+
+fn parse_multipart_bundle(headers: &HeaderMap, body: &[u8]) -> Result<MultipartBundle, ApiError> {
+    let content_type = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| ApiError::BadFormData("missing content-type header".to_string()))?;
+    if !content_type.contains("multipart/form-data") {
+        return Err(ApiError::BadFormData(
+            "content-type must be multipart/form-data".to_string(),
+        ));
+    }
+    let boundary = content_type
+        .split(';')
+        .find_map(|part| {
+            let part = part.trim();
+            part.strip_prefix("boundary=").map(|b| b.trim_matches('"'))
+        })
+        .ok_or_else(|| ApiError::BadFormData("missing boundary in content-type".to_string()))?;
+
+    let boundary_bytes = format!("--{boundary}").into_bytes();
+    let mut fields: HashMap<String, String> = HashMap::new();
+    let mut bundle_data: Option<Vec<u8>> = None;
+
+    let mut start_idx = 0;
+    while let Some(rel_pos) = body[start_idx..]
+        .windows(boundary_bytes.len())
+        .position(|w| w == boundary_bytes)
+    {
+        let part_start = start_idx + rel_pos + boundary_bytes.len();
+        if part_start + 2 <= body.len() && &body[part_start..part_start + 2] == b"--" {
+            break;
+        }
+        let next_delim = body[part_start..]
+            .windows(boundary_bytes.len())
+            .position(|w| w == boundary_bytes);
+        let part_end = match next_delim {
+            Some(p) => part_start + p,
+            None => body.len(),
+        };
+        start_idx = part_end;
+
+        let part_slice = &body[part_start..part_end];
+        let header_end_pos = part_slice.windows(4).position(|w| w == b"\r\n\r\n");
+        let (header_bytes, content_bytes) = if let Some(sep) = header_end_pos {
+            (&part_slice[..sep], &part_slice[sep + 4..])
+        } else if let Some(sep2) = part_slice.windows(2).position(|w| w == b"\n\n") {
+            (&part_slice[..sep2], &part_slice[sep2 + 2..])
+        } else {
+            continue;
+        };
+
+        let header_str = String::from_utf8_lossy(header_bytes);
+        let mut field_name = String::new();
+        let mut is_bundle = false;
+        for line in header_str.lines() {
+            let line_lower = line.to_ascii_lowercase();
+            if line_lower.starts_with("content-disposition:") {
+                for item in line.split(';') {
+                    let item = item.trim();
+                    if let Some(val) = item.strip_prefix("name=") {
+                        field_name = val.trim_matches('"').to_string();
+                    }
+                    if item.starts_with("filename=") {
+                        is_bundle = true;
+                    }
+                }
+            }
+        }
+
+        let content = if content_bytes.ends_with(b"\r\n") {
+            &content_bytes[..content_bytes.len() - 2]
+        } else if content_bytes.ends_with(b"\n") {
+            &content_bytes[..content_bytes.len() - 1]
+        } else {
+            content_bytes
+        };
+
+        if field_name == "bundle" || is_bundle {
+            bundle_data = Some(content.to_vec());
+        } else if !field_name.is_empty() {
+            if field_name == "root_proto_file" && fields.contains_key("root_proto_file") {
+                return Err(ApiError::BadFormData(
+                    "multiple root proto files designated".to_string(),
+                ));
+            }
+            fields.insert(
+                field_name,
+                String::from_utf8_lossy(content).trim().to_string(),
+            );
+        }
+    }
+
+    Ok((fields, bundle_data))
+}
+
+fn unpack_and_validate_bundle(
+    bundle_bytes: &[u8],
+    root_proto_file: &str,
+) -> Result<serde_json::Value, ApiError> {
+    if bundle_bytes.is_empty() {
+        return Err(ApiError::BadFormData(
+            "bundle must not be empty".to_string(),
+        ));
+    }
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+    let gz = GzDecoder::new(bundle_bytes);
+    let mut archive = tar::Archive::new(gz);
+
+    let mut files_map: HashMap<String, String> = HashMap::new();
+    let entries = archive
+        .entries()
+        .map_err(|e| ApiError::BadFormData(format!("invalid tar archive: {e}")))?;
+
+    for entry in entries {
+        let mut entry =
+            entry.map_err(|e| ApiError::BadFormData(format!("invalid tar entry: {e}")))?;
+        let path = entry
+            .path()
+            .map_err(|e| ApiError::BadFormData(format!("invalid path: {e}")))?;
+        let path_str = path.to_string_lossy().to_string();
+        if path_str.contains("..") || path_str.starts_with('/') || path_str.starts_with('\\') {
+            return Err(ApiError::BadFormData(
+                "path traversal sequence in bundle file path".to_string(),
+            ));
+        }
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        if !path_str.ends_with(".proto") {
+            continue;
+        }
+        let mut content = String::new();
+        entry
+            .read_to_string(&mut content)
+            .map_err(|e| ApiError::BadFormData(format!("failed to read proto content: {e}")))?;
+        files_map.insert(path_str, content);
+    }
+
+    if files_map.is_empty() {
+        return Err(ApiError::BadFormData(
+            "bundle contains no .proto files".to_string(),
+        ));
+    }
+
+    if root_proto_file.trim().is_empty() {
+        return Err(ApiError::BadFormData("missing root proto file".to_string()));
+    }
+
+    let root_content = files_map.get(root_proto_file).ok_or_else(|| {
+        ApiError::BadFormData(format!(
+            "designated root proto file not found in bundle: {root_proto_file}"
+        ))
+    })?;
+
+    // Validate proto files: check for path traversal in import statements, missing imports, and basic syntax
+    for (filename, content) in &files_map {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("import ") {
+                let import_target = rest.trim().trim_matches(';').trim_matches('"');
+                if import_target.contains("..") || import_target.starts_with('/') {
+                    return Err(ApiError::BadFormData(
+                        "path traversal sequence in proto import".to_string(),
+                    ));
+                }
+                if !files_map.contains_key(import_target)
+                    && !import_target.starts_with("google/protobuf/")
+                {
+                    return Err(ApiError::BadFormData(format!(
+                        "missing imported proto file: {import_target}"
+                    )));
+                }
+            }
+        }
+        if let Err(e) = broker_rules::schema_serde::parse_proto_text(content) {
+            return Err(ApiError::BadFormData(format!(
+                "invalid proto syntax in {filename}: {e}"
+            )));
+        }
+    }
+
+    // Verify root content parses cleanly
+    let root_def = broker_rules::schema_serde::parse_proto_text(root_content)
+        .map_err(|e| ApiError::BadFormData(format!("invalid proto syntax in root file: {e}")))?;
+
+    if root_def.messages.is_empty() {
+        return Err(ApiError::BadFormData(
+            "root proto file must define at least one message".to_string(),
+        ));
+    }
+
+    let bundle_schema = serde_json::json!({
+        "files": files_map,
+        "root_proto_file": root_proto_file,
+    });
+
+    Ok(bundle_schema)
+}
+
+/// `POST /api/v5/schema_registry_protobuf/bundle`: upload a protobuf bundle.
+pub async fn create_protobuf_bundle(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (fields, bundle_data) = match parse_multipart_bundle(&headers, &body) {
+        Ok(res) => res,
+        Err(err) => return err.into_response(),
+    };
+
+    let name = match fields.get("name") {
+        Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+        _ => return ApiError::BadFormData("field `name` is required".to_string()).into_response(),
+    };
+
+    if state.schema_registry.get(&name).is_some() {
+        return ApiError::AlreadyExists("schema already exists".to_string()).into_response();
+    }
+
+    let root_proto_file = match fields.get("root_proto_file") {
+        Some(r) if !r.trim().is_empty() => {
+            let trimmed = r.trim();
+            if trimmed.split_whitespace().count() > 1 || trimmed.contains(',') {
+                return ApiError::BadFormData("multiple root proto files designated".to_string())
+                    .into_response();
+            }
+            trimmed
+        }
+        _ => {
+            return ApiError::BadFormData("field `root_proto_file` is required".to_string())
+                .into_response()
+        }
+    };
+
+    let bundle_bytes = match bundle_data {
+        Some(b) => b,
+        None => {
+            return ApiError::BadFormData("bundle file is required".to_string()).into_response()
+        }
+    };
+
+    let bundle_schema = match unpack_and_validate_bundle(&bundle_bytes, root_proto_file) {
+        Ok(s) => s,
+        Err(err) => return err.into_response(),
+    };
+
+    let description = fields.get("description").cloned().unwrap_or_default();
+    let entry = SchemaRecord {
+        name: name.clone(),
+        schema_type: "protobuf".to_string(),
+        description,
+        schema: bundle_schema,
+    };
+
+    match state.schema_registry.insert(entry) {
+        Ok(stored) => {
+            if let Err(error) = state.schema_registry.persist() {
+                return schema_persist_error(error);
+            }
+            (StatusCode::CREATED, Json(stored.to_json())).into_response()
+        }
+        Err(SchemaInsertError::Duplicate) => {
+            ApiError::AlreadyExists("schema already exists".to_string()).into_response()
+        }
+        Err(SchemaInsertError::Full) => ApiError::BadRequest(format!(
+            "schema registry holds {MAX_SCHEMAS} entries, at most {MAX_SCHEMAS}"
+        ))
+        .into_response(),
+    }
+}
+
+/// `PUT /api/v5/schema_registry_protobuf/bundle`: update a protobuf bundle.
+pub async fn update_protobuf_bundle(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (fields, bundle_data) = match parse_multipart_bundle(&headers, &body) {
+        Ok(res) => res,
+        Err(err) => return err.into_response(),
+    };
+
+    let name = match fields.get("name") {
+        Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+        _ => return ApiError::BadFormData("field `name` is required".to_string()).into_response(),
+    };
+
+    let existing = match state.schema_registry.get(&name) {
+        Some(rec) => rec,
+        None => return ApiError::NotFound(format!("schema {name:?} not found")).into_response(),
+    };
+
+    let root_proto_file = match fields.get("root_proto_file") {
+        Some(r) => {
+            let trimmed = r.trim();
+            if trimmed.split_whitespace().count() > 1 || trimmed.contains(',') {
+                return ApiError::BadFormData("multiple root proto files designated".to_string())
+                    .into_response();
+            }
+            trimmed
+        }
+        None => "",
+    };
+    let description = fields
+        .get("description")
+        .cloned()
+        .unwrap_or(existing.description);
+
+    let bundle_schema = if let Some(bundle_bytes) = bundle_data {
+        if root_proto_file.is_empty() {
+            return ApiError::BadFormData("field `root_proto_file` is required".to_string())
+                .into_response();
+        }
+        match unpack_and_validate_bundle(&bundle_bytes, root_proto_file) {
+            Ok(s) => s,
+            Err(err) => return err.into_response(),
+        }
+    } else {
+        // Update without new bundle data: modify root_proto_file if given
+        let mut schema_val = existing.schema.clone();
+        if !root_proto_file.is_empty() {
+            if let Some(map) = schema_val.as_object_mut() {
+                if let Some(files) = map.get("files").and_then(|f| f.as_object()) {
+                    if !files.contains_key(root_proto_file) {
+                        return ApiError::BadFormData(format!(
+                            "designated root proto file not found in bundle: {root_proto_file}"
+                        ))
+                        .into_response();
+                    }
+                }
+                map.insert(
+                    "root_proto_file".to_string(),
+                    serde_json::Value::String(root_proto_file.to_string()),
+                );
+            }
+        }
+        schema_val
+    };
+
+    let entry = SchemaRecord {
+        name: name.clone(),
+        schema_type: "protobuf".to_string(),
+        description,
+        schema: bundle_schema,
+    };
+
+    match state.schema_registry.update(&name, entry) {
+        Ok(stored) => {
+            if let Err(error) = state.schema_registry.persist() {
+                return schema_persist_error(error);
+            }
+            (StatusCode::OK, Json(stored.to_json())).into_response()
+        }
+        Err(SchemaUpdateError::NotFound) => {
+            ApiError::NotFound(format!("schema {name:?} not found")).into_response()
+        }
     }
 }
 

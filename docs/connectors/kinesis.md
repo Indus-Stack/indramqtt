@@ -59,6 +59,7 @@ Example action:
 - A missing stream or credential answers 400 and names the field.
 - A failed batch counts one failed forward on the action.
 - Live qualification runs at release. This build proves delivery with a loopback fake.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 
@@ -156,7 +157,8 @@ Set `kind` to `kinesis` on the v1 API. The v1 route also accepts `aws_kinesis`. 
 | `explicit_hash_key` | no | Explicit 128-bit hash key as an integer string. A non-number is refused. Default none. |
 | `batch_size` | no | Records per `PutRecords` call. Default 500, the service cap. A value of 0 is refused. `null` means no item limit. |
 | `batch_bytes` | no | Batch byte limit over base64 payloads. Default 4194304 (4 MiB). A value of 0 is refused. `null` means no byte limit. |
-| `linger_ms` | no | Linger flush window in ms. Default 20. `null` means no time bound. |
+| `linger_ms` | no | Linger flush window in ms. Default 100. `null` means no time bound. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries on throttles and partial failures. Default 5. `null` means no limit. A value of 0 means no retry. |
 | `initial_backoff_ms` | no | First retry delay in ms. Default 100. |
 | `max_backoff_ms` | no | Retry delay ceiling in ms. Default 3000. |

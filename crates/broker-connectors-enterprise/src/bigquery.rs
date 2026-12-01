@@ -226,7 +226,7 @@ impl BigQuerySinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Template variables for one event (plus `${YYYYMMDD}`).
@@ -825,6 +825,10 @@ impl BigQuerySink {
         self.sent_batches.load(Ordering::Relaxed)
     }
 
+    pub fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().queue.dropped()
+    }
+
     pub fn sent_records(&self) -> u64 {
         self.sent_records.load(Ordering::Relaxed)
     }
@@ -867,14 +871,22 @@ impl BigQuerySink {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+            }
+        });
         let mut groups: Vec<(String, Vec<BigQueryRow>)> = Vec::new();
-        for row in &rows {
+        for row in guard.rows() {
             match groups.iter_mut().find(|(table, _)| table == &row.table) {
                 Some((_, grouped)) => grouped.push(row.clone()),
                 None => groups.push((row.table.clone(), vec![row.clone()])),
             }
         }
-        let record_count = rows.len() as u64;
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
         // Pending sets narrow per group across attempts: only failed
@@ -931,6 +943,7 @@ impl BigQuerySink {
             pending_groups = next_pending;
             match outcome {
                 Ok(()) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(group_count, Ordering::Relaxed);
                     self.sent_records.fetch_add(record_count, Ordering::Relaxed);
@@ -938,35 +951,18 @@ impl BigQuerySink {
                 }
                 Err(ConnectorError::Connection(message)) => {
                     if attempt >= max_retries {
-                        return self.restore_err(
-                            rows,
-                            oldest,
-                            taken_bytes,
-                            ConnectorError::Connection(message),
-                        );
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(message));
                     }
                     attempt += 1;
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(rows, oldest, taken_bytes, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<BigQueryRow>,
-        oldest: Option<std::time::Instant>,
-        bytes: usize,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.queue.restore(rows, oldest);
-        buffer.bytes = buffer.bytes.saturating_add(bytes);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one event (projected JSON verbatim). Returns
@@ -1000,6 +996,18 @@ impl Sink for BigQuerySink {
             self.flush().await?;
         }
         Ok(())
+    }
+
+    async fn flush(&self) -> Result<()> {
+        BigQuerySink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
+    }
+
+    fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().queue.dropped()
     }
 
     fn kind(&self) -> &'static str {
@@ -1961,5 +1969,15 @@ mod tests {
                 .await
                 .expect("qual cleanup dataset");
         }
+    }
+
+    #[test]
+    fn test_bigquery_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockBigQueryTransport::default());
+        let sink = BigQuerySink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

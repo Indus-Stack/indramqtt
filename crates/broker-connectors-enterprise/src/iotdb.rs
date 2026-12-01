@@ -246,7 +246,7 @@ impl IotDbSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Template variables for one event.
@@ -641,6 +641,10 @@ impl IotDbSink {
         self.buffer.lock().queue.len()
     }
 
+    pub fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().queue.dropped()
+    }
+
     fn backoff_delay(&self, attempt: usize) -> Duration {
         let initial = self.config.initial_backoff_ms.unwrap_or(100).max(1);
         let max = self.config.max_backoff_ms.unwrap_or(2_000).max(1);
@@ -709,14 +713,22 @@ impl IotDbSink {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+            }
+        });
         let mut groups: Vec<(String, Vec<IotDbRow>)> = Vec::new();
-        for row in &rows {
+        for row in &guard {
             match groups.iter_mut().find(|(device, _)| device == &row.device) {
                 Some((_, grouped)) => grouped.push(row.clone()),
                 None => groups.push((row.device.clone(), vec![row.clone()])),
             }
         }
-        let record_count = rows.len() as u64;
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
         loop {
@@ -741,6 +753,7 @@ impl IotDbSink {
             }
             match outcome {
                 Ok(()) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches
                         .fetch_add(groups.len() as u64, Ordering::Relaxed);
@@ -749,35 +762,18 @@ impl IotDbSink {
                 }
                 Err(ConnectorError::Connection(message)) => {
                     if attempt >= max_retries {
-                        return self.restore_err(
-                            rows,
-                            oldest,
-                            taken_bytes,
-                            ConnectorError::Connection(message),
-                        );
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(message));
                     }
                     attempt += 1;
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(rows, oldest, taken_bytes, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<IotDbRow>,
-        oldest: Option<std::time::Instant>,
-        bytes: usize,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.queue.restore(rows, oldest);
-        buffer.bytes = buffer.bytes.saturating_add(bytes);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one event. Returns true when the batch is
@@ -794,6 +790,12 @@ impl IotDbSink {
         let millis = now_millis().max(buffer.last_millis.saturating_add(1));
         buffer.last_millis = millis;
         let (row, bytes) = self.build_row(topic, payload, qos, millis)?;
+        if buffer.queue.is_full() {
+            buffer.queue.push(row);
+            return Err(ConnectorError::Connection(
+                "iotdb buffer limit reached".to_string(),
+            ));
+        }
         let full = buffer.queue.push(row);
         buffer.bytes = buffer.bytes.saturating_add(bytes);
         Ok(full || buffer.bytes >= self.config.effective_batch_bytes())
@@ -802,6 +804,18 @@ impl IotDbSink {
 
 #[async_trait]
 impl Sink for IotDbSink {
+    async fn flush(&self) -> Result<()> {
+        IotDbSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
+    }
+
+    fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().queue.dropped()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
@@ -811,6 +825,9 @@ impl Sink for IotDbSink {
 
     /// Write the whole batch as one tablet per device. The rows are
     /// checked first, so a bad row leaves nothing half buffered.
+    /// Timestamps are assigned while holding the buffer lock so that
+    /// concurrent batches do not produce overlapping timestamps for
+    /// the same device.
     async fn send_batch(&self, items: &[SinkBatchItem]) -> Result<()> {
         for item in items {
             if item.topic.as_str().is_empty() {
@@ -819,27 +836,30 @@ impl Sink for IotDbSink {
                 ));
             }
         }
-        let start_millis = if items.is_empty() {
-            0
-        } else {
-            let mut buffer = self.buffer.lock();
-            let start = now_millis().max(buffer.last_millis.saturating_add(1));
-            buffer.last_millis = start.saturating_add((items.len() - 1) as i64);
-            start
-        };
-        let mut built = Vec::with_capacity(items.len());
-        for (idx, item) in items.iter().enumerate() {
-            // Rows of one device need distinct times, or the server
-            // overwrites the earlier row.
-            let millis = start_millis.saturating_add(idx as i64);
-            built.push(self.build_row(&item.topic, &item.payload, item.qos, millis)?);
-        }
         {
             let mut buffer = self.buffer.lock();
-            for (row, bytes) in built {
+            // Rows of one device need distinct times, or the server
+            // overwrites the earlier row. Use the same rule as buffer_row.
+            let millis = now_millis().max(buffer.last_millis.saturating_add(1));
+            buffer.last_millis = millis;
+            let mut prev_millis = millis;
+            for (idx, item) in items.iter().enumerate() {
+                // First row gets max(now, last_millis + 1), each next row
+                // the previous value + 1.
+                let row_millis = if idx == 0 { millis } else { prev_millis + 1 };
+                prev_millis = row_millis;
+                let (row, bytes) =
+                    self.build_row(&item.topic, &item.payload, item.qos, row_millis)?;
+                if buffer.queue.is_full() {
+                    buffer.queue.push(row);
+                    return Err(ConnectorError::Connection(
+                        "iotdb buffer limit reached".to_string(),
+                    ));
+                }
                 buffer.queue.push(row);
                 buffer.bytes = buffer.bytes.saturating_add(bytes);
             }
+            buffer.last_millis = prev_millis;
         }
         self.flush().await
     }
@@ -1523,5 +1543,97 @@ mod tests {
             Err(e) => eprintln!("qual cleanup FAILED for {device} (tolerated): {e}"),
         }
         eprintln!("qual done: rows={ROWS} device={device} cleaned database");
+    }
+
+    /// One batch of one device, repeated `count` times. Every item
+    /// carries a row the sink accepts.
+    fn burst_items(topic: Topic, payload: Bytes, count: usize) -> Vec<SinkBatchItem> {
+        (0..count)
+            .map(|_| SinkBatchItem {
+                topic: topic.clone(),
+                payload: payload.clone(),
+                qos: QoS::AtMostOnce,
+            })
+            .collect()
+    }
+
+    /// Two batches for one device at the same time (`tokio::join!`):
+    /// timestamps are taken under the buffer lock, so the 200 captured
+    /// timestamps are all distinct.
+    #[tokio::test]
+    async fn send_batch_stamps_never_repeat_in_parallel() {
+        let config = test_config();
+        let (sink, transport) = test_sink(config);
+        let topic = Topic::new("par/stamp").unwrap();
+        let payload = Bytes::from(
+            r#"{"temperature":1.0,"humidity":2.0,"plant_id":"plant1","client_id":"sensor42"}"#,
+        );
+        let items = burst_items(topic, payload, 100);
+        let first = sink.send_batch(&items);
+        let second = sink.send_batch(&items);
+        let (first, second) = tokio::join!(first, second);
+        first.unwrap();
+        second.unwrap();
+        let captured = transport.captured();
+        let timestamps: Vec<i64> = captured
+            .iter()
+            .flat_map(|t| t.tablet.timestamps.iter().cloned())
+            .collect();
+        assert_eq!(timestamps.len(), 200, "expected 200 timestamps");
+        let mut sorted = timestamps;
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            200,
+            "all 200 timestamps must be distinct; got {} unique",
+            sorted.len()
+        );
+    }
+
+    /// Two batches for one device, one after the other: the smallest
+    /// timestamp of the second batch stays above the largest timestamp of
+    /// the first batch.
+    #[tokio::test]
+    async fn send_batch_continues_after_previous_batch() {
+        let config = test_config();
+        let (sink, transport) = test_sink(config);
+        let topic = Topic::new("par/continues").unwrap();
+        let payload = Bytes::from(
+            r#"{"temperature":1.0,"humidity":2.0,"plant_id":"plant1","client_id":"sensor42"}"#,
+        );
+        let items = burst_items(topic, payload, 100);
+        sink.send_batch(&items).await.unwrap();
+        let first_tablets = transport.captured().len();
+        let first: Vec<i64> = transport
+            .captured()
+            .iter()
+            .flat_map(|t| t.tablet.timestamps.iter().cloned())
+            .collect();
+        assert_eq!(first.len(), 100);
+        let max_first = first.iter().max().copied().unwrap();
+        sink.send_batch(&items).await.unwrap();
+        let all = transport.captured();
+        let second: Vec<i64> = all
+            .iter()
+            .skip(first_tablets)
+            .flat_map(|t| t.tablet.timestamps.iter().cloned())
+            .collect();
+        assert_eq!(second.len(), 100);
+        let min_second = second.iter().min().copied().unwrap();
+        assert!(
+            min_second > max_first,
+            "second batch min timestamp {min_second} must be > first batch max timestamp {max_first}",
+        );
+    }
+
+    #[test]
+    fn test_iotdb_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockIotDbTransport::default());
+        let sink = IotDbSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

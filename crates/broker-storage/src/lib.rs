@@ -8,6 +8,7 @@ use broker_protocol::{QoS, Topic, TopicFilter};
 use bytes::Bytes;
 use parking_lot::RwLock;
 use std::collections::HashMap;
+use std::sync::Arc;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -33,6 +34,41 @@ pub struct StoredMessage {
     /// `None` means the message predates timestamp recording; API reads
     /// must omit the field rather than substituting anything.
     pub publish_at_ms: Option<u64>,
+    /// MQTT 5.0 Message Expiry Interval in seconds. `None` means the
+    /// message never expires. Recorded where the message is already being
+    /// written (retained store / offline queue / inflight).
+    pub message_expiry_interval: Option<u32>,
+}
+
+impl StoredMessage {
+    /// True when the message has elapsed past its expiry interval.
+    /// Messages with no expiry interval or no publish timestamp never
+    /// expire.
+    pub fn is_expired(&self) -> bool {
+        let Some(publish_at_ms) = self.publish_at_ms else {
+            return false;
+        };
+        let Some(interval) = self.message_expiry_interval else {
+            return false;
+        };
+        let elapsed_ms = now_ms().saturating_sub(publish_at_ms);
+        elapsed_ms >= interval as u64 * 1_000
+    }
+
+    /// Remaining expiry seconds, or `None` if the message never expires
+    /// or has already expired. Callers should check `is_expired` first.
+    pub fn remaining_expiry_secs(&self) -> Option<u32> {
+        let Some(publish_at_ms) = self.publish_at_ms else {
+            return self.message_expiry_interval;
+        };
+        let interval = self.message_expiry_interval?;
+        let elapsed_ms = now_ms().saturating_sub(publish_at_ms);
+        let elapsed_secs = elapsed_ms / 1_000;
+        if elapsed_secs >= interval as u64 {
+            return None;
+        }
+        Some(interval.saturating_sub(elapsed_secs as u32))
+    }
 }
 
 /// Current wall-clock time as millis since the Unix epoch. Read once per
@@ -66,13 +102,23 @@ pub enum RetainedWriteOutcome {
     DroppedGlobalLimit,
 }
 
+/// Callback invoked when an expired retained message is evicted on lookup.
+pub type RetainedExpiryDropHook = Arc<dyn Fn(&Topic, QoS, &str) + Send + Sync>;
+
 #[async_trait]
 pub trait RetainedStore: Send + Sync {
-    async fn set_retained(&self, topic: Topic, qos: QoS, payload: Bytes) -> Result<()>;
+    async fn set_retained(
+        &self,
+        topic: Topic,
+        qos: QoS,
+        payload: Bytes,
+        message_expiry_interval: Option<u32>,
+    ) -> Result<()>;
     async fn get_retained(&self, topic: &Topic) -> Result<Option<StoredMessage>>;
     async fn clear_retained(&self, topic: &Topic) -> Result<()>;
     /// All retained messages whose topic matches `filter`, ordered by
-    /// topic for deterministic delivery to new subscribers.
+    /// topic for deterministic delivery to new subscribers. Expired
+    /// messages are filtered out.
     async fn find_matching(&self, filter: &TopicFilter) -> Result<Vec<StoredMessage>>;
     /// Tenant-scoped retained (MT-02): the same topic string in two
     /// tenants holds two independent retained messages; matching, reads
@@ -85,6 +131,7 @@ pub trait RetainedStore: Send + Sync {
         topic: Topic,
         qos: QoS,
         payload: Bytes,
+        message_expiry_interval: Option<u32>,
         tenant: &str,
     ) -> Result<()>;
     /// Store one tenant retained topic and report the outcome.
@@ -97,9 +144,10 @@ pub trait RetainedStore: Send + Sync {
         topic: Topic,
         qos: QoS,
         payload: Bytes,
+        message_expiry_interval: Option<u32>,
         tenant: &str,
     ) -> Result<RetainedWriteOutcome> {
-        self.set_retained_in_tenant(topic, qos, payload, tenant)
+        self.set_retained_in_tenant(topic, qos, payload, message_expiry_interval, tenant)
             .await
             .map(|()| RetainedWriteOutcome::Stored)
     }
@@ -150,6 +198,8 @@ pub trait RetainedStore: Send + Sync {
     fn retained_cap_for_tenant(&self, _tenant: &str) -> usize {
         DEFAULT_MAX_RETAINED_PER_TENANT
     }
+    /// Register a callback invoked when an expired retained message is evicted on lookup.
+    fn set_expiry_drop_hook(&self, _hook: RetainedExpiryDropHook) {}
     /// Removes every retained entry of one tenant together with its cap
     /// override and its count, and returns the number of entries removed.
     /// Used when the operator deletes a tenant, so a later tenant with the
@@ -223,6 +273,31 @@ struct RetainedInner {
     default_cap: usize,
 }
 
+impl RetainedInner {
+    fn remove_entry(
+        &mut self,
+        scope: &std::sync::Arc<str>,
+        topic: &Topic,
+    ) -> Option<StoredMessage> {
+        let (msg, empty) = {
+            let tenant_map = self.by_tenant.get_mut(scope.as_ref())?;
+            let msg = tenant_map.remove(topic)?;
+            (msg, tenant_map.is_empty())
+        };
+        if empty {
+            self.by_tenant.remove(scope.as_ref());
+        }
+        self.total = self.total.saturating_sub(1);
+        if let Some(count) = self.per_tenant.get_mut(scope.as_ref()) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.per_tenant.remove(scope.as_ref());
+            }
+        }
+        Some(msg)
+    }
+}
+
 impl Default for RetainedInner {
     fn default() -> Self {
         Self {
@@ -241,11 +316,24 @@ pub struct MemoryStore {
     messages: RwLock<Vec<StoredMessage>>,
     retained: RwLock<RetainedInner>,
     cursors: RwLock<HashMap<u64, u64>>,
+    expiry_drop_hook: RwLock<Option<RetainedExpiryDropHook>>,
 }
 
 impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Register a callback invoked when an expired retained message is evicted on lookup.
+    pub fn set_expiry_drop_hook(&self, hook: RetainedExpiryDropHook) {
+        *self.expiry_drop_hook.write() = Some(hook);
+    }
+
+    fn on_expired_drop(&self, topic: &Topic, qos: QoS, tenant: &str) {
+        let hook = self.expiry_drop_hook.read().clone();
+        if let Some(cb) = hook {
+            cb(topic, qos, tenant);
+        }
     }
 
     /// Retained topics held by one tenant.
@@ -301,6 +389,7 @@ impl MessageStore for MemoryStore {
             retain,
             payload,
             publish_at_ms: Some(now_ms()),
+            message_expiry_interval: None,
         });
         Ok(offset)
     }
@@ -315,9 +404,21 @@ impl MessageStore for MemoryStore {
 
 #[async_trait]
 impl RetainedStore for MemoryStore {
-    async fn set_retained(&self, topic: Topic, qos: QoS, payload: Bytes) -> Result<()> {
-        self.set_retained_in_tenant(topic, qos, payload, DEFAULT_TENANT_ID)
-            .await
+    async fn set_retained(
+        &self,
+        topic: Topic,
+        qos: QoS,
+        payload: Bytes,
+        message_expiry_interval: Option<u32>,
+    ) -> Result<()> {
+        self.set_retained_in_tenant(
+            topic,
+            qos,
+            payload,
+            message_expiry_interval,
+            DEFAULT_TENANT_ID,
+        )
+        .await
     }
 
     async fn get_retained(&self, topic: &Topic) -> Result<Option<StoredMessage>> {
@@ -339,9 +440,10 @@ impl RetainedStore for MemoryStore {
         topic: Topic,
         qos: QoS,
         payload: Bytes,
+        message_expiry_interval: Option<u32>,
         tenant: &str,
     ) -> Result<()> {
-        self.set_retained_in_tenant_checked(topic, qos, payload, tenant)
+        self.set_retained_in_tenant_checked(topic, qos, payload, message_expiry_interval, tenant)
             .await
             .map(|_| ())
     }
@@ -351,6 +453,7 @@ impl RetainedStore for MemoryStore {
         topic: Topic,
         qos: QoS,
         payload: Bytes,
+        message_expiry_interval: Option<u32>,
         tenant: &str,
     ) -> Result<RetainedWriteOutcome> {
         let scope = normalize_tenant_key(tenant);
@@ -382,6 +485,7 @@ impl RetainedStore for MemoryStore {
             retain: true,
             payload,
             publish_at_ms: Some(now_ms()),
+            message_expiry_interval,
         };
         inner
             .by_tenant
@@ -401,34 +505,44 @@ impl RetainedStore for MemoryStore {
         tenant: &str,
     ) -> Result<Option<StoredMessage>> {
         let scope = normalize_tenant_key(tenant);
-        let inner = self.retained.read();
-        Ok(inner
-            .by_tenant
-            .get(scope.as_ref())
-            .and_then(|m| m.get(topic))
-            .cloned())
+        let mut expired = false;
+        let mut qos_for_drop = QoS::AtMostOnce;
+        let mut msg_out = None;
+        {
+            let inner = self.retained.read();
+            if let Some(msg) = inner
+                .by_tenant
+                .get(scope.as_ref())
+                .and_then(|m| m.get(topic))
+            {
+                let remaining = msg.remaining_expiry_secs();
+                let is_exp = msg.is_expired()
+                    || (msg.message_expiry_interval.is_some()
+                        && (remaining.is_none() || remaining == Some(0)));
+                if is_exp {
+                    expired = true;
+                    qos_for_drop = msg.qos;
+                } else {
+                    let mut m = msg.clone();
+                    if m.message_expiry_interval.is_some() {
+                        m.message_expiry_interval = remaining;
+                    }
+                    msg_out = Some(m);
+                }
+            }
+        }
+        if expired {
+            self.retained.write().remove_entry(&scope, topic);
+            self.on_expired_drop(topic, qos_for_drop, tenant);
+            return Ok(None);
+        }
+        Ok(msg_out)
     }
 
     async fn clear_retained_in_tenant(&self, topic: &Topic, tenant: &str) -> Result<()> {
         let scope = normalize_tenant_key(tenant);
         let mut inner = self.retained.write();
-        let removed = inner.by_tenant.get_mut(scope.as_ref()).and_then(|m| {
-            let res = m.remove(topic);
-            let empty = m.is_empty();
-            res.map(|_| empty)
-        });
-        if let Some(empty) = removed {
-            if empty {
-                inner.by_tenant.remove(scope.as_ref());
-            }
-            inner.total = inner.total.saturating_sub(1);
-            if let Some(count) = inner.per_tenant.get_mut(scope.as_ref()) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    inner.per_tenant.remove(scope.as_ref());
-                }
-            }
-        }
+        inner.remove_entry(&scope, topic);
         Ok(())
     }
 
@@ -455,15 +569,40 @@ impl RetainedStore for MemoryStore {
         tenant: &str,
     ) -> Result<Vec<StoredMessage>> {
         let scope = normalize_tenant_key(tenant);
-        let inner = self.retained.read();
-        let Some(tenant_map) = inner.by_tenant.get(scope.as_ref()) else {
-            return Ok(Vec::new());
-        };
-        let mut matched: Vec<StoredMessage> = tenant_map
-            .values()
-            .filter(|msg| filter.matches(&msg.topic))
-            .cloned()
-            .collect();
+        let mut matched: Vec<StoredMessage> = Vec::new();
+        let mut expired_entries: Vec<(Topic, QoS)> = Vec::new();
+        {
+            let inner = self.retained.read();
+            if let Some(tenant_map) = inner.by_tenant.get(scope.as_ref()) {
+                for msg in tenant_map.values() {
+                    if filter.matches(&msg.topic) {
+                        let remaining = msg.remaining_expiry_secs();
+                        let is_exp = msg.is_expired()
+                            || (msg.message_expiry_interval.is_some()
+                                && (remaining.is_none() || remaining == Some(0)));
+                        if is_exp {
+                            expired_entries.push((msg.topic.clone(), msg.qos));
+                        } else {
+                            let mut m = msg.clone();
+                            if m.message_expiry_interval.is_some() {
+                                m.message_expiry_interval = remaining;
+                            }
+                            matched.push(m);
+                        }
+                    }
+                }
+            }
+        }
+        if !expired_entries.is_empty() {
+            let mut inner = self.retained.write();
+            for (topic, _) in &expired_entries {
+                inner.remove_entry(&scope, topic);
+            }
+            drop(inner);
+            for (topic, qos) in expired_entries {
+                self.on_expired_drop(&topic, qos, tenant);
+            }
+        }
         matched.sort_by(|a, b| a.topic.as_str().cmp(b.topic.as_str()));
         Ok(matched)
     }
@@ -476,37 +615,98 @@ impl RetainedStore for MemoryStore {
         scan_budget: usize,
     ) -> Result<(Vec<StoredMessage>, bool, usize)> {
         let scope = normalize_tenant_key(tenant);
-        let inner = self.retained.read();
-        let Some(tenant_map) = inner.by_tenant.get(scope.as_ref()) else {
-            return Ok((Vec::new(), false, 0));
-        };
         if !filter.as_str().contains('+') && !filter.as_str().contains('#') {
             if let Ok(exact_topic) = Topic::new(filter.as_str()) {
-                if let Some(msg) = tenant_map.get(&exact_topic) {
+                let mut expired = false;
+                let mut qos_for_drop = QoS::AtMostOnce;
+                let mut msg_out = None;
+                {
+                    let inner = self.retained.read();
+                    if let Some(msg) = inner
+                        .by_tenant
+                        .get(scope.as_ref())
+                        .and_then(|m| m.get(&exact_topic))
+                    {
+                        let remaining = msg.remaining_expiry_secs();
+                        let is_exp = msg.is_expired()
+                            || (msg.message_expiry_interval.is_some()
+                                && (remaining.is_none() || remaining == Some(0)));
+                        if is_exp {
+                            expired = true;
+                            qos_for_drop = msg.qos;
+                        } else {
+                            let mut m = msg.clone();
+                            if m.message_expiry_interval.is_some() {
+                                m.message_expiry_interval = remaining;
+                            }
+                            msg_out = Some(m);
+                        }
+                    }
+                }
+                if expired {
+                    self.retained.write().remove_entry(&scope, &exact_topic);
+                    self.on_expired_drop(&exact_topic, qos_for_drop, tenant);
+                    return Ok((Vec::new(), false, 1));
+                }
+                if let Some(m) = msg_out {
                     if match_limit == 0 {
                         return Ok((Vec::new(), true, 1));
                     }
-                    return Ok((vec![msg.clone()], false, 1));
+                    return Ok((vec![m], false, 1));
                 }
             }
             return Ok((Vec::new(), false, 0));
         }
         let mut scanned = 0usize;
-        let mut refs: Vec<&StoredMessage> = Vec::with_capacity(match_limit.min(64));
-        for msg in tenant_map.values() {
-            if scanned >= scan_budget {
-                return Ok((Vec::new(), true, scanned));
-            }
-            scanned += 1;
-            if filter.matches(&msg.topic) {
-                if match_limit == 0 || refs.len() >= match_limit {
-                    return Ok((Vec::new(), true, scanned));
+        let mut refs: Vec<StoredMessage> = Vec::with_capacity(match_limit.min(64));
+        let mut expired_entries: Vec<(Topic, QoS)> = Vec::new();
+        let mut truncated = false;
+        {
+            let inner = self.retained.read();
+            if let Some(tenant_map) = inner.by_tenant.get(scope.as_ref()) {
+                for msg in tenant_map.values() {
+                    if scanned >= scan_budget {
+                        truncated = true;
+                        break;
+                    }
+                    scanned += 1;
+                    if filter.matches(&msg.topic) {
+                        let remaining = msg.remaining_expiry_secs();
+                        let is_exp = msg.is_expired()
+                            || (msg.message_expiry_interval.is_some()
+                                && (remaining.is_none() || remaining == Some(0)));
+                        if is_exp {
+                            expired_entries.push((msg.topic.clone(), msg.qos));
+                        } else {
+                            let mut m = msg.clone();
+                            if m.message_expiry_interval.is_some() {
+                                m.message_expiry_interval = remaining;
+                            }
+                            if match_limit == 0 || refs.len() >= match_limit {
+                                truncated = true;
+                                break;
+                            }
+                            refs.push(m);
+                        }
+                    }
                 }
-                refs.push(msg);
             }
         }
+        if !expired_entries.is_empty() {
+            let mut inner = self.retained.write();
+            for (topic, _) in &expired_entries {
+                inner.remove_entry(&scope, topic);
+            }
+            drop(inner);
+            for (topic, qos) in expired_entries {
+                self.on_expired_drop(&topic, qos, tenant);
+            }
+        }
+        if truncated {
+            return Ok((Vec::new(), true, scanned));
+        }
         refs.sort_by(|a, b| a.topic.as_str().cmp(b.topic.as_str()));
-        Ok((refs.into_iter().cloned().collect(), false, scanned))
+        Ok((refs, false, scanned))
     }
 
     async fn count_retained(&self) -> Result<usize> {
@@ -519,6 +719,10 @@ impl RetainedStore for MemoryStore {
 
     fn set_default_retained_per_tenant_cap(&self, cap: usize) {
         self.set_default_retained_per_tenant_cap(cap);
+    }
+
+    fn set_expiry_drop_hook(&self, hook: RetainedExpiryDropHook) {
+        self.set_expiry_drop_hook(hook);
     }
 
     fn set_retained_per_tenant_cap(&self, tenant: &str, cap: usize) {
@@ -581,6 +785,7 @@ mod tests {
                     topic.clone(),
                     QoS::AtMostOnce,
                     Bytes::from_static(b"v"),
+                    None,
                     tenant,
                 )
                 .await
@@ -622,6 +827,7 @@ mod tests {
                 topic.clone(),
                 QoS::AtMostOnce,
                 Bytes::from_static(b"online"),
+                None,
             )
             .await
             .unwrap();
@@ -631,7 +837,12 @@ mod tests {
 
         // Replace keeps only the latest value.
         store
-            .set_retained(topic.clone(), QoS::AtLeastOnce, Bytes::from_static(b"away"))
+            .set_retained(
+                topic.clone(),
+                QoS::AtLeastOnce,
+                Bytes::from_static(b"away"),
+                None,
+            )
             .await
             .unwrap();
         let msg = store.get_retained(&topic).await.unwrap().expect("replaced");
@@ -658,6 +869,7 @@ mod tests {
                     Topic::new(topic).unwrap(),
                     QoS::AtMostOnce,
                     Bytes::from(payload),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -750,6 +962,7 @@ mod tests {
                     topic,
                     QoS::AtLeastOnce,
                     Bytes::from_static(b"a"),
+                    None,
                     "tenant-a",
                 )
                 .await
@@ -762,6 +975,7 @@ mod tests {
                 target_topic.clone(),
                 QoS::AtLeastOnce,
                 Bytes::from_static(b"ok"),
+                None,
                 "tenant-b",
             )
             .await
@@ -793,5 +1007,31 @@ mod tests {
         let cleared = store.clear_tenant("tenant-a").await.unwrap();
         assert_eq!(cleared, 90_000);
         assert_eq!(store.count_retained().await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn expired_retained_message_is_evicted_on_lookup() {
+        let store = MemoryStore::new();
+        let topic = Topic::new("test/retained/exp").unwrap();
+        store
+            .set_retained_in_tenant_checked(
+                topic.clone(),
+                QoS::AtLeastOnce,
+                Bytes::from_static(b"stale"),
+                Some(0),
+                DEFAULT_TENANT_ID,
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.count_retained().await.unwrap(), 1);
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let d_clone = dropped.clone();
+        store.set_expiry_drop_hook(std::sync::Arc::new(move |_topic, _qos, _tenant| {
+            d_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        let found = store.get_retained(&topic).await.unwrap();
+        assert!(found.is_none());
+        assert_eq!(store.count_retained().await.unwrap(), 0);
+        assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

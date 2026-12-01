@@ -95,6 +95,7 @@ fn test_e2e_session_lifecycle_and_offline_queue() {
             retain: false,
             payload,
             publish_at_ms: None,
+            message_expiry_interval: None,
         });
     }
     assert_eq!(session.offline_len(), 20);

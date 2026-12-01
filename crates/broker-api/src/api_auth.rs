@@ -101,39 +101,49 @@ const API_KEY_IDENTITY_TTL: std::time::Duration = std::time::Duration::from_secs
 /// person who sets the environment of the process controls the broker
 /// already.
 pub fn resolve_credentials(state: &ApiState, headers: &HeaderMap) -> Option<ResolvedIdentity> {
-    match parse_credentials(headers)? {
+    let identity = match parse_credentials(headers)? {
         Credentials::Bearer(token) => {
             if let Some(info) = authenticated_user(state, headers) {
-                return Some(ResolvedIdentity {
+                ResolvedIdentity {
                     info,
                     key_grant: None,
                     is_login_user: true,
-                });
+                }
+            } else if let Some(key) = state.api_keys.resolve(&token) {
+                key_identity(key)
+            } else {
+                state
+                    .operator_api_keys
+                    .resolve(&token)
+                    .map(|info| ResolvedIdentity {
+                        info,
+                        key_grant: None,
+                        is_login_user: false,
+                    })?
             }
-            if let Some(key) = state.api_keys.resolve(&token) {
-                return Some(key_identity(key));
-            }
-            state
-                .operator_api_keys
-                .resolve(&token)
-                .map(|info| ResolvedIdentity {
-                    info,
-                    key_grant: None,
-                    is_login_user: false,
-                })
         }
         Credentials::Basic { username, secret } => state
             .api_keys
             .resolve_basic(&username, &secret)
-            .map(key_identity),
+            .map(key_identity)?,
+    };
+    if let Some(tenant) = identity.info.role.tenant() {
+        if broker_config::is_reserved_tenant_namespace(tenant) {
+            return None;
+        }
     }
+    Some(identity)
 }
 
 /// The identity of a request that an API key of the key store signed.
 fn key_identity(key: ResolvedApiKey) -> ResolvedIdentity {
-    let role = match key.grant.role {
-        KeyRole::Viewer => AdminRole::Viewer,
-        KeyRole::Administrator | KeyRole::Publisher => AdminRole::Administrator,
+    let role = match (key.grant.role, key.namespace) {
+        (KeyRole::Viewer, Some(ns)) => AdminRole::TenantViewer(ns),
+        (KeyRole::Viewer, None) => AdminRole::Viewer,
+        (KeyRole::Administrator | KeyRole::Publisher, Some(ns)) => {
+            AdminRole::TenantAdministrator(ns)
+        }
+        (KeyRole::Administrator | KeyRole::Publisher, None) => AdminRole::Administrator,
     };
     ResolvedIdentity {
         info: TokenInfo {
@@ -283,6 +293,11 @@ fn login_scope_for_path(segments: &[&str]) -> Option<&'static str> {
 /// The function mirrors the API key access table. The login-only scopes
 /// replace the role-only rule of that table.
 fn user_may_call(info: &TokenInfo, path: &str) -> bool {
+    if let Some(tenant) = info.role.tenant() {
+        if broker_config::is_reserved_tenant_namespace(tenant) {
+            return false;
+        }
+    }
     let relative = path.strip_prefix("/api/v5").unwrap_or(path);
     let segments: Vec<&str> = relative
         .split('/')
@@ -291,7 +306,7 @@ fn user_may_call(info: &TokenInfo, path: &str) -> bool {
     if login_public_path(&segments, &info.username) {
         return true;
     }
-    let effective = effective_user_scopes(info.role, &info.scopes);
+    let effective = effective_user_scopes(info.role.clone(), &info.scopes);
     let has_scope = |name: &str| effective.iter().any(|scope| scope == name);
     if let Some(needed) = login_scope_for_path(&segments) {
         return has_scope(needed);
@@ -308,7 +323,7 @@ fn user_may_call(info: &TokenInfo, path: &str) -> bool {
         PathAccess::Scope(needed) => has_scope(needed),
         PathAccess::RoleOnly => match &info.scopes {
             Some(_) => false,
-            None => info.role == AdminRole::Administrator,
+            None => info.role.is_administrator(),
         },
         // A dashboard login user holds a bearer token. The public list
         // and the login-only scopes handle each bearer-only route above.
@@ -468,7 +483,7 @@ pub async fn require_api_auth(
     if must_change && !(own_change || is_logout || is_current_user) {
         return password_change_required();
     }
-    if info.role == AdminRole::Viewer
+    if info.role.is_viewer()
         && !(method == axum::http::Method::GET
             || is_logout
             || own_change
@@ -478,6 +493,16 @@ pub async fn require_api_auth(
     }
 
     let audited = matches!(method.as_str(), "POST" | "PUT" | "DELETE");
+    let query_ns = req.uri().query().and_then(|q| {
+        q.split('&').find_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            if k == "ns" && !v.trim().is_empty() {
+                Some(v.trim().to_string())
+            } else {
+                None
+            }
+        })
+    });
     let mut req = req;
     req.extensions_mut().insert(info.clone());
     req.extensions_mut().insert(full_admin);
@@ -495,6 +520,17 @@ pub async fn require_api_auth(
         return response;
     }
     let status = response.status().as_u16();
+    let exec_tenant = info
+        .role
+        .tenant()
+        .map(str::to_string)
+        .or(query_ns)
+        .unwrap_or_else(|| broker_session::tenant::DEFAULT_TENANT_ID.to_string());
+    let http_request = if path.starts_with("/api/v5/rules") {
+        Some(serde_json::json!({ "namespace": exec_tenant }))
+    } else {
+        None
+    };
     state.audit.record(crate::v5::audit::AuditRecordInput {
         created_at_us: crate::v5::audit::now_micros(),
         node: state.node_id.clone(),
@@ -507,7 +543,8 @@ pub async fn require_api_auth(
         http_method: method.as_str().to_lowercase(),
         http_status_code: status,
         duration_ms: started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
-        tenant: broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+        tenant: exec_tenant,
+        http_request,
     });
     response
 }
@@ -605,5 +642,17 @@ mod tests {
         );
         assert_eq!(canonical_scope_path("/api/v5/%2fetc"), None);
         assert_eq!(canonical_scope_path("/api/v5/%zz"), None);
+    }
+
+    #[test]
+    fn reserved_tenant_identity_is_rejected() {
+        let reserved_info = TokenInfo {
+            username: "bad".to_string(),
+            role: AdminRole::TenantAdministrator("global".to_string()),
+            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            must_change_password: false,
+            scopes: None,
+        };
+        assert!(!user_may_call(&reserved_info, "/api/v5/users"));
     }
 }

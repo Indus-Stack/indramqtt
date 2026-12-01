@@ -40,7 +40,8 @@ Set `kind` to `webhook`.
 | `signature` | no | HMAC signature over the exact body bytes. |
 | `batch_size` | no | Flush trigger record count; default 100. |
 | `batch_bytes` | no | Flush trigger byte limit; default 1 MiB. |
-| `linger_ms` | no | Linger flush window in ms; default 50. |
+| `linger_ms` | no | Linger flush window in ms; default 100. |
+| `buffer_capacity` | no | Max waiting messages; default 10000. When full, the connector rejects new messages. A value of 0 is refused. |
 | `timeout_ms` | no | Per-request timeout in ms; default 5000. |
 | `max_retries` | no | Retries on 429 and 500-504; default 3. |
 | `initial_backoff_ms` | no | First retry delay in ms; default 100. |
@@ -264,6 +265,7 @@ http
 - A non-HTTP URL is refused with 400.
 - Only 429 and 500-504 retry. Other 4xx answers drop the batch and log the miss.
 - The queue holds 10000 rows by default. A slow receiver sheds past the bound.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

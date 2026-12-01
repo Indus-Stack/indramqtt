@@ -1154,6 +1154,16 @@ impl TestBroker {
         client.disconnect().await;
     }
 
+    /// Reads the captured kernel log text.
+    pub fn log_text(&self) -> String {
+        std::fs::read_to_string(self.config_dir.join("kernel.log")).unwrap_or_default()
+    }
+
+    /// Returns the kernel process id if still running.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     /// Stops the kernel and removes its temp dirs.
     pub async fn finish(mut self) {
         let _ = self.child.kill().await;
@@ -1213,6 +1223,12 @@ fn kernel_command<S: AsRef<str>>(
     config_dir: &Path,
     envs: &[(S, String)],
 ) -> tokio::process::Command {
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(config_dir.join("kernel.log"))
+        .expect("kernel.log opens");
+    let err_file = log_file.try_clone().expect("kernel.log clones");
     let mut command = tokio::process::Command::new(kernel_binary());
     command
         .arg("--config-dir")
@@ -1220,8 +1236,8 @@ fn kernel_command<S: AsRef<str>>(
         .arg("--allow-anonymous")
         .env("INDRA_API_KEYS", API_KEY)
         .env("NO_COLOR", "1")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(log_file))
+        .stderr(std::process::Stdio::from(err_file))
         .kill_on_drop(true);
     for (name, value) in envs {
         command.env(name.as_ref(), value);
@@ -1250,12 +1266,27 @@ fn kernel_binary() -> PathBuf {
     panic!("kernel binary not found: build the workspace first");
 }
 
-fn free_port() -> u16 {
+pub fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .expect("probe binds")
         .local_addr()
         .expect("probe address")
         .port()
+}
+
+/// Reads VmRSS of a process in KiB from procfs.
+pub fn rss_kib(pid: u32) -> u64 {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap_or_else(|_| panic!("the kernel process exposes /proc/{pid}/status"));
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let digits: String = rest.chars().filter(|c| c.is_ascii_digit()).collect();
+            return digits
+                .parse()
+                .unwrap_or_else(|_| panic!("VmRSS is a number"));
+        }
+    }
+    0
 }
 
 fn mqtt_remaining_length(mut value: usize) -> Vec<u8> {

@@ -48,6 +48,7 @@ impl Kernel {
     /// Stops the kernel and removes its temp dirs.
     pub(crate) async fn finish(mut self) {
         let _ = self.child.kill().await;
+        let _ = self.child.wait().await;
         let _ = std::fs::remove_dir_all(&self.scratch);
         let _ = std::fs::remove_dir_all(&self.config_dir);
     }
@@ -56,6 +57,7 @@ impl Kernel {
     /// dirs. The caller observes persisted state and the runtime rebuild.
     pub(crate) async fn restart(&mut self) {
         let _ = self.child.kill().await;
+        let _ = self.child.wait().await;
         let mut child = tokio::process::Command::new(shard_kernel_binary())
             .arg("--config-dir")
             .arg(&self.config_dir)
@@ -70,6 +72,9 @@ impl Kernel {
         let base = format!("http://127.0.0.1:{}", self.api_port);
         let deadline = std::time::Instant::now() + BOOT;
         loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                panic!("kernel exited during restart: {status}");
+            }
             let up = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
                 http.get(format!("{base}/healthz")).send(),
@@ -84,6 +89,7 @@ impl Kernel {
                         && tokio::net::TcpStream::connect(("127.0.0.1", self.ws_port))
                             .await
                             .is_ok()
+                        && child.try_wait().ok().flatten().is_none()
                     {
                         break;
                     }
@@ -91,13 +97,11 @@ impl Kernel {
             }
             if std::time::Instant::now() >= deadline {
                 let _ = child.kill().await;
+                let _ = child.wait().await;
                 panic!(
                     "kernel did not restart on API {} and MQTT {}",
                     self.api_port, self.mqtt_port
                 );
-            }
-            if let Ok(Some(status)) = child.try_wait() {
-                panic!("kernel exited during restart: {status}");
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
@@ -105,13 +109,19 @@ impl Kernel {
     }
 }
 
-/// Takes one free loopback port.
-pub(crate) fn ephemeral_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("probe binds")
-        .local_addr()
-        .expect("probe addr")
-        .port()
+/// Takes four free loopback ports simultaneously. All four differ.
+/// Parallel tests probe at once. Distinct ports stop self collision.
+pub(crate) fn distinct_ports() -> (u16, u16, u16, u16) {
+    let l1 = std::net::TcpListener::bind("127.0.0.1:0").expect("probe binds");
+    let l2 = std::net::TcpListener::bind("127.0.0.1:0").expect("probe binds");
+    let l3 = std::net::TcpListener::bind("127.0.0.1:0").expect("probe binds");
+    let l4 = std::net::TcpListener::bind("127.0.0.1:0").expect("probe binds");
+    let p1 = l1.local_addr().expect("probe addr").port();
+    let p2 = l2.local_addr().expect("probe addr").port();
+    let p3 = l3.local_addr().expect("probe addr").port();
+    let p4 = l4.local_addr().expect("probe addr").port();
+    drop((l1, l2, l3, l4));
+    (p1, p2, p3, p4)
 }
 
 /// Counter for kernel boot tags. Parallel boots never share dirs.
@@ -164,10 +174,7 @@ pub(crate) async fn try_spawn_kernel(extra_toml: &str) -> Result<Kernel, BootFai
     let scratch = std::env::temp_dir().join(format!("indramqtt-{tag}-data"));
     let config_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
     std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-    let bl_port = ephemeral_port();
-    let mqtt_port = ephemeral_port();
-    let ws_port = ephemeral_port();
-    let api_port = ephemeral_port();
+    let (bl_port, mqtt_port, ws_port, api_port) = distinct_ports();
     std::fs::write(
         config_dir.join("indra.toml"),
         format!(
@@ -213,6 +220,14 @@ pub(crate) async fn try_spawn_kernel(extra_toml: &str) -> Result<Kernel, BootFai
     let base = format!("http://127.0.0.1:{api_port}");
     let deadline = std::time::Instant::now() + BOOT;
     loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            let _ = std::fs::remove_dir_all(&scratch);
+            let _ = std::fs::remove_dir_all(&config_dir);
+            return Err(BootFailure {
+                exited: true,
+                message: format!("kernel exited during boot: {status}"),
+            });
+        }
         let up = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             http.get(format!("{base}/healthz")).send(),
@@ -227,6 +242,7 @@ pub(crate) async fn try_spawn_kernel(extra_toml: &str) -> Result<Kernel, BootFai
                     && tokio::net::TcpStream::connect(("127.0.0.1", ws_port))
                         .await
                         .is_ok()
+                    && child.try_wait().ok().flatten().is_none()
                 {
                     break;
                 }
@@ -234,19 +250,12 @@ pub(crate) async fn try_spawn_kernel(extra_toml: &str) -> Result<Kernel, BootFai
         }
         if std::time::Instant::now() >= deadline {
             let _ = child.kill().await;
+            let _ = child.wait().await;
             let _ = std::fs::remove_dir_all(&scratch);
             let _ = std::fs::remove_dir_all(&config_dir);
             return Err(BootFailure {
                 exited: false,
                 message: format!("kernel never opened API {api_port} and MQTT {mqtt_port}"),
-            });
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            let _ = std::fs::remove_dir_all(&scratch);
-            let _ = std::fs::remove_dir_all(&config_dir);
-            return Err(BootFailure {
-                exited: true,
-                message: format!("kernel exited during boot: {status}"),
             });
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;

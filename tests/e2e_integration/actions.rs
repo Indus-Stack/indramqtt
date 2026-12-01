@@ -1730,14 +1730,14 @@ async fn mv01_connector_rebuild_does_not_overwrite_an_action_update() {
     let drain_listener = Arc::clone(&listener);
     let drain = tokio::spawn(async move {
         loop {
-            let Ok((mut socket, _)) = drain_listener.accept().await else {
-                break;
-            };
-            tokio::spawn(async move {
-                use tokio::io::AsyncReadExt;
-                let mut byte = [0_u8; 1];
-                let _ = socket.read_exact(&mut byte).await;
-            });
+            match drain_listener.accept().await {
+                Ok((socket, _)) => {
+                    drop(socket);
+                }
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            }
         }
     });
     let kernel = spawn_kernel("").await;

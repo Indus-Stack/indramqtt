@@ -1001,6 +1001,7 @@ async fn subscribe_router_full_0x97_does_not_leave_deferred_retained() {
                 Topic::new(format!("sensors/{suffix}")).unwrap(),
                 QoS::AtLeastOnce,
                 Bytes::from_static(b"1"),
+                None,
                 broker_storage::DEFAULT_TENANT_ID,
             )
             .await

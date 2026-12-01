@@ -693,6 +693,7 @@ async fn call_tool(
         return (200, list_toolsets_result(state, caller), name.to_string());
     }
     if name == catalog::BROKER_STATUS_TOOL {
+        // INVARIANT: the static catalog always contains the broker status tool.
         let status_tool = tool_by_name(catalog(), catalog::BROKER_STATUS_TOOL)
             .cloned()
             .expect("status tool");
@@ -1044,6 +1045,7 @@ fn audit_tool_call(
         http_status_code: status,
         duration_ms: elapsed.as_millis().min(u128::from(u64::MAX)) as u64,
         tenant: broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+        http_request: None,
     });
 }
 

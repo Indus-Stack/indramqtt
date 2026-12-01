@@ -102,8 +102,11 @@ pub struct RuleContext {
     pub qos: Option<u8>,
     pub msg_id: Option<String>,
     pub payload_raw: Option<String>,
+    pub payload_bytes: Option<bytes::Bytes>,
+    pub eval_failed: bool,
     pub record: serde_json::Map<String, Value>,
     pub rule_id: String,
+    pub tenant: String,
     /// True for dry-run evaluations (`try_evaluate`, the SQL studio tester):
     /// state-mutating UDFs (`proc_dict_put/del`, `kv_store_put/del`) fail
     /// closed with `Null` instead of touching the node-global maps, so a
@@ -137,7 +140,7 @@ impl Drop for RuleContextGuard {
     }
 }
 
-fn with_ctx<T>(f: impl FnOnce(&RuleContext) -> T) -> T {
+pub(crate) fn with_ctx<T>(f: impl FnOnce(&RuleContext) -> T) -> T {
     CURRENT_CTX.with(|c| {
         let borrowed = c.borrow();
         f(&borrowed)
@@ -146,8 +149,20 @@ fn with_ctx<T>(f: impl FnOnce(&RuleContext) -> T) -> T {
 
 /// True while the current thread runs a dry-run evaluation: mutating UDFs
 /// must not touch production state.
-fn is_dry_run() -> bool {
+pub(crate) fn is_dry_run() -> bool {
     with_ctx(|c| c.dry_run)
+}
+
+pub fn set_eval_failed() {
+    CURRENT_CTX.with(|c| c.borrow_mut().eval_failed = true);
+}
+
+pub fn current_eval_failed() -> bool {
+    CURRENT_CTX.with(|c| c.borrow().eval_failed)
+}
+
+pub fn current_payload_bytes() -> Option<bytes::Bytes> {
+    CURRENT_CTX.with(|c| c.borrow().payload_bytes.clone())
 }
 
 // ---------------------------------------------------------------------------
@@ -155,7 +170,7 @@ fn is_dry_run() -> bool {
 // composite values become JSON; numbers/bools render plainly).
 // ---------------------------------------------------------------------------
 
-fn to_s(v: &Value) -> String {
+pub(crate) fn to_s(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
         Value::String(s) => s.clone(),
@@ -279,8 +294,6 @@ fn put_path(obj: &mut serde_json::Map<String, Value>, path: &str, val: Value) {
 // cap so per-node memory stays bounded.
 static PROC_DICT: std::sync::LazyLock<parking_lot::Mutex<HashMap<(String, String), Value>>> =
     std::sync::LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
-static KV_STORE: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, Value>>> =
-    std::sync::LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
 
 fn proc_dict_key(key: String) -> (String, String) {
     let rule_id = with_ctx(|c| c.rule_id.clone());
@@ -322,44 +335,6 @@ fn proc_del(key: &str) -> Value {
     }
     let composite = proc_dict_key(key.to_string());
     PROC_DICT.lock().remove(&composite).unwrap_or(Value::Null)
-}
-
-fn state_get(store: &parking_lot::Mutex<HashMap<String, Value>>, key: &str) -> Option<Value> {
-    store.lock().get(key).cloned()
-}
-
-fn state_put(
-    store: &parking_lot::Mutex<HashMap<String, Value>>,
-    key: String,
-    val: Value,
-) -> Option<Value> {
-    // Dry-run probes never mutate production state: fail closed.
-    if is_dry_run() {
-        return None;
-    }
-    let mut guard = store.lock();
-    if !guard.contains_key(&key) && guard.len() >= MAX_STDLIB_KV_ENTRIES {
-        // Bounded: refuse past the cap rather than growing without limit.
-        // Cold path only (taken when already full): counted in logs per
-        // FUNCTIONS.md §11, never evicted silently.
-        let rule_id = with_ctx(|c| c.rule_id.clone());
-        tracing::warn!(
-            rule_id = %rule_id,
-            cap = MAX_STDLIB_KV_ENTRIES,
-            "kv_store put refused: entry cap reached"
-        );
-        return None;
-    }
-    guard.insert(key, val.clone());
-    Some(val)
-}
-
-fn state_del(store: &parking_lot::Mutex<HashMap<String, Value>>, key: &str) -> Value {
-    // Dry-run probes never mutate production state: fail closed.
-    if is_dry_run() {
-        return Value::Null;
-    }
-    store.lock().remove(key).unwrap_or(Value::Null)
 }
 
 // ---------------------------------------------------------------------------
@@ -2482,7 +2457,7 @@ fn bytes_arg(args: &[Value], i: usize) -> Option<Vec<u8>> {
     }
 }
 
-fn b64_of(bytes: &[u8]) -> Value {
+pub(crate) fn b64_of(bytes: &[u8]) -> Value {
     use base64::Engine as _;
     if bytes.len() * 4 / 3 + 4 > MAX_STDLIB_STRING_BYTES {
         return Value::Null;
@@ -2492,7 +2467,7 @@ fn b64_of(bytes: &[u8]) -> Value {
     capped_string(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
-fn b64_to_bytes(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn b64_to_bytes(s: &str) -> Option<Vec<u8>> {
     use base64::Engine as _;
     let trimmed = s.trim();
     // Accept the base64 wire form first, then raw bytes.
@@ -3320,47 +3295,6 @@ fn func_proc_dict_del(args: &[Value]) -> Value {
     proc_del(&key)
 }
 
-fn func_kv_store_get(args: &[Value]) -> Value {
-    if args.len() != 1 && args.len() != 2 {
-        return Value::Null;
-    }
-    let key = to_s(&args[0]);
-    match state_get(&KV_STORE, &key) {
-        Some(v) => v,
-        None => {
-            if args.len() == 2 {
-                args[1].clone()
-            } else {
-                Value::Null
-            }
-        }
-    }
-}
-
-fn func_kv_store_put(args: &[Value]) -> Value {
-    if args.len() != 2 {
-        return Value::Null;
-    }
-    let key = to_s(&args[0]);
-    // Reason: same 4 KiB attacker-key cap as proc_dict_put/getenv above, so
-    // a single put cannot force an unbounded allocation on the publish path.
-    if key.len() > 4096 {
-        return Value::Null;
-    }
-    match state_put(&KV_STORE, key, args[1].clone()) {
-        Some(v) => v,
-        None => Value::Null,
-    }
-}
-
-fn func_kv_store_del(args: &[Value]) -> Value {
-    if args.len() != 1 {
-        return Value::Null;
-    }
-    let key = to_s(&args[0]);
-    state_del(&KV_STORE, &key)
-}
-
 fn func_rtrim_full(args: &[Value]) -> Value {
     match args.len() {
         1 => match &args[0] {
@@ -3501,6 +3435,18 @@ pub fn ensure_stdlib_registered() {
         add("base64_decode", func_base64_decode_full);
         add("json_encode", func_json_encode);
         add("json_decode", func_json_decode);
+        add("schema_encode", crate::schema_serde::func_schema_encode);
+        add("schema_decode", crate::schema_serde::func_schema_decode);
+        add(
+            "sparkplug_encode",
+            crate::schema_serde::func_sparkplug_encode,
+        );
+        add(
+            "sparkplug_decode",
+            crate::schema_serde::func_sparkplug_decode,
+        );
+        add("spb_encode", crate::schema_serde::func_spb_encode);
+        add("spb_decode", crate::schema_serde::func_spb_decode);
         add("term_encode", func_term_encode);
         add("term_decode", func_term_decode);
         // Dates.
@@ -3522,9 +3468,9 @@ pub fn ensure_stdlib_registered() {
         add("proc_dict_get", func_proc_dict_get);
         add("proc_dict_put", func_proc_dict_put);
         add("proc_dict_del", func_proc_dict_del);
-        add("kv_store_get", func_kv_store_get);
-        add("kv_store_put", func_kv_store_put);
-        add("kv_store_del", func_kv_store_del);
+        add("kv_store_get", crate::tenant_kv::kv_store_get);
+        add("kv_store_put", crate::tenant_kv::kv_store_put);
+        add("kv_store_del", crate::tenant_kv::kv_store_del);
         // Internal aliases for colliding names (see module docs): the
         // SQL rewriter in `crate::rewrite_colliding_functions` targets
         // these so standard semantics apply without an engine change.

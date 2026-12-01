@@ -28,6 +28,7 @@ use axum::{
 use bytes::Bytes;
 use std::sync::RwLock;
 
+use crate::admin_users::RecoverGuard;
 use crate::ApiState;
 
 /// Upper bound for stored auto-subscribe entries. Writes past this size
@@ -80,14 +81,23 @@ impl AutoSubscribeStore {
 
     /// Snapshot of the configured entries in stored order.
     pub fn list(&self) -> Vec<AutoSubscribeEntry> {
-        self.inner.read().expect("auto-subscribe lock").clone()
+        self.inner.read().recover("auto-subscribe lock").clone()
     }
 
     /// Replace the whole list after full validation by the caller.
     /// The caller guarantees length and per-entry validity; this only
     /// swaps.
     fn replace(&self, next: Vec<AutoSubscribeEntry>) {
-        *self.inner.write().expect("auto-subscribe lock") = next;
+        *self.inner.write().recover("auto-subscribe lock") = next;
+    }
+
+    /// Poison the inner lock on purpose for recovery tests.
+    pub fn poison_for_test(&self) {
+        let _guard = match self.inner.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        panic!("poison auto-subscribe lock");
     }
 }
 

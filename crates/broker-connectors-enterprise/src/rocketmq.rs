@@ -178,6 +178,11 @@ impl RocketMqSinkConfig {
                 "rocketmq topic must not be empty".to_string(),
             ));
         }
+        if self.buffer_capacity == Some(0) {
+            return Err(ConnectorError::Dispatch(
+                "rocketmq buffer_capacity must be >= 1".to_string(),
+            ));
+        }
         if self.topic.contains([' ', '\0']) {
             return Err(ConnectorError::Dispatch(format!(
                 "rocketmq topic must not contain whitespace: {:?}",
@@ -244,7 +249,7 @@ impl RocketMqSinkConfig {
     }
 
     pub(crate) fn effective_buffer(&self) -> usize {
-        self.buffer_capacity.unwrap_or(usize::MAX)
+        self.buffer_capacity.unwrap_or(10_000).max(1)
     }
 
     pub(crate) fn linger(&self) -> Duration {
@@ -1351,9 +1356,10 @@ impl RocketMqSink {
         config.validate()?;
         Ok(Self {
             client_id: format!("indra-rmq-{}", uuid::Uuid::new_v4()),
-            buffer: parking_lot::Mutex::new(BatchQueue::new(
+            buffer: parking_lot::Mutex::new(BatchQueue::with_capacity(
                 config.effective_batch_size(),
                 config.linger(),
+                config.effective_buffer(),
             )),
             config,
             transport,
@@ -1426,8 +1432,15 @@ impl RocketMqSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let total = rows.len() as u64;
-        let pending: Vec<RocketMqRow> = rows;
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.restore(rows, oldest);
+            }
+        });
+        let total = guard.len() as u64;
+        let pending: Vec<RocketMqRow> = guard.rows().to_vec();
         // Single attempt per flush: the datetime + signature are fresh,
         // and any failure restores the rows, engages backoff and
         // propagates (the next flush retries after the backoff window).
@@ -1456,20 +1469,17 @@ impl RocketMqSink {
             .await
         {
             Ok(()) => {
+                guard.complete();
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
                 self.sent_records.fetch_add(total, Ordering::Relaxed);
                 Ok(())
             }
             Err(ConnectorError::Connection(message)) => {
-                let mut buffer = self.buffer.lock();
-                buffer.restore(pending, oldest);
                 self.backoff.lock().failure();
                 Err(ConnectorError::Connection(message))
             }
             Err(e) => {
-                let mut buffer = self.buffer.lock();
-                buffer.restore(pending, oldest);
                 self.backoff.lock().failure();
                 Err(e)
             }
@@ -1511,6 +1521,14 @@ fn messages_md5_input(messages: &[RocketMqMessage]) -> Vec<String> {
 
 #[async_trait]
 impl Sink for RocketMqSink {
+    async fn flush(&self) -> Result<()> {
+        RocketMqSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
@@ -2409,5 +2427,22 @@ mod tests {
             other => panic!("wrong node must be a connection error, got {other:?}"),
         }
         eprintln!("qual fault asserted: wrong node fails closed");
+    }
+
+    #[test]
+    fn test_rocketmq_default_bound_and_validation() {
+        let mut config = test_config();
+        assert_eq!(config.effective_buffer(), 10_000);
+
+        config.buffer_capacity = Some(0);
+        let err = config.validate().unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("rocketmq buffer_capacity must be >= 1"));
+
+        config.buffer_capacity = Some(500);
+        let transport = Arc::new(MockRocketMqTransport::default());
+        let sink = RocketMqSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().capacity(), 500);
     }
 }

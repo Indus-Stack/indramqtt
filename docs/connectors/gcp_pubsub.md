@@ -41,7 +41,8 @@ Set `kind` to `gcp_pubsub`.
 | `attributes` | no | Extra attributes with template values. Each message always carries `mqtt_topic` and `mqtt_qos`. |
 | `batch_size` | no | Messages per publish. Default 1000. Must exceed 0. |
 | `batch_bytes` | no | Batch byte limit. Default 8388608. Must exceed 0. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 10. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |
 | `max_retries` | no | Retries on throttles. Default 3. Empty means no bound. |
 | `initial_backoff_ms` | no | First retry delay. Default 100. |
 | `max_backoff_ms` | no | Retry delay ceiling. Default 2000. |
@@ -141,6 +142,7 @@ ok
 - Each message always carries `mqtt_topic` and `mqtt_qos`.
 - Throttles retry in place up to `max_retries`. Terminal codes fail fast and keep the buffer.
 - One flush runs at a time. The batch is bounded by `batch_size` and `batch_bytes`.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 
@@ -167,3 +169,7 @@ The broker accepts the fields in this list. The broker does not apply them in th
 To set batching, use `resource_opts` in the action. The broker applies `resource_opts`.
 
 A later release applies these fields.
+
+### v5 API retry settings not applied
+
+The `/api/v5` API accepts, stores, and returns `max_retries`, `initial_backoff_ms`, and `max_backoff_ms`. The live `/api/v5` sink uses fixed values: 3 retries, 100 ms initial backoff, and 2000 ms max backoff. The v1 sink applies the configured values. The fixed values are in `crates/broker-api/src/v5/rules.rs:6827-6829` (connector sink config) and `crates/broker-api/src/v5/action_sinks.rs:8071-8077` (action sink).

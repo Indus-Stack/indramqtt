@@ -1619,6 +1619,7 @@ dependencies = [
 name = "broker-node"
 version = "2026.11.0-beta.1"
 dependencies = [
+ "async-opcua",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -1643,6 +1644,7 @@ dependencies = [
  "futures",
  "http",
  "jsonwebtoken",
+ "mongodb",
  "mysql_async",
  "openssl",
  "parking_lot",

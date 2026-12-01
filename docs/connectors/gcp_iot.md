@@ -41,8 +41,8 @@ Set `kind` to `gcp_iot`.
 | `token_lifetime_secs` | no | JWT life in seconds. Default 3600. Valid range 60 to 86400. |
 | `endpoint` | no | Bridge host. Default `mqtt.googleapis.com:8883`. `mqtt://` selects plaintext. |
 | `batch_size` | no | Rows per flush. Default 250. It must be at least 1. |
-| `buffer_capacity` | no | Max buffered rows. Default 10000. It must be at least 1. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 50. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. It must be at least 1. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. |
 | `max_retries` | no | Retries on exhaustion. Default 5. |
 | `timeout_ms` | no | Connect and write deadline. Default 5000. Minimum 1. |
 | `ca_bundle_pem` | no | Extra CA bundle in PEM form. Default is system roots only. |
@@ -140,6 +140,7 @@ ok
 - Telemetry uses `/devices/{id}/events`. State uses `/devices/{id}/state`.
 - TLS is the default. Plain `mqtt://` logs a warning and sends the JWT in clear.
 - The bounded queue sheds past its bound. A slow endpoint never stalls publishers.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

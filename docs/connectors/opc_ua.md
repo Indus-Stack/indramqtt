@@ -43,9 +43,9 @@ Set `kind` to `opc_ua`. The broker also accepts the alias `opcua`. It stores the
 | `sampling_interval_ms` | yes | Poll interval in ms for the node. |
 | `publish_topic_template` | yes | Topic template with `${node.sanitized_id}`. An empty value is refused. |
 | `write_topic_pattern` | no | MQTT pattern with `+` and `#`. The first match wins. A topic with no match is refused. |
-| `buffer_capacity` | no | Buffered rows. Default holds no bound. A full buffer fails closed. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. A value of 0 is refused. |
 | `batch_size` | no | Rows per batch. Default 100. A value of 0 is refused. `null` means no count bound. |
-| `linger_ms` | no | Linger before a partial batch flushes. Default 50. `null` means no time bound. |
+| `linger_ms` | no | Linger before a partial batch flushes. Default 100. `null` means no time bound. |
 | `timeout_ms` | no | Connect and request deadline in ms. Default 5000. A value below 1 reads as 1. |
 
 Example:
@@ -309,6 +309,7 @@ ok
 - An unknown node fails as `BadNodeIdUnknown`. A bad value fails as `BadTypeMismatch`. Both are terminal. A lost session or channel is transient and reconnects.
 - A failed flush keeps rows and engages backoff. Flushes fail fast during backoff.
 - The tier is enterprise. The kind needs the `opc_ua` feature build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

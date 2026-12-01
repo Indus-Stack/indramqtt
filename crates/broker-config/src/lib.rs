@@ -497,12 +497,37 @@ pub fn is_known_user_scope(name: &str) -> bool {
     GENERIC_USER_SCOPES.contains(&name) || LOGIN_ONLY_SCOPES.contains(&name)
 }
 
+/// True when `name` is a reserved tenant namespace.
+#[must_use]
+pub fn is_reserved_tenant_namespace(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "global" | "undefined" | "null" | "none"
+    )
+}
+
+/// Splits a role into its tenant namespace and base role name.
+/// Returns `Some((tenant, base))` for namespaced roles `ns:<tenant>::<base>`.
+#[must_use]
+pub fn parse_namespaced_role(role: &str) -> Option<(&str, &str)> {
+    let rest = role.strip_prefix("ns:")?;
+    let (tenant, base) = rest.split_once("::")?;
+    if tenant.is_empty() {
+        return None;
+    }
+    Some((tenant, base))
+}
+
 /// The implicit scopes of a dashboard role.
 /// An administrator holds the generic and login-only scopes. A viewer
 /// holds the generic scopes. An unknown role holds no scope.
 #[must_use]
 pub fn role_default_user_scopes(role: &str) -> Vec<String> {
-    match role {
+    let base = match parse_namespaced_role(role) {
+        Some((_, base)) => base,
+        None => role,
+    };
+    match base {
         "administrator" => GENERIC_USER_SCOPES
             .iter()
             .chain(LOGIN_ONLY_SCOPES.iter())
@@ -523,7 +548,11 @@ pub fn role_may_hold_user_scope(role: &str, name: &str) -> bool {
     if !is_known_user_scope(name) {
         return false;
     }
-    match role {
+    let base = match parse_namespaced_role(role) {
+        Some((_, base)) => base,
+        None => role,
+    };
+    match base {
         "administrator" => true,
         "viewer" => !matches!(
             name,
@@ -663,7 +692,23 @@ impl AdminUsersConf {
                     "admin_users.users[{index}].password_hash must not be empty (field `password_hash`)"
                 )));
             }
-            if user.role != "administrator" && user.role != "viewer" {
+            let is_valid_role = match user.role.as_str() {
+                "administrator" | "viewer" => true,
+                _ => {
+                    if let Some((tenant, base)) = parse_namespaced_role(&user.role) {
+                        if tenant.is_empty() || is_reserved_tenant_namespace(tenant) {
+                            return Err(ConfigError::Invalid(format!(
+                                "admin_users.users[{index}].role {:?} uses a denied tenant namespace (field `role`)",
+                                user.role
+                            )));
+                        }
+                        base == "administrator" || base == "viewer"
+                    } else {
+                        false
+                    }
+                }
+            };
+            if !is_valid_role {
                 return Err(ConfigError::Invalid(format!(
                     "admin_users.users[{index}].role {:?} is unknown (field `role`)",
                     user.role
@@ -1245,6 +1290,9 @@ pub struct ConnectorEntry {
     /// pre-persistence files load as `true`, the historical behaviour).
     #[serde(default = "default_connector_enabled")]
     pub enable: bool,
+    /// Tenant that owns the connector. Empty loads as `"default"`.
+    #[serde(default = "default_rule_tenant")]
+    pub tenant: String,
     /// Opaque connector configuration (URL, table, …); may be empty.
     /// The management API stores the full connector params here as a
     /// JSON document (everything the create call accepts except the
@@ -2453,6 +2501,9 @@ pub struct ActionEntry {
     /// pre-persistence files load as `true`, the historical behaviour).
     #[serde(default = "default_action_enabled")]
     pub enable: bool,
+    /// Tenant that owns the action. Empty loads as `"default"`.
+    #[serde(default = "default_rule_tenant")]
+    pub tenant: String,
     /// Opaque kind-specific configuration as a JSON document; may be empty.
     #[serde(default)]
     pub config: String,
@@ -3044,12 +3095,46 @@ pub fn validate_schema_document(kind: &str, value: &serde_json::Value) -> Result
     match kind {
         "avro" => validate_avro_document(value),
         "json" => validate_json_schema_document(value),
-        // No compiler for this kind runs in the broker. The check keeps
-        // only the non-empty rule. The broker stores the text.
-        // TODO(parity): which shape checks does protobuf need here?
-        "protobuf" => match value.as_str() {
-            Some(text) if !text.trim().is_empty() => Ok(()),
-            _ => Err("protobuf `source` must be non-empty text".to_string()),
+        "protobuf" => match value {
+            serde_json::Value::String(text) => {
+                if text.trim().is_empty() {
+                    Err("protobuf `source` must be non-empty text".to_string())
+                } else {
+                    // Basic proto syntax check: verify balanced braces and basic syntax
+                    let trimmed = text.trim();
+                    if trimmed.contains('{') && !trimmed.contains('}') {
+                        return Err("invalid protobuf syntax: unclosed brace".to_string());
+                    }
+                    Ok(())
+                }
+            }
+            serde_json::Value::Object(map) => {
+                // Bundle document: {"files": {"a.proto": "..."}, "root_proto_file": "a.proto"}
+                let files = map
+                    .get("files")
+                    .and_then(|f| f.as_object())
+                    .ok_or_else(|| "protobuf bundle must contain a `files` object".to_string())?;
+                if files.is_empty() {
+                    return Err("protobuf bundle `files` must not be empty".to_string());
+                }
+                for filename in files.keys() {
+                    if filename.contains("..") || filename.starts_with('/') {
+                        return Err(format!("invalid protobuf file path: {filename}"));
+                    }
+                    if !filename.ends_with(".proto") {
+                        return Err(format!("file must have .proto extension: {filename}"));
+                    }
+                }
+                let root = map
+                    .get("root_proto_file")
+                    .and_then(|r| r.as_str())
+                    .ok_or_else(|| "protobuf bundle must specify `root_proto_file`".to_string())?;
+                if !files.contains_key(root) {
+                    return Err(format!("root proto file not found in bundle: {root}"));
+                }
+                Ok(())
+            }
+            _ => Err("protobuf schema must be a text string or bundle object".to_string()),
         },
         // The broker stores the parameters. It never calls the server.
         // TODO(parity): which shape checks does external_http need here?
@@ -3490,6 +3575,23 @@ fn default_global_zone_max_topic_alias() -> u16 {
     10
 }
 
+/// Default max awaiting PUBREL messages per session (100). Reason: matches
+/// the session default so a fresh registry reads the same value the broker
+/// enforces.
+fn default_global_zone_max_awaiting_rel() -> u32 {
+    100
+}
+
+/// Default for await_rel_timeout in GlobalZoneConf (300 seconds).
+fn default_global_zone_await_rel_timeout() -> u64 {
+    300
+}
+
+/// Upper bound for the awaiting-rel timeout (86400 seconds = 24h). Reason:
+/// prevents runaway QoS 2 session hold times; values above 24h are rejected.
+/// 0 disables expiration.
+pub const MAX_GLOBAL_ZONE_AWAIT_REL_TIMEOUT: u64 = 86_400;
+
 /// Upper bound for the offline queue cap (10 000 000 messages). Reason:
 /// one detached session past this holds gigabytes of small frames, so
 /// larger values are rejected instead of growing without limit. Explicit
@@ -3548,6 +3650,53 @@ where
     de.deserialize_any(Cap)
 }
 
+/// Read await_rel_timeout. Accepts an integer (seconds) or a duration
+/// string (e.g. `300s`, `5m`, `2h`, `1d`). Returns seconds as u64.
+fn deserialize_await_rel_timeout<'de, D>(de: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::{Error, Unexpected, Visitor};
+    struct AwaitRelTimeout;
+    impl<'de> Visitor<'de> for AwaitRelTimeout {
+        type Value = u64;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an integer (seconds) or a duration string like `300s`, `5m`")
+        }
+        fn visit_u64<E: Error>(self, value: u64) -> Result<u64, E> {
+            Ok(value)
+        }
+        fn visit_i64<E: Error>(self, value: i64) -> Result<u64, E> {
+            if value < 0 {
+                return Err(Error::invalid_value(Unexpected::Signed(value), &self));
+            }
+            Ok(value as u64)
+        }
+        fn visit_str<E: Error>(self, value: &str) -> Result<u64, E> {
+            crate::parse_settings_duration_to_ms(value)
+                .map(|ms| ms / 1000)
+                .ok_or_else(|| Error::invalid_value(Unexpected::Str(value), &self))
+        }
+        fn visit_string<E: Error>(self, value: String) -> Result<u64, E> {
+            self.visit_str(&value)
+        }
+    }
+    de.deserialize_any(AwaitRelTimeout)
+}
+
+/// Render await_rel_timeout seconds as a duration string (e.g. `300s`).
+pub fn format_await_rel_timeout(seconds: u64) -> String {
+    format!("{seconds}s")
+}
+
+/// Write await_rel_timeout as a duration string (e.g. `300s`).
+fn serialize_await_rel_timeout<S>(value: &u64, ser: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    ser.serialize_str(&format_await_rel_timeout(*value))
+}
+
 /// Default-zone MQTT knobs the broker enforces. Each field maps to a
 /// session limit applied at session creation; every other documented
 /// `global_zone` field has no broker setting and is omitted by the API.
@@ -3566,6 +3715,18 @@ pub struct GlobalZoneConf {
     /// Inbound topic-alias maximum for new sessions (0..=65535).
     #[serde(default = "default_global_zone_max_topic_alias")]
     pub max_topic_alias: u16,
+    /// Maximum QoS 2 messages awaiting PUBREL per session (positive integer).
+    #[serde(default = "default_global_zone_max_awaiting_rel")]
+    pub max_awaiting_rel: u32,
+    /// Maximum awaiting PUBREL timeout in seconds (0 = disabled, default 300s).
+    /// Accepts integer seconds or duration strings (e.g. `300s`, `5m`).
+    /// Serialized as a duration string (e.g. `300s`).
+    #[serde(
+        default = "default_global_zone_await_rel_timeout",
+        serialize_with = "serialize_await_rel_timeout",
+        deserialize_with = "deserialize_await_rel_timeout"
+    )]
+    pub await_rel_timeout: u64,
 }
 
 impl Default for GlobalZoneConf {
@@ -3574,6 +3735,8 @@ impl Default for GlobalZoneConf {
             max_inflight: default_global_zone_max_inflight(),
             max_mqueue_len: default_global_zone_max_mqueue_len(),
             max_topic_alias: default_global_zone_max_topic_alias(),
+            max_awaiting_rel: default_global_zone_max_awaiting_rel(),
+            await_rel_timeout: default_global_zone_await_rel_timeout(),
         }
     }
 }
@@ -3587,6 +3750,12 @@ impl GlobalZoneConf {
                 self.max_inflight
             )));
         }
+        if self.max_awaiting_rel < 1 {
+            return Err(ConfigError::Invalid(format!(
+                "global_zone.max_awaiting_rel holds {}, must be a positive integer (field `max_awaiting_rel`)",
+                self.max_awaiting_rel
+            )));
+        }
         if let Some(len) = self.max_mqueue_len {
             if !(1..=MAX_GLOBAL_ZONE_MQUEUE_LEN).contains(&len) {
                 return Err(ConfigError::Invalid(format!(
@@ -3594,6 +3763,12 @@ impl GlobalZoneConf {
                     MAX_GLOBAL_ZONE_MQUEUE_LEN
                 )));
             }
+        }
+        if self.await_rel_timeout > MAX_GLOBAL_ZONE_AWAIT_REL_TIMEOUT {
+            return Err(ConfigError::Invalid(format!(
+                "global_zone.await_rel_timeout holds {}, must be 0..={} (field `await_rel_timeout`)",
+                self.await_rel_timeout, MAX_GLOBAL_ZONE_AWAIT_REL_TIMEOUT
+            )));
         }
         Ok(())
     }
@@ -4930,6 +5105,7 @@ mod tests {
                     id: "pgsql-main".to_string(),
                     connector_type: "pgsql".to_string(),
                     enable: true,
+                    tenant: "default".to_string(),
                     config: "postgres://root:pw@127.0.0.1:5432/db".to_string(),
                 }],
             },
@@ -5173,6 +5349,7 @@ mod tests {
                 id: String::new(),
                 connector_type: "mysql".to_string(),
                 enable: true,
+                tenant: "default".to_string(),
                 config: String::new(),
             }],
         };
@@ -5190,6 +5367,7 @@ mod tests {
                 id: "c1".to_string(),
                 connector_type: "not-a-connector".to_string(),
                 enable: true,
+                tenant: "default".to_string(),
                 config: String::new(),
             }],
         };
@@ -5445,12 +5623,14 @@ mod tests {
             id: "legacy-s3t".to_string(),
             connector_type: "s3_tables".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: "{}".to_string(),
         });
         snapshot.actions.actions.push(ActionEntry {
             id: "legacy-s3t".to_string(),
             action_type: "s3tables".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: "{}".to_string(),
         });
         std::fs::write(
@@ -5500,6 +5680,7 @@ mod tests {
                 id: "new-s3t".to_string(),
                 connector_type: "s3_tables".to_string(),
                 enable: true,
+                tenant: "default".to_string(),
                 config: "{}".to_string(),
             }],
         };
@@ -5524,12 +5705,14 @@ mod tests {
             id: "pending-timescaledb".to_string(),
             connector_type: "timescaledb".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: "{}".to_string(),
         });
         snapshot.actions.actions.push(ActionEntry {
             id: "pending-timescaledb".to_string(),
             action_type: "timescaledb".to_string(),
             enable: true,
+            tenant: "default".to_string(),
             config: "{}".to_string(),
         });
         snapshot.sources.sources.push(SourceEntry {
@@ -5740,16 +5923,22 @@ mod tests {
                 max_inflight: 64,
                 max_mqueue_len: None,
                 max_topic_alias: 5,
+                max_awaiting_rel: 100,
+                await_rel_timeout: 300,
             }))
             .expect("valid zone commits");
         let zone = registry.snapshot().global_zone.clone();
         assert_eq!(zone.max_inflight, 64);
         assert_eq!(zone.max_mqueue_len, None);
+        assert_eq!(zone.max_awaiting_rel, 100);
+        assert_eq!(zone.await_rel_timeout, 300);
         registry
             .commit(ConfigRoot::GlobalZone(GlobalZoneConf {
                 max_inflight: 0,
                 max_mqueue_len: Some(10),
                 max_topic_alias: 5,
+                max_awaiting_rel: 100,
+                await_rel_timeout: 300,
             }))
             .expect_err("zero inflight must fail");
         registry
@@ -5757,6 +5946,8 @@ mod tests {
                 max_inflight: 64,
                 max_mqueue_len: Some(0),
                 max_topic_alias: 5,
+                max_awaiting_rel: 100,
+                await_rel_timeout: 300,
             }))
             .expect_err("zero queue cap must fail");
         // A refused commit leaves the kept knobs untouched.

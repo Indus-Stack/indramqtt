@@ -153,6 +153,9 @@ async fn delayed_message_lists_and_removal_stops_delivery() {
         publisher: None,
         username: None,
         publisher_tenant: broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+        v5_format: 0,
+        v5_expiry: None,
+        v5_users: Vec::new(),
     };
     let gone_id = gone.id;
     shared
@@ -170,6 +173,9 @@ async fn delayed_message_lists_and_removal_stops_delivery() {
         publisher: None,
         username: None,
         publisher_tenant: broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+        v5_format: 0,
+        v5_expiry: None,
+        v5_users: Vec::new(),
     };
     let kept_id = kept.id;
     shared

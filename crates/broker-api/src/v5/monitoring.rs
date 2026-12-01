@@ -364,7 +364,8 @@ fn metrics_snapshot_value(state: &ApiState) -> serde_json::Value {
         .saturating_add(snap.detached_clean_dropped)
         .saturating_add(snap.offline_queue_evicted)
         .saturating_add(snap.inflight_dropped)
-        .saturating_add(snap.egress_qos0_shed);
+        .saturating_add(snap.egress_qos0_shed)
+        .saturating_add(snap.delivery_dropped_expired);
     let delivery_queue_full = snap
         .overload_dropped
         .saturating_add(snap.offline_queue_evicted)
@@ -466,6 +467,10 @@ fn metrics_snapshot_value(state: &ApiState) -> serde_json::Value {
         serde_json::Value::from(delivery_dropped),
     );
     body.insert(
+        "delivery.dropped.expired".to_string(),
+        serde_json::Value::from(snap.delivery_dropped_expired),
+    );
+    body.insert(
         "delivery.dropped.no_subscribers".to_string(),
         serde_json::Value::from(snap.detached_clean_dropped),
     );
@@ -509,6 +514,14 @@ fn metrics_snapshot_value(state: &ApiState) -> serde_json::Value {
     body.insert(
         "messages.transformation_failed".to_string(),
         serde_json::Value::from(transformed_err),
+    );
+    body.insert(
+        "messages.validation_succeeded".to_string(),
+        serde_json::Value::from(snap.validation_succeeded),
+    );
+    body.insert(
+        "messages.validation_failed".to_string(),
+        serde_json::Value::from(snap.validation_failed),
     );
     serde_json::Value::Object(body)
 }
@@ -726,7 +739,7 @@ mod tests {
         );
     }
 
-    fn documented_metric_names() -> [&'static str; 34] {
+    fn documented_metric_names() -> [&'static str; 37] {
         [
             "bytes.received",
             "bytes.sent",
@@ -751,6 +764,7 @@ mod tests {
             "messages.qos1.received",
             "messages.qos2.received",
             "delivery.dropped",
+            "delivery.dropped.expired",
             "delivery.dropped.no_subscribers",
             "delivery.dropped.qos0_msg",
             "delivery.dropped.queue_full",
@@ -762,6 +776,8 @@ mod tests {
             "actions.executed",
             "messages.transformation_succeeded",
             "messages.transformation_failed",
+            "messages.validation_succeeded",
+            "messages.validation_failed",
         ]
     }
 
@@ -819,6 +835,8 @@ mod tests {
             serde_json::json!(0)
         );
         assert_eq!(body["messages.transformation_failed"], serde_json::json!(0));
+        assert_eq!(body["messages.validation_succeeded"], serde_json::json!(0));
+        assert_eq!(body["messages.validation_failed"], serde_json::json!(0));
         assert_eq!(body["actions.executed"], serde_json::json!(0));
         assert_eq!(body["messages.delayed"], serde_json::json!(0));
         // Keys with no kernel counter stay out, never as zero.
@@ -839,7 +857,6 @@ mod tests {
             "messages.qos0.sent",
             "messages.qos1.sent",
             "messages.qos2.sent",
-            "delivery.dropped.expired",
             "client.disconnected",
             "client.unsubscribe",
             "session.created",

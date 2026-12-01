@@ -100,7 +100,8 @@ impl ConfigHistory {
     /// Seed the boot snapshot as version 0 (no-op when history is non-empty,
     /// e.g. after loading the persisted file).
     pub fn seed_boot(&self, snapshot: &FullSnapshot) {
-        let mut versions = self.versions.write().expect("history lock");
+        // Recover poisoned lock. The guarded history is plain data.
+        let mut versions = self.versions.write().unwrap_or_else(|p| p.into_inner());
         if !versions.is_empty() {
             return;
         }
@@ -127,7 +128,8 @@ impl ConfigHistory {
         let id = self
             .next_id
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let mut versions = self.versions.write().expect("history lock");
+        // Recover poisoned lock. The guarded history is plain data.
+        let mut versions = self.versions.write().unwrap_or_else(|p| p.into_inner());
         versions.push(ConfigVersion {
             id,
             timestamp_secs: now_secs(),
@@ -145,7 +147,8 @@ impl ConfigHistory {
     /// List versions newest-first (bounded snapshots cloned per call).
     #[must_use]
     pub fn list(&self) -> Vec<ConfigVersion> {
-        let versions = self.versions.read().expect("history lock");
+        // Recover poisoned lock. The guarded history is plain data.
+        let versions = self.versions.read().unwrap_or_else(|p| p.into_inner());
         let mut out = versions.clone();
         out.reverse();
         out
@@ -154,9 +157,10 @@ impl ConfigHistory {
     /// Fetch one version by id.
     #[must_use]
     pub fn get(&self, id: u64) -> Option<ConfigVersion> {
+        // Recover poisoned lock. The guarded history is plain data.
         self.versions
             .read()
-            .expect("history lock")
+            .unwrap_or_else(|p| p.into_inner())
             .iter()
             .find(|version| version.id == id)
             .cloned()
@@ -165,7 +169,11 @@ impl ConfigHistory {
     /// Number of retained versions.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.versions.read().expect("history lock").len()
+        // Recover poisoned lock. The guarded history is plain data.
+        self.versions
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .len()
     }
 
     /// True when no version is recorded yet.
@@ -179,7 +187,8 @@ impl ConfigHistory {
         versions.sort_by_key(|version| version.id);
         versions.truncate(MAX_HISTORY_ENTRIES);
         let next = versions.iter().map(|v| v.id + 1).max().unwrap_or(0);
-        *self.versions.write().expect("history lock") = versions;
+        // Recover poisoned lock. The guarded history is plain data.
+        *self.versions.write().unwrap_or_else(|p| p.into_inner()) = versions;
         self.next_id
             .store(next, std::sync::atomic::Ordering::SeqCst);
     }
@@ -193,7 +202,8 @@ impl ConfigHistory {
 
     /// Commit a pre-built version to history (caller already persisted files).
     pub fn commit_record(&self, version: ConfigVersion) {
-        let mut versions = self.versions.write().expect("history lock");
+        // Recover poisoned lock. The guarded history is plain data.
+        let mut versions = self.versions.write().unwrap_or_else(|p| p.into_inner());
         versions.push(version);
         while versions.len() > MAX_HISTORY_ENTRIES {
             versions.remove(0);
@@ -203,10 +213,19 @@ impl ConfigHistory {
     /// Truncate history to at most `max_len` versions, removing newest first.
     /// Used to roll back history when a reload fails after a version was recorded.
     pub fn truncate_to(&self, max_len: usize) {
-        let mut versions = self.versions.write().expect("history lock");
+        // Recover poisoned lock. The guarded history is plain data.
+        let mut versions = self.versions.write().unwrap_or_else(|p| p.into_inner());
         if versions.len() > max_len {
             versions.truncate(max_len);
         }
+    }
+
+    /// Poison the history lock for testing lock recovery.
+    pub fn poison_for_test(&self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = self.versions.write().unwrap_or_else(|p| p.into_inner());
+            panic!("poison history lock for test");
+        }));
     }
 }
 
@@ -886,6 +905,7 @@ mod tests {
                         id: "c1".to_string(),
                         connector_type: "webhook".to_string(),
                         enable: true,
+                        tenant: "default".to_string(),
                         config: String::new(),
                     }]
                 } else {

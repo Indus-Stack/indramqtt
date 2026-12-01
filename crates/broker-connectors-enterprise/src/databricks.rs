@@ -221,7 +221,7 @@ impl DatabricksSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Template variables for one event.
@@ -982,9 +982,17 @@ impl DatabricksSink {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+            }
+        });
         // Group by (table, columns); each group becomes one statement.
         let mut groups: Vec<(String, Vec<String>, Vec<DatabricksRow>)> = Vec::new();
-        for row in &rows {
+        for row in &guard {
             match groups
                 .iter_mut()
                 .find(|(table, columns, _)| table == &row.table && *columns == row.columns)
@@ -993,7 +1001,7 @@ impl DatabricksSink {
                 None => groups.push((row.table.clone(), row.columns.clone(), vec![row.clone()])),
             }
         }
-        let record_count = rows.len() as u64;
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let token = self.current_token();
         let mut attempt = 0usize;
@@ -1012,6 +1020,7 @@ impl DatabricksSink {
             }
             match outcome {
                 Ok(()) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
                     self.sent_records.fetch_add(record_count, Ordering::Relaxed);
@@ -1019,35 +1028,18 @@ impl DatabricksSink {
                 }
                 Err(ConnectorError::Connection(message)) => {
                     if attempt >= max_retries {
-                        return self.restore_err(
-                            rows,
-                            oldest,
-                            taken_bytes,
-                            ConnectorError::Connection(message),
-                        );
+                        self.backoff.lock().failure();
+                        return Err(ConnectorError::Connection(message));
                     }
                     attempt += 1;
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(rows, oldest, taken_bytes, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<DatabricksRow>,
-        oldest: Option<std::time::Instant>,
-        bytes: usize,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.queue.restore(rows, oldest);
-        buffer.bytes = buffer.bytes.saturating_add(bytes);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one event. Returns true when the batch is
@@ -1069,6 +1061,14 @@ impl DatabricksSink {
 
 #[async_trait]
 impl Sink for DatabricksSink {
+    async fn flush(&self) -> Result<()> {
+        DatabricksSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
@@ -1990,5 +1990,15 @@ mod tests {
             Err(e) => eprintln!("qual cleanup FAILED to drop {qualified} (tolerated): {e}"),
         }
         eprintln!("qual done: rows=502 table={qualified} cleaned table");
+    }
+
+    #[test]
+    fn test_databricks_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockDatabricksTransport::default());
+        let sink = DatabricksSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

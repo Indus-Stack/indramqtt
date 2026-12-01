@@ -751,20 +751,19 @@ pub(crate) async fn mv00_api(
     path: &str,
     body: serde_json::Value,
 ) -> (u16, serde_json::Value) {
-    let response = tokio::time::timeout(
-        STEP,
-        reqwest::Client::new()
-            .request(
-                method,
-                format!("http://127.0.0.1:{}{path}", kernel.api_port),
-            )
-            .bearer_auth(API_KEY)
-            .json(&body)
-            .send(),
-    )
-    .await
-    .expect("management request in time")
-    .expect("management request");
+    let mut request = reqwest::Client::new()
+        .request(
+            method,
+            format!("http://127.0.0.1:{}{path}", kernel.api_port),
+        )
+        .bearer_auth(API_KEY);
+    if !body.is_null() {
+        request = request.json(&body);
+    }
+    let response = tokio::time::timeout(STEP, request.send())
+        .await
+        .expect("management request in time")
+        .expect("management request");
     let status = response.status().as_u16();
     let text = response.text().await.expect("management response body");
     let value = if text.is_empty() {
@@ -862,25 +861,28 @@ pub(crate) async fn mv00_restart(kernel: &mut Kernel) {
         let deadline = std::time::Instant::now() + BOOT;
         let mut exited = false;
         while std::time::Instant::now() < deadline {
+            if let Ok(Some(_)) = kernel.child.try_wait() {
+                exited = true;
+                break;
+            }
             if let Ok(Ok(response)) = tokio::time::timeout(
-                STEP,
+                std::time::Duration::from_secs(2),
                 reqwest::Client::new()
                     .get(format!("http://127.0.0.1:{}/healthz", kernel.api_port))
                     .send(),
             )
             .await
             {
-                if response.text().await.expect("health body") == "OK"
-                    && tokio::net::TcpStream::connect(("127.0.0.1", kernel.mqtt_port))
-                        .await
-                        .is_ok()
-                {
-                    return;
+                if let Ok(text) = response.text().await {
+                    if text == "OK"
+                        && tokio::net::TcpStream::connect(("127.0.0.1", kernel.mqtt_port))
+                            .await
+                            .is_ok()
+                        && kernel.child.try_wait().ok().flatten().is_none()
+                    {
+                        return;
+                    }
                 }
-            }
-            if let Ok(Some(_)) = kernel.child.try_wait() {
-                exited = true;
-                break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }

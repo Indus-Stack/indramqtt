@@ -159,8 +159,8 @@ async fn test_console_empty_states_are_honest() {
     assert_eq!(body["code"], json!("NOT_FOUND"));
 }
 
-/// Honest markers of deferred functions (MV-15): gateways, schema
-/// validations, OpenTelemetry export and cluster links. Reads answer
+/// Honest markers of deferred functions (MV-15): gateways,
+/// OpenTelemetry export and cluster links. Reads answer
 /// the documented shape with a true empty or disabled state. Writes
 /// refuse with the documented 400 code. Nothing is stored, so a
 /// second read shows the same empty state.
@@ -191,42 +191,6 @@ async fn test_deferred_features_are_honest() {
     assert_eq!(body["code"], json!("NOT_FOUND"));
     // A refused write stores nothing: the list still reads empty.
     let (status, body) = server.get_auth("/api/v5/gateways", &token).await;
-    assert_eq!(status, 200);
-    assert_eq!(body, json!([]));
-
-    // Schema validations read empty; writes refuse with the
-    // documented codes and store nothing.
-    let (status, body) = server.get_auth("/api/v5/schema_validations", &token).await;
-    assert_eq!(status, 200);
-    assert_eq!(body, json!([]));
-    let (status, body) = server
-            .post_auth(
-                "/api/v5/schema_validations",
-                json!({"name": "mv15-v1", "strategy": "all_pass", "failure_action": "drop", "checks": [], "topics": "mv15/t"}),
-                &token,
-            )
-            .await;
-    assert_eq!(status, 400);
-    assert_eq!(body["code"], json!("ALREADY_EXISTS"));
-    let (status, body) = server
-            .put_auth(
-                "/api/v5/schema_validations",
-                json!({"name": "mv15-v1", "strategy": "all_pass", "failure_action": "drop", "checks": [], "topics": "mv15/t"}),
-                &token,
-            )
-            .await;
-    assert_eq!(status, 400);
-    assert_eq!(body["code"], json!("BAD_REQUEST"));
-    let (status, body) = server
-        .get_auth("/api/v5/schema_validations/validation/mv15-v1", &token)
-        .await;
-    assert_eq!(status, 404);
-    assert_eq!(body["code"], json!("NOT_FOUND"));
-    let (status, _) = server
-        .delete_auth("/api/v5/schema_validations/validation/mv15-v1", &token)
-        .await;
-    assert_eq!(status, 404);
-    let (status, body) = server.get_auth("/api/v5/schema_validations", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
 

@@ -138,6 +138,7 @@ async fn tr_001_manual_health_check_error() {
         name: "tr001_probe_err".to_string(),
         action_type: "console".to_string(),
         enable: true,
+        tenant: "default".to_string(),
         connector: "".to_string(),
         parameters: serde_json::Value::Null,
         resource_opts: serde_json::Value::Null,

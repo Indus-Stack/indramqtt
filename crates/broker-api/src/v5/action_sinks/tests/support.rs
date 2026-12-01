@@ -7,6 +7,7 @@ pub(crate) fn record(id: &str, action_type: &str, connector: &str) -> ActionReco
         name: id.to_string(),
         action_type: action_type.to_string(),
         enable: true,
+        tenant: "default".to_string(),
         connector: connector.to_string(),
         parameters: serde_json::json!({}),
         resource_opts: serde_json::json!({}),

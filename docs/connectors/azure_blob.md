@@ -41,7 +41,7 @@ Set `kind` to `azure_blob`. The broker also accepts `azureblob` and `azblob`. It
 | `max_records_per_blob` | no | Rows per blob. Default 10000. A value of 0 is refused. |
 | `max_bytes_per_blob` | no | Byte limit per blob over buffered lines. Default 10485760. A value of 0 is refused. |
 | `flush_interval_secs` | no | Linger before a partial batch flushes. Default 60. Values clamp to at least 1. |
-| `buffer_capacity` | no | Max buffered rows. Default is none, which means no bound. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. A value of 0 is refused. |
 | `timeout_ms` | no | Request deadline. Default 5000. Values clamp to at least 1. |
 
 Example:
@@ -134,6 +134,7 @@ ok
 - A throttled status retries with backoff. A rejected status drops the row with a dispatch error. Backoff waits 2s, then doubles to 30s. Flushes fail fast during backoff.
 - The connector runs behind the rule engine bounded queue. A slow endpoint sheds load; it never stalls publishers.
 - The tier is enterprise. The kind needs the `azure_blob` feature build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

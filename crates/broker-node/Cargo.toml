@@ -42,12 +42,48 @@ name = "listener_conformance"
 path = "tests/listener_conformance.rs"
 
 [[test]]
+name = "ws_proxy_origin"
+path = "tests/ws_proxy_origin.rs"
+
+[[test]]
 name = "conformance"
 path = "tests/conformance/main.rs"
 
 [[test]]
 name = "reconnect_storm"
 path = "tests/reconnect_storm.rs"
+
+[[test]]
+name = "schema_validation_socket"
+path = "tests/schema_validation_socket.rs"
+
+[[test]]
+name = "message_expiry"
+path = "tests/message_expiry.rs"
+
+[[test]]
+name = "node_sites_recovery"
+path = "tests/node_sites_recovery.rs"
+
+[[test]]
+name = "coap_login"
+path = "tests/coap_login.rs"
+
+[[test]]
+name = "schema_registry"
+path = "tests/schema_registry.rs"
+
+[[test]]
+name = "enhanced_auth"
+path = "tests/enhanced_auth.rs"
+
+[[test]]
+name = "qos2_inbound_limits"
+path = "tests/qos2_inbound_limits.rs"
+
+[[test]]
+name = "tenant_rules_socket"
+path = "tests/tenant_rules_socket.rs"
 
 [dependencies]
 brokerlink = { workspace = true }
@@ -174,3 +210,9 @@ mysql_async = { version = "0.36", default-features = false, features = ["minimal
 # The version and features match crates/broker-connectors-enterprise.
 tiberius = { version = "0.12", default-features = false, features = ["tds73", "tokio", "native-tls"] }
 tokio-util = { version = "0.7", features = ["compat"] }
+# The MongoDB e2e helper reads documents back through this driver.
+# The version and features match crates/broker-connectors-enterprise.
+mongodb = { version = "3", default-features = false, features = ["compat-3-0-0", "dns-resolver", "rustls-tls-aws-lc"] }
+# The OPC-UA e2e helper reads node values back through this driver.
+# The version and features match crates/broker-connectors-enterprise.
+async-opcua = { version = "0.19", default-features = false, features = ["client"] }

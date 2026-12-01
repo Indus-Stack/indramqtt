@@ -63,7 +63,7 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -75,6 +75,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::errors::ApiError;
+use crate::v5::auth::TokenInfo;
 use crate::ApiState;
 
 /// Upper bound for stored API keys. Creates past this size are rejected
@@ -142,18 +143,19 @@ impl KeyRole {
 /// secrets are never stored here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiKeyRecord {
-    name: String,
+    pub(crate) name: String,
     /// Public identifier: the user name in Basic authentication.
-    key_id: String,
-    key_hash: [u8; 32],
+    pub(crate) key_id: String,
+    pub(crate) key_hash: [u8; 32],
     /// `None`: no explicit scope list, the role decides.
-    scopes: Option<Vec<String>>,
-    description: String,
-    created_at: String,
-    enable: bool,
+    pub(crate) scopes: Option<Vec<String>>,
+    pub(crate) description: String,
+    pub(crate) created_at: String,
+    pub(crate) enable: bool,
     /// Expiry in epoch seconds. `None` never expires.
-    expired_at: Option<u64>,
-    role: KeyRole,
+    pub(crate) expired_at: Option<u64>,
+    pub(crate) role: KeyRole,
+    pub(crate) namespace: Option<String>,
 }
 
 impl ApiKeyRecord {
@@ -184,7 +186,11 @@ impl ApiKeyRecord {
             Some(list) => serde_json::json!(list),
             None => serde_json::Value::String("unset".to_string()),
         };
-        serde_json::json!({
+        let role = match &self.namespace {
+            Some(ns) => format!("ns:{ns}::{}", self.role.as_str()),
+            None => self.role.as_str().to_string(),
+        };
+        let mut obj = serde_json::json!({
             "name": self.name,
             "api_key": self.key_id,
             "desc": self.description,
@@ -192,9 +198,13 @@ impl ApiKeyRecord {
             "expired": self.is_expired(now),
             "expired_at": expired_at,
             "created_at": self.created_at,
-            "role": self.role.as_str(),
+            "role": role,
             "scopes": scopes,
-        })
+        });
+        if let Some(ref ns) = self.namespace {
+            obj["namespace"] = serde_json::Value::String(ns.clone());
+        }
+        obj
     }
 }
 
@@ -209,6 +219,7 @@ pub struct NewApiKey {
     pub role: KeyRole,
     /// `None` is the text `unset`: the role decides.
     pub scopes: Option<Vec<String>>,
+    pub namespace: Option<String>,
 }
 
 impl NewApiKey {
@@ -221,6 +232,7 @@ impl NewApiKey {
             expired_at: None,
             role: KeyRole::Administrator,
             scopes: None,
+            namespace: None,
         }
     }
 }
@@ -235,6 +247,7 @@ pub struct ApiKeyPatch {
     pub role: Option<KeyRole>,
     /// `Some(None)` sets the text `unset`.
     pub scopes: Option<Option<Vec<String>>>,
+    pub namespace: Option<Option<String>>,
 }
 
 /// In-memory API key directory keyed by name.
@@ -310,12 +323,23 @@ impl ApiKeyStore {
                 );
                 continue;
             };
-            let Some(role) = KeyRole::parse(&entry.role) else {
-                tracing::warn!(
-                    name = entry.name.as_str(),
-                    "api-key snapshot entry has an unknown role; entry dropped"
-                );
-                continue;
+            let (role, namespace) = if entry.role.starts_with("ns:") {
+                match broker_config::parse_namespaced_role(&entry.role) {
+                    Some((ns, base)) => {
+                        let role = KeyRole::parse(base).unwrap_or(KeyRole::Administrator);
+                        (role, Some(ns.to_string()))
+                    }
+                    None => (KeyRole::Administrator, None),
+                }
+            } else {
+                let Some(role) = KeyRole::parse(&entry.role) else {
+                    tracing::warn!(
+                        name = entry.name.as_str(),
+                        "api-key snapshot entry has an unknown role; entry dropped"
+                    );
+                    continue;
+                };
+                (role, None)
             };
             // A record from an older release has no explicit flag. An
             // empty list there meant "no scope policy"; a list with
@@ -344,6 +368,7 @@ impl ApiKeyStore {
                     enable: entry.enable,
                     expired_at: entry.expired_at,
                     role,
+                    namespace,
                 },
             );
         }
@@ -409,6 +434,7 @@ impl ApiKeyStore {
                     scopes: record.scopes.clone(),
                     role: record.role,
                 },
+                namespace: record.namespace.clone(),
             })
     }
 
@@ -459,6 +485,7 @@ impl ApiKeyStore {
                 enable: new.enable,
                 expired_at: new.expired_at,
                 role: new.role,
+                namespace: new.namespace,
             };
             map.insert(new.name, record.clone());
             record
@@ -531,6 +558,9 @@ impl ApiKeyStore {
             if let Some(expired_at) = patch.expired_at {
                 record.expired_at = expired_at;
             }
+            if let Some(ns_opt) = patch.namespace {
+                record.namespace = ns_opt;
+            }
             previous
         };
         if let Err(reason) = self.persist() {
@@ -558,7 +588,10 @@ impl ApiKeyStore {
                 created_at: record.created_at.clone(),
                 enable: record.enable,
                 expired_at: record.expired_at,
-                role: record.role.as_str().to_string(),
+                role: match &record.namespace {
+                    Some(ns) => format!("ns:{ns}::{}", record.role.as_str()),
+                    None => record.role.as_str().to_string(),
+                },
             })
             .collect();
         entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -623,6 +656,7 @@ pub struct ResolvedApiKey {
     pub name: String,
     /// The role and the scopes of the key.
     pub grant: KeyGrant,
+    pub namespace: Option<String>,
 }
 
 /// What a key needs to call a path of the management API.
@@ -722,6 +756,7 @@ pub fn access_for_path(path: &str) -> PathAccess {
         | "sources_summary"
         | "source_types"
         | "schema_registry"
+        | "schema_registry_protobuf"
         | "schema_validations"
         | "schemas"
         | "message_transformations" => PathAccess::Scope("data_integration"),
@@ -949,6 +984,17 @@ pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
+fn forbidden() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "code": "FORBIDDEN",
+            "message": "insufficient permissions"
+        })),
+    )
+        .into_response()
+}
+
 /// `GET /api_key`: a bare JSON array of the key records, sorted by name.
 /// The spec declares one object for this body, but the management console
 /// reads an array (`const data: APIKey[] = await http.get('/api_key')`),
@@ -956,12 +1002,20 @@ pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// records, so the array is bounded and has no paging. An empty store
 /// reads as an empty array, never an error. Secrets and hashes are never
 /// rendered. Query parameters are ignored.
-pub async fn list_api_keys(State(state): State<ApiState>) -> Response {
+pub async fn list_api_keys(
+    State(state): State<ApiState>,
+    caller: Option<Extension<TokenInfo>>,
+) -> Response {
+    let caller_tenant = caller.as_ref().and_then(|Extension(c)| c.role.tenant());
     let now = now_secs();
     let data: Vec<serde_json::Value> = state
         .api_keys
         .list()
         .iter()
+        .filter(|record| match caller_tenant {
+            Some(t) => record.namespace.as_deref() == Some(t),
+            None => true,
+        })
         .map(|record| record.to_json_at(now))
         .collect();
     (StatusCode::OK, Json(data)).into_response()
@@ -972,7 +1026,11 @@ pub async fn list_api_keys(State(state): State<ApiState>) -> Response {
 /// never stored in plaintext. Malformed bodies fail with `BAD_REQUEST`;
 /// an existing name fails with `BAD_REQUEST` instead of rotating the
 /// secret in place; a full store fails with `BAD_REQUEST`.
-pub async fn create_api_key(State(state): State<ApiState>, body: Bytes) -> Response {
+pub async fn create_api_key(
+    State(state): State<ApiState>,
+    caller: Option<Extension<TokenInfo>>,
+    body: Bytes,
+) -> Response {
     let value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(error) => {
@@ -983,6 +1041,18 @@ pub async fn create_api_key(State(state): State<ApiState>, body: Bytes) -> Respo
         Ok(parsed) => parsed,
         Err(message) => return ApiError::BadRequest(message).into_response(),
     };
+    let caller_tenant = caller.as_ref().and_then(|Extension(c)| c.role.tenant());
+    if let Some(t) = caller_tenant {
+        if new.namespace.as_deref() != Some(t) {
+            return forbidden();
+        }
+    }
+    if let Some(ref ns) = new.namespace {
+        if !state.namespaces.contains(ns) {
+            return ApiError::BadRequest(format!("unknown tenant namespace {ns:?}"))
+                .into_response();
+        }
+    }
     match state.api_keys.create(new) {
         Ok((record, secret)) => {
             let mut body = record.to_json();
@@ -1013,7 +1083,25 @@ fn internal_error(message: String) -> Response {
 /// `DELETE /api_key/{name}`: revoke one key. A stored name reports
 /// success with 204; an unknown name reports `NOT_FOUND` in the
 /// documented `{code, message}` shape instead of success.
-pub async fn delete_api_key(State(state): State<ApiState>, Path(name): Path<String>) -> Response {
+pub async fn delete_api_key(
+    State(state): State<ApiState>,
+    caller: Option<Extension<TokenInfo>>,
+    Path(name): Path<String>,
+) -> Response {
+    let caller_tenant = caller.as_ref().and_then(|Extension(c)| c.role.tenant());
+    if let Some(t) = caller_tenant {
+        match state.api_keys.get(&name) {
+            Some(record) => {
+                if record.namespace.as_deref() != Some(t) {
+                    return ApiError::NotFound(format!("api key {name:?} not found"))
+                        .into_response();
+                }
+            }
+            None => {
+                return ApiError::NotFound(format!("api key {name:?} not found")).into_response();
+            }
+        }
+    }
     match state.api_keys.remove(&name) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => ApiError::NotFound(format!("api key {name:?} not found")).into_response(),
@@ -1029,9 +1117,22 @@ pub async fn delete_api_key(State(state): State<ApiState>, Path(name): Path<Stri
 /// not paged.
 /// Management-plane only: one short read lock per request; publish and
 /// deliver never touch this store.
-pub async fn get_api_key(State(state): State<ApiState>, Path(name): Path<String>) -> Response {
+pub async fn get_api_key(
+    State(state): State<ApiState>,
+    caller: Option<Extension<TokenInfo>>,
+    Path(name): Path<String>,
+) -> Response {
+    let caller_tenant = caller.as_ref().and_then(|Extension(c)| c.role.tenant());
     match state.api_keys.get(&name) {
-        Some(record) => (StatusCode::OK, Json(record.to_json())).into_response(),
+        Some(record) => {
+            if let Some(t) = caller_tenant {
+                if record.namespace.as_deref() != Some(t) {
+                    return ApiError::NotFound(format!("api key {name:?} not found"))
+                        .into_response();
+                }
+            }
+            (StatusCode::OK, Json(record.to_json())).into_response()
+        }
         None => ApiError::NotFound(format!("api key {name:?} not found")).into_response(),
     }
 }
@@ -1057,9 +1158,24 @@ pub async fn get_api_key(State(state): State<ApiState>, Path(name): Path<String>
 /// [`MAX_API_KEYS`].
 pub async fn update_api_key(
     State(state): State<ApiState>,
+    caller: Option<Extension<TokenInfo>>,
     Path(name): Path<String>,
     body: Bytes,
 ) -> Response {
+    let caller_tenant = caller.as_ref().and_then(|Extension(c)| c.role.tenant());
+    if let Some(t) = caller_tenant {
+        match state.api_keys.get(&name) {
+            Some(record) => {
+                if record.namespace.as_deref() != Some(t) {
+                    return ApiError::NotFound(format!("api key {name:?} not found"))
+                        .into_response();
+                }
+            }
+            None => {
+                return ApiError::NotFound(format!("api key {name:?} not found")).into_response()
+            }
+        }
+    }
     let value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(error) => {
@@ -1070,6 +1186,19 @@ pub async fn update_api_key(
         Ok(parsed) => parsed,
         Err(message) => return ApiError::BadRequest(message).into_response(),
     };
+    if let Some(t) = caller_tenant {
+        if let Some(ref ns_opt) = patch.namespace {
+            if ns_opt.as_deref() != Some(t) {
+                return forbidden();
+            }
+        }
+    }
+    if let Some(Some(ref ns)) = patch.namespace {
+        if !state.namespaces.contains(ns) {
+            return ApiError::BadRequest(format!("unknown tenant namespace {ns:?}"))
+                .into_response();
+        }
+    }
     match state.api_keys.update(&name, patch) {
         Ok(record) => (StatusCode::OK, Json(record.to_json())).into_response(),
         Err(ApiKeyUpdateError::NotFound) => {
@@ -1270,29 +1399,76 @@ struct SharedFields {
     expired_at: Option<Option<u64>>,
     role: Option<KeyRole>,
     scopes: Option<Option<Vec<String>>>,
+    namespace: Option<Option<String>>,
 }
 
 /// Reads the shared fields of a body. A missing field and a `null` field
 /// are both "not supplied". The field `expired` is read only and the
-/// function ignores it. The function refuses a namespace: this broker
-/// has no namespace model.
+/// function ignores it.
 fn parse_shared_fields(
     obj: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<SharedFields, String> {
     let supplied = |key: &str| obj.get(key).filter(|value| !value.is_null());
-    let no_namespace = || {
-        "namespaces are not supported on this node: omit `namespace` and use a role without \
-         the `ns:` prefix"
-            .to_string()
-    };
-    if let Some(namespace) = supplied("namespace") {
-        match namespace.as_str() {
-            Some("") => {}
-            Some(_) => return Err(no_namespace()),
-            None => return Err("field `namespace` must be a string".to_string()),
+    let mut fields = SharedFields::default();
+
+    let mut ns_from_ns_field: Option<Option<String>> = None;
+    if let Some(namespace_val) = supplied("namespace") {
+        let text = namespace_val
+            .as_str()
+            .ok_or_else(|| "field `namespace` must be a string".to_string())?;
+        if text.is_empty() {
+            ns_from_ns_field = Some(None);
+        } else {
+            if broker_config::is_reserved_tenant_namespace(text) {
+                return Err("reserved tenant namespace".to_string());
+            }
+            ns_from_ns_field = Some(Some(text.to_string()));
         }
     }
-    let mut fields = SharedFields::default();
+
+    let mut ns_from_role_field: Option<String> = None;
+    if let Some(value) = supplied("role") {
+        let text = value
+            .as_str()
+            .ok_or_else(|| "field `role` must be a string".to_string())?;
+        if text.starts_with("ns:") {
+            let (ns, base) = broker_config::parse_namespaced_role(text)
+                .ok_or_else(|| "invalid namespaced role".to_string())?;
+            if broker_config::is_reserved_tenant_namespace(ns) {
+                return Err("reserved tenant namespace".to_string());
+            }
+            let key_role = match base {
+                "administrator" => KeyRole::Administrator,
+                "viewer" => KeyRole::Viewer,
+                _ => return Err("namespaced role must be administrator or viewer".to_string()),
+            };
+            fields.role = Some(key_role);
+            ns_from_role_field = Some(ns.to_string());
+        } else {
+            fields.role = Some(
+                KeyRole::parse(text)
+                    .filter(|_| !text.is_empty())
+                    .ok_or_else(|| {
+                        "field `role` must be `administrator`, `viewer` or `publisher`".to_string()
+                    })?,
+            );
+        }
+    }
+
+    if let Some(ref ns_field) = ns_from_ns_field {
+        if let Some(ref role_ns) = ns_from_role_field {
+            if ns_field.as_deref() != Some(role_ns.as_str()) {
+                return Err("namespace and role disagree".to_string());
+            }
+        }
+    }
+
+    if ns_from_role_field.is_some() {
+        fields.namespace = Some(ns_from_role_field);
+    } else if ns_from_ns_field.is_some() {
+        fields.namespace = ns_from_ns_field;
+    }
+
     // `desc` is the name in the reference API; `description` is an alias.
     let text = match (supplied("desc"), supplied("description")) {
         (Some(value), _) => Some(("desc", value)),
@@ -1317,21 +1493,6 @@ fn parse_shared_fields(
     }
     if let Some(value) = supplied("expired_at") {
         fields.expired_at = Some(parse_expired_at(value)?);
-    }
-    if let Some(value) = supplied("role") {
-        let text = value
-            .as_str()
-            .ok_or_else(|| "field `role` must be a string".to_string())?;
-        if text.starts_with("ns:") {
-            return Err(no_namespace());
-        }
-        fields.role = Some(
-            KeyRole::parse(text)
-                .filter(|_| !text.is_empty())
-                .ok_or_else(|| {
-                    "field `role` must be `administrator`, `viewer` or `publisher`".to_string()
-                })?,
-        );
     }
     if let Some(value) = supplied("scopes") {
         fields.scopes = Some(parse_scopes(value)?);
@@ -1373,6 +1534,9 @@ fn parse_create_request(value: &serde_json::Value) -> Result<NewApiKey, String> 
     if let Some(scopes) = fields.scopes {
         new.scopes = scopes;
     }
+    if let Some(ns_opt) = fields.namespace {
+        new.namespace = ns_opt;
+    }
     Ok(new)
 }
 
@@ -1399,6 +1563,7 @@ fn parse_update_request(value: &serde_json::Value) -> Result<ApiKeyPatch, String
         expired_at: Some(fields.expired_at.unwrap_or(None)),
         role: fields.role,
         scopes: fields.scopes,
+        namespace: fields.namespace,
     })
 }
 
@@ -1593,20 +1758,52 @@ mod api_key_store_tests {
     }
 
     #[test]
-    fn namespaces_are_refused_with_a_clear_message() {
-        for body in [
-            json!({"name": "ok", "namespace": "ns1"}),
-            json!({"name": "ok", "role": "ns:ns1::administrator"}),
-            json!({"name": "ok", "namespace": 5}),
-        ] {
-            assert!(
-                parse_create_request(&body).is_err(),
-                "body {body} must be refused"
-            );
+    fn namespaces_are_accepted_and_validated() {
+        // Valid namespace and role
+        let created = parse_create_request(&json!({"name": "ok", "namespace": "ns1"})).unwrap();
+        assert_eq!(created.namespace.as_deref(), Some("ns1"));
+
+        let created_role =
+            parse_create_request(&json!({"name": "ok", "role": "ns:ns1::administrator"})).unwrap();
+        assert_eq!(created_role.namespace.as_deref(), Some("ns1"));
+        assert_eq!(created_role.role, KeyRole::Administrator);
+
+        // Matching namespace and role
+        let matching = parse_create_request(&json!({
+            "name": "ok",
+            "namespace": "ns1",
+            "role": "ns:ns1::administrator"
+        }))
+        .unwrap();
+        assert_eq!(matching.namespace.as_deref(), Some("ns1"));
+
+        // Conflicting namespace and role
+        assert!(parse_create_request(&json!({
+            "name": "ok",
+            "namespace": "ns1",
+            "role": "ns:ns2::administrator"
+        }))
+        .is_err());
+
+        // Reserved namespaces are rejected
+        for reserved in ["global", "undefined", "null", "none", "GLOBAL"] {
+            assert!(parse_create_request(&json!({"name": "ok", "namespace": reserved})).is_err());
+            assert!(parse_create_request(
+                &json!({"name": "ok", "role": format!("ns:{reserved}::administrator")})
+            )
+            .is_err());
         }
-        assert!(parse_update_request(&json!({"namespace": "ns1"})).is_err());
+
+        // Invalid namespace types
+        assert!(parse_create_request(&json!({"name": "ok", "namespace": 5})).is_err());
+
+        // Update accepts valid namespace
+        let patch = parse_update_request(&json!({"namespace": "ns1"})).unwrap();
+        assert_eq!(patch.namespace, Some(Some("ns1".to_string())));
+
         // An empty namespace means no namespace.
-        assert!(parse_create_request(&json!({"name": "ok", "namespace": ""})).is_ok());
+        let empty_ns = parse_create_request(&json!({"name": "ok", "namespace": ""})).unwrap();
+        assert_eq!(empty_ns.namespace, None);
     }
 
     #[test]
@@ -1628,6 +1825,7 @@ mod api_key_store_tests {
                         enable: true,
                         expired_at: None,
                         role: KeyRole::Administrator,
+                        namespace: None,
                     },
                 );
             }

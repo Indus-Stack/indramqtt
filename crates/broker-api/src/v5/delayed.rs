@@ -375,6 +375,9 @@ mod tests {
             publisher: Some("conf-delayed-c1".to_string()),
             username: Some("alice".to_string()),
             publisher_tenant: broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+            v5_format: 0,
+            v5_expiry: None,
+            v5_users: Vec::new(),
         };
         scheduler
             .persist_and_schedule(entry.clone(), delay_secs)
@@ -582,6 +585,9 @@ mod tests {
             publisher: None,
             username: None,
             publisher_tenant: broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+            v5_format: 0,
+            v5_expiry: None,
+            v5_users: Vec::new(),
         };
         scheduler
             .persist_and_schedule(entry, 600)

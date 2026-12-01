@@ -116,7 +116,7 @@ fn default_max_batch() -> Option<usize> {
 }
 
 fn default_linger() -> Option<u64> {
-    Some(10)
+    Some(100)
 }
 
 /// Remote MQTT bridge configuration. All depths are optional (`None`
@@ -226,7 +226,7 @@ impl MqttBridgeSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     pub fn effective_inflight(&self) -> usize {
@@ -844,9 +844,15 @@ impl MqttBridgeSink {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = crate::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
         let v50 = self.config.protocol == MqttBridgeProtocol::V50;
-        let mut packets = Vec::with_capacity(rows.len());
-        for row in &rows {
+        let mut packets = Vec::with_capacity(guard.len());
+        for row in guard.rows() {
             let bytes = encode_publish(
                 &row.topic,
                 row.qos,
@@ -864,7 +870,7 @@ impl MqttBridgeSink {
                 payload: row.payload.clone(),
             });
         }
-        let record_count = rows.len() as u64;
+        let record_count = guard.len() as u64;
         let result = async {
             self.transport.connect().await?;
             for packet in &packets {
@@ -875,13 +881,13 @@ impl MqttBridgeSink {
         .await;
         match result {
             Ok(()) => {
+                guard.complete();
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
                 self.sent_records.fetch_add(record_count, Ordering::Relaxed);
                 Ok(())
             }
             Err(e) => {
-                self.buffer.lock().restore(rows, oldest);
                 self.backoff.lock().failure();
                 Err(e)
             }
@@ -937,6 +943,10 @@ impl Sink for MqttBridgeSink {
     /// Reason: a replaced or stopped sink must lose no row.
     async fn flush(&self) -> Result<()> {
         MqttBridgeSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
     }
 
     fn kind(&self) -> &'static str {
@@ -1000,6 +1010,15 @@ mod tests {
         let transport = Arc::new(MemoryMqttBridgeTransport::new());
         let sink = Arc::new(MqttBridgeSink::new(config, transport.clone()).unwrap());
         (sink, transport)
+    }
+
+    #[test]
+    fn test_mqtt_bridge_default_bound_and_linger() {
+        let mut config = test_config("127.0.0.1:1883");
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let (sink, _) = test_sink(config);
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
     }
 
     #[test]

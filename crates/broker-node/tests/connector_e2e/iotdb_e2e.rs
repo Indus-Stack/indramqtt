@@ -788,5 +788,33 @@ async fn iotdb_persist_across_restart_through_broker() {
         )
         .await;
     wait_rows(&client, &rest, &auth, &device, 2).await;
+    finish_db(&client, &rest, &auth, &database, broker).await
+}
+
+/// 50 messages on one topic from one client with no sleep must keep every row.
+#[tokio::test]
+#[ignore = "needs a real server (see IOTDB_* env)"]
+async fn iotdb_burst_keeps_every_row_through_broker() {
+    let (client, rest, auth, database) = real_setup().await;
+    let device = format!("{database}.burst");
+    let broker = TestBroker::start("").await;
+    let _template = format!("{database}.${{payload.plant}}");
+    let cfg = iotdb_config(&rest, &device, &["seq"], &["INT64"], json!({}));
+    let rule = setup_rule(&broker, "iotdb-burst", "iotdb/burst", cfg).await;
+    broker
+        .publish("burst-pub", "iotdb/burst", br#"{"seq":0}"#, 0)
+        .await;
+    for seq in 1..50 {
+        broker
+            .publish(
+                "burst-pub",
+                "iotdb/burst",
+                format!(r#"{{"seq":{seq}}}"#).as_bytes(),
+                0,
+            )
+            .await;
+    }
+    broker.wait_for_action_success(&rule, 50, ROW_WAIT).await;
+    wait_rows(&client, &rest, &auth, &device, 50).await;
     finish_db(&client, &rest, &auth, &database, broker).await;
 }

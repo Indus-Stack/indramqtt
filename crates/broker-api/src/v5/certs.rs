@@ -434,6 +434,7 @@ async fn upload_bundle(
         .iter()
         .any(|file| file.kind.api == "chain" || file.kind.api == "key");
     if wants_chain_or_key {
+        // INVARIANT: FILE_KINDS statically defines the acc_key kind.
         let acc = kind_for("acc_key").expect("account key kind exists");
         if stored_bytes(&dir, acc).await.is_some() {
             return ApiError::BadRequest(
@@ -444,7 +445,9 @@ async fn upload_bundle(
     }
     // Key match: the effective key and chain are the uploaded bytes over
     // the stored files. When both exist, they must belong together.
+    // INVARIANT: FILE_KINDS statically defines the key kind.
     let key_kind = kind_for("key").expect("key kind exists");
+    // INVARIANT: FILE_KINDS statically defines the chain kind.
     let chain_kind = kind_for("chain").expect("chain kind exists");
     // Load stored sides only when the upload lacks them.
     let mut eff_key: Option<Vec<u8>> = files

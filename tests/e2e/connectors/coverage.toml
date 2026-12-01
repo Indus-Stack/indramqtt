@@ -431,3 +431,214 @@ test = "mssql_retry_through_outage"
 
 [items."mssql.timeout_ms"]
 test = "mssql_timeout_through_broker"
+
+# opentsdb
+[items."opentsdb.endpoint"]
+test = "opentsdb_http_end_to_end_through_broker"
+
+[items."opentsdb.protocol"]
+test = "opentsdb_http_end_to_end_through_broker"
+
+[items."opentsdb.protocol.Http"]
+test = "opentsdb_http_end_to_end_through_broker"
+
+[items."opentsdb.protocol.Telnet"]
+test = "opentsdb_telnet_end_to_end_through_broker"
+
+[items."opentsdb.metric_template"]
+test = "opentsdb_http_end_to_end_through_broker"
+
+[items."opentsdb.tag_mappings"]
+test = "opentsdb_http_end_to_end_through_broker"
+
+[items."opentsdb.value_field"]
+test = "opentsdb_http_end_to_end_through_broker"
+
+[items."opentsdb.summary"]
+test = "opentsdb_summary_through_broker"
+
+[items."opentsdb.compression"]
+test = "opentsdb_compression_through_broker"
+
+[items."opentsdb.compression.None"]
+test = "opentsdb_compression_through_broker"
+
+[items."opentsdb.compression.Gzip"]
+test = "opentsdb_compression_through_broker"
+
+[items."opentsdb.batch_size"]
+test = "opentsdb_batch_size_through_broker"
+
+[items."opentsdb.buffer_capacity"]
+test = "opentsdb_buffer_capacity_through_broker"
+
+[items."opentsdb.timeout_ms"]
+test = "opentsdb_timeout_through_broker"
+
+[items."opentsdb.tls"]
+test = "opentsdb_tls_scheme_through_api"
+
+# gcp_pubsub
+[items."gcp_pubsub.project_id"]
+test = "gcp_pubsub_end_to_end_through_broker"
+
+[items."gcp_pubsub.topic_id"]
+test = "gcp_pubsub_end_to_end_through_broker"
+
+[items."gcp_pubsub.endpoint"]
+test = "gcp_pubsub_end_to_end_through_broker"
+
+[items."gcp_pubsub.auth"]
+test = "gcp_pubsub_auth_through_broker"
+
+[items."gcp_pubsub.auth.None"]
+test = "gcp_pubsub_end_to_end_through_broker"
+
+[items."gcp_pubsub.auth.AccessToken"]
+test = "gcp_pubsub_auth_through_broker"
+
+[items."gcp_pubsub.auth.ServiceAccountKey"]
+test = "gcp_pubsub_auth_through_broker"
+
+[items."gcp_pubsub.ordering_key_template"]
+test = "gcp_pubsub_ordering_attributes_through_broker"
+
+[items."gcp_pubsub.attributes"]
+test = "gcp_pubsub_ordering_attributes_through_broker"
+
+[items."gcp_pubsub.batch_size"]
+test = "gcp_pubsub_batch_size_through_broker"
+
+[items."gcp_pubsub.batch_bytes"]
+test = "gcp_pubsub_batch_bytes_through_broker"
+
+[items."gcp_pubsub.linger_ms"]
+test = "gcp_pubsub_linger_through_broker"
+
+[items."gcp_pubsub.timeout_ms"]
+test = "gcp_pubsub_timeout_through_broker"
+
+[items."gcp_pubsub.max_retries"]
+test = "gcp_pubsub_retry_settings_through_api"
+
+[items."gcp_pubsub.initial_backoff_ms"]
+test = "gcp_pubsub_retry_settings_through_api"
+
+[items."gcp_pubsub.max_backoff_ms"]
+test = "gcp_pubsub_retry_settings_through_api"
+
+[items."gcp_pubsub.tls"]
+not_built = { file = "crates/broker-connectors-enterprise/src/gcp_pubsub.rs", line = 240, reason = "GcpPubSubSinkConfig has no TLS field" }
+
+# mongodb
+[items."mongodb.connection_string"]
+test = "mongodb_end_to_end_through_broker"
+
+[items."mongodb.database"]
+test = "mongodb_database_through_broker"
+
+[items."mongodb.collection_template"]
+test = "mongodb_end_to_end_through_broker"
+
+[items."mongodb.payload_template"]
+test = "mongodb_payload_template_through_broker"
+
+[items."mongodb.operation"]
+test = "mongodb_end_to_end_through_broker"
+
+[items."mongodb.operation.InsertOne"]
+test = "mongodb_end_to_end_through_broker"
+
+[items."mongodb.operation.UpdateOne"]
+test = "mongodb_update_one_through_broker"
+
+[items."mongodb.operation.ReplaceOne"]
+test = "mongodb_replace_one_through_broker"
+
+[items."mongodb.batch_size"]
+test = "mongodb_batch_size_through_broker"
+
+[items."mongodb.batch_bytes"]
+test = "mongodb_batch_bytes_through_broker"
+
+[items."mongodb.linger_ms"]
+test = "mongodb_linger_through_broker"
+
+[items."mongodb.timeout_ms"]
+test = "mongodb_timeout_through_broker"
+
+[items."mongodb.max_retries"]
+test = "mongodb_retry_through_outage"
+
+[items."mongodb.initial_backoff_ms"]
+test = "mongodb_retry_through_outage"
+
+[items."mongodb.max_backoff_ms"]
+test = "mongodb_retry_through_outage"
+
+# opc_ua
+[items."opc_ua.endpoint_url"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.security_policy"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.security_policy.None"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 758, reason = "qualification server disables unsecured None endpoint; accepted and stored via HTTP API" }
+
+[items."opc_ua.security_policy.Basic256Sha256"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.security_policy.Aes128Sha256RsaOaep"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 760, reason = "qualification server offers Basic256Sha256 only; accepted and stored via HTTP API" }
+
+[items."opc_ua.security_mode"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.security_mode.None"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 780, reason = "qualification server disables unsecured None endpoint; accepted and stored via HTTP API" }
+
+[items."opc_ua.security_mode.Sign"]
+test = "opc_ua_security_sign_through_broker"
+
+[items."opc_ua.security_mode.SignAndEncrypt"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.auth"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.auth.Anonymous"]
+test = "opc_ua_auth_anonymous_through_broker"
+
+[items."opc_ua.auth.UsernamePassword"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.auth.Certificate"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 1099, reason = "DriverOpcUaTransport rejects certificate auth with Dispatch error; not implemented" }
+
+[items."opc_ua.node_subscriptions"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.node_subscriptions.node_id"]
+test = "opc_ua_node_id_selection_through_broker"
+
+[items."opc_ua.node_subscriptions.sampling_interval_ms"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 807, reason = "inbound MonitoredItem subscription loop is not built; setting is stored only" }
+
+[items."opc_ua.node_subscriptions.publish_topic_template"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 809, reason = "inbound MonitoredItem subscription loop is not built; setting is validated and stored only" }
+
+[items."opc_ua.node_subscriptions.write_topic_pattern"]
+test = "opc_ua_end_to_end_through_broker"
+
+[items."opc_ua.buffer_capacity"]
+test = "opc_ua_buffer_capacity_through_broker"
+
+[items."opc_ua.batch_size"]
+test = "opc_ua_batch_size_through_broker"
+
+[items."opc_ua.linger_ms"]
+test = "opc_ua_linger_through_broker"
+
+[items."opc_ua.timeout_ms"]
+not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 1081, reason = "DriverOpcUaTransport does not apply timeout_ms and no delay server exists in qual; accepted and stored via HTTP API" }

@@ -206,6 +206,7 @@ fn read_exact<'a>(cursor: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
 }
 
 fn read_bson_string<'a>(cursor: &mut &'a [u8]) -> Result<&'a str> {
+    // INVARIANT: read_exact with length 4 guarantees a 4-byte slice.
     let len = i32::from_le_bytes(read_exact(cursor, 4)?.try_into().expect("4 bytes")) as usize;
     if len == 0 || cursor.len() < len || cursor[len - 1] != 0x00 {
         return Err(ConnectorError::Connection(
@@ -223,6 +224,7 @@ fn decode_value(element: u8, cursor: &[u8]) -> Result<(BsonValue, usize)> {
     let value = match element {
         0x01 => {
             let raw = read_exact(&mut rest, 8)?;
+            // INVARIANT: read_exact with length 8 guarantees an 8-byte slice.
             BsonValue::Double(f64::from_le_bytes(raw.try_into().expect("8 bytes")))
         }
         0x02 => BsonValue::String(read_bson_string(&mut rest)?.to_string()),
@@ -234,6 +236,7 @@ fn decode_value(element: u8, cursor: &[u8]) -> Result<(BsonValue, usize)> {
                     "mongo truncated BSON document".to_string(),
                 ));
             }
+            // INVARIANT: cursor length check guarantees at least 4 bytes.
             let total = i32::from_le_bytes(cursor[..4].try_into().expect("4 bytes")) as usize;
             if total < 5 || cursor.len() < total {
                 return Err(ConnectorError::Connection(
@@ -258,6 +261,7 @@ fn decode_value(element: u8, cursor: &[u8]) -> Result<(BsonValue, usize)> {
             }
         }
         0x05 => {
+            // INVARIANT: read_exact with length 4 guarantees a 4-byte slice.
             let len =
                 i32::from_le_bytes(read_exact(&mut rest, 4)?.try_into().expect("4 bytes")) as usize;
             let _subtype = read_exact(&mut rest, 1)?[0];
@@ -272,15 +276,18 @@ fn decode_value(element: u8, cursor: &[u8]) -> Result<(BsonValue, usize)> {
         0x08 => BsonValue::Bool(read_exact(&mut rest, 1)?[0] != 0),
         0x09 => {
             let raw = read_exact(&mut rest, 8)?;
+            // INVARIANT: read_exact with length 8 guarantees an 8-byte slice.
             BsonValue::DateTime(i64::from_le_bytes(raw.try_into().expect("8 bytes")))
         }
         0x0A => BsonValue::Null,
         0x10 => {
             let raw = read_exact(&mut rest, 4)?;
+            // INVARIANT: read_exact with length 4 guarantees a 4-byte slice.
             BsonValue::Int32(i32::from_le_bytes(raw.try_into().expect("4 bytes")))
         }
         0x12 => {
             let raw = read_exact(&mut rest, 8)?;
+            // INVARIANT: read_exact with length 8 guarantees an 8-byte slice.
             BsonValue::Int64(i64::from_le_bytes(raw.try_into().expect("8 bytes")))
         }
         other => {
@@ -637,7 +644,7 @@ impl MongoDbSinkConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     /// Template variables for one event.
@@ -1383,9 +1390,9 @@ impl DriverMongoDbTransport {
         }
         let connection_string = self.config.connection_string.clone();
         let timeout = self.timeout;
-        let client = tokio::time::timeout(
+        let mut options = tokio::time::timeout(
             timeout,
-            mongodb::Client::with_uri_str(connection_string.as_str()),
+            mongodb::options::ClientOptions::parse(connection_string.as_str()),
         )
         .await
         .map_err(|_| {
@@ -1394,6 +1401,10 @@ impl DriverMongoDbTransport {
             ))
         })?
         .map_err(|e| ConnectorError::Connection(format!("mongodb driver connect: {e}")))?;
+        options.connect_timeout = Some(timeout);
+        options.server_selection_timeout = Some(timeout);
+        let client = mongodb::Client::with_options(options)
+            .map_err(|e| ConnectorError::Connection(format!("mongodb driver connect: {e}")))?;
         // Fail closed when unreachable: ping before caching so a bad
         // seed never looks connected.
         tokio::time::timeout(
@@ -1424,7 +1435,7 @@ impl DriverMongoDbTransport {
             .collect();
         let write_concern = acknowledged_write_concern();
         let result = tokio::time::timeout(
-            self.timeout.saturating_mul(4),
+            self.timeout,
             coll.insert_many(documents).write_concern(write_concern),
         )
         .await
@@ -1457,7 +1468,7 @@ impl DriverMongoDbTransport {
                     let mut setter = mongodb::bson::Document::new();
                     setter.insert("$set", mongodb::bson::Bson::Document(document));
                     tokio::time::timeout(
-                        self.timeout.saturating_mul(4),
+                        self.timeout,
                         coll.update_one(filter, setter).upsert(item.upsert),
                     )
                     .await
@@ -1468,7 +1479,7 @@ impl DriverMongoDbTransport {
                     .map_err(map_driver_error)
                 }
                 _ => tokio::time::timeout(
-                    self.timeout.saturating_mul(4),
+                    self.timeout,
                     coll.replace_one(filter, document).upsert(item.upsert),
                 )
                 .await
@@ -1723,9 +1734,17 @@ impl MongoDbSink {
         if rows.is_empty() {
             return Ok(());
         }
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                let mut buffer = buffer.lock();
+                buffer.queue.restore(rows, oldest);
+                buffer.bytes = buffer.bytes.saturating_add(taken_bytes);
+            }
+        });
         // Group by collection, preserving first-seen order.
         let mut groups: Vec<(String, Vec<MongoDbDocumentItem>)> = Vec::new();
-        for row in &rows {
+        for row in &guard {
             match groups
                 .iter_mut()
                 .find(|(collection, _)| collection == &row.collection)
@@ -1734,7 +1753,7 @@ impl MongoDbSink {
                 None => groups.push((row.collection.clone(), vec![row.item.clone()])),
             }
         }
-        let record_count = rows.len() as u64;
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
         loop {
@@ -1751,6 +1770,7 @@ impl MongoDbSink {
             }
             match outcome {
                 Ok(()) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches
                         .fetch_add(groups.len() as u64, Ordering::Relaxed);
@@ -1762,6 +1782,7 @@ impl MongoDbSink {
                         // The batch did not reach the target. Drop it
                         // and clear the backoff so the next event dials
                         // again.
+                        guard.complete();
                         self.backoff.lock().success();
                         return Err(ConnectorError::Connection(message));
                     }
@@ -1769,7 +1790,8 @@ impl MongoDbSink {
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    return self.restore_err(rows, oldest, taken_bytes, e);
+                    self.backoff.lock().failure();
+                    return Err(e);
                 }
             }
         }
@@ -1783,20 +1805,6 @@ impl MongoDbSink {
             .min(max);
         let jitter = (now_millis().max(0) as u64) % (grown / 2 + 1);
         Duration::from_millis(grown.saturating_add(jitter).min(max.saturating_mul(2)))
-    }
-
-    fn restore_err(
-        &self,
-        rows: Vec<MongoRow>,
-        oldest: Option<std::time::Instant>,
-        bytes: usize,
-        error: ConnectorError,
-    ) -> Result<()> {
-        let mut buffer = self.buffer.lock();
-        buffer.queue.restore(rows, oldest);
-        buffer.bytes = buffer.bytes.saturating_add(bytes);
-        self.backoff.lock().failure();
-        Err(error)
     }
 
     /// Validate + buffer one event. Returns true when the batch is
@@ -1836,6 +1844,14 @@ impl MongoDbSink {
 
 #[async_trait]
 impl Sink for MongoDbSink {
+    async fn flush(&self) -> Result<()> {
+        MongoDbSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().queue.len()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
@@ -2412,5 +2428,15 @@ mod tests {
         // silently.
         coll.drop().await.expect("qual cleanup collection");
         eprintln!("qual cleanup: dropped collection {collection_name} in database {database}");
+    }
+
+    #[test]
+    fn test_mongodb_default_bound() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+        let transport = Arc::new(MockMongoDbTransport::new());
+        let sink = MongoDbSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
     }
 }

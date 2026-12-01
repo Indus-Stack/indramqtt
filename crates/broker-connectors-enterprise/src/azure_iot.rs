@@ -274,6 +274,11 @@ impl AzureIotConfig {
                 "azure-iot batch_size must be >= 1".to_string(),
             ));
         }
+        if self.buffer_capacity == Some(0) {
+            return Err(ConnectorError::Dispatch(
+                "azure-iot buffer_capacity must be >= 1".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -284,11 +289,11 @@ impl AzureIotConfig {
     pub fn effective_linger(&self) -> Duration {
         self.linger_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::MAX)
+            .unwrap_or(Duration::from_millis(100))
     }
 
     pub fn effective_buffer(&self) -> usize {
-        self.buffer_capacity.unwrap_or(usize::MAX).max(1)
+        self.buffer_capacity.unwrap_or(10_000).max(1)
     }
 
     /// Device (or module) resource URI covered by SAS tokens:
@@ -954,7 +959,11 @@ impl AzureIotSink {
             _ => None,
         };
         Ok(Self {
-            buffer: parking_lot::Mutex::new(BatchQueue::new(config.effective_batch_size(), linger)),
+            buffer: parking_lot::Mutex::new(BatchQueue::with_capacity(
+                config.effective_batch_size(),
+                linger,
+                config.effective_buffer(),
+            )),
             config,
             transport,
             sas_cache,
@@ -978,6 +987,10 @@ impl AzureIotSink {
 
     pub fn buffered_rows(&self) -> usize {
         self.buffer.lock().len()
+    }
+
+    pub fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().dropped()
     }
 
     fn backoff_delay(&self, attempt: usize) -> Duration {
@@ -1013,14 +1026,20 @@ impl AzureIotSink {
         if rows.is_empty() {
             return Ok(());
         }
-        let record_count = rows.len() as u64;
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
+        let record_count = guard.len() as u64;
         let max_retries = self.config.max_retries.unwrap_or(usize::MAX);
         let mut attempt = 0usize;
         let mut renewed_once = false;
         loop {
             let token = self.sas_token()?;
             let mut outcome: Result<()> = Ok(());
-            for row in &rows {
+            for row in &guard {
                 if let Err(e) = self
                     .transport
                     .publish(
@@ -1038,6 +1057,7 @@ impl AzureIotSink {
             }
             match outcome {
                 Ok(()) => {
+                    guard.complete();
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
                     self.sent_records.fetch_add(record_count, Ordering::Relaxed);
@@ -1054,7 +1074,6 @@ impl AzureIotSink {
                 }
                 Err(ConnectorError::Connection(message)) => {
                     if attempt >= max_retries {
-                        self.buffer.lock().restore(rows, oldest);
                         self.backoff.lock().failure();
                         return Err(ConnectorError::Connection(message));
                     }
@@ -1062,7 +1081,6 @@ impl AzureIotSink {
                     tokio::time::sleep(self.backoff_delay(attempt)).await;
                 }
                 Err(e) => {
-                    self.buffer.lock().restore(rows, oldest);
                     self.backoff.lock().failure();
                     return Err(e);
                 }
@@ -1149,6 +1167,18 @@ impl AzureIotSink {
 
 #[async_trait]
 impl Sink for AzureIotSink {
+    async fn flush(&self) -> Result<()> {
+        AzureIotSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
+    }
+
+    fn dropped_rows(&self) -> u64 {
+        self.buffer.lock().dropped()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
@@ -2164,5 +2194,24 @@ mod tests {
         } else {
             eprintln!("qual cleanup: disconnected TLS client, no retained cloud state");
         }
+    }
+
+    #[test]
+    fn test_azure_iot_default_bound_and_validation() {
+        let mut config = test_config();
+        config.linger_ms = None;
+        assert_eq!(config.effective_buffer(), 10_000);
+        assert_eq!(config.effective_linger(), Duration::from_millis(100));
+
+        config.buffer_capacity = Some(0);
+        let err = config.validate().unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("azure-iot buffer_capacity must be >= 1"));
+
+        config.buffer_capacity = Some(500);
+        let transport = Arc::new(MockAzureIotTransport::default());
+        let sink = AzureIotSink::new(config, transport).unwrap();
+        assert_eq!(sink.buffer.lock().capacity(), 500);
     }
 }

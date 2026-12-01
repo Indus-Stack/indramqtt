@@ -59,6 +59,7 @@ pub fn totp_code(secret: &[u8], counter: u64) -> String {
 
 /// Raw numeric code for `secret` at `counter`.
 fn totp_value(secret: &[u8], counter: u64) -> u32 {
+    // INVARIANT: HMAC-SHA1 accepts any key length without error.
     let mut mac = Hmac::<Sha1>::new_from_slice(secret).expect("HMAC accepts any key length");
     mac.update(&counter.to_be_bytes());
     let digest = mac.finalize().into_bytes();

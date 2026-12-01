@@ -45,6 +45,7 @@ use bytes::Bytes;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
+use crate::admin_users::RecoverGuard;
 use crate::errors::ApiError;
 use crate::ApiState;
 
@@ -238,7 +239,7 @@ impl TransformChainStore {
     pub fn from_registry(registry: &Arc<broker_config::ConfigRegistry>) -> Self {
         let store = Self::new();
         store.seed_from_snapshot(&registry.snapshot().transformations);
-        *store.registry.write().expect("transform store lock") = Some(Arc::clone(registry));
+        *store.registry.write().recover("transform store lock") = Some(Arc::clone(registry));
         store
     }
 
@@ -246,11 +247,11 @@ impl TransformChainStore {
     /// place on the shared instance. Kernel boot path.
     pub fn seed_from_registry(&self, registry: &Arc<broker_config::ConfigRegistry>) {
         self.seed_from_snapshot(&registry.snapshot().transformations);
-        *self.registry.write().expect("transform store lock") = Some(Arc::clone(registry));
+        *self.registry.write().recover("transform store lock") = Some(Arc::clone(registry));
     }
 
     fn seed_from_snapshot(&self, conf: &broker_config::TransformationsConf) {
-        let mut chain = self.inner.write().expect("transform store lock");
+        let mut chain = self.inner.write().recover("transform store lock");
         chain.clear();
         for entry in &conf.transformations {
             let params = if entry.config.trim().is_empty() {
@@ -288,14 +289,14 @@ impl TransformChainStore {
 
     /// Snapshot of live entries in chain order for reads.
     pub fn snapshot(&self) -> Vec<TransformRecord> {
-        self.inner.read().expect("transform store lock").clone()
+        self.inner.read().recover("transform store lock").clone()
     }
 
     /// Live execution steps in chain order for the engine snapshot.
     pub fn steps_snapshot(&self) -> Vec<broker_rules::TransformStep> {
         self.inner
             .read()
-            .expect("transform store lock")
+            .recover("transform store lock")
             .iter()
             .map(TransformRecord::to_step)
             .collect()
@@ -304,7 +305,7 @@ impl TransformChainStore {
     /// Append one entry. Fails when the name exists (caller maps to
     /// `ALREADY_EXISTS`) or the chain is at [`MAX_TRANSFORMATIONS`].
     pub fn insert(&self, entry: TransformRecord) -> Result<TransformRecord, TransformInsertError> {
-        let mut chain = self.inner.write().expect("transform store lock");
+        let mut chain = self.inner.write().recover("transform store lock");
         if chain.iter().any(|record| record.name == entry.name) {
             return Err(TransformInsertError::Duplicate);
         }
@@ -319,14 +320,14 @@ impl TransformChainStore {
     /// Caller validates every entry before calling, so this never
     /// partially applies.
     pub fn replace_all(&self, entries: Vec<TransformRecord>) {
-        *self.inner.write().expect("transform store lock") = entries;
+        *self.inner.write().recover("transform store lock") = entries;
     }
 
     /// Replace the stored entry that has the same name as `entry`, in
     /// place, so the chain order stays the same. Returns the stored entry,
     /// or `None` when no entry has that name.
     pub fn update(&self, entry: TransformRecord) -> Option<TransformRecord> {
-        let mut chain = self.inner.write().unwrap_or_else(|p| p.into_inner());
+        let mut chain = self.inner.write().recover("transform store lock");
         let slot = chain.iter_mut().find(|record| record.name == entry.name)?;
         *slot = entry.clone();
         Some(entry)
@@ -350,7 +351,7 @@ impl TransformChainStore {
             }
         }
         let reordered = {
-            let current = self.inner.read().expect("transform store lock");
+            let current = self.inner.read().recover("transform store lock");
             let unknown: Vec<String> = names
                 .iter()
                 .filter(|name| !current.iter().any(|record| &record.name == *name))
@@ -376,6 +377,7 @@ impl TransformChainStore {
             }
             let mut next = Vec::with_capacity(current.len());
             for name in &names {
+                // INVARIANT: every name in order exists in current chain after validation.
                 let record = current
                     .iter()
                     .find(|record| &record.name == name)
@@ -385,7 +387,7 @@ impl TransformChainStore {
             }
             next
         };
-        *self.inner.write().expect("transform store lock") = reordered;
+        *self.inner.write().recover("transform store lock") = reordered;
         Ok(())
     }
 
@@ -395,7 +397,7 @@ impl TransformChainStore {
     pub fn get(&self, name: &str) -> Option<TransformRecord> {
         self.inner
             .read()
-            .expect("transform store lock")
+            .recover("transform store lock")
             .iter()
             .find(|record| record.name == name)
             .cloned()
@@ -404,7 +406,7 @@ impl TransformChainStore {
     /// Remove one entry by name. Returns false for an unknown name.
     /// Order of the remaining entries stays unchanged.
     pub fn remove(&self, name: &str) -> bool {
-        let mut chain = self.inner.write().expect("transform store lock");
+        let mut chain = self.inner.write().recover("transform store lock");
         let Some(pos) = chain.iter().position(|record| record.name == name) else {
             return false;
         };
@@ -418,7 +420,7 @@ impl TransformChainStore {
     /// never trips the chain cap. Management-plane only; publish and
     /// deliver read the engine snapshot.
     pub fn set_enabled(&self, name: &str, enable: bool) -> Option<TransformRecord> {
-        let mut chain = self.inner.write().expect("transform store lock");
+        let mut chain = self.inner.write().recover("transform store lock");
         let record = chain.iter_mut().find(|record| record.name == name)?;
         record.enable = enable;
         Some(record.clone())
@@ -430,7 +432,7 @@ impl TransformChainStore {
     /// ordered operations, and the opaque remaining fields as a JSON
     /// document. Nothing derived is stored: only inputs persist.
     fn export_conf(&self) -> broker_config::TransformationsConf {
-        let chain = self.inner.read().expect("transform store lock");
+        let chain = self.inner.read().recover("transform store lock");
         let transformations: Vec<broker_config::TransformationEntry> = chain
             .iter()
             .map(|record| broker_config::TransformationEntry {
@@ -459,16 +461,34 @@ impl TransformChainStore {
     /// Commit the exported root and atomically save it. Any commit or
     /// save failure surfaces so callers answer 500 and the loss is
     /// never silent. Stores without a registry stay memory-only.
-    fn persist(&self) -> Result<(), broker_config::ConfigError> {
-        let registry = self.registry.read().expect("transform store lock").clone();
+    pub fn persist(&self) -> Result<(), broker_config::ConfigError> {
+        let registry = self.registry.read().recover("transform store lock").clone();
         let Some(registry) = registry else {
             return Ok(());
         };
-        let _guard = self.save_lock.lock().expect("transform store lock");
+        let _guard = self.save_lock.lock().recover("transform store lock");
         let conf = self.export_conf();
         registry.commit_transformations(conf)?;
         registry.save()?;
         Ok(())
+    }
+
+    /// Poison the inner lock on purpose for recovery tests.
+    pub fn poison_for_test(&self) {
+        let _guard = self.inner.write();
+        panic!("poison transform store lock");
+    }
+
+    /// Poison the registry lock on purpose for recovery tests.
+    pub fn poison_registry_for_test(&self) {
+        let _guard = self.registry.write();
+        panic!("poison transform registry lock");
+    }
+
+    /// Poison the save lock on purpose for recovery tests.
+    pub fn poison_save_lock_for_test(&self) {
+        let _guard = self.save_lock.lock();
+        panic!("poison transform save lock");
     }
 }
 

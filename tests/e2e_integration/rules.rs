@@ -25,9 +25,7 @@ async fn rule_builtin_actions_republish_and_console_through_the_broker() {
     let kernel_log = std::env::temp_dir().join(format!("indramqtt-{tag}.log"));
     std::fs::create_dir_all(&config_dir).expect("create temp config dir");
 
-    let bl_port = ephemeral_port();
-    let mqtt_port = ephemeral_port();
-    let api_port = ephemeral_port();
+    let (bl_port, mqtt_port, _, api_port) = distinct_ports();
     std::fs::write(
         config_dir.join("indra.toml"),
         format!(

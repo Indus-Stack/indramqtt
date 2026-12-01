@@ -132,6 +132,7 @@ ok
 - A dead server backs off and retries. A failed flush restores the rows in order and engages backoff. The backoff waits 2 seconds, doubles, and stops at 30 seconds. Flushes fail fast during backoff.
 - The connector runs behind the rule engine bounded queue. A slow server never stalls publishers.
 - The tier is community. The kind needs the `clickhouse` feature build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps
 

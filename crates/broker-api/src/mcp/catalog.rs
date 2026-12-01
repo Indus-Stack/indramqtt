@@ -301,6 +301,7 @@ pub fn toolset_for(path: &str) -> &'static str {
             | "source_types"
             | "schemas"
             | "schema_registry"
+            | "schema_registry_protobuf"
             | "message_transformations"
             | "ai" => "rules",
             "connectors" | "connectors_probe" => "connectors",

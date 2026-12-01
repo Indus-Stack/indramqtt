@@ -17,6 +17,7 @@ mod coap;
 mod delayed;
 mod delivery;
 mod licensing;
+mod node_sites_recovery;
 mod observability;
 mod protocol;
 mod replay;

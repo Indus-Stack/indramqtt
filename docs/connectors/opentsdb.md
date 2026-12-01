@@ -251,6 +251,7 @@ ok
 - A point needs a numeric value. A missing field reads as zero.
 - A failed summary count stops the batch with a failure.
 - A dead server backs off and retries. The bounded queue sheds past its bound.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

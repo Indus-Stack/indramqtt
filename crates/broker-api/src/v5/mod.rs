@@ -23,6 +23,7 @@ pub mod certs;
 pub mod clients;
 pub mod cluster;
 pub mod configs;
+pub mod connectors;
 pub mod data;
 pub mod delayed;
 pub mod empty_states;
@@ -44,6 +45,7 @@ pub mod rule_events;
 pub mod rule_test;
 pub mod rules;
 pub mod schema_registry;
+pub mod schema_validation;
 pub mod schemas;
 pub mod slow_subscriptions;
 pub mod sources;
@@ -772,22 +774,22 @@ pub fn protected_router() -> Router<ApiState> {
         .route("/rules/:id/test", post(rule_test::test_stored_rule))
         .route(
             "/connectors",
-            get(rules::list_connectors).post(rules::create_connector),
+            get(connectors::list_connectors).post(connectors::create_connector),
         )
         .route(
             "/connectors/:id",
-            get(rules::get_connector)
-                .put(rules::update_connector)
-                .delete(rules::delete_connector),
+            get(connectors::get_connector)
+                .put(connectors::update_connector)
+                .delete(connectors::delete_connector),
         )
-        .route("/connectors_probe", post(rules::probe_connector))
+        .route("/connectors_probe", post(connectors::probe_connector))
         // Connector enable flag (W3-19, C07-06): flips one connector's
         // enable bit with the flag honoured by rule dispatch via the
         // engine's lock-free snapshot. Management-plane only; publish and
         // deliver never touch the store.
         .route(
             "/connectors/:id/enable/:enable",
-            put(rules::set_connector_enabled),
+            put(connectors::set_connector_enabled),
         )
         // Connector lifecycle operation (W3-20, C07-07): `start`/`stop`
         // dispatch on the W3-17 connector store wired to the engine's
@@ -797,7 +799,7 @@ pub fn protected_router() -> Router<ApiState> {
         // store.
         .route(
             "/connectors/:id/:operation",
-            post(rules::run_connector_operation),
+            post(connectors::run_connector_operation),
         )
         // Node-scoped connector lifecycle operation (W3-22, C07-09):
         // single-node execution of the W3-20 operation path guarded by
@@ -806,7 +808,7 @@ pub fn protected_router() -> Router<ApiState> {
         // store.
         .route(
             "/nodes/:node/connectors/:id/:operation",
-            post(rules::run_node_connector_operation),
+            post(connectors::run_node_connector_operation),
         )
         // Actions (W3-02, C06-02..C06-04; W3-03, C06-05/C06-06):
         // paged list, validated create and delete with rule-reference
@@ -1051,7 +1053,13 @@ pub fn protected_router() -> Router<ApiState> {
         .route(
             "/schema_registry/:name",
             get(schema_registry::get_schema_registry)
+                .put(schema_registry::update_schema_registry)
                 .delete(schema_registry::delete_schema_registry),
+        )
+        .route(
+            "/schema_registry_protobuf/bundle",
+            post(schema_registry::create_protobuf_bundle)
+                .put(schema_registry::update_protobuf_bundle),
         )
         // Honest empty states for functions the broker does not have
         // (AP-01): AI providers and completion profiles, message queues,
@@ -1162,14 +1170,38 @@ pub fn protected_router() -> Router<ApiState> {
             put(empty_states::set_gateway_enabled),
         )
         .route(
+            "/gateways/:name/authentication",
+            get(gateways::get_gateway_authn)
+                .post(gateways::create_gateway_authn)
+                .put(gateways::update_gateway_authn)
+                .delete(gateways::delete_gateway_authn),
+        )
+        .route(
             "/schema_validations",
-            get(empty_states::list_schema_validations)
-                .post(empty_states::create_schema_validation)
-                .put(empty_states::update_schema_validation),
+            get(schema_validation::list_schema_validations)
+                .post(schema_validation::create_schema_validation)
+                .put(schema_validation::update_schema_validation),
+        )
+        .route(
+            "/schema_validations/reorder",
+            post(schema_validation::reorder_schema_validations),
         )
         .route(
             "/schema_validations/validation/:name",
-            get(empty_states::get_schema_validation).delete(empty_states::delete_schema_validation),
+            get(schema_validation::get_schema_validation)
+                .delete(schema_validation::delete_schema_validation),
+        )
+        .route(
+            "/schema_validations/validation/:name/enable/:enable",
+            post(schema_validation::set_schema_validation_enabled),
+        )
+        .route(
+            "/schema_validations/validation/:name/metrics",
+            get(schema_validation::get_schema_validation_metrics),
+        )
+        .route(
+            "/schema_validations/validation/:name/metrics/reset",
+            post(schema_validation::reset_schema_validation_metrics),
         )
         .route(
             "/opentelemetry",

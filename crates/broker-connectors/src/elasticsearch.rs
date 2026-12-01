@@ -1025,7 +1025,13 @@ impl ElasticsearchSink {
                 "elasticsearch: {rejected} of {total} documents could not be rendered: {reason}"
             ))
         });
-        let record_count = sendable.len() as u64;
+        let mut guard = crate::BatchGuard::new(sendable, {
+            let buffer = &self.buffer;
+            move |rows| {
+                buffer.lock().restore(rows, oldest);
+            }
+        });
+        let record_count = guard.len() as u64;
         let mut attempt = 0usize;
         loop {
             match self.transport.bulk_post(body.clone(), auth.clone()).await {
@@ -1034,6 +1040,7 @@ impl ElasticsearchSink {
                 }) => {
                     match self.account_bulk_body(&response_body, record_count) {
                         Ok(()) => {
+                            guard.complete();
                             self.backoff.lock().success();
                             self.sent_batches.fetch_add(1, Ordering::Relaxed);
                             self.sent_records.fetch_add(record_count, Ordering::Relaxed);
@@ -1045,6 +1052,7 @@ impl ElasticsearchSink {
                         Err(e) => {
                             // The HTTP batch landed: successes are stored,
                             // so never restore or retry; just report.
+                            guard.complete();
                             self.backoff.lock().success();
                             return Err(e);
                         }
@@ -1054,6 +1062,7 @@ impl ElasticsearchSink {
                     // The batch reached Elasticsearch (2xx) but the body
                     // could not be read, so nothing is verified: never
                     // restore or retry, and count nothing as inserted.
+                    guard.complete();
                     self.backoff.lock().success();
                     tracing::warn!(
                         reason = truncate_reason(&reason).as_str(),
@@ -1077,14 +1086,12 @@ impl ElasticsearchSink {
                     );
                 }
                 Ok(BulkOutcome::Retryable(status)) => {
-                    self.buffer.lock().restore(sendable, oldest);
                     self.backoff.lock().failure();
                     return Err(ConnectorError::Connection(format!(
                         "elasticsearch bulk backpressure ({status}) after {attempt} retries"
                     )));
                 }
                 Ok(BulkOutcome::Failed(status)) => {
-                    self.buffer.lock().restore(sendable, oldest);
                     self.backoff.lock().failure();
                     return Err(ConnectorError::Dispatch(format!(
                         "elasticsearch bulk failed with {status}"
@@ -1093,6 +1100,7 @@ impl ElasticsearchSink {
                 Err(e) => {
                     // The batch did not reach the target. Drop it and
                     // clear the backoff so the next event dials again.
+                    guard.complete();
                     self.backoff.lock().success();
                     return Err(e);
                 }
@@ -1127,6 +1135,14 @@ impl Sink for ElasticsearchSink {
             self.flush().await?;
         }
         Ok(())
+    }
+
+    async fn flush(&self) -> Result<()> {
+        ElasticsearchSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.buffer.lock().len()
     }
 
     fn kind(&self) -> &'static str {
@@ -1189,6 +1205,12 @@ mod tests {
         let transport = Arc::new(MockElasticsearchTransport::new());
         let sink = Arc::new(ElasticsearchSink::new(config, transport.clone()).unwrap());
         (sink, transport)
+    }
+
+    #[test]
+    fn test_elasticsearch_default_bound() {
+        let (sink, _) = test_sink(test_config());
+        assert_eq!(sink.buffer.lock().capacity(), 10_000);
     }
 
     #[test]

@@ -206,3 +206,354 @@ async fn ap05_schema_registry_source_field_and_single_read() {
         .await;
     assert_eq!(status, 204);
 }
+
+#[tokio::test]
+async fn schema_registry_put_and_bundle_lifecycle() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    // 1. Create a schema via POST
+    let body = json!({
+        "name": "test_schema_put",
+        "type": "avro",
+        "schema": {
+            "type": "record",
+            "name": "Init",
+            "fields": [{"name": "val", "type": "int"}]
+        }
+    });
+    let (status, created) = server
+        .post_auth("/api/v5/schema_registry", body, &token)
+        .await;
+    assert_eq!(status, 201);
+    assert_eq!(created["name"], json!("test_schema_put"));
+
+    // 2. Update the schema via PUT /api/v5/schema_registry/:name
+    let updated_body = json!({
+        "name": "test_schema_put",
+        "type": "avro",
+        "schema": {
+            "type": "record",
+            "name": "Updated",
+            "fields": [{"name": "val", "type": "long"}]
+        }
+    });
+    let (status, updated) = server
+        .put_auth(
+            "/api/v5/schema_registry/test_schema_put",
+            updated_body,
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(updated["name"], json!("test_schema_put"));
+
+    // 3. PUT for unknown schema returns 404
+    let dummy_body = json!({
+        "name": "nonexistent_schema",
+        "type": "avro",
+        "schema": {
+            "type": "record",
+            "name": "D",
+            "fields": []
+        }
+    });
+    let (status, _) = server
+        .put_auth(
+            "/api/v5/schema_registry/nonexistent_schema",
+            dummy_body,
+            &token,
+        )
+        .await;
+    assert_eq!(status, 404);
+}
+
+fn create_test_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    let mut tar_bytes = Vec::new();
+    for (path, data) in files {
+        let mut header = [0u8; 512];
+        let name_bytes = path.as_bytes();
+        header[..name_bytes.len()].copy_from_slice(name_bytes);
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        let size_str = format!("{:011o}\0", data.len());
+        header[124..136].copy_from_slice(size_str.as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+
+        // checksum
+        header[148..156].fill(b' ');
+        let sum: u32 = header.iter().map(|&b| b as u32).sum();
+        let chk_str = format!("{:06o}\0 ", sum);
+        header[148..156].copy_from_slice(chk_str.as_bytes());
+
+        tar_bytes.extend_from_slice(&header);
+        tar_bytes.extend_from_slice(data);
+        let rem = data.len() % 512;
+        if rem > 0 {
+            tar_bytes.resize(tar_bytes.len() + 512 - rem, 0);
+        }
+    }
+    tar_bytes.resize(tar_bytes.len() + 1024, 0);
+
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(&tar_bytes).expect("write tar to gzip");
+    gz.finish().expect("finish gzip")
+}
+
+async fn post_multipart(
+    server: &TestServer,
+    method: &str,
+    path: &str,
+    token: &str,
+    fields: &[(&str, &str)],
+    files: &[(&str, &str, &[u8])],
+) -> (u16, serde_json::Value) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let boundary = "------------------------boundary987654321";
+    let mut body = Vec::new();
+    for (name, val) in fields {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    for (name, filename, data) in files {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+    let header = format!(
+        "{method} {path} HTTP/1.0\r\nHost: test\r\nAuthorization: Bearer {token}\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", server.port))
+        .await
+        .expect("connect");
+    stream
+        .write_all(header.as_bytes())
+        .await
+        .expect("write header");
+    stream.write_all(&body).await.expect("write body");
+    let mut resp_buf = Vec::new();
+    stream.read_to_end(&mut resp_buf).await.expect("read resp");
+    let text = String::from_utf8_lossy(&resp_buf);
+    let (head, resp_body) = text.split_once("\r\n\r\n").unwrap_or(("", ""));
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|l| l.get(9..12))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let json_body: serde_json::Value =
+        serde_json::from_str(resp_body).unwrap_or(serde_json::Value::Null);
+    (status, json_body)
+}
+
+#[tokio::test]
+async fn test_protobuf_bundle_multipart_crud_and_error_handling() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    let valid_proto =
+        b"syntax = \"proto3\";\nmessage SensorReading { string id = 1; int32 temp = 2; }\n";
+    let bundle_gz = create_test_tar_gz(&[("sensor.proto", valid_proto)]);
+
+    // 18. POST with valid multipart form data -> 201 Created
+    let (status, res) = post_multipart(
+        &server,
+        "POST",
+        "/api/v5/schema_registry_protobuf/bundle",
+        &token,
+        &[
+            ("name", "sensor_proto"),
+            ("root_proto_file", "sensor.proto"),
+        ],
+        &[("bundle", "bundle.tar.gz", &bundle_gz)],
+    )
+    .await;
+    assert_eq!(status, 201);
+    assert_eq!(res["name"], json!("sensor_proto"));
+
+    // 19. POST with existing schema name -> 400 ALREADY_EXISTS
+    let (status, res) = post_multipart(
+        &server,
+        "POST",
+        "/api/v5/schema_registry_protobuf/bundle",
+        &token,
+        &[
+            ("name", "sensor_proto"),
+            ("root_proto_file", "sensor.proto"),
+        ],
+        &[("bundle", "bundle.tar.gz", &bundle_gz)],
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(res["code"], json!("ALREADY_EXISTS"));
+
+    // 20. POST with empty bundle -> 400 BAD_FORM_DATA
+    let (status, res) = post_multipart(
+        &server,
+        "POST",
+        "/api/v5/schema_registry_protobuf/bundle",
+        &token,
+        &[("name", "empty_proto"), ("root_proto_file", "sensor.proto")],
+        &[("bundle", "bundle.tar.gz", b"")],
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(res["code"], json!("BAD_FORM_DATA"));
+
+    // 21. POST without designated root proto file -> 400 BAD_FORM_DATA
+    let (status, res) = post_multipart(
+        &server,
+        "POST",
+        "/api/v5/schema_registry_protobuf/bundle",
+        &token,
+        &[("name", "no_root_proto")],
+        &[("bundle", "bundle.tar.gz", &bundle_gz)],
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(res["code"], json!("BAD_FORM_DATA"));
+
+    // 22. POST with multiple root proto files -> 400 BAD_FORM_DATA
+    let (status, res) = post_multipart(
+        &server,
+        "POST",
+        "/api/v5/schema_registry_protobuf/bundle",
+        &token,
+        &[
+            ("name", "multi_root_proto"),
+            ("root_proto_file", "sensor.proto other.proto"),
+        ],
+        &[("bundle", "bundle.tar.gz", &bundle_gz)],
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(res["code"], json!("BAD_FORM_DATA"));
+
+    // 23. POST containing path traversal in file paths -> 400 BAD_FORM_DATA
+    let traversal_file_gz = create_test_tar_gz(&[("../sensor.proto", valid_proto)]);
+    let (status, res) = post_multipart(
+        &server,
+        "POST",
+        "/api/v5/schema_registry_protobuf/bundle",
+        &token,
+        &[
+            ("name", "traversal_file"),
+            ("root_proto_file", "../sensor.proto"),
+        ],
+        &[("bundle", "bundle.tar.gz", &traversal_file_gz)],
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(res["code"], json!("BAD_FORM_DATA"));
+
+    // 24. POST containing path traversal in import statements -> 400 BAD_FORM_DATA
+    let traversal_import =
+        b"syntax = \"proto3\";\nimport \"../secret.proto\";\nmessage M { string id = 1; }\n";
+    let traversal_import_gz = create_test_tar_gz(&[("sensor.proto", traversal_import)]);
+    let (status, res) = post_multipart(
+        &server,
+        "POST",
+        "/api/v5/schema_registry_protobuf/bundle",
+        &token,
+        &[
+            ("name", "traversal_import"),
+            ("root_proto_file", "sensor.proto"),
+        ],
+        &[("bundle", "bundle.tar.gz", &traversal_import_gz)],
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(res["code"], json!("BAD_FORM_DATA"));
+
+    // 25. POST with missing imported proto files -> 400 BAD_FORM_DATA
+    let missing_import =
+        b"syntax = \"proto3\";\nimport \"missing.proto\";\nmessage M { string id = 1; }\n";
+    let missing_import_gz = create_test_tar_gz(&[("sensor.proto", missing_import)]);
+    let (status, res) = post_multipart(
+        &server,
+        "POST",
+        "/api/v5/schema_registry_protobuf/bundle",
+        &token,
+        &[
+            ("name", "missing_import"),
+            ("root_proto_file", "sensor.proto"),
+        ],
+        &[("bundle", "bundle.tar.gz", &missing_import_gz)],
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(res["code"], json!("BAD_FORM_DATA"));
+
+    // 26. POST with invalid proto syntax -> 400 BAD_FORM_DATA
+    let invalid_syntax = b"syntax = \"proto3\";\nthis is invalid syntax !!!";
+    let invalid_syntax_gz = create_test_tar_gz(&[("sensor.proto", invalid_syntax)]);
+    let (status, res) = post_multipart(
+        &server,
+        "POST",
+        "/api/v5/schema_registry_protobuf/bundle",
+        &token,
+        &[
+            ("name", "invalid_syntax"),
+            ("root_proto_file", "sensor.proto"),
+        ],
+        &[("bundle", "bundle.tar.gz", &invalid_syntax_gz)],
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(res["code"], json!("BAD_FORM_DATA"));
+
+    // 27. PUT with valid multipart form data updates stored bundle -> 200 OK
+    let updated_proto = b"syntax = \"proto3\";\nmessage SensorReading { string id = 1; int32 temp = 2; string location = 3; }\n";
+    let updated_gz = create_test_tar_gz(&[("sensor.proto", updated_proto)]);
+    let (status, res) = post_multipart(
+        &server,
+        "PUT",
+        "/api/v5/schema_registry_protobuf/bundle",
+        &token,
+        &[
+            ("name", "sensor_proto"),
+            ("root_proto_file", "sensor.proto"),
+        ],
+        &[("bundle", "bundle.tar.gz", &updated_gz)],
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(res["name"], json!("sensor_proto"));
+
+    // 28. PUT for unknown schema returns 404 NOT_FOUND
+    let (status, res) = post_multipart(
+        &server,
+        "PUT",
+        "/api/v5/schema_registry_protobuf/bundle",
+        &token,
+        &[
+            ("name", "unknown_bundle"),
+            ("root_proto_file", "sensor.proto"),
+        ],
+        &[("bundle", "bundle.tar.gz", &updated_gz)],
+    )
+    .await;
+    assert_eq!(status, 404);
+    assert_eq!(res["code"], json!("NOT_FOUND"));
+}

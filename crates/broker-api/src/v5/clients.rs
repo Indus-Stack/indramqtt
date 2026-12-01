@@ -200,10 +200,12 @@ fn client_detail_json(
         );
     }
     // Reason for the value: the per-session QoS 2 inbound bound.
-    map.insert(
-        "awaiting_rel_max".to_string(),
-        serde_json::Value::from(broker_session::MAX_QOS2_INBOUND as u64),
-    );
+    if let Some(s) = session {
+        map.insert(
+            "awaiting_rel_max".to_string(),
+            serde_json::Value::from(s.max_awaiting_rel() as u64),
+        );
+    }
     // Reason for the value: the per-session QoS 1 window bound.
     if let Some(s) = session {
         map.insert(
@@ -1482,6 +1484,7 @@ fn build_publish_deliveries_in_tenant(
                                 payload: payload.clone(),
                                 enqueued_at: std::time::Instant::now(),
                                 publish_at_ms: None,
+                                message_expiry_interval: None,
                             }) {
                                 broker_session::InflightTrackOutcome::Tracked => {}
                                 broker_session::InflightTrackOutcome::Spilled => {
@@ -1513,6 +1516,7 @@ fn build_publish_deliveries_in_tenant(
                                 retain,
                                 payload: payload.clone(),
                                 publish_at_ms: None,
+                                message_expiry_interval: None,
                             });
                             // Fail closed: a false return means the durable
                             // append failed and nothing was queued, so neither
@@ -1742,6 +1746,7 @@ impl broker_rules::BrokerSink for ApiBrokerSink {
                                         payload: payload.clone(),
                                         enqueued_at: std::time::Instant::now(),
                                         publish_at_ms: None,
+                                        message_expiry_interval: None,
                                     },
                                 ) {
                                     broker_session::InflightTrackOutcome::Tracked => {}
@@ -1780,6 +1785,7 @@ impl broker_rules::BrokerSink for ApiBrokerSink {
                                     retain,
                                     payload: payload.clone(),
                                     publish_at_ms: None,
+                                    message_expiry_interval: None,
                                 });
                                 // Fail closed: a false return means the
                                 // durable append failed and nothing was
@@ -1960,7 +1966,7 @@ async fn handle_mgmt_retained_in_tenant(
     }
     if state
         .retained
-        .set_retained_in_tenant(topic.clone(), qos, payload.clone(), tenant)
+        .set_retained_in_tenant(topic.clone(), qos, payload.clone(), None, tenant)
         .await
         .is_ok()
     {
@@ -2250,6 +2256,7 @@ mod tests {
             retain: false,
             payload: bytes::Bytes::from_static(b"old"),
             publish_at_ms: None,
+            message_expiry_interval: None,
         };
         let rendered = mqueue_entry_json(&qm, "plain");
         assert!(
@@ -2500,6 +2507,7 @@ mod tests {
                 topic.clone(),
                 QoS::AtMostOnce,
                 Bytes::from_static(b"from-b"),
+                None,
                 "tenant-b",
             )
             .await

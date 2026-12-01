@@ -36,7 +36,8 @@ Set `kind` to `sparkplug_b`. The broker also accepts `sparkplug` and `spb`. It s
 | `topic_prefix` | no | Namespace guard such as `spBv1.0/plant1`. Accepted topics must live under it. It must be concrete: no `+` and no `#`. It must start with `spBv1.0/`. Default is none. |
 | `tier` | no | Licence tier gate. Default is `enterprise`. Any other value is refused. |
 | `batch_size` | no | Flush trigger row count. Default is 100. A value of 0 is refused. `null` means no count bound. |
-| `linger_ms` | no | Linger flush window in ms. Default is 50. `null` means no time bound. |
+| `linger_ms` | no | Linger flush window in ms. Default is 100. `null` means no time bound. |
+| `buffer_capacity` | no | Max waiting messages. Default is 10000. When full, the connector rejects new messages. |
 | `mqtt_url` | yes | MQTT server that carries the frames, such as `mqtt://127.0.0.1:1883`. The create step needs it. A missing or blank value is refused. An `mqtts://` address fails closed. Use plain TCP or a sidecar proxy. |
 | `client_id` | no | MQTT client id for the driver. Default derives `indra-spb-<pid>` per process, so two kernels never evict each other. An empty value is refused. |
 | `max_aliases` | no | Edge-side alias-table ceiling: distinct ingress metric names kept. Default is 10_000. It bounds the table near 1 MiB. A value of 0 is refused. `null` is an explicit opt-in to unbounded. |
@@ -283,6 +284,7 @@ sparkplug_b
 - The sink watches no STATE topic. A rebirth runs when the rule path sends a birth frame again.
 - The connector runs behind the rule engine bounded queue. A slow server sheds load; it never stalls publishers.
 - The tier is enterprise. The kind ships in the default build with no feature flag.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

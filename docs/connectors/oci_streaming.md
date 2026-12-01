@@ -44,8 +44,8 @@ Set `kind` to `oci_streaming` on the v1 route. The v1 route also accepts `oci` a
 | `partition_key_template` | yes | Partition key with `${topic}`, `${qos}`, `${timestamp}`, `${client_id}`, or `${payload.<field>}`. `${client_id}` reads the `client_id` field of the JSON payload. An empty value is refused. The v5 route also reads `partition_key` and defaults to `${topic}`. |
 | `batch_size` | no | Records per `PutMessages` call. Default 500, the service cap. A value of 0 is refused. `null` means no item limit. The v5 route fixes 1. |
 | `batch_bytes` | no | Batch byte limit. Default 4194304 (4 MiB). A value of 0 is refused. `null` means no byte limit. The v5 route fixes 4194304. |
-| `buffer_capacity` | no | Buffered row limit. Default 10000. A value of 0 is refused. A full buffer fails closed. `null` uses the same finite default. |
-| `linger_ms` | no | Linger flush window in ms. Default 20. `null` means no time bound. The v5 route fixes 10. |
+| `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. A value of 0 is refused. |
+| `linger_ms` | no | Linger flush window in ms. Default 100. `null` means no time bound. |
 | `max_retries` | no | Retries on throttles and partial failures. Default 4. `null` means no limit. A value of 0 means no retry. The v5 route fixes 3. |
 | `initial_backoff_ms` | no | Base retry delay in ms. Default 100. The sink grows the delay from this base. The first retry uses two times this base. The v5 route fixes 100. |
 | `max_backoff_ms` | no | Retry delay ceiling before jitter, in ms. Default 2500. Jitter adds up to half the grown delay. The jittered delay is capped at two times this value. The v5 route fixes 2000. |
@@ -174,6 +174,7 @@ ok
 - A full buffer fails closed with a connection error.
 - The production path uses the maintained HTTP client and maintained RSA code. The loopback test uses the same transport.
 - The tier is enterprise. The kind ships in the default build.
+- An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
 

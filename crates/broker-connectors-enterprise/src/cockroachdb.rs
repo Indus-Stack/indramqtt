@@ -78,6 +78,11 @@ impl CockroachDbConfig {
                 "cockroachdb table cannot be empty".into(),
             ));
         }
+        if self.buffer_capacity == Some(0) {
+            return Err(ConnectorError::Dispatch(
+                "cockroachdb buffer_capacity must be >= 1".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -973,10 +978,15 @@ impl CockroachDbSink {
     ) -> Result<Self> {
         config.validate()?;
         let batch_size = config.batch_size.unwrap_or(500).max(1);
+        let buffer_capacity = config.buffer_capacity.unwrap_or(10_000).max(1);
         Ok(Self {
             config,
             transport,
-            queue: Mutex::new(BatchQueue::new(batch_size, Duration::from_millis(50))),
+            queue: Mutex::new(BatchQueue::with_capacity(
+                batch_size,
+                Duration::from_millis(50),
+                buffer_capacity,
+            )),
             backoff: Mutex::new(BackoffState::default()),
             sent: AtomicU64::new(0),
             rejected_rows: AtomicU64::new(0),
@@ -993,6 +1003,10 @@ impl CockroachDbSink {
 
     pub fn rejected_rows(&self) -> u64 {
         self.rejected_rows.load(Ordering::Relaxed)
+    }
+
+    pub fn dropped_rows(&self) -> u64 {
+        self.queue.lock().dropped()
     }
 
     pub fn buffered_rows(&self) -> usize {
@@ -1018,6 +1032,14 @@ impl CockroachDbSink {
             return Ok(());
         }
 
+        let mut guard = broker_connectors::BatchGuard::new(rows, {
+            let queue = &self.queue;
+            move |rows| {
+                queue.lock().restore(rows, oldest);
+            }
+        });
+        let rows = guard.rows().to_vec();
+
         // Aggregate unique columns across the batch in first-seen order.
         let mut columns: Vec<String> = Vec::new();
         for row in &rows {
@@ -1028,6 +1050,7 @@ impl CockroachDbSink {
             }
         }
         if columns.len() > max_params {
+            guard.complete();
             tracing::warn!(
                 rows = rows.len(),
                 columns = columns.len(),
@@ -1038,7 +1061,6 @@ impl CockroachDbSink {
                 "cockroachdb batch exceeds bind parameter limit".into(),
             ));
         }
-        let mut rows = rows;
         let per_statement = rows_per_statement(columns.len(), max_params).max(1);
         let total = rows.len();
         let mut idx = 0;
@@ -1063,6 +1085,7 @@ impl CockroachDbSink {
                 Ok(q) => q,
                 Err(e) => {
                     // Query build errors are permanent (payload-derived), so the batch is dropped, not restored.
+                    guard.complete();
                     tracing::warn!(error = %e, rows = chunk_len, "cockroachdb dropping unbuildable batch");
                     return Err(e);
                 }
@@ -1116,14 +1139,10 @@ impl CockroachDbSink {
                         } else if classification == CockroachErrorClassification::ConnectionFailure
                         {
                             self.backoff.lock().failure();
-                            let remaining = rows.split_off(idx);
-                            self.queue.lock().restore(remaining, oldest);
                             return Err(e);
                         } else {
                             // Terminal error - do not retry
                             self.backoff.lock().failure();
-                            let remaining = rows.split_off(idx);
-                            self.queue.lock().restore(remaining, oldest);
                             return Err(e);
                         }
                     }
@@ -1132,6 +1151,7 @@ impl CockroachDbSink {
 
             if chunk_ok {
                 idx = end;
+                guard.update_rows(rows[idx..].to_vec());
                 continue;
             }
             if let Some(chunk_err) = data_reject {
@@ -1143,6 +1163,7 @@ impl CockroachDbSink {
                         first_reject_msg = Some(chunk_msg);
                     }
                     idx = end;
+                    guard.update_rows(rows[idx..].to_vec());
                     continue;
                 }
                 let mut row_idx = idx;
@@ -1157,6 +1178,7 @@ impl CockroachDbSink {
                                 first_reject_msg = Some(build_err.to_string());
                             }
                             row_idx += 1;
+                            guard.update_rows(rows[row_idx..].to_vec());
                             continue;
                         }
                     };
@@ -1178,6 +1200,7 @@ impl CockroachDbSink {
                         Ok(_) => {
                             self.sent.fetch_add(1, Ordering::Relaxed);
                             row_idx += 1;
+                            guard.update_rows(rows[row_idx..].to_vec());
                         }
                         Err(row_err) => {
                             let row_msg = row_err.to_string();
@@ -1190,6 +1213,7 @@ impl CockroachDbSink {
                                     first_reject_msg = Some(row_msg);
                                 }
                                 row_idx += 1;
+                                guard.update_rows(rows[row_idx..].to_vec());
                             } else {
                                 row_failed = Some(row_err);
                                 break;
@@ -1199,25 +1223,25 @@ impl CockroachDbSink {
                 }
                 if let Some(row_err) = row_failed {
                     self.backoff.lock().failure();
-                    let remaining = rows.split_off(row_idx);
-                    self.queue.lock().restore(remaining, oldest);
                     return Err(row_err);
                 }
                 idx = end;
+                guard.update_rows(rows[idx..].to_vec());
                 continue;
             }
 
             if !chunk_ok {
                 // Exhausted retries
                 self.backoff.lock().failure();
-                let remaining = rows.split_off(idx);
-                self.queue.lock().restore(remaining, oldest);
                 return Err(last_err.unwrap_or_else(|| {
                     ConnectorError::Dispatch("cockroachdb max retry attempts exhausted".into())
                 }));
             }
             idx = end;
+            guard.update_rows(rows[idx..].to_vec());
         }
+
+        guard.complete();
 
         if rejected > 0 {
             tracing::warn!(
@@ -1233,6 +1257,18 @@ impl CockroachDbSink {
 
 #[async_trait]
 impl Sink for CockroachDbSink {
+    async fn flush(&self) -> Result<()> {
+        CockroachDbSink::flush(self).await
+    }
+
+    fn pending_rows(&self) -> usize {
+        self.queue.lock().len()
+    }
+
+    fn dropped_rows(&self) -> u64 {
+        self.queue.lock().dropped()
+    }
+
     async fn send(&self, topic: &Topic, payload: &Bytes, _qos: QoS) -> Result<()> {
         let row = extract_cockroach_row(payload, topic.as_str())?;
         let should_flush = {
@@ -2386,5 +2422,30 @@ mod tests {
             let _ = child.wait();
             eprintln!("qual cleanup: stopped ephemeral server");
         }
+    }
+
+    #[test]
+    fn test_cockroachdb_default_bound_and_validation() {
+        let mut config = CockroachDbConfig {
+            connection_string: "postgresql://root@localhost:26257/defaultdb".to_string(),
+            table: "events".to_string(),
+            upsert_conflict_columns: vec![],
+            batch_size: None,
+            max_retry_attempts: 5,
+            buffer_capacity: None,
+            timeout_ms: None,
+        };
+        assert!(config.validate().is_ok());
+
+        config.buffer_capacity = Some(0);
+        let err = config.validate().unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("cockroachdb buffer_capacity must be >= 1"));
+
+        config.buffer_capacity = None;
+        let transport = Arc::new(MockCockroachDbTransport::default());
+        let sink = CockroachDbSink::new(config, transport).unwrap();
+        assert_eq!(sink.queue.lock().capacity(), 10_000);
     }
 }
