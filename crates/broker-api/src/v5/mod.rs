@@ -23,6 +23,7 @@ pub mod certs;
 pub mod clients;
 pub mod cluster;
 pub mod configs;
+pub mod connector_ssrf;
 pub mod connectors;
 pub mod data;
 pub mod delayed;

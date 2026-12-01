@@ -17,6 +17,8 @@ use crate::ApiState;
 
 use crate::node_scope::local_node_name;
 
+use crate::v5::connector_ssrf::{refused_target, target_changed};
+
 // ---------------------------------------------------------------------------
 // Streaming Rules (W3-13, C06-18/C06-19/C06-20): paged list, validated
 // create with duplicate rejection, and delete with a 404 for unknown ids,
@@ -7845,6 +7847,13 @@ pub async fn create_connector(
             .into_response();
         }
     }
+    let settings = state.rule_engine_config.get();
+    if let Some(host) = refused_target(&body, &conn_type, &settings.ssrf) {
+        return ApiError::BadRequest(format!(
+            "connector {name:?} target {host} is denied by the SSRF request-filter policy"
+        ))
+        .into_response();
+    }
     // A RocketMQ topic is a bare name. The connector-only form keeps no
     // sink under lane B, so validate the stored target here instead.
     if crate::v5::action_sinks::canonical_action_kind(&conn_type) == "rocketmq" {
@@ -8277,6 +8286,15 @@ pub async fn update_connector(
     // owned sink go into one staged map. A failure answers 400 naming
     // the action and the field, keeps every old sink (the old
     // generation keeps delivering) and leaves the stored row untouched.
+    let settings = state.rule_engine_config.get();
+    if target_changed(&body, &stored) {
+        if let Some(host) = refused_target(&body, &conn_type, &settings.ssrf) {
+            return ApiError::BadRequest(format!(
+                "connector {bare:?} target {host} is denied by the SSRF request-filter policy"
+            ))
+            .into_response();
+        }
+    }
     // Every dependent action must accept the new connector settings
     // before anything swaps in; each action's owned sink is built here
     // staged (built, never published): on success the staged sinks swap

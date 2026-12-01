@@ -32,6 +32,7 @@
 // current choice replaces missing fields with the documented defaults
 // (full replace) until the checker pins it.
 
+use crate::ssrf_guard::is_target_allowed;
 use broker_config::{ConfigRegistry, RuleEngineConf};
 use std::sync::Arc;
 
@@ -116,6 +117,15 @@ impl EngineConfigStore {
     /// Snapshot clone of the current settings.
     pub fn get(&self) -> RuleEngineConf {
         (*self.current.load_full()).clone()
+    }
+
+    /// True when `host` is permitted by the currently stored SSRF policy.
+    ///
+    /// Delegates to [`crate::ssrf_guard::is_target_allowed`] against the
+    /// live snapshot's [`RuleEngineConf::ssrf`]. Management-plane only:
+    /// publish and deliver never call this.
+    pub fn ssrf_allows(&self, host: &str) -> bool {
+        is_target_allowed(host, &self.get().ssrf)
     }
 
     /// Replace the stored settings with a full-replacement candidate.
@@ -236,5 +246,23 @@ mod tests {
         let restarted = EngineConfigStore::from_registry(&reloaded);
         assert_eq!(restarted.get(), next);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ssrf_allows_delegates_to_stored_policy() {
+        let store = EngineConfigStore::new();
+        // SSRF is off by default: every host is allowed.
+        assert!(store.ssrf_allows("127.0.0.1"));
+        assert!(store.ssrf_allows("blocked.internal"));
+
+        // Enable SSRF and deny a host: the guard is consulted live.
+        let mut next = store.get();
+        next.ssrf.enable = true;
+        next.ssrf.deny_hosts = vec!["blocked.internal".to_string()];
+        store.replace(next).expect("valid replace");
+
+        assert!(!store.ssrf_allows("blocked.internal"));
+        assert!(!store.ssrf_allows("BLOCKED.INTERNAL"));
+        assert!(store.ssrf_allows("1.2.3.4"));
     }
 }

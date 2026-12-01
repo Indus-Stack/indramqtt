@@ -27,6 +27,7 @@ pub mod events;
 pub mod functions;
 /// Bounded on-disk spill buffer behind [`BackpressurePolicy::SpillToDisk`].
 pub mod spill;
+pub mod ssrf_guard;
 /// Standard rule SQL dialect front end: parser plus lowering onto the
 /// streaming engine's AST (one engine, one fast path).
 pub mod std_sql;
