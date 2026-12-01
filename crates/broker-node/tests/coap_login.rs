@@ -727,7 +727,8 @@ async fn test_coap_gateway_authentication_and_login_lifecycle() {
     let delivered = mqtt_try_read_publish(&mut mqtt_sub_ok, STEP_TIMEOUT).await;
     assert_eq!(delivered.as_deref(), Some(b"allowed".as_slice()));
 
-    // 35-36. Connectionless mode with authn enabled, valid credentials: GET with Observe 0 returns 2.05 CONTENT
+    // Connectionless credentials cannot keep an Observe registration alive:
+    // they authorize this request only, so Observe requires a session token.
     let connless_ok_sub = build_coap_req(
         CoapCode::GET,
         14,
@@ -742,7 +743,20 @@ async fn test_coap_gateway_authentication_and_login_lifecycle() {
         &[],
     );
     let resp = send_and_recv_coap(&udp, coap_addr, &connless_ok_sub).await;
-    assert_eq!(resp.code, CoapCode::CONTENT);
+    assert_eq!(resp.code, CoapCode::UNAUTHORIZED);
+    let mut mqtt_pub_connless_ok = mqtt_connect_311(kernel.mqtt_port, "mqtt-pub-connless-ok").await;
+    mqtt_publish(
+        &mut mqtt_pub_connless_ok,
+        "security/coap/authn/subscribe",
+        b"ignored",
+    )
+    .await;
+    assert!(
+        coap_try_recv(&udp, Duration::from_millis(500))
+            .await
+            .is_none(),
+        "connectionless Observe must register no observer"
+    );
 
     // 37-38. Connectionless mode with authn enabled, bad credentials (deny/public): POST returns 4.01 UNAUTHORIZED
     let mut mqtt_sub_bad2 = mqtt_connect_311(kernel.mqtt_port, "mqtt-sub-bad2").await;

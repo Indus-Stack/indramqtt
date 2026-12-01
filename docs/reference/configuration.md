@@ -2314,16 +2314,8 @@ Expose the CoAP gateway.
 
 ### `gateway.coap_allow_insecure_network`
 
-`gateway.coap_allow_insecure_network` allows the CoAP gateway to bind an address that is not a loopback address. The default is `false`: the kernel refuses to start when `gateway.coap_bind` names such an address.
-
-CoAP uses plain UDP. Login passwords, connectionless credentials and session tokens are readable by any host that can see the traffic. Set this value to `true` only on a trusted network, for example a private device network behind a firewall. A protected transport (CoAP over DTLS) is planned after the MVP.
-
-Type: `bool`. Default: `false`. Range: `true | false`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.

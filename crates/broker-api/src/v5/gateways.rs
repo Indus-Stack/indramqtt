@@ -13,7 +13,7 @@ use axum::{
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use crate::errors::ApiError;
 
@@ -34,6 +34,7 @@ pub struct GatewayAuthStore {
     file: RwLock<Option<PathBuf>>,
     load_failed: AtomicBool,
     generation: AtomicU64,
+    write_gate: Mutex<()>,
 }
 
 impl GatewayAuthStore {
@@ -51,6 +52,7 @@ impl GatewayAuthStore {
     /// A missing file means no gateway authenticator. A file that cannot be
     /// read makes the store fail closed and returns the error.
     pub fn attach_file(&self, path: PathBuf) -> Result<(), String> {
+        let _gate = self.write_gate.lock().unwrap_or_else(|p| p.into_inner());
         let loaded = crate::v5::state_file::read_json(&path).and_then(|value| match value {
             None => Ok(HashMap::new()),
             Some(value) => serde_json::from_value::<HashMap<String, serde_json::Value>>(value)
@@ -119,6 +121,7 @@ impl GatewayAuthStore {
 
     /// Set the authenticator configuration for a gateway.
     pub fn set_authn(&self, gateway: &str, config: serde_json::Value) -> Result<(), String> {
+        let _gate = self.write_gate.lock().unwrap_or_else(|p| p.into_inner());
         let mut next = self
             .authenticators
             .read()
@@ -130,6 +133,7 @@ impl GatewayAuthStore {
 
     /// Delete the authenticator configuration for a gateway.
     pub fn delete_authn(&self, gateway: &str) -> Result<bool, String> {
+        let _gate = self.write_gate.lock().unwrap_or_else(|p| p.into_inner());
         let mut next = self
             .authenticators
             .read()

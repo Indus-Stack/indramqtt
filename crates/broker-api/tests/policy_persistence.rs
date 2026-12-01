@@ -100,3 +100,65 @@ fn an_unreadable_validation_file_is_an_error() {
         "the kernel must not start without its drop rules"
     );
 }
+
+#[test]
+fn concurrent_gateway_updates_keep_every_policy() {
+    let path = temp_file("gateway_concurrent");
+    let store = std::sync::Arc::new(GatewayAuthStore::new());
+    store.attach_file(path.clone()).expect("attach");
+    let threads: Vec<_> = (0..12)
+        .map(|n| {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                store
+                    .set_authn(&format!("gateway-{n}"), authn())
+                    .expect("save policy");
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().expect("writer");
+    }
+    let restarted = GatewayAuthStore::new();
+    restarted.attach_file(path).expect("load");
+    for n in 0..12 {
+        assert!(restarted.is_authn_enabled(&format!("gateway-{n}")));
+    }
+}
+
+#[test]
+fn concurrent_validation_updates_keep_every_rule() {
+    let path = temp_file("validations_concurrent");
+    let store = std::sync::Arc::new(SchemaValidationStore::new());
+    store.attach_file(path.clone()).expect("attach");
+    let threads: Vec<_> = (0..12)
+        .map(|n| {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                store
+                    .mutate_and_save(|store| store.create(validation(&format!("v{n}"), "drop")))
+                    .expect("save validation");
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().expect("writer");
+    }
+    let restarted = SchemaValidationStore::new();
+    assert_eq!(restarted.attach_file(path).expect("load"), 12);
+}
+
+#[test]
+fn failed_validation_save_restores_active_policy() {
+    let path = temp_file("validations_save_failure");
+    let store = SchemaValidationStore::new();
+    store.attach_file(path.clone()).expect("attach");
+    std::fs::create_dir(&path).expect("block policy file");
+    assert!(store
+        .mutate_and_save(|store| store.create(validation("would_be_lost", "drop")))
+        .is_err());
+    assert!(
+        store.list().is_empty(),
+        "a failed write must not activate the rule"
+    );
+}

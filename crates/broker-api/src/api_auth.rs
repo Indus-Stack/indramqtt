@@ -289,14 +289,9 @@ fn login_scope_for_path(segments: &[&str]) -> Option<&'static str> {
     }
 }
 
-/// True when a tenant role may call the route (PR #124 review, findings 1
-/// and 2). Namespace management acts on the whole organization, so a tenant
-/// role reaches only these routes of its own namespace: the reads of
-/// `/mt/ns/{ns}/client_count`, `client_list`, `metrics` and `config`, and
-/// `POST /mt/ns/{ns}/kick_all_clients`. A tenant cannot change its own
-/// namespace configuration, because that holds its quotas. The schema
-/// registry and schema validation are global: a validation runs on the
-/// publishes of every tenant, so only a global role manages them.
+/// Tenant roles may reach only routes whose handlers enforce the tenant boundary.
+/// All other management routes operate on global broker state. Keep this
+/// allowlist aligned with the handlers when adding a tenant-facing route.
 fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> bool {
     let relative = path.strip_prefix("/api/v5").unwrap_or(path);
     let segments: Vec<&str> = relative
@@ -311,9 +306,22 @@ fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> boo
         ["mt", "ns", ns, "kick_all_clients"] => {
             *ns == tenant && *method == axum::http::Method::POST
         }
-        ["mt", ..] => false,
-        ["schema_registry" | "schema_registry_protobuf" | "schema_validations", ..] => false,
-        _ => true,
+        // These identities and resources are filtered by caller tenant in
+        // their handlers. The scope and viewer checks still apply below.
+        ["logout" | "current_user" | "user_scopes" | "api_key_scopes"] => true,
+        ["sso", "mfa", "setup" | "setup_info" | "verify"] => true,
+        ["users"] | ["users", _] | ["users", _, "change_pwd"] => true,
+        ["api_key"] | ["api_key", _] => true,
+        ["rules"] | ["rules", _] => true,
+        ["connectors"]
+        | ["connectors", _]
+        | ["connectors", _, "enable", _]
+        | ["connectors", _, _] => true,
+        ["nodes", _, "connectors", _, _] => true,
+        ["actions"] | ["actions", _] | ["actions_summary"] => true,
+        ["certs", "ns", ns, "list"] => *ns == tenant && get,
+        ["certs", "ns", ns, "name", _] => *ns == tenant,
+        _ => false,
     }
 }
 

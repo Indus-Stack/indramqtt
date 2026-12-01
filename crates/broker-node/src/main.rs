@@ -9602,6 +9602,8 @@ async fn run_coap_gateway(shared: Shared, socket: Arc<tokio::net::UdpSocket>) {
             coap_auth::handle_connection(&shared, &req, peer, &socket).await;
             continue;
         }
+        let coap_auth_store = broker_api::v5::gateways::GatewayAuthStore::global();
+        let auth_generation = coap_auth_store.generation();
         if let Some(err_resp) = coap_auth::check_request_auth(&shared, &req).await {
             let _ = socket.send_to(&err_resp.encode(), peer).await;
             continue;
@@ -9668,13 +9670,22 @@ async fn run_coap_gateway(shared: Shared, socket: Arc<tokio::net::UdpSocket>) {
                     continue;
                 }
                 let observing = CoapGatewayHandler::is_observe_register(&req);
+                let session = coap_auth::request_session(&req);
+                // Connectionless credentials authorize one request only.
+                // An Observe registration outlives that request, so require
+                // a revocable session while gateway auth is enabled.
+                if observing && coap_auth_store.is_authn_enabled("coap") && session.is_none() {
+                    let resp = req.make_ack(CoapCode::UNAUTHORIZED, Bytes::new());
+                    let _ = socket.send_to(&resp.encode(), peer).await;
+                    continue;
+                }
                 let registered = observing
                     && shared.coap.register_observer(
                         &topic_str,
                         peer,
                         req.token.clone(),
-                        coap_auth::request_session(&req),
-                        broker_api::v5::gateways::GatewayAuthStore::global().generation(),
+                        session,
+                        auth_generation,
                     );
                 let retained = shared
                     .retained

@@ -78,7 +78,7 @@ In connectionless mode, clients send credentials on each request without logging
 2. The gateway verifies credentials for that single request.
 3. Credentials do not persist across requests.
 
-When gateway authentication is disabled, clients publish and observe without credentials.
+With gateway authentication enabled, connectionless credentials permit single requests but cannot register an Observe subscription. Log in and use a session token for Observe. When gateway authentication is disabled, clients publish and observe without credentials.
 
 ## Method mapping
 

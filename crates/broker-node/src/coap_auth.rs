@@ -169,6 +169,10 @@ pub async fn handle_connection(
     match req.code {
         CoapCode::POST => {
             let auth_store = GatewayAuthStore::global();
+            // Capture the generation before deciding whether credentials are
+            // needed. A concurrent policy change must not mint an anonymous
+            // token in the new authenticated generation.
+            let auth_generation = auth_store.generation();
             let authn_enabled = auth_store.is_authn_enabled("coap");
 
             let client_id = req.query_param("clientid").unwrap_or("client1");
@@ -191,7 +195,7 @@ pub async fn handle_connection(
             match session_table.insert_session(
                 client_id.to_string(),
                 Duration::from_secs(COAP_SESSION_TTL_SECS),
-                auth_store.generation(),
+                auth_generation,
             ) {
                 Ok(token) => {
                     let resp =

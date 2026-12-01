@@ -195,6 +195,55 @@ async fn tenant_admin_reaches_only_its_own_namespace_routes() {
 }
 
 #[tokio::test]
+async fn tenant_roles_cannot_read_or_mutate_global_management_state() {
+    let (base, state) = start_server().await;
+    let admin = token(
+        &state,
+        "admin_a",
+        AdminRole::TenantAdministrator("tenantA".into()),
+    );
+    let viewer = token(
+        &state,
+        "viewer_a",
+        AdminRole::TenantViewer("tenantA".into()),
+    );
+    for (method, path) in [
+        (Method::GET, "/api/v5/clients"),
+        (Method::GET, "/api/v5/clients_v2"),
+        (Method::DELETE, "/api/v5/clients/tenantB-client"),
+        (Method::DELETE, "/api/v5/gateways/coap/authentication"),
+        (Method::GET, "/api/v5/data/files"),
+        (Method::GET, "/api/v5/listeners"),
+        (Method::PUT, "/api/v5/listeners/tcp:default"),
+        (Method::GET, "/api/v5/configs"),
+        (Method::DELETE, "/api/v5/users/global/mfa"),
+        (Method::GET, "/api/v5/rules/global-rule/metrics"),
+        (Method::PUT, "/api/v5/actions/global-action/enable/false"),
+        (Method::POST, "/api/v5/actions/global-action/start"),
+    ] {
+        for bearer in [&admin, &viewer] {
+            let status = call(&base, bearer, method.clone(), path, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        }
+    }
+    assert_ne!(
+        call(&base, &admin, Method::GET, "/api/v5/rules", None).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_ne!(
+        call(
+            &base,
+            &admin,
+            Method::GET,
+            "/api/v5/mt/ns/tenantA/client_list",
+            None
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
 async fn global_admin_still_manages_namespaces() {
     let (base, state) = start_server().await;
     let g = token(&state, "global", AdminRole::Administrator);
