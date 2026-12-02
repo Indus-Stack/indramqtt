@@ -1372,10 +1372,40 @@ mod tests {
         );
         let sink = Arc::new(IotDbSink::new(config.clone(), transport).expect("qual sink builds"));
         assert_eq!(sink.kind(), "iotdb");
-        // Broker path: rule actions send through the shared manager.
-        // The qual sends through it, never `sink.send` direct.
-        let manager = Arc::new(broker_connectors::ConnectorManager::new());
-        manager.register("qual-iotdb", sink.clone());
+        struct NullBrokerSink;
+
+        #[async_trait::async_trait]
+        impl broker_rules::BrokerSink for NullBrokerSink {
+            async fn publish(
+                &self,
+                _topic: Topic,
+                _payload: Bytes,
+                _qos: QoS,
+                _retain: bool,
+            ) -> std::result::Result<(), broker_rules::RuleEngineError> {
+                Ok(())
+            }
+        }
+
+        // Broker path: a rule registered on the connector manager,
+        // messages published through the rule engine, so the qual
+        // sends through `dispatch_ingress`, never `sink.send` direct.
+        let engine =
+            broker_rules::RuleEngine::new(65_536, broker_rules::BackpressurePolicy::DropOldest);
+        engine.connectors().register("qual-iotdb", sink.clone());
+        engine
+            .create_rule(
+                "qual-iotdb-rule".to_string(),
+                broker_protocol::TopicFilter::new("qual/iotdb/+").unwrap(),
+                Some(
+                    r#"SELECT seq, reading FROM "qual/iotdb/+" INTO connector("qual-iotdb")"#
+                        .to_string(),
+                ),
+                true,
+                vec![],
+            )
+            .expect("rule creates");
+        let egress: Arc<dyn broker_rules::BrokerSink> = Arc::new(NullBrokerSink);
 
         const ROWS: usize = 500;
         let topic = Topic::new("qual/iotdb/b323").unwrap();
@@ -1384,10 +1414,9 @@ mod tests {
             // point, so the read-back compares without rounding doubt.
             let reading = 20.0 + seq as f64 * 0.5;
             let payload = Bytes::from(format!(r#"{{"seq":{seq},"reading":{reading:.1}}}"#));
-            manager
-                .send("qual-iotdb", &topic, &payload, QoS::AtLeastOnce)
-                .await
-                .expect("qual send");
+            engine
+                .dispatch_ingress(&topic, &payload, QoS::AtLeastOnce, &egress)
+                .await;
             // Reason: one row per 2 ms keeps timestamps unique (the
             // server keys rows by time) for 500 rows in about one second.
             tokio::time::sleep(Duration::from_millis(2)).await;

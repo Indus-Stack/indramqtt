@@ -487,7 +487,8 @@ mod tests {
     }
 
     /// Find the line index of the closing brace for a test body starting at `start`.
-    /// This ignores braces inside string literals, char literals and `//` comments.
+    /// This ignores braces inside string literals (plain, raw, byte), char literals,
+    /// `//` line comments and `/* ... */` block comments.
     fn live_test_body_end(lines: &[&str], start: usize) -> usize {
         if lines.is_empty() {
             return 0;
@@ -495,12 +496,40 @@ mod tests {
         let mut depth = 0i32;
         let mut started = false;
         let mut in_string = false;
+        let mut raw_hashes: Option<usize> = None;
+        let mut block_comment_depth = 0usize;
         let mut k = start;
         while k < lines.len() {
             let chars: Vec<char> = lines[k].chars().collect();
             let mut idx = 0usize;
             while idx < chars.len() {
                 let ch = chars[idx];
+                if block_comment_depth > 0 {
+                    if ch == '/' && idx + 1 < chars.len() && chars[idx + 1] == '*' {
+                        block_comment_depth += 1;
+                        idx += 2;
+                        continue;
+                    }
+                    if ch == '*' && idx + 1 < chars.len() && chars[idx + 1] == '/' {
+                        block_comment_depth -= 1;
+                        idx += 2;
+                        continue;
+                    }
+                    idx += 1;
+                    continue;
+                }
+                if let Some(hashes) = raw_hashes {
+                    if ch == '"'
+                        && idx + hashes < chars.len()
+                        && chars[idx + 1..=idx + hashes].iter().all(|&c| c == '#')
+                    {
+                        raw_hashes = None;
+                        idx += 1 + hashes;
+                        continue;
+                    }
+                    idx += 1;
+                    continue;
+                }
                 if in_string {
                     if ch == '\\' {
                         idx += 2;
@@ -514,6 +543,36 @@ mod tests {
                 }
                 if ch == '/' && idx + 1 < chars.len() && chars[idx + 1] == '/' {
                     break;
+                }
+                if ch == '/' && idx + 1 < chars.len() && chars[idx + 1] == '*' {
+                    block_comment_depth = 1;
+                    idx += 2;
+                    continue;
+                }
+                let prev_ident =
+                    idx > 0 && (chars[idx - 1].is_ascii_alphanumeric() || chars[idx - 1] == '_');
+                if !prev_ident {
+                    let r_pos = if ch == 'r' {
+                        Some(idx)
+                    } else if (ch == 'b' || ch == 'c')
+                        && idx + 1 < chars.len()
+                        && chars[idx + 1] == 'r'
+                    {
+                        Some(idx + 1)
+                    } else {
+                        None
+                    };
+                    if let Some(rp) = r_pos {
+                        let mut p = rp + 1;
+                        while p < chars.len() && chars[p] == '#' {
+                            p += 1;
+                        }
+                        if p < chars.len() && chars[p] == '"' {
+                            raw_hashes = Some(p - (rp + 1));
+                            idx = p + 1;
+                            continue;
+                        }
+                    }
                 }
                 if ch == '"' {
                     in_string = true;
@@ -558,13 +617,17 @@ mod tests {
         let lines = [
             "async fn test_qualify_example() {",
             r#"    let s = "}";"#,
+            r#"    let b = b"{"torn": tru";"#,
+            r##"    let r1 = r#"{"a": ""}"}"#;"##,
+            r##"    let r2 = br#"{"x": "}"}"#;"##,
             "    let c = '}';",
             "    // }",
+            "    /* } /* { */ } */",
             "    assert!(true);",
             "}",
             "fn next_fn() {}",
         ];
-        assert_eq!(live_test_body_end(&lines, 0), 5);
+        assert_eq!(live_test_body_end(&lines, 0), 9);
     }
 
     #[test]

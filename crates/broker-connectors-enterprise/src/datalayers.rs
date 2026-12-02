@@ -1670,8 +1670,23 @@ mod tests {
     ///  DATALAYERS_TABLE=qual_points DATALAYERS_USERNAME=admin DATALAYERS_PASSWORD=public \
     ///  cargo test -p broker-connectors-enterprise --lib datalayers::tests::test_qualify_write_path -- --ignored --nocapture`
     ///
+    struct NullBrokerSink;
+
+    #[async_trait::async_trait]
+    impl broker_rules::BrokerSink for NullBrokerSink {
+        async fn publish(
+            &self,
+            _topic: Topic,
+            _payload: Bytes,
+            _qos: QoS,
+            _retain: bool,
+        ) -> std::result::Result<(), broker_rules::RuleEngineError> {
+            Ok(())
+        }
+    }
+
     /// Creates the database, streams 1000 points through the broker
-    /// ([`broker_connectors::ConnectorManager`] -> [`DatalayersSink`] on
+    /// ([`broker_rules::RuleEngine`] dispatch into [`DatalayersSink`] on
     /// [`HttpDatalayersTransport`], Basic auth, microsecond
     /// timestamps), asserts `SELECT COUNT(*)` query-back equality,
     /// proves a bad password fails closed as a dispatch error, then
@@ -1680,7 +1695,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs a real server (see DATALAYERS_* env)"]
     async fn test_qualify_write_path() {
-        use broker_connectors::ConnectorManager;
+        use broker_protocol::TopicFilter;
+        use broker_rules::{BackpressurePolicy, BrokerSink, RuleEngine};
         let endpoint = qual_env("DATALAYERS_ENDPOINT").unwrap_or_else(|| {
             panic!(
                 "DATALAYERS_ENDPOINT must point at a real server for qualification; failing closed"
@@ -1745,10 +1761,25 @@ mod tests {
         let sink =
             Arc::new(DatalayersSink::new(config.clone(), transport.clone()).expect("qual sink"));
         assert_eq!(sink.kind(), "datalayers");
-        // The broker's path: rule actions deliver through the shared
-        // connector manager, so the qualification sends through it.
-        let manager = Arc::new(ConnectorManager::new());
-        manager.register("qual-dl", sink.clone());
+        // The broker's path: a rule registered on the connector
+        // manager, messages published through the rule engine, so the
+        // qualification sends through `dispatch_ingress`, never
+        // `sink.send` directly.
+        let engine = RuleEngine::new(65_536, BackpressurePolicy::DropOldest);
+        engine.connectors().register("qual-dl", sink.clone());
+        engine
+            .create_rule(
+                "qual-dl-rule".to_string(),
+                TopicFilter::new("machinery/+").unwrap(),
+                Some(
+                    r#"SELECT ts, line, pressure, seq FROM "machinery/+" INTO connector("qual-dl")"#
+                        .to_string(),
+                ),
+                true,
+                vec![],
+            )
+            .expect("rule creates");
+        let egress: Arc<dyn BrokerSink> = Arc::new(NullBrokerSink);
 
         let topic = Topic::new("machinery/qual").unwrap();
         for seq in 0..1000u64 {
@@ -1758,10 +1789,9 @@ mod tests {
                 seq % 8,
                 80.0 + (seq as f64) * 0.01
             ));
-            manager
-                .send("qual-dl", &topic, &payload, QoS::AtLeastOnce)
-                .await
-                .expect("qual send");
+            engine
+                .dispatch_ingress(&topic, &payload, QoS::AtLeastOnce, &egress)
+                .await;
         }
         sink.flush().await.expect("qual flush");
         assert_eq!(sink.sent_count(), 1000, "qual row count");
