@@ -46,6 +46,7 @@ pub mod prop {
     pub const SUBSCRIPTION_ID: u32 = 11;
     pub const SESSION_EXPIRY: u32 = 17;
     pub const ASSIGNED_CLIENT_ID: u32 = 18;
+    pub const WILL_DELAY_INTERVAL: u32 = 24;
     pub const AUTH_METHOD: u32 = 21;
     pub const AUTH_DATA: u32 = 22;
     pub const REQUEST_PROBLEM_INFO: u32 = 23;
@@ -57,6 +58,10 @@ pub mod prop {
     pub const USER_PROPERTY: u32 = 38;
     pub const MAXIMUM_PACKET_SIZE: u32 = 39;
 }
+
+/// MQTT 5.0 DISCONNECT reason code requesting will publication after the
+/// configured Will Delay Interval.
+pub const DISCONNECT_WITH_WILL: u8 = 0x04;
 
 /// A packet that the codec cannot accept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,7 +270,12 @@ fn walk_properties<'a>(
         let value = match id {
             1 | 23 | 25 | 36 | 37 | 40 | 41 | 42 => PropValue::Byte(reader.u8()?),
             19 | 33 | 34 | 35 => PropValue::U16(reader.u16()?),
-            2 | 17 | 24 | 39 => PropValue::U32(reader.u32()?),
+            2 | 17 | 39 => PropValue::U32(reader.u32()?),
+            24 => PropValue::U32(
+                reader
+                    .u32()
+                    .map_err(|_| WireError::Malformed("truncated will delay interval"))?,
+            ),
             11 => PropValue::Varint(reader.varint()?),
             3 | 8 | 18 | 21 | 26 | 28 | 31 => PropValue::Text(reader.utf8()?),
             9 | 22 => PropValue::Binary(reader.binary()?),
@@ -305,6 +315,7 @@ pub struct Will {
     pub payload: Vec<u8>,
     pub qos: u8,
     pub retain: bool,
+    pub will_delay_interval: u32,
 }
 
 /// The properties of an MQTT 5 CONNECT packet. `None` means that the
@@ -408,10 +419,28 @@ pub fn decode_connect(body: &[u8]) -> Result<Connect> {
     };
     let client_id = reader.utf8()?.to_string();
     let will = if will_flag {
+        let mut will_delay_interval = None;
         if level == 5 {
-            // Will properties: examined, then not used.
             let section = reader.properties()?;
-            walk_properties(section, |_, _| Ok(()))?;
+            walk_properties(section, |id, value| match (id, value) {
+                (prop::WILL_DELAY_INTERVAL, PropValue::U32(v)) => {
+                    if will_delay_interval.is_some() {
+                        return Err(WireError::Malformed("duplicate will delay interval"));
+                    }
+                    will_delay_interval = Some(v);
+                    Ok(())
+                }
+                (prop::PAYLOAD_FORMAT, PropValue::Byte(v)) if v <= 1 => Ok(()),
+                (prop::MESSAGE_EXPIRY, PropValue::U32(_)) => Ok(()),
+                (prop::USER_PROPERTY, PropValue::Pair(_, _)) => Ok(()),
+                // Content Type (3), Response Topic (8), Correlation Data (9)
+                (3, PropValue::Text(_)) | (8, PropValue::Text(_)) | (9, PropValue::Binary(_)) => {
+                    Ok(())
+                }
+                _ => Err(WireError::Malformed(
+                    "property is not permitted in Will Properties",
+                )),
+            })?;
         }
         let topic = reader.utf8()?.to_string();
         let payload = reader.binary()?.to_vec();
@@ -420,6 +449,7 @@ pub fn decode_connect(body: &[u8]) -> Result<Connect> {
             payload,
             qos: will_qos,
             retain: will_retain,
+            will_delay_interval: will_delay_interval.unwrap_or(0),
         })
     } else {
         None
@@ -1152,7 +1182,8 @@ mod tests {
                 topic: "w".into(),
                 payload: b"hi".to_vec(),
                 qos: 1,
-                retain: true
+                retain: true,
+                will_delay_interval: 0,
             })
         );
         assert_eq!(connect.username.as_deref(), Some("u"));
@@ -1617,5 +1648,42 @@ mod tests {
         assert_eq!(decode_auth(&[], 5).expect("empty body").reason, 0);
         // AUTH is not an MQTT 3.1.1 packet.
         assert!(decode_auth(&[], 4).is_err());
+    }
+
+    #[test]
+    fn decodes_will_delay_interval_property() {
+        let mut body = Vec::new();
+        body.extend_from_slice(&[0x00, 0x04, b'M', b'Q', b'T', b'T', 5, 0x06, 0x00, 30]);
+        body.push(0); // connect properties len
+        body.extend_from_slice(&[0x00, 0x02, b'c', b'1']);
+        // will properties: len=5, id=0x18 (24), u32=42
+        body.extend_from_slice(&[5, 0x18, 0, 0, 0, 42]);
+        body.extend_from_slice(&[0x00, 0x01, b'w']);
+        body.extend_from_slice(&[0x00, 0x02, b'h', b'i']);
+        let connect = decode_connect(&body).expect("valid v5 connect with will delay");
+        assert_eq!(connect.will.expect("will").will_delay_interval, 42);
+    }
+
+    #[test]
+    fn rejects_duplicate_and_truncated_will_delay_interval() {
+        let mut dup = Vec::new();
+        dup.extend_from_slice(&[0x00, 0x04, b'M', b'Q', b'T', b'T', 5, 0x06, 0x00, 30, 0]);
+        dup.extend_from_slice(&[0x00, 0x02, b'c', b'1']);
+        dup.extend_from_slice(&[10, 0x18, 0, 0, 0, 1, 0x18, 0, 0, 0, 2]);
+        dup.extend_from_slice(&[0x00, 0x01, b'w', 0x00, 0x01, b'x']);
+        assert_eq!(
+            decode_connect(&dup),
+            Err(WireError::Malformed("duplicate will delay interval"))
+        );
+
+        let mut trunc = Vec::new();
+        trunc.extend_from_slice(&[0x00, 0x04, b'M', b'Q', b'T', b'T', 5, 0x06, 0x00, 30, 0]);
+        trunc.extend_from_slice(&[0x00, 0x02, b'c', b'1']);
+        trunc.extend_from_slice(&[3, 0x18, 0, 1]);
+        trunc.extend_from_slice(&[0x00, 0x01, b'w', 0x00, 0x01, b'x']);
+        assert_eq!(
+            decode_connect(&trunc),
+            Err(WireError::Malformed("truncated will delay interval"))
+        );
     }
 }

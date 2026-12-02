@@ -78,6 +78,13 @@ pub struct ApiState {
     /// path; the async `serve_api` forwarder routes this copy after the
     /// connection is unregistered and drops it by design.
     pub edge_tx: UnboundedSender<BrokerFrame>,
+    pub will_delay_tx: Option<
+        UnboundedSender<(
+            Arc<broker_session::Session>,
+            broker_session::StoredWill,
+            u32,
+        )>,
+    >,
     /// Ban directory for `/api/v5/banned` (W1-01): bounded matcher map
     /// with lazy expiry. Management-plane only; never touched on the
     /// per-message path.
@@ -649,6 +656,7 @@ impl ApiState {
             config: Arc::clone(&config),
             node_id,
             edge_tx,
+            will_delay_tx: None,
             bans: Arc::new(crate::v5::banned::BanStore::new()),
             alarms,
             monitor: Arc::new(crate::v5::monitor::MonitorHistory::new()),
@@ -766,6 +774,7 @@ impl ApiState {
             config: Arc::clone(&config),
             node_id: "indra-node-1".to_string(),
             edge_tx,
+            will_delay_tx: None,
             bans: Arc::new(crate::v5::banned::BanStore::new()),
             alarms: Arc::new(crate::v5::alarms::AlarmStore::new()),
             monitor: Arc::new(crate::v5::monitor::MonitorHistory::new()),

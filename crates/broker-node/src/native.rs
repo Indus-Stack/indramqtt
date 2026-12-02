@@ -2339,6 +2339,7 @@ fn bind_request(
             payload: Bytes::from(will.payload),
             qos: will.qos,
             retain: will.retain,
+            will_delay_interval: will.will_delay_interval,
         }),
         cert_cn: peer_cert.cn.clone(),
         cert_subject: peer_cert.subject.clone(),
@@ -2909,7 +2910,28 @@ async fn drain_inbound(
                 if conn.connected || !conn.client_id.is_empty() {
                     return Err(WireError::Malformed("second CONNECT"));
                 }
-                let connect = wire::decode_connect(&body)?;
+                let connect = match wire::decode_connect(&body) {
+                    Ok(connect) => connect,
+                    Err(WireError::Malformed("duplicate will delay interval")) => {
+                        wire::encode_connack_v5(
+                            false,
+                            0x82,
+                            &ConnackProperties::default(),
+                            &mut sink.out.lock(),
+                        );
+                        return Ok(Some(Stop::Clean));
+                    }
+                    Err(WireError::Malformed("truncated will delay interval")) => {
+                        wire::encode_connack_v5(
+                            false,
+                            0x81,
+                            &ConnackProperties::default(),
+                            &mut sink.out.lock(),
+                        );
+                        return Ok(Some(Stop::Clean));
+                    }
+                    Err(err) => return Err(err),
+                };
                 conn.level = if connect.level == 5 { 5 } else { 4 };
                 sink.level.store(conn.level, Ordering::Relaxed);
                 conn.auth_method = connect

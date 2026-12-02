@@ -51,6 +51,7 @@ mod recovery;
 mod schema_validation;
 mod source_runtime;
 mod v5_props;
+mod will_delay;
 
 pub(crate) use recovery::{
     copy_startup_locks_to_api_state, load_defaults_registry_fallback, update_startup_locks,
@@ -2658,6 +2659,8 @@ async fn apply_bind_request_inner(
                         )
                     })
                 });
+            will_delay::on_connect_bind(shared, &tenant_for_bind, &req.client_id, req.clean_start)
+                .await;
             let (session, present, expired_swept, stale_conn) =
                 shared.sessions.connect_bind_v5_in_tenant_with_acls(
                     &tenant_for_bind,
@@ -3199,6 +3202,7 @@ struct BindWill {
     payload: Bytes,
     qos: u8,
     retain: bool,
+    will_delay_interval: u32,
 }
 
 /// Decode `BindConnection` metadata. Test harness only.
@@ -3648,6 +3652,7 @@ fn decode_bind_will(rest: &[u8]) -> Result<(BindWill, &[u8]), &'static str> {
             payload,
             qos,
             retain: retain != 0,
+            will_delay_interval: 0,
         },
         &rest[base + 4 + payload_len..],
     ))
@@ -3669,6 +3674,7 @@ fn will_from_bind(req: &BindRequest) -> Result<Option<broker_session::StoredWill
         qos,
         retain: will.retain,
         payload: will.payload.clone(),
+        will_delay_interval: will.will_delay_interval,
     }))
 }
 
@@ -4445,6 +4451,7 @@ fn route_publish_out_deliveries(
 #[derive(Clone)]
 pub(crate) struct Shared {
     sessions: Arc<SessionManager>,
+    will_delay: Arc<will_delay::WillDelayStore>,
     router: Arc<Router>,
     conns: Arc<ConnTable>,
     engine: Arc<RuleEngine>,
@@ -4962,6 +4969,7 @@ impl Shared {
         }
         let shared = Self {
             sessions,
+            will_delay: Arc::new(will_delay::WillDelayStore::new()),
             router,
             conns,
             engine,
@@ -10855,13 +10863,13 @@ async fn apply_disconnect(frame: &BrokerFrame, shared: &Shared) -> Vec<(u64, Bro
     let Some(will) = will else {
         return Vec::new();
     };
-    publish_session_last_will(
+    will_delay::arm_or_publish_will(
         shared,
         &session,
         &tenant,
-        username.as_deref(),
-        verified_username.as_deref(),
-        peerhost.as_deref(),
+        username,
+        verified_username,
+        peerhost,
         will,
     )
     .await
@@ -11767,6 +11775,7 @@ fn start_background_tasks(shared: &Shared) {
     // running consumers. The task reads one bounded snapshot off the
     // publish path and stops an old consumer before it starts a new one.
     source_runtime::spawn(shared.clone());
+    will_delay::spawn(shared.clone());
 }
 
 /// Serve the management REST API on an already-bound listener.
@@ -11797,6 +11806,7 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
         .ok()
         .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
         .unwrap_or(true);
+    state.will_delay_tx = Some(shared.will_delay.api_sender());
     state.stats = shared.stats.clone();
     // Share the kernel's readiness flag (W1-27) so `GET /status` reports
     // the same atomic the kernel marks ready. One `Arc` clone, one load
