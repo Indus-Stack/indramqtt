@@ -530,6 +530,23 @@ enum AclsCommand {
 /// that order) holding the full configuration (all roots).
 #[derive(Subcommand, Debug)]
 enum ConfigCommand {
+    /// Show the running configuration with secrets masked.
+    Show {
+        /// Optional configuration root key (for example global_zone).
+        root: Option<String>,
+        /// Tenant namespace to read instead of the global configuration.
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Emit only the JSON document without the masking header line.
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Export the running configuration as JSON with secrets masked.
+    Export {
+        /// Output file path.
+        #[arg(long)]
+        file: String,
+    },
     /// Validate a snapshot document without changing any state.
     Validate {
         /// Snapshot document (JSON or TOML).
@@ -1796,6 +1813,79 @@ async fn cmd_acls_delete(
     Ok(format!("deleted {id}\n"))
 }
 
+async fn cmd_config_show(
+    ctl: &CtlArgs,
+    key: &SecretString,
+    root: Option<&str>,
+    namespace: Option<&str>,
+    json: bool,
+) -> Result<String, CtlError> {
+    let emit_json = ctl.json || json;
+    let value = if let Some(ns) = namespace {
+        if ns.trim().is_empty() {
+            return Err(CtlError::validation("namespace must not be empty"));
+        }
+        let path = format!("/api/v5/mt/ns/{}/config", encode_query_value(ns));
+        let (_, body) = request(ctl, key, reqwest::Method::GET, &path, None).await?;
+        if let Some(root_key) = root {
+            if root_key.trim().is_empty() {
+                return Err(CtlError::validation("config root must not be empty"));
+            }
+            body.get(root_key)
+                .cloned()
+                .ok_or_else(|| CtlError::not_found(format!("config not found: {root_key}")))?
+        } else {
+            body
+        }
+    } else if let Some(root_key) = root {
+        if root_key.trim().is_empty() {
+            return Err(CtlError::validation("config root must not be empty"));
+        }
+        let path = format!("/api/v5/configs?key={}", encode_query_value(root_key));
+        let (_, body) = request(ctl, key, reqwest::Method::GET, &path, None).await?;
+        body
+    } else {
+        let (_, body) = request(ctl, key, reqwest::Method::GET, "/api/v5/configs", None).await?;
+        body
+    };
+    let rendered = render_json(&value);
+    if emit_json {
+        return Ok(rendered);
+    }
+    Ok(format!(
+        "# Some configuration items are masked with '******'
+{rendered}"
+    ))
+}
+
+async fn cmd_config_export(
+    ctl: &CtlArgs,
+    key: &SecretString,
+    file: &str,
+) -> Result<String, CtlError> {
+    if file.trim().is_empty() {
+        return Err(CtlError::validation("output file path must not be empty"));
+    }
+    let (_, body) = request(ctl, key, reqwest::Method::GET, "/api/v5/configs", None).await?;
+    let text = serde_json::to_string_pretty(&body)
+        .map_err(|e| CtlError::server(format!("cannot encode config export: {e}")))?;
+    std::fs::write(
+        file,
+        format!(
+            "{text}
+"
+        ),
+    )
+    .map_err(|e| CtlError::validation(format!("cannot write config file {file:?}: {e}")))?;
+    if ctl.json {
+        return Ok(render_json(&serde_json::json!({ "file": file })));
+    }
+    Ok(format!(
+        "exported {file}
+"
+    ))
+}
+
 async fn cmd_config_validate(
     ctl: &CtlArgs,
     key: &SecretString,
@@ -2341,6 +2431,12 @@ async fn run_ctl(ctl: &CtlArgs) -> Result<String, CtlError> {
             }
         },
         CtlCommand::Config { command } => match command {
+            ConfigCommand::Show {
+                root,
+                namespace,
+                json,
+            } => cmd_config_show(ctl, &key, root.as_deref(), namespace.as_deref(), *json).await,
+            ConfigCommand::Export { file } => cmd_config_export(ctl, &key, file).await,
             ConfigCommand::Validate { file } => cmd_config_validate(ctl, &key, file).await,
             ConfigCommand::Diff { file } => cmd_config_diff(ctl, &key, file).await,
             ConfigCommand::Reload {

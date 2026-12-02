@@ -104,6 +104,17 @@ have no schema home. `explain` and the exports omit them.
   a comma between keys. Each key must have 16 characters or more.
 - `INDRA_API_KEY`: the key that `indra ctl` sends.
 
+## Secret masking in CLI reads and exports
+
+`indra ctl config show` and `indra ctl config export` read configuration
+through the HTTP API. The server masks every secret field as `******`,
+and renders `file:` and `env:` references as `<redacted:file:...>` or
+`<redacted:env:...>`.
+
+`--no-secret-redaction` is not supported. The HTTP API has no route that
+returns unmasked secrets. Read raw values directly in the configuration
+file on the node.
+
 ## How the broker uses the result
 
 The kernel starts with the resolved values. The value that `explain`

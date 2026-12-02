@@ -182,6 +182,8 @@ pub const SECRET_FIELD_NAMES: &[&str] = &[
     "sas_token",
     "session_token",
     "shared_access_key",
+    "bind_password",
+    "cookie",
 ];
 
 /// Reference `format: password` properties that are ids, not secrets:

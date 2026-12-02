@@ -1030,7 +1030,11 @@ pub async fn get_ns_config(State(state): State<ApiState>, Path(ns): Path<String>
     let Some(entry) = state.namespaces.get(&ns) else {
         return ns_not_found(&ns);
     };
-    (StatusCode::OK, Json(entry.config)).into_response()
+    (
+        StatusCode::OK,
+        Json(broker_config::secrets::masked_secrets(&entry.config)),
+    )
+        .into_response()
 }
 
 /// `PUT /mt/ns/{ns}/config`: replace one namespace config (TM-02).
