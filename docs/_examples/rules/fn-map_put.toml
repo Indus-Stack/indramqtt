@@ -1,0 +1,32 @@
+[example]
+area = "rules"
+item = "fn-map_put"
+kind = "rule-test"
+
+[[case]]
+sql = "SELECT map_put('b', 2, items) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"items": {"a": 1}}'
+expect_matched = true
+expect_projected = '{"v": {"a": 1, "b": 2}}'
+
+[[case]]
+sql = "SELECT map_put('a.b', 2, map_new()) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5}'
+expect_matched = true
+expect_projected = '{"v": {"a": {"b": 2}}}'
+
+[[case]]
+sql = "SELECT map_put(1, 2, items) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"items": {"a": 1}}'
+expect_matched = true
+expect_projected = '{"v": null}'
+
+[[case]]
+sql = "SELECT map_put('a', 1) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"items": {"a": 1}}'
+expect_matched = true
+expect_projected = '{"v": null}'

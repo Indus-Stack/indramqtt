@@ -1,0 +1,56 @@
+{
+  "cases": [
+    {
+      "matched": true,
+      "payload": {
+        "items": {
+          "a": 1
+        }
+      },
+      "projected": {
+        "v": [
+          1
+        ]
+      },
+      "sql": "SELECT map_values(items) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "temperature": 72.5
+      },
+      "projected": {
+        "v": []
+      },
+      "sql": "SELECT map_values(map_new()) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "temperature": 72.5
+      },
+      "projected": {
+        "v": null
+      },
+      "sql": "SELECT map_values(1) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "temperature": 72.5
+      },
+      "projected": {
+        "v": null
+      },
+      "sql": "SELECT map_values() AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    }
+  ],
+  "item": "fn-map_values",
+  "request": "POST /api/v1/rules/test",
+  "returncode": 0,
+  "verified": true
+}

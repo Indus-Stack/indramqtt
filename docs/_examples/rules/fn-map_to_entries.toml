@@ -1,0 +1,32 @@
+[example]
+area = "rules"
+item = "fn-map_to_entries"
+kind = "rule-test"
+
+[[case]]
+sql = "SELECT map_to_entries(items) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"items": {"a": 1}}'
+expect_matched = true
+expect_projected = '{"v": [{"key": "a", "value": 1}]}'
+
+[[case]]
+sql = "SELECT map_to_entries(map_new()) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5}'
+expect_matched = true
+expect_projected = '{"v": []}'
+
+[[case]]
+sql = "SELECT map_to_entries(1) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5}'
+expect_matched = true
+expect_projected = '{"v": null}'
+
+[[case]]
+sql = "SELECT map_to_entries() AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5}'
+expect_matched = true
+expect_projected = '{"v": null}'

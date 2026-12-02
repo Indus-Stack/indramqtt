@@ -1,0 +1,78 @@
+{
+  "cases": [
+    {
+      "matched": true,
+      "payload": {
+        "items": {
+          "a": 1,
+          "a.b": 2
+        }
+      },
+      "projected": {
+        "v": 1
+      },
+      "sql": "SELECT mget('a', items) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "items": {
+          "a": 1,
+          "a.b": 2
+        }
+      },
+      "projected": {
+        "v": 2
+      },
+      "sql": "SELECT mget('a.b', items) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "items": {
+          "a": 1,
+          "a.b": 2
+        }
+      },
+      "projected": {
+        "v": 7
+      },
+      "sql": "SELECT mget('missing', items, 7) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "items": {
+          "a": 1,
+          "a.b": 2
+        }
+      },
+      "projected": {
+        "v": null
+      },
+      "sql": "SELECT mget('missing', items) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "items": {
+          "a": 1,
+          "a.b": 2
+        }
+      },
+      "projected": {
+        "v": null
+      },
+      "sql": "SELECT mget('a') AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    }
+  ],
+  "item": "fn-mget",
+  "request": "POST /api/v1/rules/test",
+  "returncode": 0,
+  "verified": true
+}
