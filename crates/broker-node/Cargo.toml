@@ -226,3 +226,6 @@ tokio-postgres = { version = "0.7" }
 # The Cassandra e2e helper reads rows back through this driver.
 # The version matches crates/broker-connectors-enterprise.
 scylla = { version = "1.9" }
+# The Oracle e2e helper reads rows back through this driver.
+# The version matches crates/broker-connectors-enterprise.
+oracle-rs = { version = "0.1" }

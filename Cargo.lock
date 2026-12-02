@@ -1641,6 +1641,7 @@ dependencies = [
  "mongodb",
  "mysql_async",
  "openssl",
+ "oracle-rs",
  "parking_lot",
  "picky-asn1",
  "picky-asn1-der",

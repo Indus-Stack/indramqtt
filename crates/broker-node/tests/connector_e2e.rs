@@ -38,6 +38,8 @@ mod mysql_e2e;
 mod opc_ua_e2e;
 #[path = "connector_e2e/opentsdb_e2e.rs"]
 mod opentsdb_e2e;
+#[path = "connector_e2e/oracle_e2e.rs"]
+mod oracle_e2e;
 #[path = "connector_e2e/pending_bound_e2e.rs"]
 mod pending_bound_e2e;
 #[path = "connector_e2e/postgres_e2e.rs"]
