@@ -459,7 +459,7 @@ s, b = call("GET", f"/api/v1/rules/{rule_id}")
 assert s == 200, b
 assert "doc-rule-1" in b, b
 s, b = call("DELETE", f"/api/v1/rules/{rule_id}")
-assert s in (200, 204), b
+assert s == 204, b
 s, b = call("GET", f"/api/v1/rules/{rule_id}")
 assert s == 404, b
 print("OK")

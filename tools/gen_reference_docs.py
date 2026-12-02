@@ -809,7 +809,7 @@ s, b = call("GET", f"/api/v1/rules/{rule_id}")
 assert s == 200, b
 assert "doc-rule-1" in b, b
 s, b = call("DELETE", f"/api/v1/rules/{rule_id}")
-assert s in (200, 204), b
+assert s == 204, b
 s, b = call("GET", f"/api/v1/rules/{rule_id}")
 assert s == 404, b
 print("OK")
@@ -861,7 +861,7 @@ s, b = call("GET", "/api/v1/auth/users")
 assert s == 200, b
 assert "doc-user-1" in b, b
 s, b = call("DELETE", "/api/v1/auth/users/doc-user-1")
-assert s in (200, 204), b
+assert s == 204, b
 s, b = call("GET", "/api/v1/auth/users")
 assert s == 200, b
 assert "doc-user-1" not in b, b
@@ -970,13 +970,13 @@ def api_pages(spec: dict) -> dict:
         "",
         POSITIONING,
         "",
-        "Read and change broker state through HTTPS. Use it when a client "
+        "Read and change broker state through HTTP. Use it when a client "
         "or a script must operate the broker. You get JSON rows.",
         "",
         mermaid_fence(
             [
                 "flowchart LR",
-                '    Op["operator"] -- "HTTPS plus INDRA_API_KEY" --> API["management API"]',
+                '    Op["operator"] -- "HTTP plus INDRA_API_KEY" --> API["management API"]',
                 '    API -- "GET /api/v1/clients" --> S["sessions"]',
                 '    API -- "POST /api/v1/rules" --> R["rule engine"]',
                 '    API -- "POST /api/v1/auth/users" --> U["users"]',

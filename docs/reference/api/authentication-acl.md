@@ -570,7 +570,7 @@ s, b = call("GET", "/api/v1/auth/users")
 assert s == 200, b
 assert "doc-user-1" in b, b
 s, b = call("DELETE", "/api/v1/auth/users/doc-user-1")
-assert s in (200, 204), b
+assert s == 204, b
 s, b = call("GET", "/api/v1/auth/users")
 assert s == 200, b
 assert "doc-user-1" not in b, b

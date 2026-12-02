@@ -9,11 +9,11 @@ description: Generated operations of the management API.
 
 The complete MQTT platform in one small binary: broker, SQL rules, data connectors and multi-tenancy in a single process.
 
-Read and change broker state through HTTPS. Use it when a client or a script must operate the broker. You get JSON rows.
+Read and change broker state through HTTP. Use it when a client or a script must operate the broker. You get JSON rows.
 
 ```mermaid
 flowchart LR
-    Op["operator"] -- "HTTPS plus INDRA_API_KEY" --> API["management API"]
+    Op["operator"] -- "HTTP plus INDRA_API_KEY" --> API["management API"]
     API -- "GET /api/v1/clients" --> S["sessions"]
     API -- "POST /api/v1/rules" --> R["rule engine"]
     API -- "POST /api/v1/auth/users" --> U["users"]
