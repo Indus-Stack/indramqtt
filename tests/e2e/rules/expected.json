@@ -1,0 +1,442 @@
+[
+  {
+    "id": "select_field_alias",
+    "covers": [
+      "clause:select",
+      "clause:alias",
+      "clause:from",
+      "op:field_access",
+      "action:republish"
+    ],
+    "sql": "SELECT payload.a AS val FROM \"rf01/c/select_alias\"",
+    "input": {
+      "topic": "rf01/c/select_alias",
+      "payload": {
+        "a": 42,
+        "b": 99
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/select_alias",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/select_alias",
+        "payload": {
+          "val": 42
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "nested_fields",
+    "covers": [
+      "op:field_access"
+    ],
+    "sql": "SELECT payload.user.profile.name AS uname FROM \"rf01/c/nested\"",
+    "input": {
+      "topic": "rf01/c/nested",
+      "payload": {
+        "user": {
+          "profile": {
+            "name": "alice"
+          }
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/nested",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/nested",
+        "payload": {
+          "uname": "alice"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "array_index_1based",
+    "covers": [
+      "op:array_index"
+    ],
+    "sql": "SELECT payload.arr[1] AS first, payload.arr[2] AS second FROM \"rf01/c/array\"",
+    "input": {
+      "topic": "rf01/c/array",
+      "payload": {
+        "arr": [
+          "alpha",
+          "beta",
+          "gamma"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/array",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/array",
+        "payload": {
+          "second": "beta",
+          "first": "alpha"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "arithmetic_ops",
+    "covers": [
+      "op:add",
+      "op:sub",
+      "op:mul",
+      "op:div",
+      "op:unary_neg",
+      "op:unary_pos"
+    ],
+    "sql": "SELECT payload.a + payload.b AS add_v, payload.a - payload.b AS sub_v, payload.a * payload.b AS mul_v, payload.a / payload.b AS div_v, -payload.b AS neg_v, +payload.b AS pos_v FROM \"rf01/c/arith\"",
+    "input": {
+      "topic": "rf01/c/arith",
+      "payload": {
+        "a": 10,
+        "b": 3
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/arith",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/arith",
+        "payload": {
+          "sub_v": 7,
+          "pos_v": 3,
+          "neg_v": -3,
+          "mul_v": 30,
+          "div_v": 3.3333333333333335,
+          "add_v": 13
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "string_concat",
+    "covers": [],
+    "sql": "SELECT concat(payload.first, payload.last) AS full FROM \"rf01/c/concat\"",
+    "input": {
+      "topic": "rf01/c/concat",
+      "payload": {
+        "first": "indra",
+        "last": "mqtt"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/concat",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/concat",
+        "payload": {
+          "full": "indramqtt"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "where_eq_match",
+    "covers": [
+      "clause:where",
+      "op:eq"
+    ],
+    "sql": "SELECT payload.v AS v FROM \"rf01/c/eq\" WHERE payload.v = 7",
+    "input": {
+      "topic": "rf01/c/eq",
+      "payload": {
+        "v": 7
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/eq",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/eq",
+        "payload": {
+          "v": 7
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "where_neq_match",
+    "covers": [
+      "op:neq"
+    ],
+    "sql": "SELECT payload.v AS v FROM \"rf01/c/neq\" WHERE payload.v != 7",
+    "input": {
+      "topic": "rf01/c/neq",
+      "payload": {
+        "v": 8
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/neq",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/neq",
+        "payload": {
+          "v": 8
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "where_lt_lte_gt_gte",
+    "covers": [
+      "op:lt",
+      "op:lte",
+      "op:gt",
+      "op:gte",
+      "op:and"
+    ],
+    "sql": "SELECT payload.v AS v FROM \"rf01/c/cmp\" WHERE payload.v > 4 AND payload.v >= 5 AND payload.v < 6 AND payload.v <= 5",
+    "input": {
+      "topic": "rf01/c/cmp",
+      "payload": {
+        "v": 5
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/cmp",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/cmp",
+        "payload": {
+          "v": 5
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "where_or_not",
+    "covers": [
+      "op:or",
+      "op:not"
+    ],
+    "sql": "SELECT payload.v AS v FROM \"rf01/c/ornot\" WHERE (payload.v = 1 OR payload.v = 2) AND NOT (payload.v = 1)",
+    "input": {
+      "topic": "rf01/c/ornot",
+      "payload": {
+        "v": 2
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/ornot",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/ornot",
+        "payload": {
+          "v": 2
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "where_topic_match",
+    "covers": [
+      "op:topic_match"
+    ],
+    "sql": "SELECT topic AS t, payload.v AS v FROM \"rf01/c/tmatch/#\" WHERE topic =~ 'rf01/c/tmatch/+/temp'",
+    "input": {
+      "topic": "rf01/c/tmatch/room1/temp",
+      "payload": {
+        "v": 21
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/tmatch",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/tmatch",
+        "payload": {
+          "v": 21,
+          "t": "rf01/c/tmatch/room1/temp"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "where_in",
+    "covers": [
+      "op:in"
+    ],
+    "sql": "SELECT payload.v AS v FROM \"rf01/c/in\" WHERE payload.v IN ('a', 'b')",
+    "input": {
+      "topic": "rf01/c/in",
+      "payload": {
+        "v": "b"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/in",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/in",
+        "payload": {
+          "v": "b"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "case_when_else",
+    "covers": [
+      "clause:case_when"
+    ],
+    "sql": "SELECT CASE WHEN payload.v > 10 THEN 'high' WHEN payload.v = 10 THEN 'eq' ELSE 'low' END AS lvl FROM \"rf01/c/case\"",
+    "input": {
+      "topic": "rf01/c/case",
+      "payload": {
+        "v": 10
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/case",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/case",
+        "payload": {
+          "lvl": "eq"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "foreach_do_incase",
+    "covers": [
+      "clause:do",
+      "clause:incase"
+    ],
+    "sql": "FOREACH payload.items DO item.n AS n INCASE item.n > 1 FROM \"rf01/c/foreach_do\"",
+    "input": {
+      "topic": "rf01/c/foreach_do",
+      "payload": {
+        "items": [
+          {
+            "n": 1
+          },
+          {
+            "n": 2
+          },
+          {
+            "n": 3
+          }
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/foreach_do",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/foreach_do",
+        "payload": {
+          "n": 2
+        },
+        "qos": 0,
+        "retain": false
+      },
+      {
+        "topic": "rf01/out/foreach_do",
+        "payload": {
+          "n": 3
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  }
+]

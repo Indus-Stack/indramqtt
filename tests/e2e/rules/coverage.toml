@@ -1,0 +1,210 @@
+# Coverage map for the rule engine end-to-end inventory.
+# Generated structure aligned with tests/e2e/rules/inventory.json.
+# Functions are deferred to RF-02 and counted by the coverage test.
+
+[items."clause:select"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "select_field_alias"
+
+[items."clause:select_wildcard"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."clause:alias"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "select_field_alias"
+
+[items."clause:from"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "select_field_alias"
+
+[items."clause:where"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "where_eq_match"
+
+[items."clause:foreach"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."clause:do"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "foreach_do_incase"
+
+[items."clause:incase"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "foreach_do_incase"
+
+[items."clause:case_when"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "case_when_else"
+
+[items."clause:group_by"]
+test = "rf01_rule_windows_and_grouping_through_broker"
+
+[items."clause:having"]
+test = "rf01_rule_windows_and_grouping_through_broker"
+
+[items."clause:tumblingwindow"]
+test = "rf01_rule_windows_and_grouping_through_broker"
+
+[items."clause:hoppingwindow"]
+test = "rf01_rule_windows_and_grouping_through_broker"
+
+[items."clause:slidingwindow"]
+test = "rf01_rule_windows_and_grouping_through_broker"
+
+[items."clause:countwindow"]
+test = "rf01_rule_windows_and_grouping_through_broker"
+
+[items."clause:sessionwindow"]
+test = "rf01_rule_windows_and_grouping_through_broker"
+
+[items."clause:statewindow"]
+not_built = "crates/broker-rules/src/lib.rs:4717 (WindowDef::State arm is empty)"
+
+[items."op:add"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "arithmetic_ops"
+
+[items."op:sub"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "arithmetic_ops"
+
+[items."op:mul"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "arithmetic_ops"
+
+[items."op:div"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "arithmetic_ops"
+
+[items."op:mod"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."op:unary_neg"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "arithmetic_ops"
+
+[items."op:unary_pos"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "arithmetic_ops"
+
+[items."op:eq"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "where_eq_match"
+
+[items."op:neq"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "where_neq_match"
+
+[items."op:lt"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "where_lt_lte_gt_gte"
+
+[items."op:lte"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "where_lt_lte_gt_gte"
+
+[items."op:gt"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "where_lt_lte_gt_gte"
+
+[items."op:gte"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "where_lt_lte_gt_gte"
+
+[items."op:topic_match"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "where_topic_match"
+
+[items."op:like"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."op:not_like"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."op:between"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."op:not_between"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."op:in"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "where_in"
+
+[items."op:not_in"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."op:is_null"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."op:is_not_null"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."op:and"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "where_lt_lte_gt_gte"
+
+[items."op:or"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "where_or_not"
+
+[items."op:not"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "where_or_not"
+
+[items."op:field_access"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "nested_fields"
+
+[items."op:array_index"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "array_index_1based"
+
+[items."action:republish_v1"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."action:log"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."action:forward_connector"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."action:republish"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "select_field_alias"
+
+[items."action:console"]
+test = "rf01_rule_clauses_operators_and_actions_through_broker"
+
+[items."event:$events/client_connected"]
+test = "rf01_rule_events_through_broker"
+
+[items."event:$events/client_disconnected"]
+test = "rf01_rule_events_through_broker"
+
+[items."event:$events/client_connack"]
+test = "rf01_rule_events_through_broker"
+
+[items."event:$events/client_check_authz_complete"]
+test = "rf01_rule_events_through_broker"
+
+[items."event:$events/session_subscribed"]
+test = "rf01_rule_events_through_broker"
+
+[items."event:$events/session_unsubscribed"]
+test = "rf01_rule_events_through_broker"
+
+[items."event:$events/message_delivered"]
+test = "rf01_rule_events_through_broker"
+
+[items."event:$events/message_acked"]
+test = "rf01_rule_events_through_broker"
+
+[items."event:$events/message_dropped"]
+test = "rf01_rule_events_through_broker"
+
+[items."event:$events/delivery_dropped"]
+test = "rf01_rule_events_through_broker"
+
+[items."event:$events/schema_validation_failed"]
+test = "rf01_rule_events_through_broker"

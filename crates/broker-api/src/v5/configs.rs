@@ -142,11 +142,7 @@ pub async fn get_configs(
     }
     match query.get("key") {
         Some(key) => match root_body(&state, key) {
-            Some(body) => (
-                StatusCode::OK,
-                Json(broker_config::secrets::masked_secrets(&body)),
-            )
-                .into_response(),
+            Some(body) => (StatusCode::OK, Json(body)).into_response(),
             None => (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({
@@ -163,8 +159,7 @@ pub async fn get_configs(
                     map.insert(root.to_string(), body);
                 }
             }
-            let masked = broker_config::secrets::masked_secrets(&serde_json::Value::Object(map));
-            (StatusCode::OK, Json(masked)).into_response()
+            (StatusCode::OK, Json(serde_json::Value::Object(map))).into_response()
         }
     }
 }

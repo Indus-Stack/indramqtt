@@ -282,6 +282,7 @@ mod pipeline;
 mod protocol;
 mod relational;
 mod rules;
+mod rules_rf01;
 mod runtime;
 mod sharding;
 mod sources;
