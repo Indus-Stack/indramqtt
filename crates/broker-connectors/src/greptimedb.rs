@@ -2313,4 +2313,18 @@ mod tests {
         );
         assert!(sent[0].contains("_seq"), "missing _seq col: {}", sent[0]);
     }
+
+    #[test]
+    fn lf01_build_influx_line_protocol_escapes_table_newline() {
+        let records = vec![GreptimeRecord {
+            table: "t\nu".to_string(),
+            timestamp: 1_700_000_000_000,
+            fields: vec![("v".to_string(), GreptimeValue::Integer(1))],
+        }];
+        let line = build_influx_line_protocol(&records);
+        assert!(
+            line.starts_with("t\\nu "),
+            "table newline must be escaped: {line}"
+        );
+    }
 }

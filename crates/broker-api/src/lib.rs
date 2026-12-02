@@ -1736,12 +1736,17 @@ async fn create_connector(
             // the v5 connector store. The persisted v5 connectors and
             // their boot replay therefore never adopt a v1 row. The name
             // space has a finite bound so it cannot grow without limit.
-            if !state.engine.connectors().register_v1(req.id.clone(), sink) {
-                return bad_request(format!(
-                    "v1 connector store holds {} entries, at most {}",
-                    broker_connectors::MAX_V1_CONNECTORS,
-                    broker_connectors::MAX_V1_CONNECTORS
-                ));
+            if let Err(err) = state.engine.connectors().register_v1(req.id.clone(), sink) {
+                return match err {
+                    broker_connectors::V1RegisterError::DuplicateId => {
+                        bad_request(format!("connector id \"{}\" already exists", req.id))
+                    }
+                    broker_connectors::V1RegisterError::StoreFull => bad_request(format!(
+                        "v1 connector store holds {} entries, at most {}",
+                        broker_connectors::MAX_V1_CONNECTORS,
+                        broker_connectors::MAX_V1_CONNECTORS
+                    )),
+                };
             }
             (
                 StatusCode::CREATED,

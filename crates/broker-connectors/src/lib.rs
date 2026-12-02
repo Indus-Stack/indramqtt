@@ -597,6 +597,13 @@ impl Sink for ConsoleLoggerSink {
 /// management clones cheap.
 pub const MAX_V1_CONNECTORS: usize = 512;
 
+/// Reason [`ConnectorManager::register_v1`] refused a v1 connector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V1RegisterError {
+    DuplicateId,
+    StoreFull,
+}
+
 /// One-lock result for a rule forward. See
 /// [`ConnectorManager::forward_lookup`].
 pub struct ForwardLookup {
@@ -675,23 +682,27 @@ impl ConnectorManager {
 
     /// Register one connector of the v1 `/connectors` path. It lives in
     /// the live map under its bare id but stays outside the v5 action
-    /// name space. Returns false when the name space is full and the id
-    /// is new; a replace of an existing id always succeeds.
+    /// name space. Refuses when the id already exists or when the name
+    /// space is full.
     /// It writes straight to the live map, never to a staged v5
     /// generation, so a v5 stage cannot adopt it.
-    pub fn register_v1(&self, id: impl Into<String>, sink: Arc<dyn Sink>) -> bool {
+    pub fn register_v1(
+        &self,
+        id: impl Into<String>,
+        sink: Arc<dyn Sink>,
+    ) -> std::result::Result<(), V1RegisterError> {
         let id = id.into();
-        {
-            let mut ids = self.v1_ids.write();
-            if !ids.contains(&id) && ids.len() >= MAX_V1_CONNECTORS {
-                return false;
-            }
-            ids.insert(id.clone());
+        let mut ids = self.v1_ids.write();
+        let mut live = self.connectors.write();
+        if ids.contains(&id) || live.contains_key(&id) {
+            return Err(V1RegisterError::DuplicateId);
         }
-        self.connectors
-            .write()
-            .insert(id.clone(), RegisteredConnector::new_v1(id, sink));
-        true
+        if ids.len() >= MAX_V1_CONNECTORS {
+            return Err(V1RegisterError::StoreFull);
+        }
+        ids.insert(id.clone());
+        live.insert(id.clone(), RegisteredConnector::new_v1(id, sink));
+        Ok(())
     }
 
     /// True when the id belongs to the v1 `/connectors` path.
@@ -1350,18 +1361,21 @@ mod tests {
     fn test_v1_registry_has_a_finite_bound() {
         let manager = ConnectorManager::new();
         for index in 0..MAX_V1_CONNECTORS {
-            assert!(
+            assert_eq!(
                 manager.register_v1(format!("v1-{index}"), Arc::new(RecordingSink::default())),
+                Ok(()),
                 "a new v1 id below the bound registers"
             );
         }
-        assert!(
-            !manager.register_v1("v1-over".to_string(), Arc::new(RecordingSink::default())),
+        assert_eq!(
+            manager.register_v1("v1-over".to_string(), Arc::new(RecordingSink::default())),
+            Err(V1RegisterError::StoreFull),
             "a new v1 id past the bound is refused"
         );
-        assert!(
+        assert_eq!(
             manager.register_v1("v1-0".to_string(), Arc::new(RecordingSink::default())),
-            "a replace of an existing v1 id still succeeds"
+            Err(V1RegisterError::DuplicateId),
+            "a duplicate v1 id is refused"
         );
         assert!(manager.is_v1_connector("v1-0"));
     }
