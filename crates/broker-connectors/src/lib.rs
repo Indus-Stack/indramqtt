@@ -43,6 +43,7 @@ pub mod http;
 pub mod influxdb;
 #[cfg(feature = "kafka")]
 pub mod kafka;
+pub mod kafka_source;
 pub mod kinesis;
 pub mod mqtt_bridge;
 pub mod mqtt_source;
@@ -95,6 +96,11 @@ pub use kafka::{
     is_terminal_driver_message as is_kafka_terminal_driver_message, murmur2, partition_for_key,
     rdkafka_client_config as rdkafka_kafka_client_config, render_topic_template, KafkaRecord,
     KafkaSink, KafkaSinkConfig, KafkaTransport, MemoryKafkaTransport, RdkafkaKafkaTransport,
+};
+pub use kafka_source::{
+    default_kafka_group_id, probe_kafka_connector, probe_kafka_source_partition0, run_kafka_source,
+    KafkaEncodingMode, KafkaOffsetResetPolicy, KafkaSourceAuth, KafkaSourceConfig,
+    KafkaSourceEvent, KafkaSourceHandler, KafkaSourceMessage, MAX_KAFKA_INFLIGHT,
 };
 pub use mqtt_bridge::{
     decode_publish, decode_remaining_length, encode_publish, encode_remaining_length,

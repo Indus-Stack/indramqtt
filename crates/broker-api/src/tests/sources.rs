@@ -1300,7 +1300,18 @@ async fn source_types_lists_documented_names() {
         kinds.contains(&"mqtt"),
         "type list holds the documented ingress kind mqtt"
     );
-    for unsupported in ["kafka_consumer", "gcp_pubsub_consumer", "rabbitmq"] {
+    if cfg!(feature = "kafka") {
+        assert!(
+            kinds.contains(&"kafka_consumer"),
+            "type list holds kafka_consumer when kafka feature is enabled"
+        );
+    } else {
+        assert!(
+            !kinds.contains(&"kafka_consumer"),
+            "type list omits kafka_consumer when kafka feature is disabled"
+        );
+    }
+    for unsupported in ["gcp_pubsub_consumer", "rabbitmq"] {
         assert!(
             !kinds.contains(unsupported),
             "type list has no ingress-less kind {unsupported}"

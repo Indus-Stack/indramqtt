@@ -1642,6 +1642,12 @@ pub(crate) fn connector_persist_error(error: broker_config::ConfigError) -> Resp
 /// Otherwise a TCP connect with the document's health check timeout
 /// (`resource_opts.health_check_timeout`, default 60 s) decides.
 pub(crate) async fn probe_connector_reachable(body: &serde_json::Value) -> bool {
+    let kind = body.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    if kind == "kafka_consumer" && body.get("authentication").is_some_and(|a| a.is_object()) {
+        return super::sources::probe_kafka_connector_doc(body)
+            .await
+            .is_ok();
+    }
     match extract_target_host_port(body) {
         Some(target) => check_tcp_reachable(&target, probe_health_check_timeout(body))
             .await
@@ -9224,7 +9230,7 @@ pub(crate) async fn check_tcp_reachable(
 /// specification defaults a target reachability check to 60 s; a missing,
 /// blank or unparseable value fails closed at that default instead of an
 /// invented value. The outer probe constant still caps the whole request.
-fn probe_health_check_timeout(body: &serde_json::Value) -> Duration {
+pub(crate) fn probe_health_check_timeout(body: &serde_json::Value) -> Duration {
     // Reason: the reference probe default is 60 s for one reachability dial.
     const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
     // Reason: fixed scale factors map duration units to nanoseconds.
@@ -9735,6 +9741,13 @@ pub async fn probe_connector(body: Option<Json<serde_json::Value>>) -> Response 
         .await;
         match dial {
             Ok(Ok(())) => {
+                if kind == "kafka_consumer"
+                    && body.get("authentication").is_some_and(|a| a.is_object())
+                {
+                    if let Err(err) = super::sources::probe_kafka_connector_doc(&body).await {
+                        return probe_failed(err);
+                    }
+                }
                 if probe_kind_needs_http_handshake(&kind) {
                     let use_tls = probe_body_wants_tls(&body);
                     match tokio::time::timeout(
@@ -10005,7 +10018,10 @@ fn is_known_source_type(kind: &str) -> bool {
 /// allocation, no state on publish/deliver), performs single-request bounded
 /// work capped by [`SOURCE_PROBE_TIMEOUT`], writes to no store, registers no
 /// runtime, and leaves nothing running after return.
-pub async fn probe_source(body: Option<Json<serde_json::Value>>) -> Response {
+pub async fn probe_source(
+    State(state): State<ApiState>,
+    body: Option<Json<serde_json::Value>>,
+) -> Response {
     let body = match body {
         Some(Json(b)) => b,
         None => return probe_failed("request body is required"),
@@ -10040,6 +10056,9 @@ pub async fn probe_source(body: Option<Json<serde_json::Value>>) -> Response {
         return probe_failed(format!(
             "source type {kind} has no ingress runtime in this broker"
         ));
+    }
+    if kind == "kafka_consumer" {
+        return super::sources::probe_kafka_source(&state, &body).await;
     }
     // Runtime probe hook (the W3-23 dial path): kinds that expose a network
     // target get one bounded dial; kinds without one count as reachable once

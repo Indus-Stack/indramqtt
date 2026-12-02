@@ -6,14 +6,23 @@
 //! source, and stops the old consumer before the new one starts. A stop
 //! and a delete therefore leave no duplicate consumer.
 //!
-//! Only the MQTT subscriber kind has a runtime here. The source store
-//! refuses every other kind at create and update. A stored record of an
-//! older version stays readable and reports `disconnected` with the
-//! reason.
+//! Both `mqtt` and `kafka_consumer` (when the `kafka` feature is
+//! enabled) have ingress runtimes here. The source store refuses every
+//! other kind at create and update. A stored record of an older version
+//! stays readable and reports `disconnected` with the reason.
 
-use crate::{forward_cluster, ingress_pipeline_with_publisher, Shared};
+use crate::{
+    forward_cluster, ingress_pipeline_with_publisher, ingress_pipeline_with_publisher_and_props,
+    v5_props, Shared,
+};
 use broker_api::v5::sources::{
     is_supported_source_type, SourceEntry, SourceRuntimeStatus, SourceStore,
+};
+use broker_connectors::kafka_source::{
+    default_kafka_group_id, run_kafka_source, KafkaEncodingMode, KafkaOffsetResetPolicy,
+    KafkaSourceConfig, KafkaSourceEvent, KafkaSourceHandler, KafkaSourceMessage,
+    DEFAULT_MAX_BATCH_BYTES, DEFAULT_MAX_WAIT_TIME_MS, DEFAULT_OFFSET_COMMIT_INTERVAL,
+    MAX_KAFKA_INFLIGHT,
 };
 use broker_connectors::mqtt_source::{
     run_mqtt_source, MqttSourceConfig, MqttSourceEvent, MqttSourceHandler, MqttSourceMessage,
@@ -136,8 +145,24 @@ fn source_jitter(id: &str, jitter: Duration) -> Duration {
     Duration::from_nanos(offset as u64)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RunningSourceConfig {
+    Mqtt(MqttSourceConfig),
+    Kafka(KafkaSourceConfig),
+}
+
+impl RunningSourceConfig {
+    fn same_config(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Mqtt(a), Self::Mqtt(b)) => a.same_config(b),
+            (Self::Kafka(a), Self::Kafka(b)) => a.same_config(b),
+            _ => false,
+        }
+    }
+}
+
 struct RunningSource {
-    config: MqttSourceConfig,
+    config: RunningSourceConfig,
     handle: JoinHandle<()>,
     stop: watch::Sender<bool>,
 }
@@ -285,6 +310,21 @@ async fn reconcile(
     let mut seen = HashSet::with_capacity(entries.len());
     for entry in entries {
         seen.insert(entry.id.clone());
+        if running
+            .get(&entry.id)
+            .is_some_and(|current| current.handle.is_finished())
+        {
+            last_inputs.remove(&entry.id);
+            stop(
+                shared,
+                running,
+                &entry.id,
+                Some(SourceRuntimeStatus::Disconnected(
+                    "source task exited unexpectedly".to_string(),
+                )),
+            )
+            .await;
+        }
         if !entry.enable {
             last_inputs.remove(&entry.id);
             stop(
@@ -313,57 +353,90 @@ async fn reconcile(
         }
         last_inputs.insert(entry.id.clone(), (entry.clone(), connector_doc));
         match build_config(&entry, shared).await {
-            Ok(mut config) => {
+            Ok(built) => {
                 let unchanged = running
                     .get(&entry.id)
-                    .is_some_and(|current| current.config.same_config(&config));
+                    .is_some_and(|current| current.config.same_config(&built));
                 if unchanged {
                     continue;
                 }
-                {
-                    let mut state = topic_state
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if state.record_topic(&entry.id, &config.topic, config.clean_session) {
-                        state.save(state_path);
+                match built {
+                    RunningSourceConfig::Mqtt(mut config) => {
+                        {
+                            let mut state = topic_state
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            if state.record_topic(&entry.id, &config.topic, config.clean_session) {
+                                state.save(state_path);
+                            }
+                            if !config.clean_session {
+                                config.previous_topics = state
+                                    .pending_unsubscribes
+                                    .get(&entry.id)
+                                    .cloned()
+                                    .unwrap_or_default();
+                            }
+                        }
+                        stop(
+                            shared,
+                            running,
+                            &entry.id,
+                            Some(SourceRuntimeStatus::Disconnected(
+                                "source is starting".to_string(),
+                            )),
+                        )
+                        .await;
+                        let handler: Arc<dyn MqttSourceHandler> = Arc::new(DeliveryHandler {
+                            shared: shared.clone(),
+                            source_id: entry.id.clone(),
+                            sources: Arc::clone(&shared.sources),
+                            topic_state: Arc::clone(topic_state),
+                            state_path: state_path.to_path_buf(),
+                        });
+                        let source_config = config.clone();
+                        let (stop_tx, stop_rx) = watch::channel(false);
+                        let handle = tokio::spawn(async move {
+                            run_mqtt_source(source_config, handler, stop_rx).await;
+                        });
+                        running.insert(
+                            entry.id.clone(),
+                            RunningSource {
+                                config: RunningSourceConfig::Mqtt(config),
+                                handle,
+                                stop: stop_tx,
+                            },
+                        );
                     }
-                    if !config.clean_session {
-                        config.previous_topics = state
-                            .pending_unsubscribes
-                            .get(&entry.id)
-                            .cloned()
-                            .unwrap_or_default();
+                    RunningSourceConfig::Kafka(config) => {
+                        stop(
+                            shared,
+                            running,
+                            &entry.id,
+                            Some(SourceRuntimeStatus::Disconnected(
+                                "source is starting".to_string(),
+                            )),
+                        )
+                        .await;
+                        let handler: Arc<dyn KafkaSourceHandler> = Arc::new(KafkaDeliveryHandler {
+                            shared: shared.clone(),
+                            source_id: entry.id.clone(),
+                            sources: Arc::clone(&shared.sources),
+                        });
+                        let source_config = config.clone();
+                        let (stop_tx, stop_rx) = watch::channel(false);
+                        let handle = tokio::spawn(async move {
+                            run_kafka_source(source_config, handler, stop_rx).await;
+                        });
+                        running.insert(
+                            entry.id.clone(),
+                            RunningSource {
+                                config: RunningSourceConfig::Kafka(config),
+                                handle,
+                                stop: stop_tx,
+                            },
+                        );
                     }
                 }
-                stop(
-                    shared,
-                    running,
-                    &entry.id,
-                    Some(SourceRuntimeStatus::Disconnected(
-                        "source is starting".to_string(),
-                    )),
-                )
-                .await;
-                let handler: Arc<dyn MqttSourceHandler> = Arc::new(DeliveryHandler {
-                    shared: shared.clone(),
-                    source_id: entry.id.clone(),
-                    sources: Arc::clone(&shared.sources),
-                    topic_state: Arc::clone(topic_state),
-                    state_path: state_path.to_path_buf(),
-                });
-                let source_config = config.clone();
-                let (stop, stop_rx) = watch::channel(false);
-                let handle = tokio::spawn(async move {
-                    run_mqtt_source(source_config, handler, stop_rx).await;
-                });
-                running.insert(
-                    entry.id.clone(),
-                    RunningSource {
-                        config,
-                        handle,
-                        stop,
-                    },
-                );
             }
             Err(reason) => {
                 stop(
@@ -519,7 +592,106 @@ impl DeliveryHandler {
     }
 }
 
-async fn build_config(entry: &SourceEntry, shared: &Shared) -> Result<MqttSourceConfig, String> {
+struct KafkaDeliveryHandler {
+    shared: Shared,
+    source_id: String,
+    sources: Arc<SourceStore>,
+}
+
+#[async_trait::async_trait]
+impl KafkaSourceHandler for KafkaDeliveryHandler {
+    async fn on_event(&self, event: KafkaSourceEvent) {
+        match event {
+            KafkaSourceEvent::Connected => self
+                .sources
+                .set_runtime_status(&self.source_id, SourceRuntimeStatus::Connected),
+            KafkaSourceEvent::Disconnected(reason) => self
+                .sources
+                .set_runtime_status(&self.source_id, SourceRuntimeStatus::Disconnected(reason)),
+            KafkaSourceEvent::Message(message) => {
+                let _ = self.deliver(message).await;
+            }
+        }
+    }
+
+    async fn on_message(&self, message: KafkaSourceMessage) -> bool {
+        self.deliver(message).await
+    }
+}
+
+impl KafkaDeliveryHandler {
+    async fn deliver(&self, message: KafkaSourceMessage) -> bool {
+        if let Some(rec) = self
+            .shared
+            .engine
+            .source_metrics_snapshot()
+            .get(&self.source_id)
+        {
+            rec.received
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let Ok(topic) = Topic::new(message.mqtt_topic.as_str()) else {
+            warn!(
+                source = self.source_id.as_str(),
+                topic = message.mqtt_topic.as_str(),
+                "kafka source ingress dropped a message with an invalid expanded topic"
+            );
+            return true;
+        };
+        let qos = QoS::try_from(message.qos).unwrap_or(QoS::AtMostOnce);
+        let mut users: Vec<(Vec<u8>, Vec<u8>)> = message
+            .headers
+            .into_iter()
+            .map(|(k, v)| (k.into_bytes(), v.into_bytes()))
+            .collect();
+        if let Some(key) = message.key {
+            users.push((b"kafka_key".to_vec(), key.into_bytes()));
+        }
+        let v5 = v5_props::PublishV5Props {
+            format: 0,
+            expiry: None,
+            users,
+        };
+        let offline_persist_failed_before = self
+            .shared
+            .sessions
+            .offline_store()
+            .map(|s| s.persist_failed());
+        let deliveries = ingress_pipeline_with_publisher_and_props(
+            &self.shared,
+            &topic,
+            qos,
+            false,
+            &message.payload,
+            None,
+            "default",
+            &v5,
+        )
+        .await;
+        for (conn_id, routed) in deliveries {
+            let _ = self.shared.conns.route(conn_id, routed);
+        }
+        forward_cluster(&self.shared, &topic, qos, &message.payload, "default").await;
+        let persist_failed = offline_persist_failed_before.is_some_and(|before| {
+            self.shared
+                .sessions
+                .offline_store()
+                .map(|s| s.persist_failed() > before)
+                .unwrap_or(false)
+        });
+        if persist_failed {
+            self.shared.metrics.inc_puback_deferred();
+            warn!(
+                source = self.source_id.as_str(),
+                "Offline queue persist failed: withholding kafka offset commit"
+            );
+            return false;
+        }
+        true
+    }
+}
+
+async fn build_config(entry: &SourceEntry, shared: &Shared) -> Result<RunningSourceConfig, String> {
     let connectors = &shared.connectors;
     if !is_supported_source_type(&entry.source_type) {
         return Err(format!(
@@ -536,8 +708,9 @@ async fn build_config(entry: &SourceEntry, shared: &Shared) -> Result<MqttSource
         .filter(|topic| !topic.is_empty())
         .ok_or_else(|| "source parameters need a topic (field `parameters.topic`)".to_string())?
         .to_string();
-    if broker_protocol::TopicFilter::new(&topic).is_err()
-        || !broker_connectors::mqtt_source::is_valid_mqtt_filter(&topic)
+    if entry.source_type == "mqtt"
+        && (broker_protocol::TopicFilter::new(&topic).is_err()
+            || !broker_connectors::mqtt_source::is_valid_mqtt_filter(&topic))
     {
         return Err(format!("invalid source topic filter {topic:?}"));
     }
@@ -570,6 +743,15 @@ async fn build_config(entry: &SourceEntry, shared: &Shared) -> Result<MqttSource
         .get("type")
         .and_then(|value| value.as_str())
         .unwrap_or("");
+    if entry.source_type == "kafka_consumer" {
+        if !matches!(kind, "kafka_consumer" | "kafka") {
+            return Err(format!(
+                "connector {:?} has type {kind:?}; expected \"kafka_consumer\"",
+                entry.connector
+            ));
+        }
+        return build_kafka_config(entry, &connector, &topic, qos, health);
+    }
     if kind != "mqtt" && kind != "mqtt_bridge" {
         return Err(format!(
             "connector {:?} is not an MQTT connector",
@@ -626,7 +808,7 @@ async fn build_config(entry: &SourceEntry, shared: &Shared) -> Result<MqttSource
         .get("clean_start")
         .and_then(|value| value.as_bool())
         .unwrap_or(true);
-    Ok(MqttSourceConfig {
+    Ok(RunningSourceConfig::Mqtt(MqttSourceConfig {
         host: endpoint.host,
         port: endpoint.port,
         client_id: format!("indramqtt-source-{}", entry.id),
@@ -639,7 +821,118 @@ async fn build_config(entry: &SourceEntry, shared: &Shared) -> Result<MqttSource
         qos,
         retry_delay: health.retry_delay(&entry.id),
         connection_timeout: health.timeout,
-    })
+    }))
+}
+
+fn build_kafka_config(
+    entry: &SourceEntry,
+    connector: &serde_json::Value,
+    topic: &str,
+    qos: u8,
+    health: SourceHealthOpts,
+) -> Result<RunningSourceConfig, String> {
+    let bootstrap_servers = connector
+        .get("bootstrap_hosts")
+        .or_else(|| connector.get("bootstrap_servers"))
+        .or_else(|| connector.get("servers"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "kafka connector {:?} is missing `bootstrap_hosts`",
+                entry.connector
+            )
+        })?
+        .to_string();
+
+    let mqtt_topic = entry
+        .parameters
+        .get("mqtt_topic")
+        .or_else(|| entry.parameters.get("target_topic"))
+        .or_else(|| entry.parameters.get("topic_mapping"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| topic.to_string());
+
+    let group_id = entry
+        .parameters
+        .get("group_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| default_kafka_group_id(&entry.id));
+
+    let key_encoding_mode = match entry
+        .parameters
+        .get("key_encoding_mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("none")
+    {
+        "base64" => KafkaEncodingMode::Base64,
+        _ => KafkaEncodingMode::None,
+    };
+    let value_encoding_mode = match entry
+        .parameters
+        .get("value_encoding_mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("none")
+    {
+        "base64" => KafkaEncodingMode::Base64,
+        _ => KafkaEncodingMode::None,
+    };
+    let offset_reset_policy = match entry
+        .parameters
+        .get("offset_reset_policy")
+        .and_then(|v| v.as_str())
+        .unwrap_or("latest")
+    {
+        "earliest" => KafkaOffsetResetPolicy::Earliest,
+        _ => KafkaOffsetResetPolicy::Latest,
+    };
+    let offset_commit_interval = entry
+        .parameters
+        .get("offset_commit_interval_seconds")
+        .and_then(|v| v.as_str())
+        .and_then(|s| broker_config::parse_duration_str(s).ok())
+        .unwrap_or(DEFAULT_OFFSET_COMMIT_INTERVAL);
+    let max_wait_time_ms = entry
+        .parameters
+        .get("max_wait_time")
+        .and_then(|v| v.as_str())
+        .and_then(|s| broker_config::parse_duration_str(s).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(DEFAULT_MAX_WAIT_TIME_MS);
+    let max_batch_bytes = entry
+        .parameters
+        .get("max_batch_bytes")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_MAX_BATCH_BYTES);
+    let (auth, tls_enable) = broker_api::v5::sources::parse_kafka_auth_and_tls(connector);
+    Ok(RunningSourceConfig::Kafka(KafkaSourceConfig {
+        source_id: entry.id.clone(),
+        bootstrap_servers,
+        topic: topic.to_string(),
+        mqtt_topic,
+        group_id,
+        qos,
+        key_encoding_mode,
+        value_encoding_mode,
+        offset_reset_policy,
+        offset_commit_interval,
+        max_wait_time_ms,
+        max_batch_bytes,
+        max_inflight: MAX_KAFKA_INFLIGHT,
+        auth,
+        tls_enable,
+        retry_delay: health.retry_delay(&entry.id),
+        connection_timeout: health.timeout,
+    }))
 }
 
 /// Parse a duration with an `s`, `m`, `h` or `ms` suffix into whole
