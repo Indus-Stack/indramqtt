@@ -377,6 +377,54 @@ async fn runtime_drop_counts_waiting_rows_as_dropped() {
     assert_eq!(snapshot.dropped_other, 2);
 }
 
+#[tokio::test]
+async fn runtime_closed_inflight_subtracts_each_batch_row_from_queuing_once() {
+    let inner = Arc::new(BatchSink::default());
+    let opts = ActionResourceOpts {
+        worker_pool_size: 2,
+        request_ttl: None,
+        ..ActionResourceOpts::default()
+    };
+    let metrics = Arc::new(ActionMetrics::new());
+    metrics.queuing.store(10, AtomicOrdering::Relaxed);
+    let inflight = Arc::new(tokio::sync::Semaphore::new(1));
+    inflight.close();
+    let state = Arc::new(ActionRuntimeState {
+        inner,
+        opts,
+        metrics: Arc::clone(&metrics),
+        buffer: Mutex::new(RuntimeBuffer::default()),
+        inflight,
+        health: ActionHealth::new(),
+        health_target: None,
+        health_timeout: None,
+    });
+    let topic = Topic::new("t/closed").expect("topic");
+    let batch: Vec<QueuedMessage> = (0..5)
+        .map(|_| QueuedMessage {
+            topic: topic.clone(),
+            payload: Bytes::from_static(b"{}"),
+            qos: QoS::AtMostOnce,
+            enqueued: Instant::now(),
+        })
+        .collect();
+
+    let error = state
+        .dispatch_batch(batch)
+        .await
+        .expect_err("closed inflight semaphore must fail dispatch");
+    assert!(
+        error
+            .to_string()
+            .contains("action inflight window is closed"),
+        "unexpected error: {error}"
+    );
+    let snapshot = metrics.snapshot();
+    assert_eq!(snapshot.queuing, 5);
+    assert_eq!(snapshot.dropped, 5);
+    assert_eq!(snapshot.dropped_other, 5);
+}
+
 #[test]
 fn resource_opts_refuse_batch_time_larger_than_request_ttl() {
     let error = ActionResourceOpts::parse(

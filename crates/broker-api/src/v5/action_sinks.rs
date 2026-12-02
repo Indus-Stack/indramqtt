@@ -1125,12 +1125,13 @@ impl ActionRuntimeState {
             let permit = match Arc::clone(&self.inflight).acquire_owned().await {
                 Ok(permit) => permit,
                 Err(_) => {
-                    let remaining = live.len() + batch.len();
-                    for _ in 0..remaining {
-                        sub_saturating(&self.metrics.queuing, 1);
-                        self.metrics.dropped.fetch_add(1, Ordering::Relaxed);
-                        self.metrics.dropped_other.fetch_add(1, Ordering::Relaxed);
-                    }
+                    // Rows in `live` were already taken off `queuing` when drained into `chunk`.
+                    sub_saturating(&self.metrics.queuing, batch.len() as u64);
+                    let remaining = (live.len() + batch.len()) as u64;
+                    self.metrics.dropped.fetch_add(remaining, Ordering::Relaxed);
+                    self.metrics
+                        .dropped_other
+                        .fetch_add(remaining, Ordering::Relaxed);
                     return Err(broker_connectors::ConnectorError::Dispatch(
                         "action inflight window is closed".to_string(),
                     ));
