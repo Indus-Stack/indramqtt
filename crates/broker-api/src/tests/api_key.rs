@@ -592,3 +592,55 @@ async fn api_key_scopes_catalogue_is_stable_and_unpaged() {
     assert_eq!(status, 200);
     assert_eq!(tolerated, first);
 }
+
+#[tokio::test]
+async fn publisher_key_has_viewer_role_but_can_publish_and_uses_canonical_path() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    let (pub_id, pub_secret) = make_key(
+        &server,
+        &token,
+        json!({"name": "bh04-pub", "role": "publisher"}),
+    )
+    .await;
+
+    // Publisher key can still POST /api/v5/publish even though key_identity
+    // assigns AdminRole::Viewer.
+    let (status, body) = server
+        .post_basic(
+            "/api/v5/publish",
+            json!({"topic": "bh04/test", "payload": "hello-bh04", "qos": 0}),
+            &pub_id,
+            &pub_secret,
+        )
+        .await;
+    assert!(
+        matches!(status, 200 | 202),
+        "publisher key must publish: {status} {body}"
+    );
+
+    // Publisher key cannot read monitoring endpoints.
+    let (status, _) = server
+        .get_basic("/api/v5/stats", &pub_id, &pub_secret)
+        .await;
+    assert_eq!(status, 403);
+
+    // Canonical path evaluation normalizes `//` for API keys:
+    // - `POST /api/v5//logout` normalizes to `/api/v5/logout`, so `login_only`
+    //   returns 401 (not 403).
+    // - `GET /api/v5//current_user` passes `require_api_auth` (404 from router,
+    //   not 403).
+    let (status, _) = server
+        .post_basic("/api/v5//logout", json!({}), &pub_id, &pub_secret)
+        .await;
+    assert_eq!(status, 401);
+    let (status, _) = server
+        .get_basic("/api/v5//current_user", &pub_id, &pub_secret)
+        .await;
+    assert_ne!(status, 403);
+
+    // Malformed path returns 403 for API keys too.
+    let (status, _) = server.get_basic("/api/v5/%zz", &pub_id, &pub_secret).await;
+    assert_eq!(status, 403);
+}

@@ -64,6 +64,8 @@ An administrator gets the ten scopes and the four login-only scopes. A viewer ge
 
 A user with `[]` keeps only the public routes. The public routes are `/status`, `/error_codes`, `/schemas/:name`, `GET /schemas`, login, logout, `GET /user_scopes`, `GET /api_key_scopes` and `GET /current_user`. The user's own password change and own MFA are public too. Another user's password change needs `user_management`. Another user's MFA needs `mfa_management`. A scope change or a role change applies to a live token on the next request. The scopes survive a restart.
 
+Unmapped or closed paths fail closed and return `403` for viewers, tenant-scoped roles, scoped tokens, and API keys; unscoped global administrators reach the router so unknown or removed routes return `404`. The broker canonicalizes each request path before checking scopes or self-service routes. It removes trailing slashes, empty segments, and dot segments, and rejects malformed paths with `403`. A `publisher` API key carries the `viewer` role for least privilege while keeping access to publish endpoints via its `publish` scope.
+
 ## Minimal example
 
 This file serves the management API and plain MQTT.
