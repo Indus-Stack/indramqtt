@@ -1,0 +1,64 @@
+{
+  "cases": [
+    {
+      "matched": true,
+      "payload": {
+        "count": 3,
+        "flag": null,
+        "items": {
+          "a": 1
+        },
+        "name": "",
+        "nums": [
+          10,
+          20,
+          30
+        ],
+        "tags": [
+          1,
+          2
+        ],
+        "temperature": 72.5
+      },
+      "projected": {
+        "v": [
+          "map_to_redis_hset_args",
+          "a",
+          "1"
+        ]
+      },
+      "sql": "SELECT map_to_redis_hset_args(items) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "count": 3,
+        "flag": null,
+        "items": {
+          "a": 1
+        },
+        "name": "",
+        "nums": [
+          10,
+          20,
+          30
+        ],
+        "tags": [
+          1,
+          2
+        ],
+        "temperature": 72.5
+      },
+      "projected": {
+        "v": null
+      },
+      "sql": "SELECT map_to_redis_hset_args(123) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    }
+  ],
+  "item": "fn-map_to_redis_hset_args",
+  "request": "POST /api/v1/rules/test",
+  "returncode": 0,
+  "verified": true
+}

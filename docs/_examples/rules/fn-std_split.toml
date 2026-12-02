@@ -1,0 +1,18 @@
+[example]
+area = "rules"
+item = "fn-std_split"
+kind = "rule-test"
+
+[[case]]
+sql = "SELECT std_split('x,,y', ',') AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5, "count": 3, "items": {"a": 1}, "tags": [1, 2], "name": "", "flag": null, "nums": [10, 20, 30]}'
+expect_matched = true
+expect_projected = "{\"v\": [\"x\", \"y\"]}"
+
+[[case]]
+sql = "SELECT std_split('x,y', '') AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5, "count": 3, "items": {"a": 1}, "tags": [1, 2], "name": "", "flag": null, "nums": [10, 20, 30]}'
+expect_matched = true
+expect_projected = "{\"v\": null}"

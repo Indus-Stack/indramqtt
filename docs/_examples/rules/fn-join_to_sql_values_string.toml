@@ -1,0 +1,18 @@
+[example]
+area = "rules"
+item = "fn-join_to_sql_values_string"
+kind = "rule-test"
+
+[[case]]
+sql = "SELECT join_to_sql_values_string(['hello', 1, null]) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5, "count": 3, "items": {"a": 1}, "tags": [1, 2], "name": "", "flag": null, "nums": [10, 20, 30]}'
+expect_matched = true
+expect_projected = "{\"v\": \"'hello', 1, NULL\"}"
+
+[[case]]
+sql = "SELECT join_to_sql_values_string('notalist') AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5, "count": 3, "items": {"a": 1}, "tags": [1, 2], "name": "", "flag": null, "nums": [10, 20, 30]}'
+expect_matched = true
+expect_projected = "{\"v\": null}"

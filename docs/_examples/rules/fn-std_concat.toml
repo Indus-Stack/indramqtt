@@ -1,0 +1,18 @@
+[example]
+area = "rules"
+item = "fn-std_concat"
+kind = "rule-test"
+
+[[case]]
+sql = "SELECT std_concat('hi ', 'there') AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5, "count": 3, "items": {"a": 1}, "tags": [1, 2], "name": "", "flag": null, "nums": [10, 20, 30]}'
+expect_matched = true
+expect_projected = "{\"v\": \"hi there\"}"
+
+[[case]]
+sql = "SELECT std_concat('hi', null) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5, "count": 3, "items": {"a": 1}, "tags": [1, 2], "name": "", "flag": null, "nums": [10, 20, 30]}'
+expect_matched = true
+expect_projected = "{\"v\": null}"
