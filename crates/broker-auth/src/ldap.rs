@@ -828,5 +828,55 @@ entries:
                 "unreachable directory must fail closed, never grant access"
             );
         }
+
+        #[tokio::test]
+        async fn connect_timeout_bounds_hanging_directory() {
+            // Bind a local listener with backlog 1 and fill its accept queue so
+            // the next TCP connect hangs without a network route.
+            let socket = tokio::net::TcpSocket::new_v4().expect("v4 socket");
+            socket
+                .bind("127.0.0.1:0".parse().expect("loopback addr"))
+                .expect("bind loopback");
+            let listener = socket.listen(1).expect("listen with backlog 1");
+            let addr = listener.local_addr().expect("local addr");
+
+            let mut held = Vec::new();
+            for _ in 0..16 {
+                match tokio::time::timeout(
+                    Duration::from_millis(50),
+                    tokio::net::TcpStream::connect(addr),
+                )
+                .await
+                {
+                    Ok(Ok(stream)) => held.push(stream),
+                    _ => break,
+                }
+            }
+
+            let mut cfg = authenticator(&format!("ldap://{addr}")).config().clone();
+            cfg.connect_timeout_ms = 200;
+            let auth = LdapAuthenticator::new(cfg);
+
+            let start = std::time::Instant::now();
+            let res = tokio::time::timeout(
+                Duration::from_millis(3_000),
+                auth.authenticate("device-1", Some("alice"), Some(b"alicepw")),
+            )
+            .await
+            .expect("authenticate must fail within 3000 ms (connect_timeout_ms = 200)");
+            let elapsed = start.elapsed();
+
+            assert!(res.is_err(), "hanging directory connect must fail closed");
+            assert!(
+                elapsed >= Duration::from_millis(150),
+                "connect timeout fired too early: {elapsed:?}"
+            );
+            assert!(
+                elapsed < Duration::from_millis(3_000),
+                "connect timeout took too long: {elapsed:?}"
+            );
+            drop(held);
+            drop(listener);
+        }
     }
 }
