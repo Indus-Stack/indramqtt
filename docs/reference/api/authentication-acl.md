@@ -51,6 +51,9 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | List of ACL rules evaluated in order |
+| 400 | Malformed tenant query parameter |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 
@@ -147,7 +150,9 @@ Responses:
 | Status | Description |
 |---|---|
 | 201 | ACL rule registered |
-| 400 | Invalid ACL input |
+| 400 | Invalid ACL input or malformed tenant query parameter |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 | 500 | Registry save failed after the in-memory write |
 
 
@@ -217,6 +222,9 @@ Responses:
 | Status | Description |
 |---|---|
 | 204 | ACL rule deleted |
+| 400 | Malformed tenant query parameter |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 | 404 | ACL rule not found |
 | 500 | Registry save failed after the in-memory write |
 
@@ -277,6 +285,9 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | List of users with quota allocations |
+| 400 | Malformed tenant query parameter |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 
@@ -372,7 +383,9 @@ Responses:
 | Status | Description |
 |---|---|
 | 201 | User created or updated successfully |
-| 400 | Invalid input payload |
+| 400 | Invalid input payload or malformed tenant query parameter |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 | 500 | Registry save failed after the in-memory write |
 
 
@@ -441,6 +454,9 @@ Responses:
 | Status | Description |
 |---|---|
 | 204 | User deleted |
+| 400 | Malformed tenant query parameter |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 | 404 | User not found |
 | 500 | Registry save failed after the in-memory write |
 
@@ -495,6 +511,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Verification and deduplication counters |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 

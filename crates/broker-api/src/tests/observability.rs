@@ -849,6 +849,118 @@ async fn test_swagger_and_openapi_routes() {
 }
 
 #[tokio::test]
+async fn mn2_02_openapi_and_api_error_contract() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    let (status, spec) = server.get("/api-docs/openapi.json").await;
+    assert_eq!(status, 200);
+
+    // Item 1: GET and DELETE /api/v1/rules/{id} carry id path descriptions.
+    for method in ["get", "delete"] {
+        let params = spec["paths"]["/api/v1/rules/{id}"][method]["parameters"]
+            .as_array()
+            .expect("rules/{id} parameters");
+        let id_param = params
+            .iter()
+            .find(|p| p["name"] == "id" && p["in"] == "path")
+            .expect("id path parameter");
+        assert!(
+            id_param["description"]
+                .as_str()
+                .is_some_and(|d| !d.trim().is_empty()),
+            "rules/{{id}} {method} id description missing"
+        );
+    }
+
+    // Item 2: POST /api/v1/config/history/{id}/restore lists 400 and 500.
+    let restore_resps = &spec["paths"]["/api/v1/config/history/{id}/restore"]["post"]["responses"];
+    assert!(restore_resps["400"].is_object());
+    assert!(restore_resps["500"].is_object());
+
+    // Item 3 & 5: POST /api/v1/rules/test lists 400 and matches TestRuleRequest.
+    let test_op = &spec["paths"]["/api/v1/rules/test"]["post"];
+    assert!(test_op["responses"]["400"].is_object());
+    let req_schema = &test_op["requestBody"]["content"]["application/json"]["schema"];
+    assert_eq!(req_schema["required"], json!(["topic", "payload"]));
+    assert!(req_schema["properties"]["topic_filter"].is_object());
+
+    // Item 4: tenant-scoped user/ACL routes list 400 naming tenant.
+    for (path, method) in [
+        ("/api/v1/auth/users", "get"),
+        ("/api/v1/auth/users", "post"),
+        ("/api/v1/auth/acls", "get"),
+        ("/api/v1/auth/acls", "post"),
+        ("/api/v1/auth/users/{username}", "delete"),
+        ("/api/v1/auth/acls/{id}", "delete"),
+    ] {
+        let desc = spec["paths"][path][method]["responses"]["400"]["description"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            desc.to_lowercase().contains("tenant"),
+            "{method} {path} 400 description should name tenant: {desc}"
+        );
+    }
+
+    // Item 6: every /api/v1 operation lists 401 and 403; /healthz does not.
+    let paths = spec["paths"].as_object().expect("paths object");
+    for (path, methods) in paths {
+        let methods_obj = methods.as_object().expect("methods object");
+        for (method, op) in methods_obj {
+            let resps = &op["responses"];
+            if path.starts_with("/api/v1/") {
+                assert!(resps["401"].is_object(), "missing 401 on {method} {path}");
+                assert!(resps["403"].is_object(), "missing 403 on {method} {path}");
+            } else {
+                assert!(!resps["401"].is_object());
+                assert!(!resps["403"].is_object());
+            }
+        }
+    }
+
+    // Real-entry HTTP checks for 401, optional sql_query + topic_filter, 400 rule test, and 400 tenant.
+    let (status, _) = server.get("/api/v1/nodes").await;
+    assert_eq!(status, 401);
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v1/rules/test",
+            json!({
+                "topic_filter": "sensors/#",
+                "topic": "sensors/1",
+                "payload": {"temp": 21}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["matched"], json!(true));
+
+    let (status, _) = server
+        .post_auth(
+            "/api/v1/rules/test",
+            json!({
+                "topic_filter": "sensors/#/bad",
+                "topic": "sensors/1",
+                "payload": {"temp": 21}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400);
+
+    let (status, body) = server
+        .get_auth("/api/v1/auth/users?tenant=bad%00tenant", &token)
+        .await;
+    assert_eq!(status, 400);
+    assert!(body["error"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("tenant"));
+}
+
+#[tokio::test]
 async fn test_modern_ui_routes() {
     let (server, _state) = TestServer::start().await;
 

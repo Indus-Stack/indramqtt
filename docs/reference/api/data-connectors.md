@@ -45,6 +45,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | List of active connectors |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 
@@ -115,6 +117,8 @@ Responses:
 |---|---|
 | 201 | Connector registered |
 | 400 | Invalid connector |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 
 Notes:

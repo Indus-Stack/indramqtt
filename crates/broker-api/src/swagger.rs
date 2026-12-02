@@ -72,7 +72,9 @@ pub fn openapi_spec_json() -> &'static str {
                 }
               }
             }
-          }
+          },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -89,7 +91,9 @@ pub fn openapi_spec_json() -> &'static str {
                 "schema": { "type": "string" }
               }
             }
-          }
+          },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -109,7 +113,9 @@ pub fn openapi_spec_json() -> &'static str {
                 }
               }
             }
-          }
+          },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -151,7 +157,9 @@ pub fn openapi_spec_json() -> &'static str {
               }
             }
           },
-          "404": { "description": "Client not found" }
+          "404": { "description": "Client not found" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -192,7 +200,10 @@ pub fn openapi_spec_json() -> &'static str {
                 }
               }
             }
-          }
+          },
+          "400": { "description": "Malformed tenant query parameter" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       },
       "post": {
@@ -232,8 +243,10 @@ pub fn openapi_spec_json() -> &'static str {
         },
         "responses": {
           "201": { "description": "User created or updated successfully" },
-          "400": { "description": "Invalid input payload" },
-          "500": { "description": "Registry save failed after the in-memory write" }
+          "400": { "description": "Invalid input payload or malformed tenant query parameter" },
+          "500": { "description": "Registry save failed after the in-memory write" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -269,7 +282,10 @@ pub fn openapi_spec_json() -> &'static str {
                 }
               }
             }
-          }
+          },
+          "400": { "description": "Malformed tenant query parameter" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       },
       "post": {
@@ -303,8 +319,10 @@ pub fn openapi_spec_json() -> &'static str {
         },
         "responses": {
           "201": { "description": "ACL rule registered" },
-          "400": { "description": "Invalid ACL input" },
-          "500": { "description": "Registry save failed after the in-memory write" }
+          "400": { "description": "Invalid ACL input or malformed tenant query parameter" },
+          "500": { "description": "Registry save failed after the in-memory write" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -330,8 +348,11 @@ pub fn openapi_spec_json() -> &'static str {
         ],
         "responses": {
           "204": { "description": "User deleted" },
+          "400": { "description": "Malformed tenant query parameter" },
           "404": { "description": "User not found" },
-          "500": { "description": "Registry save failed after the in-memory write" }
+          "500": { "description": "Registry save failed after the in-memory write" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -354,7 +375,9 @@ pub fn openapi_spec_json() -> &'static str {
                 }
               }
             }
-          }
+          },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -380,8 +403,11 @@ pub fn openapi_spec_json() -> &'static str {
         ],
         "responses": {
           "204": { "description": "ACL rule deleted" },
+          "400": { "description": "Malformed tenant query parameter" },
           "404": { "description": "ACL rule not found" },
-          "500": { "description": "Registry save failed after the in-memory write" }
+          "500": { "description": "Registry save failed after the in-memory write" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -411,7 +437,9 @@ pub fn openapi_spec_json() -> &'static str {
                 }
               }
             }
-          }
+          },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       },
       "post": {
@@ -451,7 +479,9 @@ pub fn openapi_spec_json() -> &'static str {
         "responses": {
           "201": { "description": "Rule created" },
           "400": { "description": "Invalid rule" },
-          "500": { "description": "Rule save failed after the in-memory write" }
+          "500": { "description": "Rule save failed after the in-memory write" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -466,9 +496,10 @@ pub fn openapi_spec_json() -> &'static str {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["sql_query", "topic", "payload"],
+                "required": ["topic", "payload"],
                 "properties": {
                   "sql_query": { "type": "string", "example": "SELECT * FROM \"sensors/#\"" },
+                  "topic_filter": { "type": "string", "example": "sensors/#" },
                   "topic": { "type": "string", "example": "sensors/1" },
                   "payload": { "type": "string", "example": "{\"temp\": 21}" }
                 }
@@ -490,7 +521,10 @@ pub fn openapi_spec_json() -> &'static str {
                 }
               }
             }
-          }
+          },
+          "400": { "description": "Invalid SQL query, topic, or topic filter" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -520,7 +554,9 @@ pub fn openapi_spec_json() -> &'static str {
                   }
                 }
               }
-          }
+          },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -540,7 +576,9 @@ pub fn openapi_spec_json() -> &'static str {
                 }
               }
             }
-          }
+          },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -550,11 +588,13 @@ pub fn openapi_spec_json() -> &'static str {
         "summary": "Get rule by ID",
         "operationId": "getRule",
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+          { "name": "id", "in": "path", "required": true, "description": "Rule id", "schema": { "type": "string" } }
         ],
         "responses": {
           "200": { "description": "Rule details" },
-          "404": { "description": "Rule not found" }
+          "404": { "description": "Rule not found" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       },
       "delete": {
@@ -562,12 +602,14 @@ pub fn openapi_spec_json() -> &'static str {
         "summary": "Delete rule by ID",
         "operationId": "deleteRule",
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+          { "name": "id", "in": "path", "required": true, "description": "Rule id", "schema": { "type": "string" } }
         ],
         "responses": {
           "204": { "description": "Rule deleted" },
           "404": { "description": "Rule not found" },
-          "500": { "description": "Rule save failed after the in-memory write" }
+          "500": { "description": "Rule save failed after the in-memory write" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -594,7 +636,9 @@ pub fn openapi_spec_json() -> &'static str {
                 }
               }
             }
-          }
+          },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       },
       "post": {
@@ -619,7 +663,9 @@ pub fn openapi_spec_json() -> &'static str {
         },
         "responses": {
           "201": { "description": "Connector registered" },
-          "400": { "description": "Invalid connector" }
+          "400": { "description": "Invalid connector" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -656,7 +702,9 @@ pub fn openapi_spec_json() -> &'static str {
               }
             }
           },
-          "400": { "description": "Candidate names each offending setting" }
+          "400": { "description": "Candidate names each offending setting" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -696,7 +744,9 @@ pub fn openapi_spec_json() -> &'static str {
               }
             }
           },
-          "400": { "description": "Candidate names each offending setting" }
+          "400": { "description": "Candidate names each offending setting" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -744,7 +794,9 @@ pub fn openapi_spec_json() -> &'static str {
             }
           },
           "400": { "description": "Candidate names each offending setting" },
-          "500": { "description": "Reload failed after validation" }
+          "500": { "description": "Reload failed after validation" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -769,7 +821,9 @@ pub fn openapi_spec_json() -> &'static str {
                 }
               }
             }
-          }
+          },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -816,8 +870,9 @@ pub fn openapi_spec_json() -> &'static str {
               }
             }
           },
-          "403": { "description": "The query secrets=raw needs a full administrator" },
-          "404": { "description": "Version does not exist" }
+          "403": { "description": "Insufficient permissions, password change required, or raw secrets denied to non-full administrator" },
+          "404": { "description": "Version does not exist" },
+          "401": { "description": "Missing or invalid credentials" }
         }
       }
     },
@@ -850,7 +905,11 @@ pub fn openapi_spec_json() -> &'static str {
         },
         "responses": {
           "200": { "description": "Restored version with applied diff" },
-          "404": { "description": "Version does not exist" }
+          "400": { "description": "Snapshot validation failed" },
+          "404": { "description": "Version does not exist" },
+          "500": { "description": "Backend refused or restore failed" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -880,7 +939,9 @@ pub fn openapi_spec_json() -> &'static str {
             }
           },
           "400": { "description": "Query key is missing" },
-          "404": { "description": "Unknown setting key" }
+          "404": { "description": "Unknown setting key" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -900,7 +961,9 @@ pub fn openapi_spec_json() -> &'static str {
               }
             }
           },
-          "503": { "description": "Request cannot be generated" }
+          "503": { "description": "Request cannot be generated" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -941,7 +1004,9 @@ pub fn openapi_spec_json() -> &'static str {
             }
           },
           "400": { "description": "Token rejected" },
-          "409": { "description": "Token names another installation" }
+          "409": { "description": "Token names another installation" },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     },
@@ -960,7 +1025,9 @@ pub fn openapi_spec_json() -> &'static str {
                 }
               }
             }
-          }
+          },
+          "401": { "description": "Missing or invalid credentials" },
+          "403": { "description": "Insufficient permissions or password change required" }
         }
       }
     }

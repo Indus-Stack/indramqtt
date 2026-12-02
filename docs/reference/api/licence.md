@@ -53,6 +53,8 @@ Responses:
 |---|---|
 | 200 | Installed licence payload |
 | 400 | Token rejected |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 | 409 | Token names another installation |
 
 Response `200` body:
@@ -122,6 +124,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Licence request safe to send |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 | 503 | Request cannot be generated |
 
 Response `200` body:
@@ -169,6 +173,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Identity, customer, expiry and entitlements |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 

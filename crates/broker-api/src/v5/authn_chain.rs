@@ -49,7 +49,7 @@ pub async fn list_authn_chain(State(state): State<ApiState>) -> Response {
 
 /// `POST /authentication`: append one authenticator. Returns the stored
 /// entry with 200, as the reference API documents. Malformed bodies fail with `BAD_REQUEST`; an existing
-/// `id` fails with `ALREADY_EXISTS` and 409 instead of being overwritten; a full
+/// `id` fails with `ALREADY_EXISTS` and 400 `BAD_REQUEST` instead of being overwritten; a full
 /// chain fails with `BAD_REQUEST`. A body that matches no documented
 /// variant fails with `BAD_REQUEST`; the write stores nothing.
 pub async fn create_authn_chain(State(state): State<ApiState>, body: Bytes) -> Response {
@@ -390,7 +390,7 @@ fn render_entry(entry: &AuthnEntry) -> serde_json::Value {
 
 /// Render one stored entry for the detail route.
 /// Report the stored keys plus the stored backend fields at the top
-/// level, as the list route does, so the answer matches a documented
+/// level, as the list route does. The answer then matches a documented
 /// variant schema. Add the documented `user_id_type` default
 /// (`username`) for the built-in database when the stored entry lacks
 /// it. Keep the stored object under `config` for older readers.
@@ -1325,8 +1325,8 @@ mod tests {
         assert_eq!(code, 0, "CONNECT allows after re-enable");
         assert_eq!(state.authn_node_cache.len(), 1);
 
-        // Reorder through HTTP. The CONNECT consult follows the new
-        // stored order. The reorder evicts the cache.
+        // Reorder through HTTP. This step proves only the stored order
+        // and that the reorder evicts the cache.
         let (status, _) = server
             .send(
                 "PUT",
