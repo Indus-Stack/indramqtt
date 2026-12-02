@@ -1,0 +1,9 @@
+{
+  "action": "Spill 2 QoS 1 messages with `max_qos1_inflight = 2`, disconnect, reconnect with `clean=False`, and read `GET /api/v1/metrics`.",
+  "config": "[session]\nmax_qos1_inflight = 2\nmax_qos1_spill = 5\n[auth]\nallow_anonymous = true\n",
+  "item": "indramqtt_inflight_spill_replayed_total",
+  "kind": "setting",
+  "output": "spill_replayed>=2",
+  "returncode": 0,
+  "verified": true
+}

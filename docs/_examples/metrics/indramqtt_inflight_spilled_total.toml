@@ -1,0 +1,36 @@
+[example]
+area = "metrics"
+item = "indramqtt_inflight_spilled_total"
+kind = "setting"
+expect = "spilled>=2"
+expected = "Publishing 4 unacknowledged QoS 1 messages with max_qos1_inflight = 2 spills 2 entries."
+source = "`crates/broker-node/src/main.rs` increments `inflight_spilled` on `InflightTrackOutcome::Spilled`."
+action = "Set `max_qos1_inflight = 2` and `max_qos1_spill = 5`, publish 4 QoS 1 messages to an unacking subscriber, and read `GET /api/v1/metrics`."
+config = '''
+[session]
+max_qos1_inflight = 2
+max_qos1_spill = 5
+[auth]
+allow_anonymous = true
+'''
+script = '''
+def metric_val(name):
+    status, body = http("GET", "/api/v1/metrics")
+    assert status == 200, (status, body)
+    for line in body.splitlines():
+        if line.startswith(name + " "):
+            return int(float(line.split()[-1]))
+    raise AssertionError(f"metric {name} not found in /api/v1/metrics")
+
+from config_probe import *
+sub, _, _ = connect("m-spill-sub", v5=True)
+subscribe(sub, "docs/metrics/spill", 1, v5=True)
+pub, _, _ = connect("m-spill-pub", v5=True)
+for i in range(4):
+    publish(pub, "docs/metrics/spill", f"m{i}".encode(), qos=1, v5=True)
+ok = wait_for(lambda: metric_val("indramqtt_inflight_spilled_total") >= 2)
+assert ok, metric_val("indramqtt_inflight_spilled_total")
+disconnect(sub)
+disconnect(pub)
+print("spilled>=2")
+'''

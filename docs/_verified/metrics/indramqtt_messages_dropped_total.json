@@ -1,0 +1,9 @@
+{
+  "action": "Connect a v5 subscriber with Maximum Packet Size 32, publish a 100-byte payload, and read `GET /api/v1/metrics`.",
+  "config": "[auth]\nallow_anonymous = true\n",
+  "item": "indramqtt_messages_dropped_total",
+  "kind": "setting",
+  "output": "dropped>=1",
+  "returncode": 0,
+  "verified": true
+}

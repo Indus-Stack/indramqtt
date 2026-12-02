@@ -1,0 +1,9 @@
+{
+  "action": "Set `max_qos1_inflight = 2` and `max_qos1_spill = 1`, publish 5 QoS 1 messages to an unacking v4 subscriber, and read `GET /api/v1/metrics`.",
+  "config": "[session]\nmax_qos1_inflight = 2\nmax_qos1_spill = 1\n[auth]\nallow_anonymous = true\n",
+  "item": "indramqtt_inflight_spill_evicted_total",
+  "kind": "setting",
+  "output": "spill_evicted>=2",
+  "returncode": 0,
+  "verified": true
+}

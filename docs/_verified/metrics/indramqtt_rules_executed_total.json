@@ -1,0 +1,9 @@
+{
+  "action": "Create a rule via `POST /api/v1/rules`, publish a matching message, and read `GET /api/v1/metrics`.",
+  "config": "[auth]\nallow_anonymous = true\n",
+  "item": "indramqtt_rules_executed_total",
+  "kind": "setting",
+  "output": "rules_executed>=1",
+  "returncode": 0,
+  "verified": true
+}

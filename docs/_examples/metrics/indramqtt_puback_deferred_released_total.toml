@@ -1,0 +1,29 @@
+[example]
+area = "metrics"
+item = "indramqtt_puback_deferred_released_total"
+kind = "setting"
+expect = "puback_deferred_released>=1"
+expected = "indramqtt_puback_deferred_released_total increments to at least 1 when its condition occurs."
+source = "`crates/broker-observability/src/lib.rs` defines `inc_puback_deferred_released`; no runtime call site exists in `broker-node`."
+action = "Publish QoS 1 and check `indramqtt_puback_deferred_released_total`."
+config = '''
+[auth]
+allow_anonymous = true
+'''
+script = '''
+def metric_val(name):
+    status, body = http("GET", "/api/v1/metrics")
+    assert status == 200, (status, body)
+    for line in body.splitlines():
+        if line.startswith(name + " "):
+            return int(float(line.split()[-1]))
+    raise AssertionError(f"metric {name} not found in /api/v1/metrics")
+
+from config_probe import *
+pub, _, _ = connect("m-unreach", v5=True)
+publish(pub, "docs/metrics/unreach", b"hi", qos=1, v5=True)
+disconnect(pub)
+val = metric_val("indramqtt_puback_deferred_released_total")
+assert val >= 1, f"indramqtt_puback_deferred_released_total remained {val}"
+print("puback_deferred_released>=1")
+'''

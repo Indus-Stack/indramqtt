@@ -1,0 +1,92 @@
+[example]
+area = "metrics"
+item = "indramqtt_rule_spill_replayed_total"
+kind = "setting"
+expect = "replayed>=1"
+expected = "Replaying one recovered spill frame increments indramqtt_rule_spill_replayed_total."
+source = "`crates/broker-rules/src/lib.rs` increments `rule_spill_replayed` as the spill driver drains recovered events."
+action = "Pre-populate `spill-00000001.log`, start `indramqtt` with `rules_engine.spill_dir`, wait for replay, and read `GET /api/v1/metrics`."
+config = '''
+[auth]
+allow_anonymous = true
+'''
+script = '''
+import json, os, shutil, socket, struct, subprocess, tempfile, time, urllib.request
+from pathlib import Path
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+def make_spill_frame(topic, payload):
+    t = topic.encode()
+    body = struct.pack("!I", len(t)) + t + struct.pack("!I", len(payload)) + payload + struct.pack("!Q", 1700000000000) + b"\x00"
+    return struct.pack("!II", 0x5253504C, len(body)) + body + struct.pack("!I", len(body))
+
+def run_spill_broker(add_torn=False):
+    binary = os.environ.get("INDRAMQTT_BIN") or shutil.which("indramqtt")
+    assert binary, "indramqtt binary not found"
+    with tempfile.TemporaryDirectory(prefix="dx-spill-") as tmp:
+        w = Path(tmp)
+        spill = w / "spill"
+        spill.mkdir()
+        data = make_spill_frame("docs/spill", b"hello")
+        if add_torn:
+            data += b"\x52\x53\x50\x4C\x00\x00\x00\x10\x00"
+        (spill / "spill-00000001.log").write_bytes(data)
+        cfg = w / "cfg"
+        cfg.mkdir()
+        mqtt, api, tls, ws, wss, cl, gossip, quic = (free_port() for _ in range(8))
+        (cfg / "indra.toml").write_text(
+            f'[node]\ndata_dir = "{w / "data"}"\n'
+            f'[listeners.tcp]\nbind = "127.0.0.1:{mqtt}"\n'
+            f'[listeners.tls]\nbind = "127.0.0.1:{tls}"\n'
+            f'[listeners.ws]\nbind = "127.0.0.1:{ws}"\n'
+            f'[listeners.wss]\nbind = "127.0.0.1:{wss}"\n'
+            f'[listeners.api]\nbind = "127.0.0.1:{api}"\n'
+            f'[cluster]\nbind = "127.0.0.1:{cl}"\ngossip_bind = "127.0.0.1:{gossip}"\nquic_bind = "127.0.0.1:{quic}"\n'
+            f'[rules_engine]\nbackpressure_policy = "SpillToDisk"\nspill_dir = "{spill}"\n'
+            '[auth]\nallow_anonymous = true\n'
+            '[logging]\nlevel = "error"\n',
+            encoding="utf-8",
+        )
+        env = {k: v for k, v in os.environ.items() if not k.startswith("INDRA_")}
+        env["INDRA_API_KEYS"] = "docs-spill-key-0001"
+        env["INDRA_API_KEY"] = "docs-spill-key-0001"
+        log_f = (w / "spill_broker.log").open("w", encoding="utf-8")
+        proc = subprocess.Popen([binary, "--config-dir", str(cfg)], cwd=str(w), env=env, stdout=log_f, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.time() + 20
+            ready = False
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    raise AssertionError("spill broker exited: " + (w / "spill_broker.log").read_text(encoding="utf-8", errors="replace")[-500:])
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{api}/healthz", timeout=1) as r:
+                        if r.read().decode().strip() == "OK":
+                            ready = True
+                            break
+                except Exception:
+                    time.sleep(0.1)
+            assert ready, "spill broker healthz timeout: " + (w / "spill_broker.log").read_text(encoding="utf-8", errors="replace")[-500:]
+            time.sleep(0.5)
+            req = urllib.request.Request(f"http://127.0.0.1:{api}/api/v1/metrics", headers={"Authorization": "Bearer docs-spill-key-0001"})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                body = r.read().decode()
+            out = {}
+            for line in body.splitlines():
+                if line.startswith("indramqtt_"):
+                    k, v = line.split()[:2]
+                    out[k] = int(float(v))
+            return out
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+metrics = run_spill_broker(add_torn=False)
+assert metrics["indramqtt_rule_spill_replayed_total"] >= 1, metrics
+print("replayed>=1")
+'''

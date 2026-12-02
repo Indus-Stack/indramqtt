@@ -982,6 +982,8 @@ def failure_marker(item):
         return "DX2-018"
     if item in DX2_064_ITEMS:
         return "DX2-064"
+    if item.startswith("indramqtt_"):
+        return "DX2-072"
     if item.startswith(("node.", "session.", "delayed.", "gateway.", "persistence.")):
         return "DX2-056"
     if item.startswith(("observability.", "logging.")):
@@ -1044,7 +1046,7 @@ def append_failure(item, ex, record):
     elif ex.get("kind") == "setting":
         block = (
             f"\n## {task} item `{item}`\n\n"
-            f"- Input: the configuration in `docs/_examples/config/{item}.toml` "
+            f"- Input: the configuration in `docs/_examples/{ex.get('area', 'config')}/{item}.toml` "
             f"and this action: {ex.get('action', '')}\n"
             f"- Expected: {ex.get('expected', 'the action shows the configured effect')} "
             f"Source: {ex.get('source', 'the code path for this setting')}\n"

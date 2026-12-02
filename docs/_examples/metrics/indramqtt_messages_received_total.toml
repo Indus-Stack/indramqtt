@@ -1,0 +1,29 @@
+[example]
+area = "metrics"
+item = "indramqtt_messages_received_total"
+kind = "setting"
+expect = "received>=1"
+expected = "Publishing one MQTT message increments indramqtt_messages_received_total to at least 1."
+source = "`crates/broker-node/src/main.rs` increments `messages_received` on ingress PUBLISH."
+action = "Connect a client, publish one message, and read `GET /api/v1/metrics`."
+config = '''
+[auth]
+allow_anonymous = true
+'''
+script = '''
+def metric_val(name):
+    status, body = http("GET", "/api/v1/metrics")
+    assert status == 200, (status, body)
+    for line in body.splitlines():
+        if line.startswith(name + " "):
+            return int(float(line.split()[-1]))
+    raise AssertionError(f"metric {name} not found in /api/v1/metrics")
+
+from config_probe import *
+pub, _, _ = connect("m-rx-pub", v5=True)
+publish(pub, "docs/metrics/rx", b"hello", qos=0, v5=True)
+ok = wait_for(lambda: metric_val("indramqtt_messages_received_total") >= 1)
+assert ok, metric_val("indramqtt_messages_received_total")
+disconnect(pub)
+print("received>=1")
+'''

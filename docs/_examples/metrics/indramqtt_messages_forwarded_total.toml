@@ -1,0 +1,32 @@
+[example]
+area = "metrics"
+item = "indramqtt_messages_forwarded_total"
+kind = "setting"
+expect = "forwarded>=1"
+expected = "Publishing to a subscribed topic increments indramqtt_messages_forwarded_total to at least 1."
+source = "`crates/broker-node/src/main.rs` increments `messages_forwarded` when admitting PublishOut frames."
+action = "Subscribe one client, publish from another, and read `GET /api/v1/metrics`."
+config = '''
+[auth]
+allow_anonymous = true
+'''
+script = '''
+def metric_val(name):
+    status, body = http("GET", "/api/v1/metrics")
+    assert status == 200, (status, body)
+    for line in body.splitlines():
+        if line.startswith(name + " "):
+            return int(float(line.split()[-1]))
+    raise AssertionError(f"metric {name} not found in /api/v1/metrics")
+
+from config_probe import *
+sub, _, _ = connect("m-fwd-sub", v5=True)
+subscribe(sub, "docs/metrics/fwd", 0, v5=True)
+pub, _, _ = connect("m-fwd-pub", v5=True)
+publish(pub, "docs/metrics/fwd", b"hello", qos=0, v5=True)
+ok = wait_for(lambda: metric_val("indramqtt_messages_forwarded_total") >= 1)
+assert ok, metric_val("indramqtt_messages_forwarded_total")
+disconnect(sub)
+disconnect(pub)
+print("forwarded>=1")
+'''

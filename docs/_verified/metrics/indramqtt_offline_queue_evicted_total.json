@@ -1,0 +1,9 @@
+{
+  "action": "Set `session.max_offline_queue = 2`, detach a durable v5 subscriber, publish 4 QoS 1 messages, and read `GET /api/v1/metrics`.",
+  "config": "[session]\nmax_offline_queue = 2\n[auth]\nallow_anonymous = true\n",
+  "item": "indramqtt_offline_queue_evicted_total",
+  "kind": "setting",
+  "output": "evicted>=2",
+  "returncode": 0,
+  "verified": true
+}

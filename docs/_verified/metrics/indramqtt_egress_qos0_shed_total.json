@@ -1,0 +1,9 @@
+{
+  "action": "Set `session.max_qos0_backlog = 2`, flood a stalled QoS 0 subscriber, and read `GET /api/v1/metrics`.",
+  "config": "[session]\nmax_qos0_backlog = 2\n[auth]\nallow_anonymous = true\n",
+  "item": "indramqtt_egress_qos0_shed_total",
+  "kind": "setting",
+  "output": "shed>0",
+  "returncode": 0,
+  "verified": true
+}

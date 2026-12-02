@@ -1,0 +1,9 @@
+{
+  "action": "Configure `[[tenants.rules]]`, create two users in different tenants, subscribe one, publish from the other, and read `GET /api/v1/metrics`.",
+  "config": "[[tenants.rules]]\nexpression = \"t-${username}\"\n",
+  "item": "indramqtt_tenant_mismatch_dropped_total",
+  "kind": "setting",
+  "output": "tenant_mismatch>=1",
+  "returncode": 0,
+  "verified": true
+}

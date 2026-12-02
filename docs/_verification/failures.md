@@ -1060,3 +1060,75 @@ AssertionError: 10`.
   File "<stdin>", line 34, in <module>
 AssertionError: 60`.
 - Date: 2026-11-11.
+
+## DX2-072 item `indramqtt_dead_mailbox_dropped_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_dead_mailbox_dropped_total.toml` and this action: Publish a message and check `indramqtt_dead_mailbox_dropped_total`.
+- Expected: indramqtt_dead_mailbox_dropped_total increments to at least 1 when its condition occurs. Source: `crates/broker-router/src/lib.rs` increments `dead_mailbox_dropped` only when a shard mailbox receiver is closed.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_dead_mailbox_dropped_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_detached_clean_dropped_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_detached_clean_dropped_total.toml` and this action: Disconnect a clean subscriber, publish, and check `indramqtt_detached_clean_dropped_total`.
+- Expected: indramqtt_detached_clean_dropped_total increments to at least 1 when its condition occurs. Source: `crates/broker-node/src/main.rs` increments `detached_clean_dropped` only when routing hits a detached clean session.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_detached_clean_dropped_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_puback_deferred_released_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_puback_deferred_released_total.toml` and this action: Publish QoS 1 and check `indramqtt_puback_deferred_released_total`.
+- Expected: indramqtt_puback_deferred_released_total increments to at least 1 when its condition occurs. Source: `crates/broker-observability/src/lib.rs` defines `inc_puback_deferred_released`; no runtime call site exists in `broker-node`.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_puback_deferred_released_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_puback_deferred_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_puback_deferred_total.toml` and this action: Publish QoS 1 to an offline durable subscriber and check `indramqtt_puback_deferred_total`.
+- Expected: indramqtt_puback_deferred_total increments to at least 1 when its condition occurs. Source: `crates/broker-node/src/main.rs` increments `puback_deferred` only when offline persistence fails.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_puback_deferred_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_rule_spill_dropped_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_rule_spill_dropped_total.toml` and this action: Start broker and check `indramqtt_rule_spill_dropped_total`.
+- Expected: indramqtt_rule_spill_dropped_total increments to at least 1 when its condition occurs. Source: `crates/broker-rules/src/lib.rs` increments `rule_spill_dropped` only when spill refuses an overflow event.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_rule_spill_dropped_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_rule_spill_spilled_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_rule_spill_spilled_total.toml` and this action: Start broker with `rules_engine.spill_dir` and check `indramqtt_rule_spill_spilled_total`.
+- Expected: indramqtt_rule_spill_spilled_total increments to at least 1 when its condition occurs. Source: `crates/broker-rules/src/lib.rs` increments `rule_spill_spilled` only when `try_push` overflows the 1024-entry rule input channel.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_rule_spill_spilled_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_transport_send_failed_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_transport_send_failed_total.toml` and this action: Publish a message and check `indramqtt_transport_send_failed_total`.
+- Expected: indramqtt_transport_send_failed_total increments to at least 1 when its condition occurs. Source: `crates/broker-node/src/link_harness.rs` increments `transport_send_failed` only on a BrokerLink socket write failure.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_transport_send_failed_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_unknown_conn_dropped_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_unknown_conn_dropped_total.toml` and this action: Publish a message and check `indramqtt_unknown_conn_dropped_total`.
+- Expected: indramqtt_unknown_conn_dropped_total increments to at least 1 when its condition occurs. Source: `crates/broker-router/src/lib.rs` increments `unknown_conn_dropped` only on an internal `conn_id` table miss.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_unknown_conn_dropped_total remained 0`.
+- Date: 2026-12-02.
