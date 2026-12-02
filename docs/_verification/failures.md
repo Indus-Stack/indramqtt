@@ -234,18 +234,6 @@ call is missing.
 - Broker gave: not run. No gate ran this call.
 - Date: 2026-10-13.
 
-## `POST /api/v1/rules/test`
-- Input: `POST /api/v1/rules/test` with `sql_query`, `topic`, `payload`.
-- Expected: the match result. Source: `test_rule` in `broker-api`.
-- Broker gave: not run. No gate ran this call.
-- Date: 2026-10-13.
-
-## `GET /api/v1/rules/functions`
-- Input: `GET /api/v1/rules/functions`.
-- Expected: the function catalogue. Source: served document.
-- Broker gave: not run. No gate ran this call.
-- Date: 2026-10-13.
-
 ## `GET /api/v1/rules/sources`
 - Input: `GET /api/v1/rules/sources`.
 - Expected: the event source list. Source: served document.
