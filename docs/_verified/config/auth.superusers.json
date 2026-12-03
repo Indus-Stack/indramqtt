@@ -1,0 +1,9 @@
+{
+  "action": "Create a superuser and a regular user, install a deny ACL rule on docs/secret, and subscribe with both.",
+  "config": "[auth]\nenabled = true\nallow_anonymous = false\nsuperusers = [\"docs-super\"]\n",
+  "item": "auth.superusers",
+  "kind": "setting",
+  "output": "superuser-bypassed",
+  "returncode": 0,
+  "verified": true
+}

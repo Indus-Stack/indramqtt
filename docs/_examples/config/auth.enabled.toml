@@ -1,0 +1,44 @@
+[example]
+area = "config"
+item = "auth.enabled"
+kind = "setting"
+expect = "superuser-disabled"
+expected = "With auth.enabled = false, a user listed in auth.superusers is denied by the ACL instead of bypassing it."
+source = "`crates/broker-node/src/main.rs` clears `auth.superusers` when `auth.enabled` is false."
+action = "Boot with auth.enabled = false and superusers = ['docs-super'], install a deny ACL rule on docs/secret, and subscribe as docs-super."
+config = '''
+[auth]
+enabled = false
+allow_anonymous = false
+superusers = ["docs-super"]
+'''
+script = '''
+from config_probe import *
+import socket
+import struct
+
+st, bd = http("POST", "/api/v1/auth/users", {"username": "docs-super", "password": "docs-password"})
+assert st in (200, 201), (st, bd)
+
+st, bd = http(
+    "POST",
+    "/api/v5/authorization/sources/built_in_database/rules/all",
+    {"rules": [{"topic": "docs/secret", "permission": "deny", "action": "all"}]},
+)
+assert st == 204, (st, bd)
+
+sock = socket.create_connection(("127.0.0.1", MQTT_PORT), timeout=10)
+sock.settimeout(10)
+payload = word("auth-disabled-cli") + word("docs-super") + word("docs-password")
+body = word("MQTT") + b"\x04" + bytes([0xC2]) + struct.pack("!H", 60) + payload
+sock.sendall(frame(16, body))
+head, ack = packet(sock)
+assert head == 0x20 and ack == b"\x00\x00", (head, ack.hex())
+
+sub = b"\x00\x01" + word("docs/secret") + b"\x00"
+sock.sendall(frame(130, sub))
+head, sack = packet(sock)
+disconnect(sock)
+assert head == 0x90 and len(sack) >= 3 and sack[2] == 0x80, (head, sack.hex())
+print("superuser-disabled")
+'''

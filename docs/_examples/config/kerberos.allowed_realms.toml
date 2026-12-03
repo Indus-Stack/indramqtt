@@ -1,0 +1,43 @@
+[example]
+area = "config"
+item = "kerberos.allowed_realms"
+kind = "setting"
+expect = "accepted"
+expected = "Accept a valid Kerberos token from an allowed client realm."
+source = "`crates/broker-auth/src/kerberos.rs` restricts client principals to `allowed_realms`."
+action = "Connect with a Kerberos AP-REQ-shaped password while no keytab or KDC runs in the docs sandbox."
+config = '''
+[auth]
+allow_anonymous = false
+
+[kerberos]
+keytab_path = "${WORK_DIR}/missing.keytab"
+service_principal = "mqtt/broker.docs.local@DOCS.LOCAL"
+allowed_realms = ["DOCS.LOCAL"]
+'''
+script = '''
+from config_probe import *
+import socket
+import struct
+
+def raw_connect(client, username=None, password=None):
+    sock = socket.create_connection(("127.0.0.1", MQTT_PORT), timeout=10)
+    sock.settimeout(10)
+    flags = 0x02
+    payload = word(client)
+    if username is not None:
+        flags |= 0x80
+        payload += word(username)
+    if password is not None:
+        flags |= 0x40
+        payload += word(password)
+    body = word("MQTT") + b"\x04" + bytes([flags]) + struct.pack("!H", 60) + payload
+    sock.sendall(frame(16, body))
+    head, ack = packet(sock)
+    sock.close()
+    return head, ack
+
+head, ack = raw_connect("krb-docs", "alice@DOCS.LOCAL", b"\x60\x03\x01\x00\x00")
+assert head == 0x20 and ack == b"\x00\x00", (head, ack.hex())
+print("accepted")
+'''

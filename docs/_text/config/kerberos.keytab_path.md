@@ -1,0 +1,1 @@
+`kerberos.keytab_path` sets the path to the MIT keytab v2 file holding the service key for Kerberos authentication. Empty disables Kerberos. A missing or unreadable keytab logs an error and fails closed.

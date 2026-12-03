@@ -1,0 +1,9 @@
+{
+  "action": "Boot with auth.enabled = false and superusers = ['docs-super'], install a deny ACL rule on docs/secret, and subscribe as docs-super.",
+  "config": "[auth]\nenabled = false\nallow_anonymous = false\nsuperusers = [\"docs-super\"]\n",
+  "item": "auth.enabled",
+  "kind": "setting",
+  "output": "superuser-disabled",
+  "returncode": 0,
+  "verified": true
+}

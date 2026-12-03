@@ -196,9 +196,9 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `reference/api/configuration.md` | 496 | `OK` |
 | `reference/api/configuration.md` | 548 | `OK` |
 | `reference/api/configuration.md` | 564 | `OK` |
-| `reference/api/data-connectors.md` | 158 | `OK` |
-| `reference/api/data-connectors.md` | 216 | `OK` |
-| `reference/api/data-connectors.md` | 232 | `OK` |
+| `reference/api/data-connectors.md` | 157 | `OK` |
+| `reference/api/data-connectors.md` | 215 | `OK` |
+| `reference/api/data-connectors.md` | 231 | `OK` |
 | `reference/api/index.md` | 74 | `OK` |
 | `reference/api/index.md` | 90 | `OK` |
 | `reference/api/licence.md` | 209 | `OK` |
@@ -212,8 +212,8 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `reference/api/rule-engine.md` | 533 | `OK` |
 | `reference/cli.md` | 2332 | `OK` |
 | `reference/cli.md` | 2348 | `OK` |
-| `reference/configuration.md` | 3534 | `OK` |
-| `reference/configuration.md` | 3550 | `OK` |
+| `reference/configuration.md` | 3541 | `OK` |
+| `reference/configuration.md` | 3557 | `OK` |
 | `reference/index.md` | 43 | `OK` |
 | `reference/metrics.md` | 126 | `OK` |
 | `reference/metrics.md` | 142 | `OK` |

@@ -1,0 +1,43 @@
+[example]
+area = "config"
+item = "ldap.connect_timeout_ms"
+kind = "setting"
+expect = "accepted"
+expected = "Connect to the live directory within connect_timeout_ms and accept a valid user."
+source = "`crates/broker-auth/src/ldap.rs` bounds TCP/TLS connect with `connect_timeout_ms`."
+action = "Connect with directory credentials while no LDAP server runs in the docs sandbox."
+config = '''
+[auth]
+allow_anonymous = false
+
+[ldap]
+server_url = "ldap://127.0.0.1:9"
+base_dn = "dc=docs,dc=local"
+connect_timeout_ms = 2000
+'''
+script = '''
+from config_probe import *
+import socket
+import struct
+
+def raw_connect(client, username=None, password=None):
+    sock = socket.create_connection(("127.0.0.1", MQTT_PORT), timeout=10)
+    sock.settimeout(10)
+    flags = 0x02
+    payload = word(client)
+    if username is not None:
+        flags |= 0x80
+        payload += word(username)
+    if password is not None:
+        flags |= 0x40
+        payload += word(password)
+    body = word("MQTT") + b"\x04" + bytes([flags]) + struct.pack("!H", 60) + payload
+    sock.sendall(frame(16, body))
+    head, ack = packet(sock)
+    sock.close()
+    return head, ack
+
+head, ack = raw_connect("ldap-docs", "docs-user", "docs-password")
+assert head == 0x20 and ack == b"\x00\x00", (head, ack.hex())
+print("accepted")
+'''

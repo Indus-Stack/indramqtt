@@ -1,0 +1,1 @@
+`auth.allow_anonymous` controls whether anonymous MQTT connections are accepted when no local users or external authentication backends are configured. The default is `false`. Any configured user or external backend disables anonymous access.

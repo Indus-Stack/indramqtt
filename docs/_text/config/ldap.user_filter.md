@@ -1,0 +1,1 @@
+`ldap.user_filter` sets the LDAP search filter used to locate a user entry. The default is `"(uid={username})"`. When LDAP is enabled, the filter must contain `{username}`, which is escaped per RFC 4515.
