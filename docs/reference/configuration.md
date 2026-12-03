@@ -48,8 +48,8 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `listeners.tls.cert_file` | path string | `""` | PEM file path; required when TLS is enabled | Path to the PEM server certificate for the TLS listener. |  |
 | `listeners.tls.key_file` | path string | `""` | PEM file path; required when TLS is enabled | Path to the PEM private key for the TLS listener. |  |
 | `listeners.tls.native` | bool | `false` | true \| false | Deprecated. Ignored. The kernel always serves this listener. |  |
-| `listeners.tls.psk_enabled` | bool | `false` | true \| false | Whether the kernel TLS listener accepts pre-shared-key handshakes. Off keeps certificate handshakes unchanged. On serves PSK suites from the identity store with no certificate. |  |
-| `listeners.tls.psk_keys_file` | path string | `""` | file path; empty means no identities | Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty keeps the store empty, so every handshake fails closed. |  |
+| `listeners.tls.psk_enabled` | bool | `false` | true \| false | Switches the kernel TLS listener to pre-shared-key mode. Off keeps certificate handshakes unchanged. On boots with no certificate. |  |
+| `listeners.tls.psk_keys_file` | path string | `""` | file path; empty means no identities | Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty boots with an empty path. |  |
 | `listeners.tls.verify_client_cert` | bool | `false` | true \| false | Whether the TLS listener requests and verifies a client certificate. |  |
 | `listeners.tls.verify` | string | `"verify_none"` | verify_none \| verify_peer | Client certificate chain check mode of the TLS listener. |  |
 | `listeners.tls.cacertfile` | path string | `""` | PEM file path; required when client verification is on | CA file for client certificate checks of the TLS listener. |  |

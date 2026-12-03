@@ -161,7 +161,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 setting_type: "bool",
                 default: "false",
                 range: "true | false",
-                doc: "Whether the kernel TLS listener accepts pre-shared-key handshakes. Off keeps certificate handshakes unchanged. On serves PSK suites from the identity store with no certificate.",
+                doc: "Switches the kernel TLS listener to pre-shared-key mode. Off keeps certificate handshakes unchanged. On boots with no certificate.",
             requires_restart: None,
             },
             FieldDoc {
@@ -169,7 +169,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 setting_type: "path string",
                 default: "\"\"",
                 range: "file path; empty means no identities",
-                doc: "Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty keeps the store empty, so every handshake fails closed.",
+                doc: "Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty boots with an empty path.",
             requires_restart: None,
             },
             FieldDoc {
@@ -3474,12 +3474,12 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                 bool_field(
                     "tls.psk_enabled",
                     false,
-                    "Whether the kernel TLS listener accepts pre-shared-key handshakes. Off keeps certificate handshakes unchanged. On serves PSK suites from the identity store with no certificate.",
+                    "Switches the kernel TLS listener to pre-shared-key mode. Off keeps certificate handshakes unchanged. On boots with no certificate.",
                 ),
                 str_field(
                     "tls.psk_keys_file",
                     "",
-                    "Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty keeps the store empty, so every handshake fails closed.",
+                    "Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty boots with an empty path.",
                 ),
                 bool_field(
                     "tls.verify_client_cert",
