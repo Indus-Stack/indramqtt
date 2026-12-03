@@ -1,3 +1,24 @@
+//! Core MQTT conformance tests (part 1).
+//!
+//! Documented decisions and recorded gaps:
+//! - Rows 2 & 4 (authn/authz hook-crash security profile): `reclass` per `RULEBOOK.md §2`
+//!   (fail closed when an external authn/authz dependency is unreachable) and `RULEBOOK.md §0`
+//!   (split Erlang-edge / Rust-kernel architecture without BEAM hook-crash injection).
+//! - Rows 3 & 6 (authz context security profile / security boundary): `reclass` per `RULEBOOK.md §0`,
+//!   `R-TENANT`, and `MT-06` (per-tenant Rust-kernel rule evaluation replaces BEAM security-profile context).
+//! - Row 5 (quick deny anonymous): `reclass` per `RULEBOOK.md §0` and `R-APPLIED`
+//!   (controlled by `[auth] allow_anonymous` and `authorization.no_match`, covered by `ta_001_authenticate_rejects_anonymous_when_disabled`).
+//! - Row 8 (ban-driven session kick): gap — `lc_ban_and_kick_through_api` in
+//!   `crates/broker-node/tests/listener_conformance.rs` kicks via `DELETE /api/v5/clients/{clientid}`;
+//!   `POST /api/v5/banned` stores the ban and denies subsequent connects/publishes without automatically kicking an open socket.
+//! - Row 13 (broker-internal message persistence hook): `reclass` per `RULEBOOK.md §0` and `B4-06`
+//!   (durable offline persistence is kernel-internal; operator-visible behaviour is verified via `R-ENTRY` offline delivery and `puback_deferred`).
+//! - Row 14 (no-subscriber publish dropped-message metric): gap/defect — `ta_001_nosub_pub_receives_puback`
+//!   verifies PUBACK; `ta_001_nosub_pub_increments_messages_dropped` is `#[ignore]` because `build_downlink_frames_with_publisher_and_props`
+//!   in `crates/broker-node/src/main.rs` does not increment `messages.dropped` when `matched` is empty.
+//! - Rows 17-20 (connected client count anonymous/persistent/transient-takeover and stats): `reclass` per
+//!   `RULEBOOK.md §0` and `R-ENTRY` (internal connection-manager count APIs are replaced by `GET /api/v5/clients` and `GET /api/v5/metrics` `client.connected`).
+
 use super::support::*;
 
 /// Boots a kernel with custom settings without the command-line anonymous override.
@@ -168,6 +189,16 @@ async fn ta_001_banned_client_offline_session_refused() {
     assert_eq!(head, 0x90);
     send(&mut sock, &[0xE0, 0x00]).await;
 
+    let mut publisher = dial(kernel.mqtt_port).await;
+    assert!(!connect_client(&mut publisher, "ta-001-ban-off-pub", true, 60).await);
+    send(
+        &mut publisher,
+        &publish311(topic, 1, 1, false, b"offline-queued-for-banned"),
+    )
+    .await;
+    let (puback_head, _) = recv(&mut publisher).await;
+    assert_eq!(puback_head, 0x40);
+
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = tokio::time::timeout(
@@ -195,6 +226,21 @@ async fn ta_001_banned_client_offline_session_refused() {
     assert_eq!(
         reason, 0x8A,
         "banned client cannot resume offline session on reconnect"
+    );
+
+    let mut new_sub = dial(kernel.mqtt_port).await;
+    assert!(!connect_client(&mut new_sub, "ta-001-ban-off-sub", true, 60).await);
+    send(&mut new_sub, &subscribe(2, &[(topic, 1)])).await;
+    let (suback_head, _) = recv(&mut new_sub).await;
+    assert_eq!(suback_head, 0x90);
+    let queued = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        read_mqtt_packet(&mut new_sub),
+    )
+    .await;
+    assert!(
+        queued.is_err(),
+        "new subscriber receives no queued message from banned session, got {queued:?}"
     );
     kernel.finish().await;
 }
@@ -383,6 +429,53 @@ async fn ta_001_nosub_pub_receives_puback() {
         &body[..2],
         &[0x00, 20],
         "PUBACK packet identifier matches publish"
+    );
+    kernel.finish().await;
+}
+
+/// A publish to a topic with no subscribers increments `messages.dropped` via the metrics API.
+#[ignore = "defect: no-subscriber publish does not increment messages.dropped in build_downlink_frames_with_publisher_and_props"]
+#[tokio::test]
+async fn ta_001_nosub_pub_increments_messages_dropped() {
+    let kernel = spawn_kernel("ta-001-nosub-metric", None).await;
+    let http = reqwest::Client::new();
+    let metrics_url = format!("http://127.0.0.1:{}/api/v5/metrics", kernel.api_port);
+
+    let before_res = tokio::time::timeout(STEP, http.get(&metrics_url).bearer_auth(API_KEY).send())
+        .await
+        .expect("metrics before in time")
+        .expect("metrics before send");
+    assert_eq!(before_res.status(), 200);
+    let before_json: serde_json::Value = tokio::time::timeout(STEP, before_res.json())
+        .await
+        .expect("metrics before json in time")
+        .expect("metrics before json");
+    let before = before_json["messages.dropped"].as_u64().unwrap_or(0);
+
+    let mut sock = dial(kernel.mqtt_port).await;
+    assert!(!connect_client(&mut sock, "ta-001-nosub-metric-pub", true, 60).await);
+    send(
+        &mut sock,
+        &publish311("ta01/nosub/metric", 21, 1, false, b"nosub-metric-payload"),
+    )
+    .await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head, 0x40);
+
+    let after_res = tokio::time::timeout(STEP, http.get(&metrics_url).bearer_auth(API_KEY).send())
+        .await
+        .expect("metrics after in time")
+        .expect("metrics after send");
+    assert_eq!(after_res.status(), 200);
+    let after_json: serde_json::Value = tokio::time::timeout(STEP, after_res.json())
+        .await
+        .expect("metrics after json in time")
+        .expect("metrics after json");
+    let after = after_json["messages.dropped"].as_u64().unwrap_or(0);
+    assert_eq!(
+        after,
+        before + 1,
+        "publish with no subscribers increments messages.dropped"
     );
     kernel.finish().await;
 }
