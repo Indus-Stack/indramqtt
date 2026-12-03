@@ -49,7 +49,7 @@ def call(method, path, body=None):
         method=method,
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=5) as res:
+    with urllib.request.urlopen(req, timeout=30) as res:
         return res.status
 
 status = call("POST", "/api/v1/auth/users",
@@ -91,7 +91,7 @@ def field(data):
     return struct.pack(">H", len(data)) + data
 
 def try_connect(client_id, username, password):
-    sock = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
+    sock = socket.create_connection(("127.0.0.1", mqtt_port), timeout=30)
     body = (b"\x00\x04MQTT\x04\xc2\x00\x3c" + field(client_id)
             + field(username) + field(password))
     sock.sendall(packet(0x10, body))
