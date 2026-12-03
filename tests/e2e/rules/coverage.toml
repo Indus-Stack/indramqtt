@@ -486,3 +486,47 @@ case = "rf2_10_base64_decode_2_normal"
 [items."fn:base64_decode(s, o1, o2)"]
 test = "rf2_10_hash_and_encoding_through_broker"
 case = "rf2_10_base64_decode_3_normal"
+
+[items."fn:getenv(name)"]
+test = "rf2_14_getenv_through_broker"
+case = "rf2_14_getenv_absent"
+
+[items."fn:random()"]
+test = "rf2_14_random_and_uuid_through_broker"
+case = "rf2_14_random_normal"
+
+[items."fn:uuid_v4()"]
+test = "rf2_14_random_and_uuid_through_broker"
+case = "rf2_14_uuid_v4_normal"
+
+[items."fn:uuid_v4_no_hyphen()"]
+test = "rf2_14_random_and_uuid_through_broker"
+case = "rf2_14_uuid_v4_no_hyphen_normal"
+
+[items."fn:proc_dict_get(k)"]
+test = "rf2_14_proc_dict_through_broker"
+case = "rf2_14_proc_dict_roundtrip"
+
+[items."fn:proc_dict_put(k, v)"]
+test = "rf2_14_proc_dict_through_broker"
+case = "rf2_14_proc_dict_roundtrip"
+
+[items."fn:proc_dict_del(k)"]
+test = "rf2_14_proc_dict_through_broker"
+case = "rf2_14_proc_dict_roundtrip"
+
+[items."fn:kv_store_get(k)"]
+test = "rf2_14_kv_store_through_broker"
+case = "rf2_14_kv_roundtrip"
+
+[items."fn:kv_store_get(k, dflt)"]
+test = "rf2_14_kv_store_through_broker"
+case = "rf2_14_kv_get_dflt_edges"
+
+[items."fn:kv_store_put(k, v)"]
+test = "rf2_14_kv_store_through_broker"
+case = "rf2_14_kv_roundtrip"
+
+[items."fn:kv_store_del(k)"]
+test = "rf2_14_kv_store_through_broker"
+case = "rf2_14_kv_roundtrip"

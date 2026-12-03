@@ -314,7 +314,6 @@ pub(crate) async fn run_expected_case(
             );
         }
     }
-
     let mut actual = Vec::new();
     for _ in 0..expected_msgs.len() {
         let msg = next_republish(sub, std::time::Duration::from_secs(3))
@@ -380,6 +379,7 @@ async fn rf01_rule_expected_differential_cases_through_broker() {
             || cid.starts_with("rf2_08_")
             || cid.starts_with("rf2_09_")
             || cid.starts_with("rf2_10_")
+            || cid.starts_with("rf2_14_")
         {
             continue;
         }
