@@ -36,6 +36,7 @@ pub struct StdParseError {
     pub column: usize,
     /// What was wrong.
     pub message: String,
+    depth_exceeded: bool,
 }
 
 impl StdParseError {
@@ -44,7 +45,22 @@ impl StdParseError {
             line,
             column,
             message: message.into(),
+            depth_exceeded: false,
         }
+    }
+
+    fn depth_limit(line: usize, column: usize, message: impl Into<String>) -> Self {
+        Self {
+            line,
+            column,
+            message: message.into(),
+            depth_exceeded: true,
+        }
+    }
+
+    /// True when the failure was caused by exceeding `MAX_EXPR_DEPTH`.
+    pub fn is_depth_exceeded(&self) -> bool {
+        self.depth_exceeded
     }
 }
 
@@ -541,11 +557,116 @@ impl Lexer {
 // Parser
 // ---------------------------------------------------------------------------
 
+/// Maximum expression recursion depth before rejecting the query.
+/// Bounds call-stack growth on deeply nested parentheses, unary operators,
+/// CASE expressions, and IN lists so malformed SQL fails cleanly instead of
+/// overflowing the thread stack.
+pub(crate) const MAX_EXPR_DEPTH: usize = 128;
+
+/// Reject deeply nested SQL expressions before invoking the fallback parser.
+pub(crate) fn ensure_fallback_sql_depth(sql: &str) -> Result<(), String> {
+    let max_depth = MAX_EXPR_DEPTH;
+    let bytes = sql.as_bytes();
+    let mut i = 0usize;
+    let mut delim_depth = 0usize;
+    let mut case_depth = 0usize;
+    let mut unary_run = 0usize;
+    let mut union_count = 0usize;
+    let mut in_quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' | b'"' | b'`' => {
+                in_quote = Some(b);
+                unary_run = 0;
+                i += 1;
+            }
+            b'(' | b'[' | b'{' => {
+                delim_depth += 1;
+                unary_run = 0;
+                if delim_depth + case_depth > max_depth {
+                    return Err(format!(
+                        "invalid sql_query: expression nesting exceeds maximum depth of {max_depth}"
+                    ));
+                }
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                delim_depth = delim_depth.saturating_sub(1);
+                unary_run = 0;
+                i += 1;
+            }
+            b'+' | b'-' | b'~' => {
+                unary_run += 1;
+                if unary_run > max_depth {
+                    return Err(format!(
+                        "invalid sql_query: expression nesting exceeds maximum depth of {max_depth}"
+                    ));
+                }
+                i += 1;
+            }
+            b if b.is_ascii_alphanumeric() || b == b'_' => {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let word = &sql[start..i];
+                if word.eq_ignore_ascii_case("CASE") {
+                    case_depth += 1;
+                    unary_run = 0;
+                    if delim_depth + case_depth > max_depth {
+                        return Err(format!(
+                            "invalid sql_query: expression nesting exceeds maximum depth of {max_depth}"
+                        ));
+                    }
+                } else if word.eq_ignore_ascii_case("END") {
+                    case_depth = case_depth.saturating_sub(1);
+                    unary_run = 0;
+                } else if word.eq_ignore_ascii_case("NOT") {
+                    unary_run += 1;
+                    if unary_run > max_depth {
+                        return Err(format!(
+                            "invalid sql_query: expression nesting exceeds maximum depth of {max_depth}"
+                        ));
+                    }
+                } else if word.eq_ignore_ascii_case("UNION") {
+                    union_count += 1;
+                    unary_run = 0;
+                    if union_count > max_depth {
+                        return Err(format!(
+                            "invalid sql_query: expression nesting exceeds maximum depth of {max_depth}"
+                        ));
+                    }
+                } else {
+                    unary_run = 0;
+                }
+            }
+            b if b.is_ascii_whitespace() => {
+                i += 1;
+            }
+            _ => {
+                unary_run = 0;
+                i += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Parser {
     toks: Vec<Spanned>,
     pos: usize,
     end_line: usize,
     end_col: usize,
+    depth: usize,
 }
 
 impl Parser {
@@ -570,6 +691,27 @@ impl Parser {
             Some(t) => StdParseError::new(t.line, t.column, message),
             None => StdParseError::new(self.end_line, self.end_col, message),
         }
+    }
+
+    fn with_depth<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, StdParseError>,
+    ) -> Result<T, StdParseError> {
+        if self.depth >= MAX_EXPR_DEPTH {
+            let (line, col) = match self.peek() {
+                Some(t) => (t.line, t.column),
+                None => (self.end_line, self.end_col),
+            };
+            return Err(StdParseError::depth_limit(
+                line,
+                col,
+                format!("expression nesting exceeds maximum depth of {MAX_EXPR_DEPTH}"),
+            ));
+        }
+        self.depth += 1;
+        let res = f(self);
+        self.depth -= 1;
+        res
     }
 
     fn peek_word_is(&self, kw: &str) -> bool {
@@ -677,6 +819,7 @@ pub fn parse_std_rule(sql: &str) -> Result<StdRule, StdParseError> {
         pos: 0,
         end_line,
         end_col,
+        depth: 0,
     };
     let rule = if p.peek_word_is("FOREACH") {
         parse_foreach(&mut p)?
@@ -976,7 +1119,7 @@ fn parse_optional_alias(p: &mut Parser) -> Result<Option<String>, StdParseError>
 // ---------------------------------------------------------------------------
 
 fn parse_expr(p: &mut Parser) -> Result<Expr, StdParseError> {
-    parse_or(p)
+    p.with_depth(parse_or)
 }
 
 fn parse_or(p: &mut Parser) -> Result<Expr, StdParseError> {
@@ -1008,6 +1151,10 @@ fn parse_and(p: &mut Parser) -> Result<Expr, StdParseError> {
 }
 
 fn parse_not(p: &mut Parser) -> Result<Expr, StdParseError> {
+    p.with_depth(parse_not_inner)
+}
+
+fn parse_not_inner(p: &mut Parser) -> Result<Expr, StdParseError> {
     if p.peek_word_is("NOT") {
         // INVARIANT: NOT keyword was verified present by peek_word_is immediately before calling next.
         let t = p.next().expect("peeked NOT");
@@ -1119,6 +1266,10 @@ fn parse_range(p: &mut Parser) -> Result<Expr, StdParseError> {
 }
 
 fn parse_in_list(p: &mut Parser) -> Result<Vec<Expr>, StdParseError> {
+    p.with_depth(parse_in_list_inner)
+}
+
+fn parse_in_list_inner(p: &mut Parser) -> Result<Vec<Expr>, StdParseError> {
     p.expect(&Tok::LParen, "'('")?;
     let mut list = Vec::new();
     if matches!(p.peek().map(|t| &t.tok), Some(Tok::RParen)) {
@@ -1277,6 +1428,10 @@ fn parse_multiplicative(p: &mut Parser) -> Result<Expr, StdParseError> {
 }
 
 fn parse_unary(p: &mut Parser) -> Result<Expr, StdParseError> {
+    p.with_depth(parse_unary_inner)
+}
+
+fn parse_unary_inner(p: &mut Parser) -> Result<Expr, StdParseError> {
     if p.peek_word_is("NOT") {
         p.next();
         let expr = parse_unary(p)?;
@@ -1303,6 +1458,10 @@ fn parse_unary(p: &mut Parser) -> Result<Expr, StdParseError> {
 }
 
 fn parse_postfix(p: &mut Parser) -> Result<Expr, StdParseError> {
+    p.with_depth(parse_postfix_inner)
+}
+
+fn parse_postfix_inner(p: &mut Parser) -> Result<Expr, StdParseError> {
     let mut expr = parse_primary(p)?;
     loop {
         match p.peek().map(|t| &t.tok) {
@@ -1378,6 +1537,10 @@ fn parse_postfix(p: &mut Parser) -> Result<Expr, StdParseError> {
 }
 
 fn parse_primary(p: &mut Parser) -> Result<Expr, StdParseError> {
+    p.with_depth(parse_primary_inner)
+}
+
+fn parse_primary_inner(p: &mut Parser) -> Result<Expr, StdParseError> {
     let next = p
         .next()
         .ok_or_else(|| p.err_here("expected an expression"))?;
@@ -1440,6 +1603,10 @@ fn parse_primary(p: &mut Parser) -> Result<Expr, StdParseError> {
 }
 
 fn parse_case(p: &mut Parser) -> Result<Expr, StdParseError> {
+    p.with_depth(parse_case_inner)
+}
+
+fn parse_case_inner(p: &mut Parser) -> Result<Expr, StdParseError> {
     let operand = if p.peek_word_is("WHEN") {
         None
     } else {
@@ -1780,5 +1947,42 @@ pub(crate) fn rewrite_1based(expr: &Expr) -> Expr {
         Expr::Wildcard | Expr::WildcardModified { .. } | Expr::Identifier(_) | Expr::Literal(_) => {
             expr.clone()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_nested_parens_succeed() {
+        let open = "(".repeat(16);
+        let close = ")".repeat(16);
+        let sql = format!("SELECT {open}1 + 2{close} FROM \"sensors/+\"");
+        let parsed = parse_std_rule(&sql).expect("16 levels of nesting should parse");
+        assert_eq!(parsed.sources.len(), 1);
+    }
+
+    #[test]
+    fn excessive_nested_parens_return_error() {
+        let open = "(".repeat(512);
+        let close = ")".repeat(512);
+        let sql = format!("SELECT {open}1{close} FROM \"sensors/+\"");
+        let err = parse_std_rule(&sql).expect_err("512 nested parens must fail cleanly");
+        assert!(
+            err.message.contains("maximum depth"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn excessive_nested_unary_returns_error() {
+        let nots = "NOT ".repeat(200);
+        let sql = format!("SELECT 1 FROM \"sensors/+\" WHERE {nots}true");
+        let err = parse_std_rule(&sql).expect_err("200 nested NOTs must fail cleanly");
+        assert!(
+            err.message.contains("maximum depth"),
+            "unexpected error: {err}"
+        );
     }
 }

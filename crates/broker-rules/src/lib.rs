@@ -5206,8 +5206,13 @@ fn parse_rule_sql(sql: &str) -> Result<ParsedStdRule, RuleEngineError> {
                 std_rule.explicit_keys.clone(),
             ))
         }
+        Err(std_err) if std_err.is_depth_exceeded() => Err(RuleEngineError::InvalidRule(format!(
+            "invalid sql_query: {std_err}"
+        ))),
         Err(std_err) => {
             let normalized = normalize_from_target(&rewritten);
+            std_sql::ensure_fallback_sql_depth(&normalized)
+                .map_err(RuleEngineError::InvalidRule)?;
             match rekuiper_sql::Parser::new(&normalized).parse_select() {
                 Ok(mut stmt) => {
                     apply_implicit_group_window(&mut stmt);
@@ -5236,8 +5241,10 @@ pub fn rule_sql_sources(sql: &str) -> Result<Vec<StdSource>, String> {
     let rewritten = rewrite_colliding_functions(&stripped);
     match std_sql::parse_std_rule(&rewritten) {
         Ok(rule) => Ok(rule.sources),
+        Err(std_err) if std_err.is_depth_exceeded() => Err(format!("invalid sql_query: {std_err}")),
         Err(std_err) => {
             let normalized = normalize_from_target(&rewritten);
+            std_sql::ensure_fallback_sql_depth(&normalized)?;
             match rekuiper_sql::Parser::new(&normalized).parse_select() {
                 Ok(_) => match from_target_text(&stripped) {
                     Some(target) if !target.trim().is_empty() => {
@@ -5970,8 +5977,10 @@ fn parse_rule_sql_for_tester(sql: &str) -> Result<ParsedStdRule, String> {
                 std_rule.explicit_keys.clone(),
             ))
         }
+        Err(std_err) if std_err.is_depth_exceeded() => Err(format!("invalid sql_query: {std_err}")),
         Err(std_err) => {
             let normalized = normalize_from_target(&rewritten);
+            std_sql::ensure_fallback_sql_depth(&normalized)?;
             match rekuiper_sql::Parser::new(&normalized).parse_select() {
                 Ok(mut stmt) => {
                     apply_implicit_group_window(&mut stmt);

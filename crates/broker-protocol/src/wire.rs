@@ -895,7 +895,7 @@ pub struct PublishOut<'a> {
 
 /// Appends a PUBLISH. For protocol level 5 the packet always has the
 /// property length, also when there are no properties.
-pub fn encode_publish(publish: &PublishOut<'_>, level: u8, out: &mut Vec<u8>) {
+pub fn encode_publish(publish: &PublishOut<'_>, level: u8, out: &mut Vec<u8>) -> Result<()> {
     let first = 0x30
         | (u8::from(publish.dup) << 3)
         | ((publish.qos & 0x03) << 1)
@@ -924,7 +924,16 @@ pub fn encode_publish(publish: &PublishOut<'_>, level: u8, out: &mut Vec<u8>) {
     } else {
         0
     };
-    let remaining = 2 + publish.topic.len() + id_len + props_len + publish.payload.len();
+    let remaining = 2usize
+        .saturating_add(publish.topic.len())
+        .saturating_add(id_len)
+        .saturating_add(props_len)
+        .saturating_add(publish.payload.len());
+    if remaining > MAX_REMAINING {
+        return Err(WireError::Malformed(
+            "publish remaining length exceeds maximum",
+        ));
+    }
     out.reserve(1 + 4 + remaining);
     put_fixed_header(first, remaining, out);
     put_binary(publish.topic.as_bytes(), out);
@@ -956,6 +965,7 @@ pub fn encode_publish(publish: &PublishOut<'_>, level: u8, out: &mut Vec<u8>) {
         }
     }
     out.extend_from_slice(publish.payload);
+    Ok(())
 }
 
 /// Appends a SUBACK. `codes` has one byte for each filter.
@@ -1255,7 +1265,8 @@ mod tests {
             },
             4,
             &mut out,
-        );
+        )
+        .unwrap();
         assert_eq!(
             out,
             [0x33, 12, 0, 3, b'a', b'/', b'b', 0, 7, b'h', b'e', b'l', b'l', b'o']
@@ -1285,7 +1296,7 @@ mod tests {
             payload: b"hi",
         };
         let mut out = Vec::new();
-        encode_publish(&base, 5, &mut out);
+        encode_publish(&base, 5, &mut out).unwrap();
         assert_eq!(out, [0x30, 6, 0, 1, b't', 0, b'h', b'i']);
 
         let users = vec![(b"k".to_vec(), b"v".to_vec())];
@@ -1303,7 +1314,8 @@ mod tests {
             },
             5,
             &mut out,
-        );
+        )
+        .unwrap();
         let (header, body) = body_of(&out);
         assert_eq!(header.flags, 0x02);
         // Topic, packet identifier, then the property section.
@@ -1685,5 +1697,31 @@ mod tests {
             decode_connect(&trunc),
             Err(WireError::Malformed("truncated will delay interval"))
         );
+    }
+
+    #[test]
+    fn encode_publish_rejects_oversized_remaining() {
+        let payload = vec![0u8; MAX_REMAINING];
+        let mut out = Vec::new();
+        let err = encode_publish(
+            &PublishOut {
+                dup: false,
+                qos: 0,
+                retain: false,
+                topic: "t",
+                packet_id: 0,
+                alias: 0,
+                subscription_id: 0,
+                payload_format: 0,
+                message_expiry: 0,
+                user_properties: &[],
+                payload: &payload,
+            },
+            4,
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(matches!(err, WireError::Malformed(_)));
+        assert!(out.is_empty());
     }
 }

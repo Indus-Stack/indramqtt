@@ -293,7 +293,7 @@ fn round_trip_publish(flags: u8, body: &[u8], level: u8) -> Result<(), String> {
         payload: publish.payload,
     };
     let mut bytes = Vec::new();
-    wire::encode_publish(&out, level, &mut bytes);
+    wire::encode_publish(&out, level, &mut bytes).map_err(|e| format!("encode PUBLISH: {e}"))?;
     let header = wire::fixed_header(&bytes)
         .map_err(|e| format!("encoded PUBLISH header: {e}"))?
         .ok_or_else(|| "encoded PUBLISH header is incomplete".to_string())?;

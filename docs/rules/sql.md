@@ -234,6 +234,7 @@ unmatched
 - `FOREACH ... DO *` is refused. Name the fields or omit `DO`.
 - `FOREACH` never combines with `GROUP BY`.
 - Analytic `OVER` clauses belong to the streaming dialect only.
+- Expressions nest at most 128 levels (`MAX_EXPR_DEPTH`). Deeper expressions return a parse error.
 
 ## Dialect version and accepted contract
 

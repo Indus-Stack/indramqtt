@@ -2011,7 +2011,8 @@ pub(crate) fn encoded_publish_out_len(frame: &BrokerFrame, level: u8) -> Option<
         },
         level,
         &mut out,
-    );
+    )
+    .ok()?;
     Some(out.len())
 }
 
@@ -2114,7 +2115,7 @@ fn encode_frame(frame: &BrokerFrame, level: u8, out: &mut Vec<u8>) -> FrameEffec
             let Some(publish) = decode_publish_out(meta) else {
                 return FrameEffect::Close;
             };
-            wire::encode_publish(
+            if wire::encode_publish(
                 &PublishOut {
                     dup: publish.dup,
                     qos: publish.qos,
@@ -2130,7 +2131,11 @@ fn encode_frame(frame: &BrokerFrame, level: u8, out: &mut Vec<u8>) -> FrameEffec
                 },
                 level,
                 out,
-            );
+            )
+            .is_err()
+            {
+                return FrameEffect::Close;
+            }
             FrameEffect::None
         }
         OpCode::SessionBinding => {

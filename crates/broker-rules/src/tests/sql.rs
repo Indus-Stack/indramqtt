@@ -415,3 +415,62 @@ fn test_normalize_from_target_vectors() {
         "SELECT * FROM stream"
     );
 }
+
+#[test]
+fn test_fallback_sql_depth_bound_rejects_unquoted_and_union_nesting() {
+    let deep_parens = format!("{}1{}", "(".repeat(512), ")".repeat(512));
+    let bare_topic_sql = format!("SELECT 1 FROM bare_topic WHERE {deep_parens}");
+    let union_sql = format!(r#"SELECT 1 FROM "sensors/+" UNION SELECT {deep_parens}"#);
+    let not_chain_sql = format!("SELECT 1 FROM bare_topic WHERE {}true", "NOT ".repeat(512));
+
+    for sql in [&bare_topic_sql, &union_sql, &not_chain_sql] {
+        assert!(
+            parse_rule_sql(sql).is_err(),
+            "parse_rule_sql should reject deep nesting: {sql}"
+        );
+        assert!(
+            rule_sql_sources(sql).is_err(),
+            "rule_sql_sources should reject deep nesting: {sql}"
+        );
+        assert!(
+            parse_rule_sql_for_tester(sql).is_err(),
+            "parse_rule_sql_for_tester should reject deep nesting: {sql}"
+        );
+    }
+}
+
+#[test]
+fn test_fallback_sql_depth_bound_rejects_objects_lexer_tricks_and_unions() {
+    let deep_parens = format!("{}1{}", "(".repeat(512), ")".repeat(512));
+    let obj_sql = format!(
+        "SELECT {}1{} FROM bare_topic",
+        "{a:".repeat(256),
+        "}".repeat(256)
+    );
+    let dash_comment_sql = format!("SELECT 1 FROM bare_topic WHERE 1--{deep_parens}");
+    let quote_escape_sql = format!("SELECT 1 FROM bare_topic WHERE '\\' + {deep_parens}");
+    let union_chain_sql = format!(
+        "SELECT 1 FROM bare_topic{}",
+        " UNION SELECT 1 FROM bare_topic".repeat(256)
+    );
+
+    for sql in [
+        &obj_sql,
+        &dash_comment_sql,
+        &quote_escape_sql,
+        &union_chain_sql,
+    ] {
+        assert!(
+            parse_rule_sql(sql).is_err(),
+            "parse_rule_sql should reject deep nesting: {sql}"
+        );
+        assert!(
+            rule_sql_sources(sql).is_err(),
+            "rule_sql_sources should reject deep nesting: {sql}"
+        );
+        assert!(
+            parse_rule_sql_for_tester(sql).is_err(),
+            "parse_rule_sql_for_tester should reject deep nesting: {sql}"
+        );
+    }
+}
