@@ -57,3 +57,4 @@ mod ta_053;
 mod ta_054;
 mod ta_055;
 mod ta_060;
+mod ta_067;
