@@ -6283,6 +6283,19 @@ where
                     }
                     shared.conns.unregister(frame.header.conn_id);
                     return Ok(());
+                } else if !accepted {
+                    // Close refused connections early so they do not increment active connection stats.
+                    if let Ok(close) = BrokerFrame::new(
+                        OpCode::ConnClose,
+                        frame.header.conn_id,
+                        0,
+                        Bytes::new(),
+                        Bytes::new(),
+                    ) {
+                        let _ = transport.send(close).await;
+                    }
+                    shared.conns.unregister(frame.header.conn_id);
+                    return Ok(());
                 }
                 let active = shared.metrics.inc_connections();
                 shared.stats.set_connections(active.max(0) as u64);

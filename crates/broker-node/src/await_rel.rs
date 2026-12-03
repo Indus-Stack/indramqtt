@@ -1,3 +1,6 @@
+/// Cap the sweep sleep at 30 s so live `await_rel_timeout` updates take effect promptly without busy-polling.
+const AWAIT_REL_SWEEP_SECS: u64 = 30;
+
 /// Periodically check all sessions for QoS 2 inbound entries whose
 /// `arrival_at` timestamp plus `await_rel_timeout` has elapsed.
 /// Expired entries are dropped, `messages_dropped` is incremented,
@@ -22,9 +25,9 @@ pub fn run_await_rel_loop(
         }
         loop {
             let sleep_for = if await_rel_timeout == 0 {
-                std::time::Duration::from_secs(30)
+                std::time::Duration::from_secs(AWAIT_REL_SWEEP_SECS)
             } else {
-                std::time::Duration::from_secs(30)
+                std::time::Duration::from_secs(AWAIT_REL_SWEEP_SECS)
                     .min(std::time::Duration::from_secs(await_rel_timeout))
             };
             tokio::select! {
