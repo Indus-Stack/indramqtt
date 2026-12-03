@@ -274,6 +274,80 @@ pub(crate) async fn on_connect_bind(
     }
 }
 
+/// Incumbent session will captured before `connect_bind` replaces the connection.
+pub(crate) struct IncumbentTakeoverWill {
+    session: Arc<Session>,
+    username: Option<String>,
+    verified_username: Option<String>,
+    peerhost: Option<String>,
+    will: StoredWill,
+    effective_delay: u32,
+}
+
+/// Captures an incumbent connected session's will before bind takeover.
+pub(crate) fn take_incumbent_will(
+    shared: &Shared,
+    tenant: &str,
+    client_id: &str,
+    conn_id: u64,
+) -> Option<IncumbentTakeoverWill> {
+    shared
+        .sessions
+        .get_in_tenant(tenant, client_id)
+        .filter(|s| *s.connected.read() && s.conn_id.read().is_some_and(|id| id != conn_id))
+        .and_then(|s| {
+            s.take_last_will().map(|will| {
+                let effective_delay = s.effective_will_delay_secs(&will);
+                IncumbentTakeoverWill {
+                    session: s.clone(),
+                    username: s.username.read().clone(),
+                    verified_username: s.verified_username.read().clone(),
+                    peerhost: s.peerhost.read().clone(),
+                    will,
+                    effective_delay,
+                }
+            })
+        })
+}
+
+/// Publishes or restores the incumbent will after bind takeover completes.
+pub(crate) async fn finish_incumbent_takeover_will(
+    shared: &Shared,
+    tenant: &str,
+    conn_id: u64,
+    stale_conn: Option<u64>,
+    clean_start: bool,
+    takeover: Option<IncumbentTakeoverWill>,
+) {
+    let Some(t) = takeover else {
+        return;
+    };
+    if !stale_conn.is_some_and(|id| id != conn_id) {
+        return;
+    }
+    // Publish the incumbent will immediately when Clean Start ends the
+    // old session or effective_delay is zero. When clean_start is false
+    // and effective_delay > 0, the new connection resumes the session
+    // before the delay elapses, so suppress the will.
+    if clean_start || t.effective_delay == 0 {
+        let deliveries = publish_session_last_will(
+            shared,
+            &t.session,
+            tenant,
+            t.username.as_deref(),
+            t.verified_username.as_deref(),
+            t.peerhost.as_deref(),
+            t.will,
+        )
+        .await;
+        for (cid, routed) in deliveries {
+            let _ = shared.conns.route(cid, routed);
+        }
+    } else if !t.session.has_will() {
+        t.session.set_last_will(Some(t.will));
+    }
+}
+
 /// Spawns the background reaper that fires expired delayed wills and processes
 /// delayed wills queued by `DELETE /api/v5/clients/{clientid}`.
 pub(crate) fn spawn(shared: Shared) {

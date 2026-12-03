@@ -2639,28 +2639,12 @@ async fn apply_bind_request_inner(
             let is_superuser = verified_connect_username
                 .as_deref()
                 .is_some_and(|name| shared.auth.is_superuser(name));
-            let incumbent_takeover_will = shared
-                .sessions
-                .get_in_tenant(&tenant_for_bind, &req.client_id)
-                .filter(|s| {
-                    *s.connected.read()
-                        && s.conn_id
-                            .read()
-                            .is_some_and(|id| id != frame.header.conn_id)
-                })
-                .and_then(|s| {
-                    s.take_last_will().map(|w| {
-                        let effective_delay = s.effective_will_delay_secs(&w);
-                        (
-                            s.clone(),
-                            s.username.read().clone(),
-                            s.verified_username.read().clone(),
-                            s.peerhost.read().clone(),
-                            w,
-                            effective_delay,
-                        )
-                    })
-                });
+            let incumbent_takeover_will = will_delay::take_incumbent_will(
+                shared,
+                &tenant_for_bind,
+                &req.client_id,
+                frame.header.conn_id,
+            );
             will_delay::on_connect_bind(shared, &tenant_for_bind, &req.client_id, req.clean_start)
                 .await;
             let (session, present, expired_swept, stale_conn) =
@@ -2708,41 +2692,15 @@ async fn apply_bind_request_inner(
                     }
                 }
             }
-            if let Some((
-                incumbent_sess,
-                inc_user,
-                inc_verified,
-                inc_peer,
-                inc_will,
-                effective_delay,
-            )) = incumbent_takeover_will
-            {
-                // Publish the incumbent will immediately when Clean Start ends the
-                // old session or effective_delay is zero. When clean_start is false
-                // and effective_delay > 0, the new connection resumes the session
-                // before the delay elapses, so suppress the will.
-                if stale_conn.is_some_and(|id| id != frame.header.conn_id)
-                    && (req.clean_start || effective_delay == 0)
-                {
-                    let deliveries = publish_session_last_will(
-                        shared,
-                        &incumbent_sess,
-                        &tenant_for_bind,
-                        inc_user.as_deref(),
-                        inc_verified.as_deref(),
-                        inc_peer.as_deref(),
-                        inc_will,
-                    )
-                    .await;
-                    for (conn_id, routed) in deliveries {
-                        let _ = shared.conns.route(conn_id, routed);
-                    }
-                } else if stale_conn.is_some_and(|id| id != frame.header.conn_id)
-                    && !incumbent_sess.has_will()
-                {
-                    incumbent_sess.set_last_will(Some(inc_will));
-                }
-            }
+            will_delay::finish_incumbent_takeover_will(
+                shared,
+                &tenant_for_bind,
+                frame.header.conn_id,
+                stale_conn,
+                req.clean_start,
+                incumbent_takeover_will,
+            )
+            .await;
             // X1-02: version-5 success carries session-present, the
             // granted expiry and the server limits; version-4 success
             // keeps today's 12-byte layout and bytes.

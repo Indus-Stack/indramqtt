@@ -93,7 +93,7 @@ The server-first message carries a nonce, a salt and an iteration count. The cli
 
 ## Session behaviour
 
-Re-authentication does not change the client id or the attributes from CONNECT. Application traffic continues during the exchange. The connection uses the old permissions until the new credential succeeds.
+Re-authentication does not change the client id or the attributes from CONNECT. The connection uses the old permissions until the new credential succeeds.
 
 On success the broker clears the per-client authorization decision cache. It replaces the connection ACL set with the rules that the credential returns. A credential with no ACL rules clears the previous client rules. Read the cache with `GET /api/v5/clients/{clientid}/authorization/cache` and clear it with `DELETE /api/v5/clients/{clientid}/authorization/cache`.
 
