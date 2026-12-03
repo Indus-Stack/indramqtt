@@ -635,6 +635,11 @@ struct FakeState {
 /// Source: common server request cap.
 const MAX_FAKE_BODY_BYTES: usize = 1_048_576;
 
+/// Maximum fake request header kept in memory (64 KiB).
+/// Reason: 64 KiB caps a hostile header.
+/// Source: common server header cap.
+const MAX_FAKE_HEADER_BYTES: usize = 65_536;
+
 /// Serves one HTTP exchange against the expected Basic value.
 /// Records the path and body only when the credential matches.
 async fn serve_fake(mut stream: tokio::net::TcpStream, state: Arc<FakeState>, slow: bool) {
@@ -648,9 +653,7 @@ async fn serve_fake(mut stream: tokio::net::TcpStream, state: Arc<FakeState>, sl
             Ok(Ok(_)) => raw.push(byte[0]),
             _ => return,
         }
-        // Reason: 64 KiB caps a hostile header.
-        // Source: common server header cap.
-        if raw.len() > 65_536 {
+        if raw.len() > MAX_FAKE_HEADER_BYTES {
             return;
         }
         if raw.ends_with(b"\r\n\r\n") {
@@ -1105,20 +1108,17 @@ async fn greptimedb_buffer_capacity_fails_closed_through_broker() {
             "ce2-greptime-buf",
         )
         .await;
-    // Publish all six rows on one socket.
-    // The first two rows fill the buffer, so the linger sweep skips it.
-    // Reason: 2 ms keeps the two buffered stamps in different milliseconds.
-    // Source: server last-row merge on one series.
-    const ROW_SPACING: Duration = Duration::from_millis(2);
+    // Publish all six rows in one tight loop on a single socket after the
+    // queue starts empty, so the first two fill buffer_capacity=2 well
+    // inside the 50 ms linger window and the remaining four fail closed.
+    // Distinct device names keep the two buffered rows separate under
+    // last-row merge without sleeping inside the linger window.
     let mut publisher = broker.connect("ce2-greptime-buf-pub").await;
     for value in 1..=6 {
-        if value > 1 {
-            tokio::time::sleep(ROW_SPACING).await;
-        }
         publisher
             .publish(
                 "ce2/greptime/buf",
-                format!(r#"{{"device": "dev-f", "val": 1.0, "seq": {value}}}"#).as_bytes(),
+                format!(r#"{{"device": "dev-f-{value}", "val": 1.0, "seq": {value}}}"#).as_bytes(),
                 0,
             )
             .await;

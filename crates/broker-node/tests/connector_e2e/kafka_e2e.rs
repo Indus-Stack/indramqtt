@@ -70,6 +70,14 @@ const CLIENT_ID: &str = "ce2-kafka-e2e";
 /// Reason: a second id proves each id delivers.
 /// Source: ticket client_id case.
 const CLIENT_ID_ONE: &str = "ce2-kafka-e2e-one";
+/// Connector partition count that differs from PARTITIONS and exceeds 1.
+/// Reason: proves placement uses the connector setting, not the 1 default.
+/// Source: ticket partitions case.
+const CONNECTOR_PARTITIONS: u32 = 5;
+/// Sample count for random partitioning (all-same chance 1 / 6^31).
+/// Reason: makes single-partition coincidence astronomically negligible.
+/// Source: ticket random_partition case.
+const RANDOM_SAMPLES: usize = 32;
 
 /// Computes Kafka murmur2 for one key.
 /// Mirrors the sink logic for verification.
@@ -376,7 +384,8 @@ async fn kafka_forward_through_broker() {
     assert_topic_partitions(&bootstrap, &one_topic, PARTITIONS).await;
 
     let broker = TestBroker::start("").await;
-    let fwd_config = kafka_config(&bootstrap, &fwd_topic);
+    let mut fwd_config = kafka_config(&bootstrap, &fwd_topic);
+    fwd_config["partitions"] = json!(CONNECTOR_PARTITIONS);
     broker
         .create_connector("ce2-kafka-fwd", "kafka", fwd_config)
         .await;
@@ -456,10 +465,14 @@ async fn kafka_forward_through_broker() {
         (0..PARTITIONS).contains(&first[0].partition),
         "partition stays in range"
     );
-    // Exact murmur2 match proves the connector used PARTITIONS.
-    // Reason: a wrong count hashes to another partition.
-    // Source: kafka sink partition path.
-    let expected = partition_for_key(Some(b"fwd-1"), PARTITIONS as u32);
+    // Exact murmur2 match with CONNECTOR_PARTITIONS proves the connector
+    // applied its own partition count instead of defaulting to 1 (-1).
+    let expected = partition_for_key(Some(b"fwd-1"), CONNECTOR_PARTITIONS);
+    assert_ne!(
+        expected,
+        partition_for_key(Some(b"fwd-1"), PARTITIONS as u32),
+        "connector partition count must differ from topic default placement"
+    );
     assert_eq!(
         first[0].partition, expected,
         "partitions setting places the key"
@@ -726,7 +739,7 @@ async fn kafka_random_partition_through_broker() {
         .await;
 
     let mut publisher = broker.connect("ce2-kafka-random-pub").await;
-    for seq in 0..6 {
+    for seq in 0..RANDOM_SAMPLES {
         publisher
             .publish(
                 "ce2/kafka/random",
@@ -736,8 +749,14 @@ async fn kafka_random_partition_through_broker() {
             .await;
     }
     drop(publisher);
-    let (records, _) =
-        consume_keys(&bootstrap, &topic, "random", &[("rnd-same", 6)], CONSUME).await;
+    let (records, _) = consume_keys(
+        &bootstrap,
+        &topic,
+        "random",
+        &[("rnd-same", RANDOM_SAMPLES)],
+        CONSUME,
+    )
+    .await;
     let mut parts: Vec<i32> = records
         .iter()
         .filter(|record| record.key == b"rnd-same")
@@ -1664,6 +1683,391 @@ async fn pv06_kafka_source_delivery_headers_template_offset_and_disable() {
         .expect("re-enabled source delivers record 3");
     assert_eq!(t3, "pv06/out/after");
     assert_eq!(p3, b"while-disabled");
+
+    broker.finish().await;
+}
+
+/// Maximum wire frame accepted by the local Kafka wire observer (8 MiB).
+const MAX_WIRE_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ObservedProduce {
+    client_id: String,
+    acks: i16,
+    topic: String,
+}
+
+async fn wire_read_frame(stream: &mut tokio::net::TcpStream) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut len_buf = [0u8; 4];
+    stream.read_exact(&mut len_buf).await.ok()?;
+    let len = i32::from_be_bytes(len_buf);
+    if len < 0 || len as usize > MAX_WIRE_FRAME_BYTES {
+        return None;
+    }
+    let mut frame = vec![0u8; len as usize];
+    stream.read_exact(&mut frame).await.ok()?;
+    Some(frame)
+}
+
+async fn wire_write_frame(stream: &mut tokio::net::TcpStream, body: &[u8]) -> bool {
+    use tokio::io::AsyncWriteExt;
+    let mut framed = (body.len() as i32).to_be_bytes().to_vec();
+    framed.extend_from_slice(body);
+    stream.write_all(&framed).await.is_ok()
+}
+
+fn wire_read_str(frame: &[u8], pos: &mut usize) -> Option<String> {
+    if *pos + 2 > frame.len() {
+        return None;
+    }
+    let len = i16::from_be_bytes([frame[*pos], frame[*pos + 1]]);
+    if len < 0 {
+        return None;
+    }
+    *pos += 2;
+    let len = len as usize;
+    if *pos + len > frame.len() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&frame[*pos..*pos + len]).to_string();
+    *pos += len;
+    Some(text)
+}
+
+/// Minimal Kafka wire observer for ApiVersions (v0-v3), Metadata (v0-v1),
+/// and Produce (v0-v3) that records the applied `client_id` and `acks`
+/// from real `KafkaSink` Produce requests.
+struct KafkaWireObserver {
+    port: u16,
+    observed: std::sync::Arc<std::sync::Mutex<Vec<ObservedProduce>>>,
+    _task: tokio::task::JoinHandle<()>,
+    connections: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl Drop for KafkaWireObserver {
+    fn drop(&mut self) {
+        self._task.abort();
+        let mut connections = self
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for connection in connections.drain(..) {
+            connection.abort();
+        }
+    }
+}
+
+impl KafkaWireObserver {
+    async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind wire observer");
+        let port = listener.local_addr().expect("observer addr").port();
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let connections: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let task_observed = std::sync::Arc::clone(&observed);
+        let task_connections = std::sync::Arc::clone(&connections);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let observed = std::sync::Arc::clone(&task_observed);
+                let connection = tokio::spawn(async move {
+                    loop {
+                        let Some(frame) = wire_read_frame(&mut stream).await else {
+                            break;
+                        };
+                        if frame.len() < 8 {
+                            break;
+                        }
+                        let api_key = i16::from_be_bytes([frame[0], frame[1]]);
+                        let api_version = i16::from_be_bytes([frame[2], frame[3]]);
+                        let correlation = [frame[4], frame[5], frame[6], frame[7]];
+                        let mut response = correlation.to_vec();
+                        match api_key {
+                            18 => {
+                                if api_version > 3 {
+                                    break;
+                                }
+                                let apis: &[(i16, i16, i16)] = &[(0, 0, 3), (3, 0, 1), (18, 0, 3)];
+                                response.extend_from_slice(&0i16.to_be_bytes());
+                                if api_version >= 3 {
+                                    let mut len = (apis.len() + 1) as u32;
+                                    loop {
+                                        let mut byte = (len & 0x7F) as u8;
+                                        len >>= 7;
+                                        if len != 0 {
+                                            byte |= 0x80;
+                                        }
+                                        response.push(byte);
+                                        if len == 0 {
+                                            break;
+                                        }
+                                    }
+                                    for (key, min, max) in apis {
+                                        response.extend_from_slice(&key.to_be_bytes());
+                                        response.extend_from_slice(&min.to_be_bytes());
+                                        response.extend_from_slice(&max.to_be_bytes());
+                                        response.push(0);
+                                    }
+                                    response.extend_from_slice(&0i32.to_be_bytes());
+                                    response.push(0);
+                                } else {
+                                    response.extend_from_slice(&(apis.len() as i32).to_be_bytes());
+                                    for (key, min, max) in apis {
+                                        response.extend_from_slice(&key.to_be_bytes());
+                                        response.extend_from_slice(&min.to_be_bytes());
+                                        response.extend_from_slice(&max.to_be_bytes());
+                                    }
+                                    if api_version >= 1 {
+                                        response.extend_from_slice(&0i32.to_be_bytes());
+                                    }
+                                }
+                                if !wire_write_frame(&mut stream, &response).await {
+                                    break;
+                                }
+                            }
+                            3 => {
+                                if api_version > 1 || frame.len() < 12 {
+                                    break;
+                                }
+                                let mut pos = 8;
+                                let Some(_) = wire_read_str(&frame, &mut pos) else {
+                                    break;
+                                };
+                                if pos + 4 > frame.len() {
+                                    break;
+                                }
+                                let count = i32::from_be_bytes([
+                                    frame[pos],
+                                    frame[pos + 1],
+                                    frame[pos + 2],
+                                    frame[pos + 3],
+                                ]);
+                                pos += 4;
+                                let mut topics = Vec::new();
+                                if count > 0 && count as usize <= 1024 {
+                                    let mut ok = true;
+                                    for _ in 0..count as usize {
+                                        let Some(topic) = wire_read_str(&frame, &mut pos) else {
+                                            ok = false;
+                                            break;
+                                        };
+                                        topics.push(topic);
+                                    }
+                                    if !ok {
+                                        break;
+                                    }
+                                }
+                                response.extend_from_slice(&1i32.to_be_bytes());
+                                response.extend_from_slice(&0i32.to_be_bytes());
+                                let host = b"127.0.0.1";
+                                response.extend_from_slice(&(host.len() as i16).to_be_bytes());
+                                response.extend_from_slice(host);
+                                response.extend_from_slice(&(port as i32).to_be_bytes());
+                                if api_version == 1 {
+                                    response.extend_from_slice(&(-1i16).to_be_bytes());
+                                    response.extend_from_slice(&0i32.to_be_bytes());
+                                }
+                                response.extend_from_slice(&(topics.len() as i32).to_be_bytes());
+                                for topic in &topics {
+                                    response.extend_from_slice(&0i16.to_be_bytes());
+                                    response.extend_from_slice(&(topic.len() as i16).to_be_bytes());
+                                    response.extend_from_slice(topic.as_bytes());
+                                    if api_version == 1 {
+                                        response.push(0);
+                                    }
+                                    response.extend_from_slice(&PARTITIONS.to_be_bytes());
+                                    for partition in 0..PARTITIONS {
+                                        response.extend_from_slice(&0i16.to_be_bytes());
+                                        response.extend_from_slice(&partition.to_be_bytes());
+                                        response.extend_from_slice(&0i32.to_be_bytes());
+                                        response.extend_from_slice(&1i32.to_be_bytes());
+                                        response.extend_from_slice(&0i32.to_be_bytes());
+                                        response.extend_from_slice(&1i32.to_be_bytes());
+                                        response.extend_from_slice(&0i32.to_be_bytes());
+                                    }
+                                }
+                                if !wire_write_frame(&mut stream, &response).await {
+                                    break;
+                                }
+                            }
+                            0 => {
+                                if api_version > 3 || frame.len() < 14 {
+                                    break;
+                                }
+                                let mut pos = 8;
+                                let Some(client_id) = wire_read_str(&frame, &mut pos) else {
+                                    break;
+                                };
+                                if api_version >= 2 {
+                                    if pos + 2 > frame.len() {
+                                        break;
+                                    }
+                                    let len = i16::from_be_bytes([frame[pos], frame[pos + 1]]);
+                                    pos += 2;
+                                    if len >= 0 {
+                                        if pos + len as usize > frame.len() {
+                                            break;
+                                        }
+                                        pos += len as usize;
+                                    }
+                                }
+                                if pos + 10 > frame.len() {
+                                    break;
+                                }
+                                let acks = i16::from_be_bytes([frame[pos], frame[pos + 1]]);
+                                pos += 2 + 4;
+                                let topic_count = i32::from_be_bytes([
+                                    frame[pos],
+                                    frame[pos + 1],
+                                    frame[pos + 2],
+                                    frame[pos + 3],
+                                ]);
+                                pos += 4;
+                                if topic_count != 1 {
+                                    break;
+                                }
+                                let Some(topic) = wire_read_str(&frame, &mut pos) else {
+                                    break;
+                                };
+                                observed
+                                    .lock()
+                                    .expect("observer records")
+                                    .push(ObservedProduce {
+                                        client_id,
+                                        acks,
+                                        topic: topic.clone(),
+                                    });
+                                // Kafka protocol: acks=0 expects no ProduceResponse.
+                                if acks != 0 {
+                                    response.extend_from_slice(&1i32.to_be_bytes());
+                                    response.extend_from_slice(&(topic.len() as i16).to_be_bytes());
+                                    response.extend_from_slice(topic.as_bytes());
+                                    response.extend_from_slice(&1i32.to_be_bytes());
+                                    response.extend_from_slice(&0i32.to_be_bytes());
+                                    response.extend_from_slice(&0i16.to_be_bytes());
+                                    response.extend_from_slice(&1i64.to_be_bytes());
+                                    if api_version >= 2 {
+                                        response.extend_from_slice(&(-1i64).to_be_bytes());
+                                        response.extend_from_slice(&(-1i64).to_be_bytes());
+                                    }
+                                    if api_version >= 1 {
+                                        response.extend_from_slice(&0i32.to_be_bytes());
+                                    }
+                                    if !wire_write_frame(&mut stream, &response).await {
+                                        break;
+                                    }
+                                }
+                            }
+                            _ => break,
+                        }
+                    }
+                });
+                task_connections
+                    .lock()
+                    .expect("observer tracks connections")
+                    .push(connection);
+            }
+        });
+        Self {
+            port,
+            observed,
+            _task: task,
+            connections,
+        }
+    }
+
+    fn snapshot(&self) -> Vec<ObservedProduce> {
+        self.observed.lock().expect("observer reads").clone()
+    }
+}
+
+/// Proves that `client_id` and `acks` configured on the Kafka connector
+/// are applied on the real wire path from MQTT publish to Kafka ProduceRequest.
+#[tokio::test]
+async fn kafka_client_id_and_acks_wire_through_broker() {
+    let observer = KafkaWireObserver::start().await;
+    let bootstrap = format!("127.0.0.1:{}", observer.port);
+    let broker = TestBroker::start("").await;
+
+    let mut cfg_acks_one = kafka_config(&bootstrap, "wire-topic-1");
+    cfg_acks_one["client_id"] = json!(CLIENT_ID);
+    cfg_acks_one["acks"] = json!("1");
+    cfg_acks_one["partitions"] = json!(CONNECTOR_PARTITIONS);
+    broker
+        .create_connector("ce2-kafka-wire-1", "kafka", cfg_acks_one)
+        .await;
+    broker
+        .create_forward_rule(
+            "ce2-kafka-wire-1-rule",
+            "ce2/kafka/wire1",
+            "ce2-kafka-wire-1",
+        )
+        .await;
+
+    let mut cfg_acks_zero = kafka_config(&bootstrap, "wire-topic-0");
+    cfg_acks_zero["client_id"] = json!(CLIENT_ID_ONE);
+    cfg_acks_zero["acks"] = json!("0");
+    cfg_acks_zero["partitions"] = json!(CONNECTOR_PARTITIONS);
+    broker
+        .create_connector("ce2-kafka-wire-0", "kafka", cfg_acks_zero)
+        .await;
+    broker
+        .create_forward_rule(
+            "ce2-kafka-wire-0-rule",
+            "ce2/kafka/wire0",
+            "ce2-kafka-wire-0",
+        )
+        .await;
+
+    broker
+        .publish(
+            "ce2-kafka-wire-pub-1",
+            "ce2/kafka/wire1",
+            br#"{"device_id":"w1","seq":1}"#,
+            0,
+        )
+        .await;
+    broker
+        .publish(
+            "ce2-kafka-wire-pub-0",
+            "ce2/kafka/wire0",
+            br#"{"device_id":"w0","seq":2}"#,
+            0,
+        )
+        .await;
+
+    let deadline = Instant::now() + CONSUME;
+    let captured = loop {
+        let rows = observer.snapshot();
+        let has_one = rows.iter().any(|r| r.topic == "wire-topic-1");
+        let has_zero = rows.iter().any(|r| r.topic == "wire-topic-0");
+        if has_one && has_zero {
+            break rows;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for wire ProduceRequests; got {rows:?}"
+        );
+        tokio::time::sleep(ASSIGN_POLL).await;
+    };
+
+    assert!(
+        captured
+            .iter()
+            .any(|r| r.topic == "wire-topic-1" && r.client_id == CLIENT_ID && r.acks == 1),
+        "wire-topic-1 must observe client_id={CLIENT_ID} and acks=1; got {captured:?}"
+    );
+    assert!(
+        captured
+            .iter()
+            .any(|r| r.topic == "wire-topic-0" && r.client_id == CLIENT_ID_ONE && r.acks == 0),
+        "wire-topic-0 must observe client_id={CLIENT_ID_ONE} and acks=0; got {captured:?}"
+    );
 
     broker.finish().await;
 }
