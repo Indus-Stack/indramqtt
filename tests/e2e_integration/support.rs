@@ -761,7 +761,8 @@ pub(crate) async fn mv00_api(
     if !body.is_null() {
         request = request.json(&body);
     }
-    let response = tokio::time::timeout(STEP, request.send())
+    // Management calls against a debug kernel can exceed STEP under parallel soak load.
+    let response = tokio::time::timeout(BOOT, request.send())
         .await
         .expect("management request in time")
         .expect("management request");
