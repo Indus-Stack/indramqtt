@@ -229,3 +229,6 @@ scylla = { version = "1.9" }
 # The Oracle e2e helper reads rows back through this driver.
 # The version matches crates/broker-connectors-enterprise.
 oracle-rs = { version = "0.1" }
+# The Pulsar e2e helper reads messages back through this driver.
+# The version and features match crates/broker-connectors-enterprise.
+pulsar = { version = "6", default-features = false, features = ["tokio-runtime", "protobuf-src"] }

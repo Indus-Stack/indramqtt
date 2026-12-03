@@ -44,5 +44,7 @@ mod oracle_e2e;
 mod pending_bound_e2e;
 #[path = "connector_e2e/postgres_e2e.rs"]
 mod postgres_e2e;
+#[path = "connector_e2e/pulsar_e2e.rs"]
+mod pulsar_e2e;
 #[path = "connector_e2e/shutdown_flush_e2e.rs"]
 mod shutdown_flush_e2e;

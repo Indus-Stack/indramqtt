@@ -740,3 +740,57 @@ test = "oracle_timeout_through_broker"
 
 [items."oracle.tls"]
 not_built = { file = "crates/broker-connectors-enterprise/src/oracle.rs", line = 29, reason = "OracleSinkConfig has no tls field; ORDS uses reqwest defaults and TNS uses driver defaults" }
+
+[items."pulsar.service_url"]
+test = "pulsar_forward_through_broker"
+
+[items."pulsar.tenant"]
+test = "pulsar_forward_through_broker"
+
+[items."pulsar.namespace"]
+test = "pulsar_forward_through_broker"
+
+[items."pulsar.topic"]
+test = "pulsar_forward_through_broker"
+
+[items."pulsar.auth"]
+test = "pulsar_forward_through_broker"
+
+[items."pulsar.auth.None"]
+test = "pulsar_forward_through_broker"
+
+[items."pulsar.auth.Token"]
+test = "pulsar_auth_token_through_api"
+
+[items."pulsar.partition_key_template"]
+test = "pulsar_key_strategy_properties_through_broker"
+
+[items."pulsar.strategy"]
+test = "pulsar_key_strategy_properties_through_broker"
+
+[items."pulsar.properties"]
+test = "pulsar_key_strategy_properties_through_broker"
+
+[items."pulsar.batch_size"]
+test = "pulsar_batch_size_through_broker"
+
+[items."pulsar.batch_bytes"]
+test = "pulsar_batch_bytes_through_broker"
+
+[items."pulsar.linger_ms"]
+test = "pulsar_linger_through_broker"
+
+[items."pulsar.max_retries"]
+test = "pulsar_retry_through_broker"
+
+[items."pulsar.initial_backoff_ms"]
+test = "pulsar_retry_through_broker"
+
+[items."pulsar.max_backoff_ms"]
+test = "pulsar_retry_through_broker"
+
+[items."pulsar.timeout_ms"]
+test = "pulsar_timeout_through_broker"
+
+[items."pulsar.tls"]
+not_built = { file = "crates/broker-connectors-enterprise/src/pulsar.rs", line = 160, reason = "PulsarSinkConfig has no tls field" }

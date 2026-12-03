@@ -1646,6 +1646,7 @@ dependencies = [
  "picky-asn1",
  "picky-asn1-der",
  "picky-krb",
+ "pulsar",
  "rand 0.10.2",
  "rcgen",
  "rdkafka",
