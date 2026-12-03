@@ -24,6 +24,8 @@ mod iotdb_e2e;
 mod kafka_e2e;
 #[path = "connector_e2e/lf01_connector_core_e2e.rs"]
 mod lf01_connector_core_e2e;
+#[path = "connector_e2e/lf08_topic_path_e2e.rs"]
+mod lf08_topic_path_e2e;
 #[path = "connector_e2e/mn10_e2e.rs"]
 mod mn10_e2e;
 #[path = "connector_e2e/mongodb_e2e.rs"]

@@ -1327,3 +1327,36 @@ async fn ro01_inflight_window_one_keeps_publish_order() {
     assert_eq!(status, 204);
     kernel.finish().await;
 }
+
+#[tokio::test]
+async fn lf08_malformed_batch_timeout_ms_refused_and_integer_accepted() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let kernel = spawn_kernel("").await;
+    let conn =
+        serde_json::json!({"name": "lf08-c", "type": "webhook", "url": format!("http://{addr}")});
+    let (s, b) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/connectors", conn).await;
+    assert_eq!(s, 201, "{b}");
+    let mut act = serde_json::json!({
+        "name": "lf08-a", "type": "webhook", "connector": "lf08-c",
+        "parameters": {"path": "/lf08"}, "resource_opts": {"batch_timeout_ms": "bad"},
+    });
+    let (s, b) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/actions",
+        act.clone(),
+    )
+    .await;
+    assert_eq!(s, 400, "malformed batch_timeout_ms refused: {b}");
+    assert!(
+        b.to_string().contains("batch_timeout_ms"),
+        "names batch_timeout_ms: {b}"
+    );
+    act["resource_opts"]["batch_timeout_ms"] = serde_json::json!(1000);
+    let (s, b) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/actions", act).await;
+    assert_eq!(s, 201, "valid batch_timeout_ms accepted: {b}");
+    kernel.finish().await;
+}
