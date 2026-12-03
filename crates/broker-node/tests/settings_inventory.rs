@@ -443,8 +443,9 @@ async fn ldap_file_pool_and_timeouts_reach_live_authenticator() {
 }
 
 // Returns a stable copy of the kernel binary under test.
-// Reason: the gate host can remove target artifacts while a test runs.
-// Source: CE-01.gates.log lines 40-51.
+// Reason: copying the built binary to a per-process temp directory prevents
+// concurrent rebuilds or target-directory cleanups from removing or overwriting
+// the executable while the test spawns and runs it.
 fn stable_kernel_binary() -> &'static Path {
     static STABLE: OnceLock<std::path::PathBuf> = OnceLock::new();
     STABLE.get_or_init(|| {
