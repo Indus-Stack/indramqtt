@@ -151,4 +151,32 @@ async fn rule_eval_bench() {
     println!("BENCH rule_eval_p50_ns {:.1} ns", p50_ns);
     println!("BENCH rule_eval_p99_ns {:.1} ns", p99_ns);
     println!("BENCH rule_eval_max_ns {:.1} ns", max_ns);
+
+    // Empty transform chain check (SA-11 / MN2-04): one atomic pointer load
+    // plus length check via `has_transforms()` without Arc refcount writes.
+    let empty_engine = RuleEngine::new(QUEUE_CAPACITY, BackpressurePolicy::DropOldest);
+    // Timed empty-chain checks. Reason: one atomic load plus length check
+    // takes nanoseconds, so 1,000,000 iterations give a stable per-message
+    // average without measurable overhead. Source: MN2-04 item 2 (SA-11
+    // empty-chain BENCH requirement). Fixed sample size, not an SLO.
+    const EMPTY_CHAIN_ITERS: usize = 1_000_000;
+    for _ in 0..WARMUP_ITERS {
+        assert!(!black_box(empty_engine.has_transforms()));
+    }
+    let empty_wall = Instant::now();
+    for _ in 0..EMPTY_CHAIN_ITERS {
+        assert!(!black_box(empty_engine.has_transforms()));
+    }
+    let empty_elapsed = empty_wall.elapsed();
+    let empty_secs = empty_elapsed.as_secs_f64().max(f64::EPSILON);
+    let empty_per_sec = EMPTY_CHAIN_ITERS as f64 / empty_secs;
+    let empty_ns_per_msg = empty_elapsed.as_nanos() as f64 / EMPTY_CHAIN_ITERS as f64;
+    println!(
+        "BENCH empty_transform_chain_ns_per_msg {:.2} ns",
+        empty_ns_per_msg
+    );
+    println!(
+        "BENCH empty_transform_chain_per_sec {:.0} ops/s",
+        empty_per_sec
+    );
 }

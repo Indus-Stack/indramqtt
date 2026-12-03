@@ -2431,7 +2431,6 @@ class InventoryEntry(unittest.TestCase):
                       + secrets.token_hex(20) + '"\npool_size=1\nconnect_timeout_ms=1000\nread_timeout_ms=100\n')
         ready = threading.Event()
         answers = []
-        completed = []
         errors = []
 
         def connect(index):
@@ -2440,8 +2439,6 @@ class InventoryEntry(unittest.TestCase):
                 answers.append(b.connect("ldap-pool-" + str(index), authenticated=True)[1])
             except Exception as error:
                 errors.append(type(error).__name__)
-            finally:
-                completed.append(time.monotonic())
 
         workers = [threading.Thread(target=connect, args=(index,), daemon=True)
                    for index in range(3)]
