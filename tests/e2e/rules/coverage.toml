@@ -361,3 +361,33 @@ case = "rf2_07_jq_2"
 [items."fn:unescape"]
 test = "rf2_07_rule_string_advanced_through_broker"
 case = "rf2_07_unescape"
+
+# --- RF2-09: 9. Arrays ---
+
+[items."fn:nth(n, list)"]
+test = "rf2_09_array_functions_differential_through_broker"
+case = "rf2_09_nth_normal"
+
+[items."fn:length(list)"]
+test = "rf2_09_array_functions_differential_through_broker"
+case = "rf2_09_length_normal"
+
+[items."fn:sublist(len, list)"]
+test = "rf2_09_array_functions_differential_through_broker"
+case = "rf2_09_sublist2_normal"
+
+[items."fn:sublist(start, len, list)"]
+test = "rf2_09_array_functions_differential_through_broker"
+case = "rf2_09_sublist3_normal"
+
+[items."fn:first(list)"]
+test = "rf2_09_array_functions_differential_through_broker"
+case = "rf2_09_first_normal"
+
+[items."fn:last(list)"]
+test = "rf2_09_array_functions_differential_through_broker"
+case = "rf2_09_last_normal"
+
+[items."fn:contains(elm, list)"]
+test = "rf2_09_array_functions_differential_through_broker"
+case = "rf2_09_contains_normal"

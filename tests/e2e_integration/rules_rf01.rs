@@ -374,7 +374,11 @@ async fn rf01_rule_expected_differential_cases_through_broker() {
 
     for case in &cases {
         let cid = case["id"].as_str().unwrap_or("");
-        if cid == "arithmetic_ops" || cid.starts_with("rf2_05_") || cid.starts_with("rf2_07_") {
+        if cid == "arithmetic_ops"
+            || cid.starts_with("rf2_05_")
+            || cid.starts_with("rf2_07_")
+            || cid.starts_with("rf2_09_")
+        {
             continue;
         }
         run_expected_case(&kernel, &mut sub, &mut pub_sock, &mut pid, case).await;

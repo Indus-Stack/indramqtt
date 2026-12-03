@@ -289,6 +289,7 @@ mod rules_rf01;
 mod rules_rf2_03;
 mod rules_rf2_05;
 mod rules_rf2_07;
+mod rules_rf2_09;
 mod runtime;
 mod sharding;
 mod sources;
