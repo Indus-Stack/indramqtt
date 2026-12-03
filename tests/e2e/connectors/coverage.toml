@@ -794,3 +794,22 @@ test = "pulsar_timeout_through_broker"
 
 [items."pulsar.tls"]
 not_built = { file = "crates/broker-connectors-enterprise/src/pulsar.rs", line = 160, reason = "PulsarSinkConfig has no tls field" }
+
+# rabbitmq
+[items."rabbitmq.endpoint"]
+test = "rabbitmq_end_to_end_through_broker"
+
+[items."rabbitmq.exchange"]
+test = "rabbitmq_end_to_end_through_broker"
+
+[items."rabbitmq.routing_key_template"]
+test = "rabbitmq_end_to_end_through_broker"
+
+[items."rabbitmq.delivery_mode"]
+test = "rabbitmq_delivery_mode_through_broker"
+
+[items."rabbitmq.extra_headers"]
+test = "rabbitmq_extra_headers_through_broker"
+
+[items."rabbitmq.payload_template"]
+test = "rabbitmq_payload_template_through_broker"

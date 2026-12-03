@@ -1638,6 +1638,7 @@ dependencies = [
  "futures",
  "http",
  "jsonwebtoken",
+ "lapin",
  "mongodb",
  "mysql_async",
  "openssl",

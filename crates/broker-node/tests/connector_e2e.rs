@@ -46,5 +46,7 @@ mod pending_bound_e2e;
 mod postgres_e2e;
 #[path = "connector_e2e/pulsar_e2e.rs"]
 mod pulsar_e2e;
+#[path = "connector_e2e/rabbitmq_e2e.rs"]
+mod rabbitmq_e2e;
 #[path = "connector_e2e/shutdown_flush_e2e.rs"]
 mod shutdown_flush_e2e;
