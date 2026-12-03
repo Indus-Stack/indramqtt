@@ -360,16 +360,16 @@ test = "iotdb_batch_size_through_broker"
 test = "iotdb_batch_bytes_through_broker"
 
 [items."iotdb.linger_ms"]
-not_built = { file = "crates/broker-connectors-enterprise/src/iotdb.rs", line = 797, reason = "the sink has no background timer to flush on linger_ms alone" }
+not_built = { file = "crates/broker-connectors-enterprise/src/iotdb.rs", line = 821, reason = "the sink flushes only from send or send_batch and has no background timer to flush on linger_ms alone" }
 
 [items."iotdb.max_retries"]
 test = "iotdb_retry_through_broker"
 
 [items."iotdb.initial_backoff_ms"]
-test = "iotdb_retry_through_broker"
+not_built = { file = "crates/broker-connectors-enterprise/src/iotdb.rs", line = 649, reason = "ruling 2026-11-16 (b).4 forbids an assertion on backoff times; accepted, stored and returned via HTTP API (live effect is not measured)" }
 
 [items."iotdb.max_backoff_ms"]
-test = "iotdb_retry_through_broker"
+not_built = { file = "crates/broker-connectors-enterprise/src/iotdb.rs", line = 650, reason = "ruling 2026-11-16 (b).4 forbids an assertion on backoff times; accepted, stored and returned via HTTP API (live effect is not measured)" }
 
 [items."iotdb.timeout_ms"]
 not_built = { file = "crates/broker-api/src/lib.rs", line = 2395, reason = "live timeout requires docker pause or a delay server not available in qualification; setting is proved through HTTP API per ruling (b).7" }
