@@ -3553,6 +3553,12 @@ impl RuleEngine {
         self.engine_config.store(Arc::new(conf));
     }
 
+    /// Lock-free reader for the live SSRF configuration snapshot.
+    pub fn ssrf_reader(&self) -> Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync> {
+        let handle = Arc::clone(&self.engine_config);
+        Arc::new(move || handle.load().ssrf.clone())
+    }
+
     /// Swap the ingress transformation chain (W3-32). Management-plane
     /// and boot only: every validated transform create/replace swaps the
     /// whole ordered chain, and boot rebuilds it once from the registry

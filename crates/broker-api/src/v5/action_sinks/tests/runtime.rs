@@ -398,6 +398,7 @@ async fn runtime_closed_inflight_subtracts_each_batch_row_from_queuing_once() {
         health: ActionHealth::new(),
         health_target: None,
         health_timeout: None,
+        ssrf_reader: Arc::new(broker_config::SsrfConf::default),
     });
     let topic = Topic::new("t/closed").expect("topic");
     let batch: Vec<QueuedMessage> = (0..5)

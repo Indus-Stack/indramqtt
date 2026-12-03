@@ -1737,6 +1737,22 @@ async fn create_connector(
             return bad_request(message);
         }
     }
+    let ssrf_kind = match kind.as_str() {
+        "webhook" | "http" | "rest" => Some("webhook"),
+        "mqtt_bridge" | "mqtt-bridge" | "bridge" => Some("mqtt"),
+        _ => None,
+    };
+    if let Some(ssrf_kind) = ssrf_kind {
+        let settings = state.rule_engine_config.get();
+        if let Some(host) =
+            v5::connector_ssrf::refused_target(&req.config, ssrf_kind, &settings.ssrf)
+        {
+            return bad_request(format!(
+                "connector {:?} target {host} is denied by the SSRF request-filter policy",
+                req.id
+            ));
+        }
+    }
     let built = build_connector(&req).await;
     match built {
         Ok((kind, sink)) => {
@@ -1982,8 +1998,12 @@ pub async fn build_connector(
                 config
                     .validate()
                     .map_err(|e| format!("invalid webhook config: {e}"))?;
+                let client = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .map_err(|e| format!("invalid webhook client: {e}"))?;
                 let transport = std::sync::Arc::new(
-                    broker_connectors::ReqwestHttpTransport::new(&config, reqwest::Client::new())
+                    broker_connectors::ReqwestHttpTransport::new(&config, client)
                         .map_err(|e| format!("invalid webhook transport: {e}"))?,
                 );
                 let sink = broker_connectors::HttpSink::new(config, transport)

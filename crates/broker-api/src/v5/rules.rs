@@ -3437,6 +3437,7 @@ fn normalize_connector_document(conn_type: &str, body: &mut serde_json::Value) {
 fn webhook_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(broker_connectors::DEFAULT_WEBHOOK_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_default()
 }
@@ -9381,7 +9382,7 @@ async fn probe_http_root(target: &str, use_tls: bool) -> Result<(), String> {
 /// every certificate in the file. An unreadable file trusts no root, so
 /// the probe fails closed. Without the variable the default roots stay.
 pub(crate) fn probe_http_client() -> reqwest::Client {
-    let mut builder = reqwest::Client::builder();
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
     if let Some(path) = std::env::var_os("SSL_CERT_FILE") {
         builder = builder.tls_built_in_root_certs(false);
         if let Ok(pem) = std::fs::read(path) {
@@ -9438,17 +9439,13 @@ pub(crate) async fn probe_http_root_with(
     } else {
         format!("http://{target}/")
     };
-    client
-        .get(url.as_str())
-        .send()
-        .await
-        .map(|_| ())
-        .map_err(|error| {
-            format!(
-                "search handshake to {target} failed: {}",
-                probe_error_chain(&error)
-            )
-        })
+    let response = client.get(url.as_str()).send().await.map_err(|error| {
+        format!(
+            "search handshake to {target} failed: {}",
+            probe_error_chain(&error)
+        )
+    })?;
+    broker_rules::ssrf_guard::check_probe_redirect(target, response.status().as_u16())
 }
 
 /// True when the probe body names an `https://` endpoint, so the
@@ -9658,6 +9655,13 @@ pub const CONNECTOR_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::fr
 // The rulebook does not decide the exact per-kind schemas; the current
 // choice validates the kind against the W3-17 registry and dials the
 // exposed network target, storing nothing, until the checker pins it.
+fn check_probe_ssrf(state: &ApiState, target: &str) -> Option<Response> {
+    let ssrf = state.rule_engine_config.get().ssrf;
+    broker_rules::ssrf_guard::validate_probe_target(target, &ssrf)
+        .err()
+        .map(probe_failed)
+}
+
 fn probe_failed(message: impl ToString) -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -9669,7 +9673,10 @@ fn probe_failed(message: impl ToString) -> Response {
         .into_response()
 }
 
-pub async fn probe_connector(body: Option<Json<serde_json::Value>>) -> Response {
+pub async fn probe_connector(
+    State(state): State<ApiState>,
+    body: Option<Json<serde_json::Value>>,
+) -> Response {
     let body = match body {
         Some(Json(b)) => b,
         None => return probe_failed("request body is required"),
@@ -9734,6 +9741,9 @@ pub async fn probe_connector(body: Option<Json<serde_json::Value>>) -> Response 
         }
     });
     if let Some(target) = target {
+        if let Some(r) = check_probe_ssrf(&state, &target) {
+            return r;
+        }
         let dial = tokio::time::timeout(
             CONNECTOR_PROBE_TIMEOUT,
             check_tcp_reachable(&target, probe_health_check_timeout(&body)),
@@ -9937,6 +9947,9 @@ pub async fn probe_action(
         }
     });
     if let Some(target) = target {
+        if let Some(r) = check_probe_ssrf(&state, &target) {
+            return r;
+        }
         let dial = tokio::time::timeout(
             ACTION_PROBE_TIMEOUT,
             check_tcp_reachable(&target, probe_health_check_timeout(&body)),
@@ -10064,6 +10077,9 @@ pub async fn probe_source(
     // target get one bounded dial; kinds without one count as reachable once
     // the kind itself validated, matching the connector/action probes.
     if let Some(target) = extract_target_host_port(&body) {
+        if let Some(r) = check_probe_ssrf(&state, &target) {
+            return r;
+        }
         let dial = tokio::time::timeout(
             SOURCE_PROBE_TIMEOUT,
             check_tcp_reachable(&target, probe_health_check_timeout(&body)),

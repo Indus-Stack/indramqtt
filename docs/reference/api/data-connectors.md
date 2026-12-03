@@ -77,6 +77,10 @@ Notes:
 
 - Related calls sit on the same tag page.
 
+- SSRF guard: `webhook`, `http`, `rest`, and `mqtt_bridge` targets are checked against the active `rule_engine.ssrf` policy at creation; denied targets fail with `400`, and HTTP sinks do not follow `3xx` redirects.
+
+- Probe SSRF guard: `POST /api/v5/connectors_probe`, `POST /api/v5/actions_probe`, and `POST /api/v5/sources_probe` validate targets against `rule_engine.ssrf` before dialing, always block link-local metadata addresses (`169.254.0.0/16`, `fe80::/10`, `::ffff:169.254.0.0/112`) unless listed in `allow_cidrs`, and do not follow HTTP `3xx` redirects.
+
 Verified: the example flow below runs this call.
 
 Example:

@@ -196,9 +196,9 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `reference/api/configuration.md` | 496 | `OK` |
 | `reference/api/configuration.md` | 548 | `OK` |
 | `reference/api/configuration.md` | 564 | `OK` |
-| `reference/api/data-connectors.md` | 153 | `OK` |
-| `reference/api/data-connectors.md` | 211 | `OK` |
-| `reference/api/data-connectors.md` | 227 | `OK` |
+| `reference/api/data-connectors.md` | 158 | `OK` |
+| `reference/api/data-connectors.md` | 216 | `OK` |
+| `reference/api/data-connectors.md` | 232 | `OK` |
 | `reference/api/index.md` | 74 | `OK` |
 | `reference/api/index.md` | 90 | `OK` |
 | `reference/api/licence.md` | 209 | `OK` |

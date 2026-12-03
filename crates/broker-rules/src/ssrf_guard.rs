@@ -119,6 +119,13 @@ fn ip_in_cidr(ip: IpAddr, cidr: &str) -> bool {
     let Ok(prefix) = prefix_str.trim().parse::<u8>() else {
         return false;
     };
+    let ip = match (ip, cidr_ip) {
+        (IpAddr::V6(v6), IpAddr::V4(_)) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => return false,
+        },
+        _ => ip,
+    };
     match (ip, cidr_ip) {
         (IpAddr::V4(ip), IpAddr::V4(cidr_ip)) => {
             if prefix > 32 {
@@ -142,6 +149,130 @@ fn ip_in_cidr(ip: IpAddr, cidr: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// True when `ip` is a link-local metadata address (`169.254.0.0/16`,
+/// `fe80::/10`, or IPv4-mapped IPv6 `::ffff:169.254.0.0/112`).
+pub fn is_link_local_metadata(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local())
+        }
+    }
+}
+
+/// Extract the host (or IP literal) from a probe target string (`host`,
+/// `host:port`, `[ipv6]:port`, or `scheme://[userinfo@]host[:port]/path`).
+pub fn extract_probe_host(target: &str) -> Option<String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.parse::<IpAddr>().is_ok() {
+        return Some(trimmed.to_string());
+    }
+    let after_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme)
+        .split('@')
+        .next_back()
+        .unwrap_or(after_scheme);
+    if authority.is_empty() {
+        return None;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let host = rest.split(']').next()?.trim();
+        return (!host.is_empty()).then(|| host.to_string());
+    }
+    if authority.parse::<IpAddr>().is_ok() {
+        return Some(authority.to_string());
+    }
+    if let Some((host, _port)) = authority.rsplit_once(':') {
+        let host = host.trim();
+        return (!host.is_empty()).then(|| host.to_string());
+    }
+    Some(authority.to_string())
+}
+
+fn ip_in_allow_cidrs(ip: IpAddr, ssrf: &SsrfConf) -> bool {
+    !ssrf.allow_cidrs.is_empty() && ssrf.allow_cidrs.iter().any(|cidr| ip_in_cidr(ip, cidr))
+}
+
+/// Validate a probe target string (`host`, `host:port`, or URL) against the
+/// active SSRF policy before dialing.
+///
+/// Link-local metadata addresses (`169.254.0.0/16`, `fe80::/10`, and
+/// `::ffff:169.254.0.0/112`) are always blocked on probe dials unless
+/// explicitly permitted in `ssrf.allow_cidrs`, even when `ssrf.enable` is
+/// false. When `ssrf.enable` is true, [`is_target_allowed`] is also enforced.
+pub fn validate_probe_target(target: &str, ssrf: &SsrfConf) -> Result<(), String> {
+    let host =
+        extract_probe_host(target).ok_or_else(|| "probe target is empty or invalid".to_string())?;
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if is_link_local_metadata(ip) && !ip_in_allow_cidrs(ip, ssrf) {
+            return Err(format!(
+                "probe target {host} is denied: link-local metadata address"
+            ));
+        }
+    } else if let Some(addrs) = resolve_host(&host) {
+        if addrs
+            .iter()
+            .any(|ip| is_link_local_metadata(*ip) && !ip_in_allow_cidrs(*ip, ssrf))
+        {
+            return Err(format!(
+                "probe target {host} is denied: link-local metadata address"
+            ));
+        }
+    }
+    if ssrf.enable && !is_target_allowed(&host, ssrf) {
+        return Err(format!(
+            "probe target {host} is denied by the SSRF request-filter policy"
+        ));
+    }
+    Ok(())
+}
+
+/// Dial target of one action health probe. A bare host reads port 80.
+/// A bare `https://` host reads port 443, the scheme default port. A
+/// value that already carries a port dials as given.
+pub fn probe_dial_target(target: &str) -> String {
+    let trimmed = target.trim();
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        let host = rest.split('/').next().unwrap_or(rest);
+        if host.contains(':') {
+            host.to_string()
+        } else {
+            format!("{host}:443")
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        let host = rest.split('/').next().unwrap_or(rest);
+        if host.contains(':') {
+            host.to_string()
+        } else {
+            format!("{host}:80")
+        }
+    } else if trimmed.contains(':') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}:80")
+    }
+}
+
+/// Reject HTTP 3xx redirect status codes on probe requests.
+pub fn check_probe_redirect(target: &str, status: u16) -> Result<(), String> {
+    if (300..400).contains(&status) {
+        return Err(format!(
+            "search handshake to {target} refused redirect status {status}"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -281,5 +412,37 @@ mod tests {
         assert!(!is_target_allowed("fe80::1", &conf));
         assert!(!is_target_allowed("::1", &conf));
         assert!(is_target_allowed("2001:db8::1", &conf));
+    }
+
+    #[test]
+    fn probe_blocks_link_local_metadata_even_when_ssrf_disabled() {
+        let conf = ssrf(false);
+        assert!(validate_probe_target("169.254.169.254:80", &conf).is_err());
+        assert!(validate_probe_target("http://169.254.169.254/latest/meta-data", &conf).is_err());
+        assert!(validate_probe_target("[fe80::1]:80", &conf).is_err());
+        assert!(validate_probe_target("fe80::1", &conf).is_err());
+        assert!(validate_probe_target("[::ffff:169.254.169.254]:80", &conf).is_err());
+        assert!(validate_probe_target("127.0.0.1:8080", &conf).is_ok());
+    }
+
+    #[test]
+    fn probe_allows_metadata_only_when_explicitly_in_allow_cidrs() {
+        let conf = conf(
+            false,
+            Vec::new(),
+            vec!["169.254.169.254/32".to_string()],
+            Vec::new(),
+        );
+        assert!(validate_probe_target("169.254.169.254:80", &conf).is_ok());
+        assert!(validate_probe_target("[::ffff:169.254.169.254]:80", &conf).is_ok());
+        assert!(validate_probe_target("[fe80::1]:80", &conf).is_err());
+    }
+
+    #[test]
+    fn probe_enforces_ssrf_policy_when_enabled() {
+        let conf = ssrf(true);
+        assert!(validate_probe_target("127.0.0.1:8080", &conf).is_err());
+        assert!(validate_probe_target("10.0.0.1:1883", &conf).is_err());
+        assert!(validate_probe_target("1.2.3.4:443", &conf).is_ok());
     }
 }

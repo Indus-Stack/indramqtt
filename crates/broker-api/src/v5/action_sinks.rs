@@ -835,6 +835,7 @@ struct ActionRuntimeState {
     health: ActionHealth,
     health_target: Option<String>,
     health_timeout: Option<Duration>,
+    ssrf_reader: Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync>,
 }
 
 /// Action-owned runtime sink. It applies `resource_opts` for one action:
@@ -847,11 +848,28 @@ pub(crate) struct ActionRuntimeSink {
 }
 
 impl ActionRuntimeSink {
+    #[cfg(test)]
     pub(crate) fn new(
         inner: Arc<dyn Sink>,
         opts: ActionResourceOpts,
         metrics: Arc<ActionMetrics>,
         health_target: Option<String>,
+    ) -> Self {
+        Self::with_ssrf_reader(
+            inner,
+            opts,
+            metrics,
+            health_target,
+            Arc::new(broker_config::SsrfConf::default),
+        )
+    }
+
+    pub(crate) fn with_ssrf_reader(
+        inner: Arc<dyn Sink>,
+        opts: ActionResourceOpts,
+        metrics: Arc<ActionMetrics>,
+        health_target: Option<String>,
+        ssrf_reader: Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync>,
     ) -> Self {
         let batch_time = opts.batch_time;
         let health_interval = opts.health_check_interval;
@@ -865,6 +883,7 @@ impl ActionRuntimeSink {
             health: ActionHealth::new(),
             health_target: health_target.clone(),
             health_timeout,
+            ssrf_reader,
         });
         let (wake, receiver) = tokio::sync::mpsc::channel(1);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -906,60 +925,33 @@ async fn run_health_worker(
         let Some(current) = state.upgrade() else {
             break;
         };
-        current.health.record(probe_target(&target, timeout).await);
+        let ssrf = (current.ssrf_reader)();
+        current
+            .health
+            .record(probe_target_with_ssrf(&target, timeout, &ssrf).await);
     }
 }
 
-/// Dial target of one action health probe. A bare host reads port 80.
-/// A bare `https://` host reads port 443, the scheme default port. A
-/// value that already carries a port dials as given.
-fn probe_dial_target(target: &str) -> String {
-    let trimmed = target.trim();
-    if let Some(rest) = trimmed.strip_prefix("https://") {
-        let host = rest.split('/').next().unwrap_or(rest);
-        if host.contains(':') {
-            host.to_string()
-        } else {
-            format!("{host}:443")
-        }
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
-        let host = rest.split('/').next().unwrap_or(rest);
-        if host.contains(':') {
-            host.to_string()
-        } else {
-            format!("{host}:80")
-        }
-    } else if trimmed.contains(':') {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}:80")
-    }
-}
+#[cfg(test)]
+use broker_rules::ssrf_guard::probe_dial_target;
 
+#[cfg(test)]
 async fn probe_target(target: &str, timeout: Option<Duration>) -> Result<(), String> {
-    // The reason carries no host. The action read path already names the
-    // action and its target, so a repeated host adds no value.
-    let dial = probe_dial_target(target);
-    match timeout {
-        Some(limit) => {
-            match tokio::time::timeout(limit, tokio::net::TcpStream::connect(&dial)).await {
-                Ok(Ok(_)) => Ok(()),
-                Ok(Err(e)) => Err(format!("connection refused: {e}")),
-                Err(_) => Err("health check timed out".to_string()),
-            }
-        }
-        None => {
-            match tokio::time::timeout(
-                Duration::from_secs(5),
-                tokio::net::TcpStream::connect(&dial),
-            )
-            .await
-            {
-                Ok(Ok(_)) => Ok(()),
-                Ok(Err(e)) => Err(format!("connection refused: {e}")),
-                Err(_) => Err("health check timed out".to_string()),
-            }
-        }
+    probe_target_with_ssrf(target, timeout, &broker_config::SsrfConf::default()).await
+}
+
+async fn probe_target_with_ssrf(
+    target: &str,
+    timeout: Option<Duration>,
+    ssrf: &broker_config::SsrfConf,
+) -> Result<(), String> {
+    broker_rules::ssrf_guard::validate_probe_target(target, ssrf)?;
+    let dial = broker_rules::ssrf_guard::probe_dial_target(target);
+    let limit = timeout.unwrap_or(Duration::from_secs(5));
+    match tokio::time::timeout(limit, tokio::net::TcpStream::connect(&dial)).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(e)) => Err(format!("connection refused: {e}")),
+        Err(_) => Err("health check timed out".to_string()),
     }
 }
 
@@ -1243,7 +1235,8 @@ impl Sink for ActionRuntimeSink {
             self.state.health.record(Ok(()));
             return Ok(());
         };
-        let result = probe_target(target, self.state.health_timeout).await;
+        let ssrf = (self.state.ssrf_reader)();
+        let result = probe_target_with_ssrf(target, self.state.health_timeout, &ssrf).await;
         self.state.health.record(result.clone());
         result
     }
@@ -1374,7 +1367,13 @@ pub(crate) fn wrap_action_runtime(
     let metrics = engine
         .action_metrics_record(key)
         .unwrap_or_else(|| Arc::new(ActionMetrics::new()));
-    Arc::new(ActionRuntimeSink::new(sink, opts, metrics, health_target))
+    Arc::new(ActionRuntimeSink::with_ssrf_reader(
+        sink,
+        opts,
+        metrics,
+        health_target,
+        engine.ssrf_reader(),
+    ))
 }
 
 /// One staged action-sink build: the sink (when this kind owns one
@@ -3261,7 +3260,7 @@ pub(crate) fn build_webhook_sink(
             headers.insert(name, value);
         }
     }
-    let mut client = reqwest::Client::builder();
+    let mut client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
     if let Some(ttl) = opts.request_ttl {
         client = client.timeout(ttl);
     }

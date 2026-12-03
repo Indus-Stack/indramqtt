@@ -341,8 +341,11 @@ pub async fn delete_connector(
 }
 
 /// `POST /api/v5/connectors_probe`: probe connector reachability.
-pub async fn probe_connector(body: Option<Json<serde_json::Value>>) -> Response {
-    super::rules::probe_connector(body).await
+pub async fn probe_connector(
+    State(state): State<ApiState>,
+    body: Option<Json<serde_json::Value>>,
+) -> Response {
+    super::rules::probe_connector(State(state), body).await
 }
 
 /// `PUT /api/v5/connectors/:id/enable/:enable`: toggle connector enable flag.
