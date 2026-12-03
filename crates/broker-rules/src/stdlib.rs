@@ -251,6 +251,9 @@ fn split_path(path: &str) -> Vec<String> {
 }
 
 fn get_path(obj: &serde_json::Map<String, Value>, path: &str) -> Value {
+    if path.is_empty() {
+        return obj.get("").cloned().unwrap_or(Value::Null);
+    }
     let mut cur = Value::Object(obj.clone());
     for part in split_path(path) {
         match cur {
@@ -265,6 +268,10 @@ fn get_path(obj: &serde_json::Map<String, Value>, path: &str) -> Value {
 }
 
 fn put_path(obj: &mut serde_json::Map<String, Value>, path: &str, val: Value) {
+    if path.is_empty() {
+        obj.insert(String::new(), val);
+        return;
+    }
     let parts = split_path(path);
     if parts.is_empty() {
         return;

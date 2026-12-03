@@ -391,3 +391,49 @@ case = "rf2_09_last_normal"
 [items."fn:contains(elm, list)"]
 test = "rf2_09_array_functions_differential_through_broker"
 case = "rf2_09_contains_normal"
+
+
+# RF2-08 map functions
+[items."fn:map_new()"]
+test = "rf2_08_map_functions_differential_through_broker"
+case = "rf2_08_map_new"
+
+[items."fn:map_get(k, m)"]
+test = "rf2_08_map_functions_differential_through_broker"
+case = "rf2_08_map_get_2_hits"
+
+[items."fn:map_get(k, m, dflt)"]
+test = "rf2_08_map_functions_differential_through_broker"
+case = "rf2_08_map_get_3_hits_and_miss"
+
+[items."fn:map_put(k, v, m)"]
+test = "rf2_08_map_functions_differential_through_broker"
+case = "rf2_08_map_put_nested_and_edge"
+
+[items."fn:map_keys(m)"]
+test = "rf2_08_map_functions_differential_through_broker"
+case = "rf2_08_map_keys_normal"
+
+[items."fn:map_values(m)"]
+test = "rf2_08_map_functions_differential_through_broker"
+case = "rf2_08_map_values_normal"
+
+[items."fn:map_to_entries(m)"]
+test = "rf2_08_map_functions_differential_through_broker"
+case = "rf2_08_map_to_entries_normal"
+
+[items."fn:map_size(m)"]
+test = "rf2_08_map_functions_differential_through_broker"
+case = "rf2_08_map_size_normal"
+
+[items."fn:mget(k, m)"]
+test = "rf2_08_map_functions_differential_through_broker"
+case = "rf2_08_mget_2_hits"
+
+[items."fn:mget(k, m, dflt)"]
+test = "rf2_08_map_functions_differential_through_broker"
+case = "rf2_08_mget_3_hits_and_miss"
+
+[items."fn:mput(k, v, m)"]
+test = "rf2_08_map_functions_differential_through_broker"
+case = "rf2_08_mput_flat_and_edge"

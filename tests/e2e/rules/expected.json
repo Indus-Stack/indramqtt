@@ -4902,5 +4902,892 @@
       "retain": false
     },
     "expected": []
+  },
+  {
+    "id": "rf2_08_map_new",
+    "covers": [
+      "fn:map_new()"
+    ],
+    "sql": "SELECT map_new() AS empty_map FROM \"rf2_08/in/map_new\"",
+    "input": {
+      "topic": "rf2_08/in/map_new",
+      "payload": {
+        "unused": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_new",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_new",
+        "payload": {
+          "empty_map": {}
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_get_2_hits",
+    "covers": [
+      "fn:map_get(k, m)"
+    ],
+    "sql": "SELECT map_get('a.b', payload.m) AS nested, map_get('z', payload.m) AS zero_v, map_get('neg', payload.m) AS neg_v, map_get('big', payload.m) AS big_v, map_get('键.子', payload.m) AS uni_v, map_get('nil', payload.m) AS nil_v, map_get('', payload.m) AS empty_k FROM \"rf2_08/in/map_get_2_hits\"",
+    "input": {
+      "topic": "rf2_08/in/map_get_2_hits",
+      "payload": {
+        "m": {
+          "a": {
+            "b": 42
+          },
+          "z": 0,
+          "neg": -7,
+          "big": 9007199254740991,
+          "键": {
+            "子": "值🚀"
+          },
+          "nil": null,
+          "": "empty_key_val"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_get_2_hits",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_get_2_hits",
+        "payload": {
+          "nested": 42,
+          "zero_v": 0,
+          "neg_v": -7,
+          "big_v": 9007199254740991,
+          "uni_v": "值🚀",
+          "nil_v": null,
+          "empty_k": "empty_key_val"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_get_3_hits_and_miss",
+    "covers": [
+      "fn:map_get(k, m, dflt)"
+    ],
+    "sql": "SELECT map_get('a.b', payload.m, 'dflt') AS hit, map_get('missing', payload.m, 'dflt') AS miss, map_get('x', payload.empty, 0) AS dflt_zero, map_get('x', payload.empty, -1) AS dflt_neg, map_get('x', payload.empty, '默认') AS dflt_uni, map_get('x', payload.missing, 'dflt_miss') AS miss_map FROM \"rf2_08/in/map_get_3\"",
+    "input": {
+      "topic": "rf2_08/in/map_get_3",
+      "payload": {
+        "m": {
+          "a": {
+            "b": 42
+          }
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_get_3",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_get_3",
+        "payload": {
+          "hit": 42,
+          "miss": "dflt",
+          "dflt_zero": 0,
+          "dflt_neg": -1,
+          "dflt_uni": "默认",
+          "miss_map": "dflt_miss"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_put_nested_and_edge",
+    "covers": [
+      "fn:map_put(k, v, m)"
+    ],
+    "sql": "SELECT map_put('a.b', 99, payload.m) AS nested_put, map_put('z', 0, map_put('neg', -5, map_put('big', 9007199254740991, map_put('键', '值', payload.empty)))) AS multi_put, map_put('', 1, payload.empty) AS empty_k_put FROM \"rf2_08/in/map_put\"",
+    "input": {
+      "topic": "rf2_08/in/map_put",
+      "payload": {
+        "m": {
+          "a": {
+            "b": 1,
+            "c": 2
+          }
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_put",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_put",
+        "payload": {
+          "nested_put": {
+            "a": {
+              "b": 99,
+              "c": 2
+            }
+          },
+          "multi_put": {
+            "z": 0,
+            "neg": -5,
+            "big": 9007199254740991,
+            "键": "值"
+          },
+          "empty_k_put": {
+            "": 1
+          }
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_keys_normal",
+    "covers": [
+      "fn:map_keys(m)"
+    ],
+    "sql": "SELECT map_keys(payload.m) AS keys, map_keys(payload.empty) AS empty_keys, map_keys(payload.uni) AS uni_keys FROM \"rf2_08/in/map_keys\"",
+    "input": {
+      "topic": "rf2_08/in/map_keys",
+      "payload": {
+        "m": {
+          "a": 1,
+          "b": 2
+        },
+        "empty": {},
+        "uni": {
+          "键": 1
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_keys",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_keys",
+        "payload": {
+          "keys": [
+            "a",
+            "b"
+          ],
+          "empty_keys": [],
+          "uni_keys": [
+            "键"
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_values_normal",
+    "covers": [
+      "fn:map_values(m)"
+    ],
+    "sql": "SELECT map_values(payload.m) AS vals, map_values(payload.empty) AS empty_vals FROM \"rf2_08/in/map_values\"",
+    "input": {
+      "topic": "rf2_08/in/map_values",
+      "payload": {
+        "m": {
+          "a": 0,
+          "b": -5,
+          "c": 9007199254740991,
+          "d": "值",
+          "e": null
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_values",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_values",
+        "payload": {
+          "vals": [
+            0,
+            -5,
+            9007199254740991,
+            "值",
+            null
+          ],
+          "empty_vals": []
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_to_entries_normal",
+    "covers": [
+      "fn:map_to_entries(m)"
+    ],
+    "sql": "SELECT map_to_entries(payload.m) AS entries, map_to_entries(payload.empty) AS empty_entries FROM \"rf2_08/in/map_to_entries\"",
+    "input": {
+      "topic": "rf2_08/in/map_to_entries",
+      "payload": {
+        "m": {
+          "a": 0,
+          "n": null,
+          "键": "值"
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_to_entries",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_to_entries",
+        "payload": {
+          "entries": [
+            {
+              "key": "a",
+              "value": 0
+            },
+            {
+              "key": "n",
+              "value": null
+            },
+            {
+              "key": "键",
+              "value": "值"
+            }
+          ],
+          "empty_entries": []
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_size_normal",
+    "covers": [
+      "fn:map_size(m)"
+    ],
+    "sql": "SELECT map_size(payload.m) AS sz, map_size(payload.empty) AS empty_sz, map_size(payload.uni) AS uni_sz FROM \"rf2_08/in/map_size\"",
+    "input": {
+      "topic": "rf2_08/in/map_size",
+      "payload": {
+        "m": {
+          "a": 1,
+          "b": 2,
+          "c": 3
+        },
+        "empty": {},
+        "uni": {
+          "键": "值",
+          "🚀": 1
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_size",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_size",
+        "payload": {
+          "sz": 3,
+          "empty_sz": 0,
+          "uni_sz": 2
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_mget_2_hits",
+    "covers": [
+      "fn:mget(k, m)"
+    ],
+    "sql": "SELECT mget('a', payload.m) AS hit, mget('a.b', payload.m) AS flat_dot, mget('键', payload.m) AS uni, mget('', payload.m) AS empty_k, mget('nil', payload.m) AS nil_v FROM \"rf2_08/in/mget_2\"",
+    "input": {
+      "topic": "rf2_08/in/mget_2",
+      "payload": {
+        "m": {
+          "a": 1,
+          "a.b": "flat",
+          "键": "值",
+          "": "ek",
+          "nil": null
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mget_2",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/mget_2",
+        "payload": {
+          "hit": 1,
+          "flat_dot": "flat",
+          "uni": "值",
+          "empty_k": "ek",
+          "nil_v": null
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_mget_3_hits_and_miss",
+    "covers": [
+      "fn:mget(k, m, dflt)"
+    ],
+    "sql": "SELECT mget('a', payload.m, 'dflt') AS hit, mget('missing', payload.m, 'dflt') AS miss, mget('nil', payload.m, 'dflt') AS nil_v, mget('a', payload.empty, 0) AS dflt_zero, mget('a', payload.empty, -9) AS dflt_neg FROM \"rf2_08/in/mget_3\"",
+    "input": {
+      "topic": "rf2_08/in/mget_3",
+      "payload": {
+        "m": {
+          "a": 1,
+          "nil": null
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mget_3",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/mget_3",
+        "payload": {
+          "hit": 1,
+          "miss": "dflt",
+          "nil_v": null,
+          "dflt_zero": 0,
+          "dflt_neg": -9
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_mput_flat_and_edge",
+    "covers": [
+      "fn:mput(k, v, m)"
+    ],
+    "sql": "SELECT mput('a.b', 42, payload.empty) AS flat_dot, mput('z', 0, mput('neg', -7, mput('big', 9007199254740991, mput('键', '值', payload.empty)))) AS multi, mput('', 1, payload.empty) AS empty_k, mput(123, 'v', payload.empty) AS int_k FROM \"rf2_08/in/mput\"",
+    "input": {
+      "topic": "rf2_08/in/mput",
+      "payload": {
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mput",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/mput",
+        "payload": {
+          "flat_dot": {
+            "a.b": 42
+          },
+          "multi": {
+            "z": 0,
+            "neg": -7,
+            "big": 9007199254740991,
+            "键": "值"
+          },
+          "empty_k": {
+            "": 1
+          },
+          "int_k": {
+            "123": "v"
+          }
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_get_2_missing_and_wrong_type",
+    "covers": [
+      "fn:map_get(k, m)"
+    ],
+    "sql": "SELECT map_get('missing', payload.m) AS miss_v, map_get('a', payload.empty) AS from_empty, map_get('a', payload.missing) AS from_missing FROM \"rf2_08/in/map_get_2_miss\"",
+    "input": {
+      "topic": "rf2_08/in/map_get_2_miss",
+      "payload": {
+        "m": {
+          "a": 1
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_get_2_miss",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_get_2_miss",
+        "payload": {
+          "miss_v": "undefined",
+          "from_empty": "undefined",
+          "from_missing": "undefined"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_get_2_wrong_type",
+    "covers": [
+      "fn:map_get(k, m)"
+    ],
+    "sql": "SELECT map_get(123, payload.m) AS bad_key, map_get('a', payload.not_map) AS bad_map FROM \"rf2_08/in/map_get_2_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_get_2_wt",
+      "payload": {
+        "m": {
+          "123": "str_key"
+        },
+        "not_map": [
+          1,
+          2,
+          3
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_get_2_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_map_get_3_null_and_wrong_type",
+    "covers": [
+      "fn:map_get(k, m, dflt)"
+    ],
+    "sql": "SELECT map_get('nil', payload.m, 'dflt') AS nil_hit FROM \"rf2_08/in/map_get_3_nil\"",
+    "input": {
+      "topic": "rf2_08/in/map_get_3_nil",
+      "payload": {
+        "m": {
+          "nil": null
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_get_3_nil",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_get_3_nil",
+        "payload": {
+          "nil_hit": null
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_get_3_wrong_type",
+    "covers": [
+      "fn:map_get(k, m, dflt)"
+    ],
+    "sql": "SELECT map_get(123, payload.m, 'dflt') AS bad_key, map_get('a', payload.not_map, 'dflt') AS bad_map FROM \"rf2_08/in/map_get_3_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_get_3_wt",
+      "payload": {
+        "m": {
+          "123": "str_key"
+        },
+        "not_map": 42
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_get_3_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_map_put_missing_and_wrong_type",
+    "covers": [
+      "fn:map_put(k, v, m)"
+    ],
+    "sql": "SELECT map_put('a', 1, payload.missing) AS miss_map, map_put('nil', null, payload.empty) AS null_val FROM \"rf2_08/in/map_put_edge\"",
+    "input": {
+      "topic": "rf2_08/in/map_put_edge",
+      "payload": {
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_put_edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_put_edge",
+        "payload": {
+          "miss_map": {
+            "a": 1
+          },
+          "null_val": {
+            "nil": "undefined"
+          }
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_put_wrong_type",
+    "covers": [
+      "fn:map_put(k, v, m)"
+    ],
+    "sql": "SELECT map_put(123, 'v', payload.m) AS bad_key, map_put('a', 1, payload.not_map) AS bad_map FROM \"rf2_08/in/map_put_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_put_wt",
+      "payload": {
+        "m": {
+          "x": 1
+        },
+        "not_map": "hello"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_put_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_map_keys_wrong_type",
+    "covers": [
+      "fn:map_keys(m)"
+    ],
+    "sql": "SELECT map_keys(payload.not_map) AS bad_keys FROM \"rf2_08/in/map_keys_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_keys_wt",
+      "payload": {
+        "not_map": [
+          1,
+          2
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_keys_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_map_values_wrong_type",
+    "covers": [
+      "fn:map_values(m)"
+    ],
+    "sql": "SELECT map_values(payload.not_map) AS bad_vals FROM \"rf2_08/in/map_values_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_values_wt",
+      "payload": {
+        "not_map": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_values_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_map_to_entries_wrong_type",
+    "covers": [
+      "fn:map_to_entries(m)"
+    ],
+    "sql": "SELECT map_to_entries(payload.not_map) AS bad_entries FROM \"rf2_08/in/map_to_entries_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_to_entries_wt",
+      "payload": {
+        "not_map": "str"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_to_entries_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_map_size_wrong_type",
+    "covers": [
+      "fn:map_size(m)"
+    ],
+    "sql": "SELECT map_size(payload.not_map) AS bad_sz FROM \"rf2_08/in/map_size_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_size_wt",
+      "payload": {
+        "not_map": [
+          1,
+          2
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_size_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_mget_2_miss_and_wrong_type",
+    "covers": [
+      "fn:mget(k, m)"
+    ],
+    "sql": "SELECT mget('missing', payload.m) AS miss, mget(123, payload.m) AS int_k FROM \"rf2_08/in/mget_2_miss\"",
+    "input": {
+      "topic": "rf2_08/in/mget_2_miss",
+      "payload": {
+        "m": {
+          "123": "num_str"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mget_2_miss",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/mget_2_miss",
+        "payload": {
+          "miss": "undefined",
+          "int_k": "undefined"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_mget_2_wrong_type",
+    "covers": [
+      "fn:mget(k, m)"
+    ],
+    "sql": "SELECT mget('a', payload.not_map) AS bad_map FROM \"rf2_08/in/mget_2_wt\"",
+    "input": {
+      "topic": "rf2_08/in/mget_2_wt",
+      "payload": {
+        "not_map": [
+          1
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mget_2_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_mget_3_int_and_wrong_type",
+    "covers": [
+      "fn:mget(k, m, dflt)"
+    ],
+    "sql": "SELECT mget(123, payload.m, 'dflt') AS int_k FROM \"rf2_08/in/mget_3_int\"",
+    "input": {
+      "topic": "rf2_08/in/mget_3_int",
+      "payload": {
+        "m": {
+          "123": "num_str"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mget_3_int",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/mget_3_int",
+        "payload": {
+          "int_k": "dflt"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_mget_3_wrong_type",
+    "covers": [
+      "fn:mget(k, m, dflt)"
+    ],
+    "sql": "SELECT mget('a', payload.not_map, 'dflt') AS bad_map FROM \"rf2_08/in/mget_3_wt\"",
+    "input": {
+      "topic": "rf2_08/in/mget_3_wt",
+      "payload": {
+        "not_map": 99
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mget_3_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_mput_missing_and_wrong_type",
+    "covers": [
+      "fn:mput(k, v, m)"
+    ],
+    "sql": "SELECT mput('a', 1, payload.missing) AS miss_map FROM \"rf2_08/in/mput_miss\"",
+    "input": {
+      "topic": "rf2_08/in/mput_miss",
+      "payload": {
+        "a": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mput_miss",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_mput_wrong_type",
+    "covers": [
+      "fn:mput(k, v, m)"
+    ],
+    "sql": "SELECT mput('a', 1, payload.not_map) AS bad_map FROM \"rf2_08/in/mput_wt\"",
+    "input": {
+      "topic": "rf2_08/in/mput_wt",
+      "payload": {
+        "not_map": "nope"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mput_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
   }
 ]

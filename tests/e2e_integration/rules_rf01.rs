@@ -377,6 +377,7 @@ async fn rf01_rule_expected_differential_cases_through_broker() {
         if cid == "arithmetic_ops"
             || cid.starts_with("rf2_05_")
             || cid.starts_with("rf2_07_")
+            || cid.starts_with("rf2_08_")
             || cid.starts_with("rf2_09_")
         {
             continue;
