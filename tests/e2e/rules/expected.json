@@ -5789,5 +5789,725 @@
       "retain": false
     },
     "expected": []
+  },
+  {
+    "id": "rf2_10_md5_normal",
+    "covers": [
+      "fn:md5(s)"
+    ],
+    "sql": "SELECT md5(payload.s) AS v, md5(payload.emp) AS e, md5(payload.uni) AS u FROM \"rf2_10/md5/norm\"",
+    "input": {
+      "topic": "rf2_10/md5/norm",
+      "payload": {
+        "s": "abc",
+        "emp": "",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/md5/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/md5/norm",
+        "payload": {
+          "v": "900150983cd24fb0d6963f7d28e17f72",
+          "u": "c8f2c5914fbc662c60420e00cd12b3bc",
+          "e": "d41d8cd98f00b204e9800998ecf8427e"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_md5_edges",
+    "covers": [
+      "fn:md5(s)"
+    ],
+    "sql": "SELECT md5(payload.nil) AS n, md5(payload.missing) AS m, md5(payload.num) AS w FROM \"rf2_10/md5/edge\"",
+    "input": {
+      "topic": "rf2_10/md5/edge",
+      "payload": {
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/md5/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_sha_normal",
+    "covers": [
+      "fn:sha(s)"
+    ],
+    "sql": "SELECT sha(payload.s) AS v, sha(payload.emp) AS e, sha(payload.uni) AS u FROM \"rf2_10/sha/norm\"",
+    "input": {
+      "topic": "rf2_10/sha/norm",
+      "payload": {
+        "s": "abc",
+        "emp": "",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/sha/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/sha/norm",
+        "payload": {
+          "v": "a9993e364706816aba3e25717850c26c9cd0d89d",
+          "u": "d9443ed30031ae7c326fc1baeb5cdfffa3e429f1",
+          "e": "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_sha_edges",
+    "covers": [
+      "fn:sha(s)"
+    ],
+    "sql": "SELECT sha(payload.nil) AS n, sha(payload.missing) AS m, sha(payload.num) AS w FROM \"rf2_10/sha/edge\"",
+    "input": {
+      "topic": "rf2_10/sha/edge",
+      "payload": {
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/sha/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_sha256_normal",
+    "covers": [
+      "fn:sha256(s)"
+    ],
+    "sql": "SELECT sha256(payload.s) AS v, sha256(payload.emp) AS e, sha256(payload.uni) AS u FROM \"rf2_10/sha256/norm\"",
+    "input": {
+      "topic": "rf2_10/sha256/norm",
+      "payload": {
+        "s": "abc",
+        "emp": "",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/sha256/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/sha256/norm",
+        "payload": {
+          "v": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          "u": "59428d5a67ded45e8756968169255aec9d9ff67358e3e071a8fa4bb324f82c1f",
+          "e": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_sha256_edges",
+    "covers": [
+      "fn:sha256(s)"
+    ],
+    "sql": "SELECT sha256(payload.nil) AS n, sha256(payload.missing) AS m, sha256(payload.num) AS w FROM \"rf2_10/sha256/edge\"",
+    "input": {
+      "topic": "rf2_10/sha256/edge",
+      "payload": {
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/sha256/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_hash_normal",
+    "covers": [
+      "fn:hash(type, data)"
+    ],
+    "sql": "SELECT hash('md5', payload.s) AS h_md5, hash('sha', payload.s) AS h_sha, hash('sha1', payload.s) AS h_sha1, hash('sha224', payload.s) AS h_224, hash('sha256', payload.s) AS h_256, hash('sha384', payload.s) AS h_384, hash('sha512', payload.s) AS h_512, hash('sha256', payload.emp) AS e, hash('sha256', payload.uni) AS u FROM \"rf2_10/hash/norm\"",
+    "input": {
+      "topic": "rf2_10/hash/norm",
+      "payload": {
+        "s": "abc",
+        "emp": "",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/hash/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/hash/norm",
+        "payload": {
+          "u": "59428d5a67ded45e8756968169255aec9d9ff67358e3e071a8fa4bb324f82c1f",
+          "h_sha1": "a9993e364706816aba3e25717850c26c9cd0d89d",
+          "h_sha": "a9993e364706816aba3e25717850c26c9cd0d89d",
+          "h_md5": "900150983cd24fb0d6963f7d28e17f72",
+          "h_512": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+          "h_384": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+          "h_256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          "h_224": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7",
+          "e": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_hash_edges",
+    "covers": [
+      "fn:hash(type, data)"
+    ],
+    "sql": "SELECT hash('sha256', payload.nil) AS n, hash(payload.missing, payload.s) AS m, hash(payload.unk, payload.s) AS unk, hash(payload.bad_algo, payload.s) AS ba, hash('sha256', payload.num) AS wn FROM \"rf2_10/hash/edge\"",
+    "input": {
+      "topic": "rf2_10/hash/edge",
+      "payload": {
+        "s": "abc",
+        "nil": null,
+        "unk": "unknown_algo",
+        "bad_algo": 123,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/hash/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_hash_to_range_normal",
+    "covers": [
+      "fn:hash_to_range(v, min, max)"
+    ],
+    "sql": "SELECT hash_to_range(payload.k, 1, 10) AS r1, hash_to_range(payload.u, 0, 100) AS ru, hash_to_range(payload.k, -10, -1) AS rneg, hash_to_range(payload.k, 0, 0) AS rzero, hash_to_range(payload.k, 0, 1000000000) AS rbig FROM \"rf2_10/htr/norm\"",
+    "input": {
+      "topic": "rf2_10/htr/norm",
+      "payload": {
+        "k": "k",
+        "u": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/htr/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/htr/norm",
+        "payload": {
+          "rzero": 0,
+          "ru": 87,
+          "rneg": -4,
+          "rbig": 533023810,
+          "r1": 7
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_hash_to_range_edges",
+    "covers": [
+      "fn:hash_to_range(v, min, max)"
+    ],
+    "sql": "SELECT hash_to_range(payload.emp, 1, 10) AS e, hash_to_range(payload.k, 10, 1) AS badr, hash_to_range(payload.nil, 1, 10) AS n, hash_to_range(payload.missing, 1, 10) AS m, hash_to_range(payload.num, 1, 10) AS w FROM \"rf2_10/htr/edge\"",
+    "input": {
+      "topic": "rf2_10/htr/edge",
+      "payload": {
+        "k": "k",
+        "emp": "",
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/htr/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_map_to_range_normal",
+    "covers": [
+      "fn:map_to_range(v, min, max)"
+    ],
+    "sql": "SELECT map_to_range(payload.i, 1, 10) AS ri, map_to_range(payload.z, 1, 10) AS rz, map_to_range(payload.big, 1, 100) AS rbig, map_to_range(payload.s, 1, 10) AS rs, map_to_range(payload.u, 1, 100) AS ru FROM \"rf2_10/mtr/norm\"",
+    "input": {
+      "topic": "rf2_10/mtr/norm",
+      "payload": {
+        "i": 5,
+        "z": 0,
+        "big": 9000000000000000000,
+        "s": "A",
+        "u": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/mtr/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/mtr/norm",
+        "payload": {
+          "rz": 1,
+          "ru": 17,
+          "rs": 6,
+          "ri": 6,
+          "rbig": 1
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_map_to_range_neg",
+    "covers": [
+      "fn:map_to_range(v, min, max)"
+    ],
+    "sql": "SELECT map_to_range(payload.neg, 1, 10) AS rneg FROM \"rf2_10/mtr/neg\"",
+    "input": {
+      "topic": "rf2_10/mtr/neg",
+      "payload": {
+        "neg": -5
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/mtr/neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/mtr/neg",
+        "payload": {
+          "rneg": -4
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_map_to_range_edges",
+    "covers": [
+      "fn:map_to_range(v, min, max)"
+    ],
+    "sql": "SELECT map_to_range(payload.emp, 1, 10) AS e, map_to_range(payload.i, 10, 1) AS badr, map_to_range(payload.nil, 1, 10) AS n, map_to_range(payload.missing, 1, 10) AS m, map_to_range(payload.b, 1, 10) AS w FROM \"rf2_10/mtr/edge\"",
+    "input": {
+      "topic": "rf2_10/mtr/edge",
+      "payload": {
+        "i": 5,
+        "emp": "",
+        "nil": null,
+        "b": true
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/mtr/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_base64_encode_1_normal",
+    "covers": [
+      "fn:base64_encode(b)"
+    ],
+    "sql": "SELECT base64_encode(payload.s) AS v, base64_encode(payload.emp) AS e, base64_encode(payload.uni) AS u FROM \"rf2_10/b64e1/norm\"",
+    "input": {
+      "topic": "rf2_10/b64e1/norm",
+      "payload": {
+        "s": "hello?world>",
+        "emp": "",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64e1/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/b64e1/norm",
+        "payload": {
+          "v": "aGVsbG8/d29ybGQ+",
+          "u": "aMOpbGxv8J+agA==",
+          "e": ""
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_base64_encode_1_edges",
+    "covers": [
+      "fn:base64_encode(b)"
+    ],
+    "sql": "SELECT base64_encode(payload.nil) AS n, base64_encode(payload.missing) AS m, base64_encode(payload.num) AS w FROM \"rf2_10/b64e1/edge\"",
+    "input": {
+      "topic": "rf2_10/b64e1/edge",
+      "payload": {
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64e1/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_base64_encode_2_normal",
+    "covers": [
+      "fn:base64_encode(b, o1)"
+    ],
+    "sql": "SELECT base64_encode(payload.s, 'urlsafe') AS us, base64_encode(payload.s2, 'no_padding') AS np, base64_encode(payload.uni, 'urlsafe') AS u FROM \"rf2_10/b64e2/norm\"",
+    "input": {
+      "topic": "rf2_10/b64e2/norm",
+      "payload": {
+        "s": "hello?world>",
+        "s2": "hello",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64e2/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/b64e2/norm",
+        "payload": {
+          "us": "aGVsbG8_d29ybGQ-",
+          "u": "aMOpbGxv8J-agA==",
+          "np": "aGVsbG8"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_base64_encode_2_edges",
+    "covers": [
+      "fn:base64_encode(b, o1)"
+    ],
+    "sql": "SELECT base64_encode(payload.s, 'bogus') AS bad, base64_encode(payload.nil, 'urlsafe') AS n, base64_encode(payload.s, payload.num) AS w FROM \"rf2_10/b64e2/edge\"",
+    "input": {
+      "topic": "rf2_10/b64e2/edge",
+      "payload": {
+        "s": "hello?world>",
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64e2/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_base64_encode_3_normal",
+    "covers": [
+      "fn:base64_encode(b, o1, o2)"
+    ],
+    "sql": "SELECT base64_encode(payload.s, 'urlsafe', 'no_padding') AS both1, base64_encode(payload.s, 'no_padding', 'urlsafe') AS both2, base64_encode(payload.uni, 'urlsafe', 'no_padding') AS u FROM \"rf2_10/b64e3/norm\"",
+    "input": {
+      "topic": "rf2_10/b64e3/norm",
+      "payload": {
+        "s": "hello?world>",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64e3/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/b64e3/norm",
+        "payload": {
+          "u": "aMOpbGxv8J-agA",
+          "both2": "aGVsbG8_d29ybGQ-",
+          "both1": "aGVsbG8_d29ybGQ-"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_base64_encode_3_edges",
+    "covers": [
+      "fn:base64_encode(b, o1, o2)"
+    ],
+    "sql": "SELECT base64_encode(payload.s, 'urlsafe', 'bogus') AS bad, base64_encode(payload.missing, 'urlsafe', 'no_padding') AS m FROM \"rf2_10/b64e3/edge\"",
+    "input": {
+      "topic": "rf2_10/b64e3/edge",
+      "payload": {
+        "s": "hello?world>"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64e3/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_base64_decode_1_normal",
+    "covers": [
+      "fn:base64_decode(s)"
+    ],
+    "sql": "SELECT base64_decode(payload.s) AS v, base64_decode(payload.emp) AS e, base64_decode(payload.uni) AS u FROM \"rf2_10/b64d1/norm\"",
+    "input": {
+      "topic": "rf2_10/b64d1/norm",
+      "payload": {
+        "s": "aGVsbG8/d29ybGQ+",
+        "emp": "",
+        "uni": "aMOpbGxv8J+agA=="
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64d1/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/b64d1/norm",
+        "payload": {
+          "v": "hello?world>",
+          "u": "héllo🚀",
+          "e": ""
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_base64_decode_1_edges",
+    "covers": [
+      "fn:base64_decode(s)"
+    ],
+    "sql": "SELECT base64_decode(payload.bad) AS b, base64_decode(payload.nonutf8) AS nu, base64_decode(payload.nil) AS n, base64_decode(payload.missing) AS m, base64_decode(payload.num) AS w FROM \"rf2_10/b64d1/edge\"",
+    "input": {
+      "topic": "rf2_10/b64d1/edge",
+      "payload": {
+        "bad": "!!!",
+        "nonutf8": "//8=",
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64d1/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_base64_decode_2_normal",
+    "covers": [
+      "fn:base64_decode(s, o1)"
+    ],
+    "sql": "SELECT base64_decode(payload.us, 'urlsafe') AS us, base64_decode(payload.np, 'no_padding') AS np, base64_decode(payload.u, 'urlsafe') AS u FROM \"rf2_10/b64d2/norm\"",
+    "input": {
+      "topic": "rf2_10/b64d2/norm",
+      "payload": {
+        "us": "aGVsbG8_d29ybGQ-",
+        "np": "aGVsbG8",
+        "u": "aMOpbGxv8J-agA=="
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64d2/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/b64d2/norm",
+        "payload": {
+          "us": "hello?world>",
+          "u": "héllo🚀",
+          "np": "hello"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_base64_decode_2_edges",
+    "covers": [
+      "fn:base64_decode(s, o1)"
+    ],
+    "sql": "SELECT base64_decode(payload.us, 'bogus') AS bad, base64_decode(payload.nil, 'urlsafe') AS n, base64_decode(payload.num, 'urlsafe') AS w FROM \"rf2_10/b64d2/edge\"",
+    "input": {
+      "topic": "rf2_10/b64d2/edge",
+      "payload": {
+        "us": "aGVsbG8_d29ybGQ-",
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64d2/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_base64_decode_3_normal",
+    "covers": [
+      "fn:base64_decode(s, o1, o2)"
+    ],
+    "sql": "SELECT base64_decode(payload.s, 'urlsafe', 'no_padding') AS both1, base64_decode(payload.s, 'no_padding', 'urlsafe') AS both2, base64_decode(payload.u, 'urlsafe', 'no_padding') AS u FROM \"rf2_10/b64d3/norm\"",
+    "input": {
+      "topic": "rf2_10/b64d3/norm",
+      "payload": {
+        "s": "aGVsbG8_d29ybGQ-",
+        "u": "aMOpbGxv8J-agA"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64d3/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/b64d3/norm",
+        "payload": {
+          "u": "héllo🚀",
+          "both2": "hello?world>",
+          "both1": "hello?world>"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_base64_decode_3_edges",
+    "covers": [
+      "fn:base64_decode(s, o1, o2)"
+    ],
+    "sql": "SELECT base64_decode(payload.s, 'urlsafe', 'bogus') AS bad, base64_decode(payload.missing, 'urlsafe', 'no_padding') AS m FROM \"rf2_10/b64d3/edge\"",
+    "input": {
+      "topic": "rf2_10/b64d3/edge",
+      "payload": {
+        "s": "aGVsbG8_d29ybGQ-"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64d3/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
   }
 ]

@@ -379,6 +379,7 @@ async fn rf01_rule_expected_differential_cases_through_broker() {
             || cid.starts_with("rf2_07_")
             || cid.starts_with("rf2_08_")
             || cid.starts_with("rf2_09_")
+            || cid.starts_with("rf2_10_")
         {
             continue;
         }

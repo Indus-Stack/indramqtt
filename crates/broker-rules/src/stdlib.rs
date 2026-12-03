@@ -2365,7 +2365,7 @@ fn func_hash(args: &[Value]) -> Value {
 /// families). The check ignores case and surrounding space.
 pub(crate) fn refused_hash_algorithm(algo: &str) -> bool {
     let lower = algo.trim().to_ascii_lowercase();
-    lower.starts_with("sha3") || lower.starts_with("blake2")
+    (lower != "sha384" && lower.starts_with("sha3")) || lower.starts_with("blake2")
 }
 
 fn func_hash_to_range(args: &[Value]) -> Value {

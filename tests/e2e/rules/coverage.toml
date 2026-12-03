@@ -437,3 +437,52 @@ case = "rf2_08_mget_3_hits_and_miss"
 [items."fn:mput(k, v, m)"]
 test = "rf2_08_map_functions_differential_through_broker"
 case = "rf2_08_mput_flat_and_edge"
+
+# RF2-10 hash and encoding functions
+[items."fn:md5(s)"]
+test = "rf2_10_hash_and_encoding_through_broker"
+case = "rf2_10_md5_normal"
+
+[items."fn:sha(s)"]
+test = "rf2_10_hash_and_encoding_through_broker"
+case = "rf2_10_sha_normal"
+
+[items."fn:sha256(s)"]
+test = "rf2_10_hash_and_encoding_through_broker"
+case = "rf2_10_sha256_normal"
+
+[items."fn:hash(type, data)"]
+test = "rf2_10_hash_and_encoding_through_broker"
+case = "rf2_10_hash_normal"
+
+[items."fn:hash_to_range(v, min, max)"]
+test = "rf2_10_hash_and_encoding_through_broker"
+case = "rf2_10_hash_to_range_normal"
+
+[items."fn:map_to_range(v, min, max)"]
+test = "rf2_10_hash_and_encoding_through_broker"
+case = "rf2_10_map_to_range_normal"
+
+[items."fn:base64_encode(b)"]
+test = "rf2_10_hash_and_encoding_through_broker"
+case = "rf2_10_base64_encode_1_normal"
+
+[items."fn:base64_encode(b, o1)"]
+test = "rf2_10_hash_and_encoding_through_broker"
+case = "rf2_10_base64_encode_2_normal"
+
+[items."fn:base64_encode(b, o1, o2)"]
+test = "rf2_10_hash_and_encoding_through_broker"
+case = "rf2_10_base64_encode_3_normal"
+
+[items."fn:base64_decode(s)"]
+test = "rf2_10_hash_and_encoding_through_broker"
+case = "rf2_10_base64_decode_1_normal"
+
+[items."fn:base64_decode(s, o1)"]
+test = "rf2_10_hash_and_encoding_through_broker"
+case = "rf2_10_base64_decode_2_normal"
+
+[items."fn:base64_decode(s, o1, o2)"]
+test = "rf2_10_hash_and_encoding_through_broker"
+case = "rf2_10_base64_decode_3_normal"
