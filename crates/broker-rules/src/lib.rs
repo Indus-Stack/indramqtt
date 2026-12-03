@@ -5612,6 +5612,7 @@ pub fn rewrite_colliding_functions(sql: &str) -> String {
         ("concat", "std_concat"),
         ("length", "std_length"),
         ("rtrim", "std_rtrim"),
+        ("replace", "std_replace"),
     ];
     let bytes = sql.as_bytes();
     let n = bytes.len();

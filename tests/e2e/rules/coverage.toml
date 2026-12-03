@@ -309,3 +309,55 @@ case = "rf2_05_is_array"
 [items."fn:is_empty"]
 test = "rf2_05_rule_type_checks_through_broker"
 case = "rf2_05_is_empty"
+
+[items."fn:sprintf_s"]
+test = "rf2_07_rule_string_advanced_through_broker"
+case = "rf2_07_sprintf_s"
+
+[items."fn:pad"]
+test = "rf2_07_rule_string_advanced_through_broker"
+case = "rf2_07_pad_2"
+
+[items."fn:replace"]
+test = "rf2_07_rule_string_advanced_through_broker"
+case = "rf2_07_replace_3"
+
+[items."fn:regex_match"]
+test = "rf2_07_rule_string_advanced_through_broker"
+case = "rf2_07_regex_match"
+
+[items."fn:regex_replace"]
+test = "rf2_07_rule_string_advanced_through_broker"
+case = "rf2_07_regex_replace"
+
+[items."fn:regex_extract"]
+test = "rf2_07_rule_string_advanced_through_broker"
+case = "rf2_07_regex_extract"
+
+[items."fn:ascii"]
+test = "rf2_07_rule_string_advanced_through_broker"
+case = "rf2_07_ascii"
+
+[items."fn:find"]
+test = "rf2_07_rule_string_advanced_through_broker"
+case = "rf2_07_find_2"
+
+[items."fn:join_to_string"]
+test = "rf2_07_rule_string_advanced_through_broker"
+case = "rf2_07_join_to_string_1"
+
+[items."fn:map_to_redis_hset_args"]
+test = "rf2_07_rule_string_advanced_through_broker"
+case = "rf2_07_map_to_redis_hset_args"
+
+[items."fn:join_to_sql_values_string"]
+test = "rf2_07_rule_string_advanced_through_broker"
+case = "rf2_07_join_to_sql_values_string_simple"
+
+[items."fn:jq"]
+test = "rf2_07_rule_string_advanced_through_broker"
+case = "rf2_07_jq_2"
+
+[items."fn:unescape"]
+test = "rf2_07_rule_string_advanced_through_broker"
+case = "rf2_07_unescape"

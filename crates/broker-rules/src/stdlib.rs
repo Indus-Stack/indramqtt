@@ -3481,5 +3481,6 @@ pub fn ensure_stdlib_registered() {
         add("std_base64_encode", func_base64_encode_full);
         add("std_base64_decode", func_base64_decode_full);
         add("std_rtrim", func_rtrim_full);
+        add("std_replace", func_replace);
     });
 }

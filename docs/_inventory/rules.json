@@ -457,6 +457,9 @@
       "name": "std_length"
     },
     {
+      "name": "std_replace"
+    },
+    {
       "name": "std_rtrim"
     },
     {

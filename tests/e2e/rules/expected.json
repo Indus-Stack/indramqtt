@@ -2791,5 +2791,1101 @@
       "retain": false
     },
     "expected": []
+  },
+  {
+    "id": "rf2_07_sprintf_s",
+    "covers": [
+      "fn:sprintf_s"
+    ],
+    "sql": "SELECT sprintf_s('hello ~s #~p', payload.args) AS v FROM \"rf2_07/in/sprintf_s\"",
+    "input": {
+      "topic": "rf2_07/in/sprintf_s",
+      "payload": {
+        "args": [
+          "world",
+          42
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/sprintf_s",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/sprintf_s",
+        "payload": {
+          "v": "hello world #42"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_sprintf_s_fmt",
+    "covers": [
+      "fn:sprintf_s"
+    ],
+    "sql": "SELECT sprintf_s('~s~n~~', payload.u) AS u, sprintf_s('', payload.empty) AS e FROM \"rf2_07/in/sprintf_s_fmt\"",
+    "input": {
+      "topic": "rf2_07/in/sprintf_s_fmt",
+      "payload": {
+        "u": [
+          "caf\u00e9"
+        ],
+        "empty": []
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/sprintf_s_fmt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/sprintf_s_fmt",
+        "payload": {
+          "u": "caf\u00e9\n~",
+          "e": ""
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_sprintf_s_edges",
+    "covers": [
+      "fn:sprintf_s"
+    ],
+    "sql": "SELECT sprintf_s(payload.nil, payload.u) AS e3, sprintf_s('~s', payload.missing) AS e4, sprintf_s(123, payload.u) AS e5 FROM \"rf2_07/in/sprintf_s_edges\"",
+    "input": {
+      "topic": "rf2_07/in/sprintf_s_edges",
+      "payload": {
+        "u": [
+          "caf\u00e9"
+        ],
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/sprintf_s_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_pad_2",
+    "covers": [
+      "fn:pad"
+    ],
+    "sql": "SELECT pad(payload.s, 5) AS a, pad(payload.long, 3) AS b, pad(payload.s, 0) AS c, pad('', 3) AS d, pad(payload.u, 5) AS e FROM \"rf2_07/in/pad_2\"",
+    "input": {
+      "topic": "rf2_07/in/pad_2",
+      "payload": {
+        "s": "hi",
+        "long": "hello",
+        "u": "\u00e9"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/pad_2",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/pad_2",
+        "payload": {
+          "a": "hi   ",
+          "b": "hello",
+          "c": "hi",
+          "d": "   ",
+          "e": "\u00e9    "
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_pad_3",
+    "covers": [
+      "fn:pad"
+    ],
+    "sql": "SELECT pad(payload.s, 5, 'leading') AS a, pad(payload.s, 5, 'trailing') AS b, pad(payload.s, 6, 'both') AS c FROM \"rf2_07/in/pad_3\"",
+    "input": {
+      "topic": "rf2_07/in/pad_3",
+      "payload": {
+        "s": "hi"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/pad_3",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/pad_3",
+        "payload": {
+          "a": "   hi",
+          "b": "hi   ",
+          "c": "  hi  "
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_pad_4",
+    "covers": [
+      "fn:pad"
+    ],
+    "sql": "SELECT pad(payload.s, 5, 'leading', '0') AS a, pad(payload.s, 6, 'both', '*') AS b FROM \"rf2_07/in/pad_4\"",
+    "input": {
+      "topic": "rf2_07/in/pad_4",
+      "payload": {
+        "s": "42"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/pad_4",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/pad_4",
+        "payload": {
+          "a": "00042",
+          "b": "**42**"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_pad_edges",
+    "covers": [
+      "fn:pad"
+    ],
+    "sql": "SELECT pad('a', -1) AS neg, pad(payload.nil, 5) AS nilv, pad(payload.missing, 5) AS miss, pad(123, 5) AS wt, pad('a', 5, 'middle') AS bad_side, pad('a', 5, 'leading', 'xy') AS bad_ch FROM \"rf2_07/in/pad_edges\"",
+    "input": {
+      "topic": "rf2_07/in/pad_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/pad_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_replace_3",
+    "covers": [
+      "fn:replace"
+    ],
+    "sql": "SELECT replace('a-b-a', '-', ':') AS a, replace('abc', 'z', 'x') AS b, replace('', 'a', 'b') AS c, replace(payload.u, '\u00e9', 'e') AS d FROM \"rf2_07/in/replace_3\"",
+    "input": {
+      "topic": "rf2_07/in/replace_3",
+      "payload": {
+        "u": "caf\u00e9"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/replace_3",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/replace_3",
+        "payload": {
+          "a": "a:b:a",
+          "b": "abc",
+          "c": "",
+          "d": "cafe"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_replace_4",
+    "covers": [
+      "fn:replace"
+    ],
+    "sql": "SELECT replace('xxabxx', 'xx', 'Y', 'leading') AS a, replace('xxabxx', 'xx', 'Y', 'trailing') AS b, replace('xxabxx', 'xx', 'Y', 'all') AS c FROM \"rf2_07/in/replace_4\"",
+    "input": {
+      "topic": "rf2_07/in/replace_4",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/replace_4",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/replace_4",
+        "payload": {
+          "a": "Yabxx",
+          "b": "xxabY",
+          "c": "YabY"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_replace_edges",
+    "covers": [
+      "fn:replace"
+    ],
+    "sql": "SELECT replace('abc', '', 'x') AS ep, replace(payload.nil, 'a', 'b') AS nilv, replace(payload.missing, 'a', 'b') AS miss, replace(123, '1', '2') AS wt FROM \"rf2_07/in/replace_edges\"",
+    "input": {
+      "topic": "rf2_07/in/replace_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/replace_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_regex_match",
+    "covers": [
+      "fn:regex_match"
+    ],
+    "sql": "SELECT regex_match('abc123', '^[a-z]+[0-9]+$') AS a, regex_match('abc', '^[0-9]+$') AS b, regex_match('', '^$') AS c, regex_match(payload.u, 'caf.') AS d FROM \"rf2_07/in/regex_match\"",
+    "input": {
+      "topic": "rf2_07/in/regex_match",
+      "payload": {
+        "u": "caf\u00e9"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/regex_match",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/regex_match",
+        "payload": {
+          "a": true,
+          "b": false,
+          "c": true,
+          "d": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_regex_match_edges",
+    "covers": [
+      "fn:regex_match"
+    ],
+    "sql": "SELECT regex_match(payload.nil, 'a') AS nilv, regex_match(payload.missing, 'a') AS miss, regex_match(123, '[0-9]+') AS wt FROM \"rf2_07/in/regex_match_edges\"",
+    "input": {
+      "topic": "rf2_07/in/regex_match_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/regex_match_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_regex_replace",
+    "covers": [
+      "fn:regex_replace"
+    ],
+    "sql": "SELECT regex_replace('a1b2c3', '[0-9]', 'X') AS a, regex_replace('', '[0-9]', 'X') AS b, regex_replace(payload.u, '\u00e9', 'e') AS c FROM \"rf2_07/in/regex_replace\"",
+    "input": {
+      "topic": "rf2_07/in/regex_replace",
+      "payload": {
+        "u": "caf\u00e9"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/regex_replace",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/regex_replace",
+        "payload": {
+          "a": "aXbXcX",
+          "b": "",
+          "c": "cafe"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_regex_replace_edges",
+    "covers": [
+      "fn:regex_replace"
+    ],
+    "sql": "SELECT regex_replace(payload.nil, 'a', 'b') AS nilv, regex_replace(payload.missing, 'a', 'b') AS miss, regex_replace(123, '1', '2') AS wt FROM \"rf2_07/in/regex_replace_edges\"",
+    "input": {
+      "topic": "rf2_07/in/regex_replace_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/regex_replace_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_regex_extract",
+    "covers": [
+      "fn:regex_extract"
+    ],
+    "sql": "SELECT regex_extract('user-42-ok', '([a-z]+)-([0-9]+)') AS a, regex_extract('abc', '([0-9]+)') AS b, regex_extract('abc', 'abc') AS c, regex_extract('', '(a)') AS d FROM \"rf2_07/in/regex_extract\"",
+    "input": {
+      "topic": "rf2_07/in/regex_extract",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/regex_extract",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/regex_extract",
+        "payload": {
+          "a": [
+            "user",
+            "42"
+          ],
+          "b": [],
+          "c": [],
+          "d": []
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_regex_extract_edges",
+    "covers": [
+      "fn:regex_extract"
+    ],
+    "sql": "SELECT regex_extract(payload.nil, '(a)') AS nilv, regex_extract(payload.missing, '(a)') AS miss, regex_extract(123, '(1)') AS wt FROM \"rf2_07/in/regex_extract_edges\"",
+    "input": {
+      "topic": "rf2_07/in/regex_extract_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/regex_extract_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_ascii",
+    "covers": [
+      "fn:ascii"
+    ],
+    "sql": "SELECT ascii('A') AS a, ascii('abc') AS b, ascii(payload.u) AS d FROM \"rf2_07/in/ascii\"",
+    "input": {
+      "topic": "rf2_07/in/ascii",
+      "payload": {
+        "u": "\u00e9"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/ascii",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/ascii",
+        "payload": {
+          "a": 65,
+          "b": 97,
+          "d": 195
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_ascii_empty",
+    "covers": [
+      "fn:ascii"
+    ],
+    "sql": "SELECT ascii('') AS c FROM \"rf2_07/in/ascii_empty\"",
+    "input": {
+      "topic": "rf2_07/in/ascii_empty",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/ascii_empty",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_ascii_edges",
+    "covers": [
+      "fn:ascii"
+    ],
+    "sql": "SELECT ascii(payload.nil) AS nilv, ascii(payload.missing) AS miss, ascii(65) AS wt FROM \"rf2_07/in/ascii_edges\"",
+    "input": {
+      "topic": "rf2_07/in/ascii_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/ascii_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_find_2",
+    "covers": [
+      "fn:find"
+    ],
+    "sql": "SELECT find('hello world world', 'world') AS a, find('hello', 'xyz') AS b, find('', 'a') AS c, find(payload.u, '\u00e9') AS d FROM \"rf2_07/in/find_2\"",
+    "input": {
+      "topic": "rf2_07/in/find_2",
+      "payload": {
+        "u": "caf\u00e9-bar"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/find_2",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/find_2",
+        "payload": {
+          "a": "world world",
+          "b": "",
+          "c": "",
+          "d": "\u00e9-bar"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_find_3",
+    "covers": [
+      "fn:find"
+    ],
+    "sql": "SELECT find('ab-cd-ab', 'ab', 'leading') AS a, find('ab-cd-ab', 'ab', 'trailing') AS b FROM \"rf2_07/in/find_3\"",
+    "input": {
+      "topic": "rf2_07/in/find_3",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/find_3",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/find_3",
+        "payload": {
+          "a": "ab-cd-ab",
+          "b": "ab"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_find_edges",
+    "covers": [
+      "fn:find"
+    ],
+    "sql": "SELECT find('abc', '') AS ep, find(payload.nil, 'a') AS nilv, find(payload.missing, 'a') AS miss, find(123, '1') AS wt FROM \"rf2_07/in/find_edges\"",
+    "input": {
+      "topic": "rf2_07/in/find_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/find_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_join_to_string_1",
+    "covers": [
+      "fn:join_to_string"
+    ],
+    "sql": "SELECT join_to_string(payload.arr) AS a, join_to_string(payload.empty) AS b, join_to_string(payload.u) AS c FROM \"rf2_07/in/join_to_string_1\"",
+    "input": {
+      "topic": "rf2_07/in/join_to_string_1",
+      "payload": {
+        "arr": [
+          "a",
+          1,
+          true
+        ],
+        "empty": [],
+        "u": [
+          "caf\u00e9",
+          "na\u00efve"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/join_to_string_1",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/join_to_string_1",
+        "payload": {
+          "a": "a, 1, true",
+          "b": "",
+          "c": "caf\u00e9, na\u00efve"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_join_to_string_2",
+    "covers": [
+      "fn:join_to_string"
+    ],
+    "sql": "SELECT join_to_string('|', payload.arr) AS a, join_to_string('', payload.arr) AS b FROM \"rf2_07/in/join_to_string_2\"",
+    "input": {
+      "topic": "rf2_07/in/join_to_string_2",
+      "payload": {
+        "arr": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/join_to_string_2",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/join_to_string_2",
+        "payload": {
+          "a": "a|b|c",
+          "b": "abc"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_join_to_string_edges",
+    "covers": [
+      "fn:join_to_string"
+    ],
+    "sql": "SELECT join_to_string(payload.nil) AS nilv, join_to_string(payload.missing) AS miss, join_to_string(123) AS wt FROM \"rf2_07/in/join_to_string_edges\"",
+    "input": {
+      "topic": "rf2_07/in/join_to_string_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/join_to_string_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_map_to_redis_hset_args",
+    "covers": [
+      "fn:map_to_redis_hset_args"
+    ],
+    "sql": "SELECT map_to_redis_hset_args(payload.ms) AS s, map_to_redis_hset_args(payload.mi) AS i, map_to_redis_hset_args(payload.mf) AS f, map_to_redis_hset_args(payload.mb) AS b, map_to_redis_hset_args(payload.empty) AS e FROM \"rf2_07/in/map_to_redis_hset_args\"",
+    "input": {
+      "topic": "rf2_07/in/map_to_redis_hset_args",
+      "payload": {
+        "ms": {
+          "k": "v"
+        },
+        "mi": {
+          "n": 42
+        },
+        "mf": {
+          "f": 1.5
+        },
+        "mb": {
+          "ok": true
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/map_to_redis_hset_args",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/map_to_redis_hset_args",
+        "payload": {
+          "s": [
+            "map_to_redis_hset_args",
+            "k",
+            "v"
+          ],
+          "i": [
+            "map_to_redis_hset_args",
+            "n",
+            "42"
+          ],
+          "f": [
+            "map_to_redis_hset_args",
+            "f",
+            "1.5"
+          ],
+          "b": [
+            "map_to_redis_hset_args",
+            "ok",
+            "true"
+          ],
+          "e": [
+            "map_to_redis_hset_args"
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_map_to_redis_hset_args_edges",
+    "covers": [
+      "fn:map_to_redis_hset_args"
+    ],
+    "sql": "SELECT map_to_redis_hset_args(payload.nil) AS nilv, map_to_redis_hset_args(payload.missing) AS miss, map_to_redis_hset_args(123) AS wt FROM \"rf2_07/in/map_to_redis_hset_args_edges\"",
+    "input": {
+      "topic": "rf2_07/in/map_to_redis_hset_args_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/map_to_redis_hset_args_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/map_to_redis_hset_args_edges",
+        "payload": {
+          "nilv": [
+            "map_to_redis_hset_args"
+          ],
+          "miss": [
+            "map_to_redis_hset_args"
+          ],
+          "wt": [
+            "map_to_redis_hset_args"
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_join_to_sql_values_string_simple",
+    "covers": [
+      "fn:join_to_sql_values_string"
+    ],
+    "sql": "SELECT join_to_sql_values_string(payload.arr) AS a, join_to_sql_values_string(payload.empty) AS b, join_to_sql_values_string(payload.u) AS c FROM \"rf2_07/in/join_to_sql_values_string_simple\"",
+    "input": {
+      "topic": "rf2_07/in/join_to_sql_values_string_simple",
+      "payload": {
+        "arr": [
+          "abc",
+          42
+        ],
+        "empty": [],
+        "u": [
+          "caf\u00e9"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/join_to_sql_values_string_simple",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/join_to_sql_values_string_simple",
+        "payload": {
+          "a": "'abc', 42",
+          "b": "",
+          "c": "'caf\u00e9'"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_join_to_sql_values_string",
+    "covers": [
+      "fn:join_to_sql_values_string"
+    ],
+    "sql": "SELECT join_to_sql_values_string(payload.arr) AS a FROM \"rf2_07/in/join_to_sql_values_string\"",
+    "input": {
+      "topic": "rf2_07/in/join_to_sql_values_string",
+      "payload": {
+        "arr": [
+          "o'hare",
+          42,
+          true
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/join_to_sql_values_string",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/join_to_sql_values_string",
+        "payload": {
+          "a": "'o\\'hare', 42, 'true'"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_join_to_sql_values_string_edges",
+    "covers": [
+      "fn:join_to_sql_values_string"
+    ],
+    "sql": "SELECT join_to_sql_values_string(payload.nil) AS nilv, join_to_sql_values_string(payload.missing) AS miss, join_to_sql_values_string('not_array') AS wt FROM \"rf2_07/in/join_to_sql_values_string_edges\"",
+    "input": {
+      "topic": "rf2_07/in/join_to_sql_values_string_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/join_to_sql_values_string_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_jq_2",
+    "covers": [
+      "fn:jq"
+    ],
+    "sql": "SELECT jq('.a.b', payload.doc) AS a, jq('.', payload.doc) AS b, jq('.u', payload.udoc) AS d FROM \"rf2_07/in/jq_2\"",
+    "input": {
+      "topic": "rf2_07/in/jq_2",
+      "payload": {
+        "doc": "{\"a\":{\"b\":42}}",
+        "udoc": "{\"u\":\"caf\u00e9\"}"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/jq_2",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/jq_2",
+        "payload": {
+          "a": [
+            42
+          ],
+          "b": [
+            {
+              "a": {
+                "b": 42
+              }
+            }
+          ],
+          "d": [
+            "caf\u00e9"
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_jq_missing_key",
+    "covers": [
+      "fn:jq"
+    ],
+    "sql": "SELECT jq('.z', payload.doc) AS c FROM \"rf2_07/in/jq_missing_key\"",
+    "input": {
+      "topic": "rf2_07/in/jq_missing_key",
+      "payload": {
+        "doc": "{\"a\":{\"b\":42}}"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/jq_missing_key",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/jq_missing_key",
+        "payload": {
+          "c": [
+            null
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_jq_3",
+    "covers": [
+      "fn:jq"
+    ],
+    "sql": "SELECT jq('.a.b', payload.doc, 1000) AS a FROM \"rf2_07/in/jq_3\"",
+    "input": {
+      "topic": "rf2_07/in/jq_3",
+      "payload": {
+        "doc": "{\"a\":{\"b\":42}}"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/jq_3",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/jq_3",
+        "payload": {
+          "a": [
+            42
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_jq_edges",
+    "covers": [
+      "fn:jq"
+    ],
+    "sql": "SELECT jq('', payload.doc) AS ep, jq('.a', 'not-json') AS badj, jq('.a', payload.nil) AS nilv, jq('.a', payload.missing) AS miss, jq(123, payload.doc) AS wt, jq('.a', payload.doc, -1) AS neg FROM \"rf2_07/in/jq_edges\"",
+    "input": {
+      "topic": "rf2_07/in/jq_edges",
+      "payload": {
+        "doc": "{\"a\":1}",
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/jq_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_unescape",
+    "covers": [
+      "fn:unescape"
+    ],
+    "sql": "SELECT unescape(payload.s) AS a, unescape('') AS b, unescape(payload.u) AS c FROM \"rf2_07/in/unescape\"",
+    "input": {
+      "topic": "rf2_07/in/unescape",
+      "payload": {
+        "s": "a\\nb\\tc\\x41\\\\",
+        "u": "caf\u00e9\\nbar"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/unescape",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/unescape",
+        "payload": {
+          "a": "a\nb\tcA\\",
+          "b": "",
+          "c": "caf\u00e9\nbar"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_unescape_edges",
+    "covers": [
+      "fn:unescape"
+    ],
+    "sql": "SELECT unescape('a\\q') AS bad, unescape(payload.nil) AS nilv, unescape(payload.missing) AS miss, unescape(123) AS wt FROM \"rf2_07/in/unescape_edges\"",
+    "input": {
+      "topic": "rf2_07/in/unescape_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/unescape_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
   }
 ]
