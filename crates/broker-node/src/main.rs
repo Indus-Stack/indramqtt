@@ -2650,12 +2650,14 @@ async fn apply_bind_request_inner(
                 })
                 .and_then(|s| {
                     s.take_last_will().map(|w| {
+                        let effective_delay = s.effective_will_delay_secs(&w);
                         (
                             s.clone(),
                             s.username.read().clone(),
                             s.verified_username.read().clone(),
                             s.peerhost.read().clone(),
                             w,
+                            effective_delay,
                         )
                     })
                 });
@@ -2706,10 +2708,22 @@ async fn apply_bind_request_inner(
                     }
                 }
             }
-            if let Some((incumbent_sess, inc_user, inc_verified, inc_peer, inc_will)) =
-                incumbent_takeover_will
+            if let Some((
+                incumbent_sess,
+                inc_user,
+                inc_verified,
+                inc_peer,
+                inc_will,
+                effective_delay,
+            )) = incumbent_takeover_will
             {
-                if stale_conn.is_some_and(|id| id != frame.header.conn_id) {
+                // Publish the incumbent will immediately when Clean Start ends the
+                // old session or effective_delay is zero. When clean_start is false
+                // and effective_delay > 0, the new connection resumes the session
+                // before the delay elapses, so suppress the will.
+                if stale_conn.is_some_and(|id| id != frame.header.conn_id)
+                    && (req.clean_start || effective_delay == 0)
+                {
                     let deliveries = publish_session_last_will(
                         shared,
                         &incumbent_sess,
@@ -2723,6 +2737,10 @@ async fn apply_bind_request_inner(
                     for (conn_id, routed) in deliveries {
                         let _ = shared.conns.route(conn_id, routed);
                     }
+                } else if stale_conn.is_some_and(|id| id != frame.header.conn_id)
+                    && !incumbent_sess.has_will()
+                {
+                    incumbent_sess.set_last_will(Some(inc_will));
                 }
             }
             // X1-02: version-5 success carries session-present, the

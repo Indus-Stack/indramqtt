@@ -853,3 +853,311 @@ async fn ta_006_basic_with_props_v5() {
     send(&mut sock, &[0xE0, 0x00]).await;
     kernel.finish().await;
 }
+
+fn auth_packet_scram(reason: u8, data: &[u8]) -> Vec<u8> {
+    let mut props = vec![21u8];
+    props.extend_from_slice(&mqtt_str("SCRAM-SHA-256"));
+    props.push(22);
+    props.extend_from_slice(&(data.len() as u16).to_be_bytes());
+    props.extend_from_slice(data);
+    let mut rest = vec![reason];
+    rest.extend_from_slice(&varint(props.len() as u32));
+    rest.extend_from_slice(&props);
+    let mut packet = vec![0xF0];
+    packet.extend_from_slice(&rl(rest.len()));
+    packet.extend_from_slice(&rest);
+    packet
+}
+
+fn connect5_scram(
+    client_id: &str,
+    clean_start: bool,
+    session_expiry: u32,
+    auth_data: &[u8],
+    will: Option<(&str, &[u8], u32)>,
+) -> Vec<u8> {
+    let mut props = vec![17u8];
+    props.extend_from_slice(&session_expiry.to_be_bytes());
+    props.push(21);
+    props.extend_from_slice(&mqtt_str("SCRAM-SHA-256"));
+    props.push(22);
+    props.extend_from_slice(&(auth_data.len() as u16).to_be_bytes());
+    props.extend_from_slice(auth_data);
+    let mut flags = if clean_start { 0x02u8 } else { 0x00u8 };
+    if will.is_some() {
+        flags |= 0x04;
+    }
+    let mut rest = vec![0x00, 0x04, b'M', b'Q', b'T', b'T', 0x05, flags];
+    rest.extend_from_slice(&60u16.to_be_bytes());
+    rest.extend_from_slice(&varint(props.len() as u32));
+    rest.extend_from_slice(&props);
+    rest.extend_from_slice(&mqtt_str(client_id));
+    if let Some((will_topic, will_payload, will_delay)) = will {
+        let mut will_props = Vec::new();
+        if will_delay > 0 {
+            will_props.push(24);
+            will_props.extend_from_slice(&will_delay.to_be_bytes());
+        }
+        rest.extend_from_slice(&varint(will_props.len() as u32));
+        rest.extend_from_slice(&will_props);
+        rest.extend_from_slice(&mqtt_str(will_topic));
+        rest.extend_from_slice(&(will_payload.len() as u16).to_be_bytes());
+        rest.extend_from_slice(will_payload);
+    }
+    let mut packet = vec![0x10];
+    packet.extend_from_slice(&rl(rest.len()));
+    packet.extend_from_slice(&rest);
+    packet
+}
+
+fn parse_auth_data_scram(body: &[u8]) -> (u8, Vec<u8>) {
+    let reason = body[0];
+    let (prop_len, used) = decode_varint(&body[1..]).expect("AUTH property length");
+    let mut idx = 1 + used;
+    let end = idx + prop_len;
+    let mut data = None;
+    while idx < end {
+        let id = body[idx];
+        idx += 1;
+        match id {
+            21 => {
+                let len = u16::from_be_bytes([body[idx], body[idx + 1]]) as usize;
+                idx += 2 + len;
+            }
+            22 => {
+                let len = u16::from_be_bytes([body[idx], body[idx + 1]]) as usize;
+                idx += 2;
+                data = Some(body[idx..idx + len].to_vec());
+                idx += len;
+            }
+            17 | 39 => idx += 4,
+            33 | 34 => idx += 2,
+            other => panic!("unexpected AUTH property {other}"),
+        }
+    }
+    (reason, data.expect("AUTH data"))
+}
+
+fn scram_param_val(message: &str, name: &str) -> String {
+    message
+        .split(',')
+        .find_map(|part| {
+            let (key, value) = part.split_once('=')?;
+            (key == name).then(|| value.to_string())
+        })
+        .unwrap_or_default()
+}
+
+fn scram_client_final_msg(client_first: &str, server_first: &str, password: &str) -> String {
+    use base64::Engine as _;
+    use std::num::NonZeroU32;
+
+    let salt_b64 = scram_param_val(server_first, "s");
+    let salt = base64::engine::general_purpose::STANDARD
+        .decode(&salt_b64)
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&salt_b64))
+        .expect("SCRAM salt base64");
+    let iterations: u32 = scram_param_val(server_first, "i")
+        .parse()
+        .expect("SCRAM iterations");
+    let combined = scram_param_val(server_first, "r");
+
+    let mut salted = [0u8; 32];
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        NonZeroU32::new(iterations).expect("nonzero iterations"),
+        &salt,
+        password.as_bytes(),
+        &mut salted,
+    );
+    let client_key = ring::hmac::sign(
+        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &salted),
+        b"Client Key",
+    );
+    let stored_key = ring::digest::digest(&ring::digest::SHA256, client_key.as_ref());
+    let bare_first = client_first
+        .find("n=")
+        .map_or(client_first, |i| &client_first[i..]);
+    let without_proof = format!("c=biws,r={combined}");
+    let auth_message = format!("{bare_first},{server_first},{without_proof}");
+    let client_sig = ring::hmac::sign(
+        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, stored_key.as_ref()),
+        auth_message.as_bytes(),
+    );
+    let mut proof = [0u8; 32];
+    for (p, (&ck, &cs)) in proof
+        .iter_mut()
+        .zip(client_key.as_ref().iter().zip(client_sig.as_ref().iter()))
+    {
+        *p = ck ^ cs;
+    }
+    format!(
+        "{without_proof},p={}",
+        base64::engine::general_purpose::STANDARD.encode(proof)
+    )
+}
+
+async fn connect_scram_will(
+    port: u16,
+    client_id: &str,
+    clean_start: bool,
+    session_expiry: u32,
+    will: Option<(&str, &[u8], u32)>,
+) -> (tokio::net::TcpStream, bool) {
+    let mut sock = dial(port).await;
+    let client_first = "n=admin,r=rOprNGfwEbeRWgbNEkqO";
+    send(
+        &mut sock,
+        &connect5_scram(
+            client_id,
+            clean_start,
+            session_expiry,
+            client_first.as_bytes(),
+            will,
+        ),
+    )
+    .await;
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(head & 0xF0, 0xF0, "initial SCRAM sends AUTH continue");
+    let (reason, data) = parse_auth_data_scram(&body);
+    assert_eq!(reason, 0x18, "server-first uses continue");
+    let server_first = String::from_utf8(data).expect("UTF-8 server-first");
+    let client_final = scram_client_final_msg(client_first, &server_first, "public");
+    send(&mut sock, &auth_packet_scram(0x18, client_final.as_bytes())).await;
+    let (c_head, c_body) = recv(&mut sock).await;
+    assert_eq!(c_head & 0xF0, 0x20, "server sends CONNACK");
+    assert_eq!(
+        c_body.get(1).copied().unwrap_or(0xFF),
+        0x00,
+        "SCRAM CONNECT succeeds"
+    );
+    let session_present = (c_body[0] & 0x01) != 0;
+    (sock, session_present)
+}
+
+/// Takeover of a re-authenticating client with Session Expiry > 0 and Will Delay > 0
+/// suppresses immediate will publication when clean_start is false, and publishes
+/// immediately when clean_start is true or Session Expiry is zero.
+/// When takeover publishes the delayed will unconditionally,
+/// `assert!(quiet.is_err(), "delayed will must not publish immediately on clean_start=false takeover")`
+/// is the assertion that fails.
+#[tokio::test]
+async fn ta_006_will_takeover_delayed_reauthenticating() {
+    let kernel = spawn_kernel("ta-006-tk-delay-reauth", None).await;
+    let will_topic = "ta06/will/delay-reauth";
+
+    let mut watcher = dial(kernel.mqtt_port).await;
+    assert!(!connect_client(&mut watcher, "ta-006-delay-reauth-watcher", true, 60).await);
+    send(&mut watcher, &subscribe(1, &[(will_topic, 0)])).await;
+    let (head, _) = recv(&mut watcher).await;
+    assert_eq!(head, 0x90);
+
+    // Case 1: re-authenticating client with session_expiry=60 and will_delay=1,
+    // taken over with clean_start=false. Will must not publish immediately,
+    // and publishes after will_delay when the new connection drops ungracefully.
+    let client_delayed = "ta-006-delay-reauth-cli";
+    let (mut first, _) = connect_scram_will(
+        kernel.mqtt_port,
+        client_delayed,
+        false,
+        60,
+        Some((will_topic, b"delayed-reauth-will", 1)),
+    )
+    .await;
+    send(
+        &mut first,
+        &auth_packet_scram(0x19, b"n=admin,r=reauthNonce1"),
+    )
+    .await;
+    let (r_head, r_body) = recv(&mut first).await;
+    assert_eq!(r_head & 0xF0, 0xF0, "reauth continue");
+    assert_eq!(r_body[0], 0x18, "reauth server-first");
+
+    let (second, present) =
+        connect_scram_will(kernel.mqtt_port, client_delayed, false, 60, None).await;
+    assert!(present, "clean_start=false takeover resumes session");
+    let (d_head, d_body) = recv(&mut first).await;
+    assert_eq!(d_head & 0xF0, 0xE0, "old connection receives DISCONNECT");
+    assert_eq!(d_body.first().copied().unwrap_or(0), 0x8E);
+
+    let quiet = tokio::time::timeout(QUIET, read_mqtt_packet(&mut watcher)).await;
+    assert!(
+        quiet.is_err(),
+        "delayed will must not publish immediately on clean_start=false takeover"
+    );
+
+    drop(second);
+    let (w_head, w_body) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        read_mqtt_packet(&mut watcher),
+    )
+    .await
+    .expect("watcher receives delayed will after ungraceful disconnect")
+    .expect("watcher packet");
+    assert_eq!(
+        w_head & 0xF0,
+        0x30,
+        "watcher receives delayed takeover will"
+    );
+    let got_delayed = parse_publish(w_head, &w_body);
+    assert_eq!(got_delayed.payload, b"delayed-reauth-will");
+
+    // Case 2: re-authenticating client with session_expiry=60 and will_delay=10,
+    // taken over with clean_start=true. Old session ends, so will publishes at once.
+    let client_clean = "ta-006-clean-reauth-cli";
+    let (mut first_clean, _) = connect_scram_will(
+        kernel.mqtt_port,
+        client_clean,
+        false,
+        60,
+        Some((will_topic, b"clean-takeover-will", 10)),
+    )
+    .await;
+    send(
+        &mut first_clean,
+        &auth_packet_scram(0x19, b"n=admin,r=reauthNonce2"),
+    )
+    .await;
+    let (r_head, _) = recv(&mut first_clean).await;
+    assert_eq!(r_head & 0xF0, 0xF0, "reauth continue");
+
+    let (_second_clean, present_clean) =
+        connect_scram_will(kernel.mqtt_port, client_clean, true, 60, None).await;
+    assert!(!present_clean, "clean_start=true creates fresh session");
+
+    let (w_head, w_body) = recv(&mut watcher).await;
+    assert_eq!(w_head & 0xF0, 0x30, "watcher receives clean takeover will");
+    let got_clean = parse_publish(w_head, &w_body);
+    assert_eq!(got_clean.payload, b"clean-takeover-will");
+
+    // Case 3: re-authenticating client with session_expiry=0 and will_delay=10,
+    // taken over with clean_start=false. Effective delay is 0, so will publishes at once.
+    let client_exp0 = "ta-006-exp0-reauth-cli";
+    let (mut first_exp0, _) = connect_scram_will(
+        kernel.mqtt_port,
+        client_exp0,
+        false,
+        0,
+        Some((will_topic, b"exp0-takeover-will", 10)),
+    )
+    .await;
+    send(
+        &mut first_exp0,
+        &auth_packet_scram(0x19, b"n=admin,r=reauthNonce3"),
+    )
+    .await;
+    let (r_head, _) = recv(&mut first_exp0).await;
+    assert_eq!(r_head & 0xF0, 0xF0, "reauth continue");
+
+    let (_second_exp0, _) = connect_scram_will(kernel.mqtt_port, client_exp0, false, 0, None).await;
+    let (w_head, w_body) = recv(&mut watcher).await;
+    assert_eq!(
+        w_head & 0xF0,
+        0x30,
+        "watcher receives expiry-0 takeover will"
+    );
+    let got_exp0 = parse_publish(w_head, &w_body);
+    assert_eq!(got_exp0.payload, b"exp0-takeover-will");
+
+    kernel.finish().await;
+}
