@@ -172,6 +172,57 @@ async fn namespaced_stats_namespaced_admin_own_ns_only() {
 }
 
 #[tokio::test]
+async fn namespaced_stats_tenant_scope_enforced_when_basic_auth_disabled() {
+    let (base, state) = start_server().await;
+    let (global_key, global_secret) = create_global_admin_key(&state);
+    let (tenant_key, tenant_secret) =
+        create_namespaced_admin_key(&state, "ns-admin-alpha", "alpha");
+    let client = reqwest::Client::new();
+
+    seed_namespaces(&state, &["alpha", "beta"]);
+
+    let put_res = client
+        .put(format!("{base}/api/v5/prometheus"))
+        .header(
+            reqwest::header::AUTHORIZATION,
+            basic_auth_header(&global_key, &global_secret),
+        )
+        .json(&serde_json::json!({"enable_basic_auth": false}))
+        .send()
+        .await
+        .expect("disable prometheus basic auth");
+    assert_eq!(put_res.status(), StatusCode::OK);
+    assert!(!state.prometheus.get().enable_basic_auth);
+
+    // Tenant caller with enable_basic_auth == false must still only see own namespace.
+    let res = client
+        .get(format!("{base}/api/v5/prometheus/namespaced_stats"))
+        .header(
+            reqwest::header::AUTHORIZATION,
+            basic_auth_header(&tenant_key, &tenant_secret),
+        )
+        .send()
+        .await
+        .expect("get namespaced stats as tenant");
+    assert_eq!(res.status(), StatusCode::OK);
+    let text = res.text().await.expect("text body");
+    assert!(text.contains("namespace=\"alpha\""));
+    assert!(!text.contains("namespace=\"beta\""));
+
+    // Tenant caller requesting another tenant's ?ns= must be denied with 403.
+    let foreign_res = client
+        .get(format!("{base}/api/v5/prometheus/namespaced_stats?ns=beta"))
+        .header(
+            reqwest::header::AUTHORIZATION,
+            basic_auth_header(&tenant_key, &tenant_secret),
+        )
+        .send()
+        .await
+        .expect("get foreign namespaced stats as tenant");
+    assert_eq!(foreign_res.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn namespaced_stats_foreign_ns_returns_403() {
     let (base, state) = start_server().await;
     let (key, secret) = create_namespaced_admin_key(&state, "ns-admin-alpha", "alpha");

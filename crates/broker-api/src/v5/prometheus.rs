@@ -27,7 +27,7 @@ use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use bytes::Bytes;
 use serde::Deserialize;
@@ -37,7 +37,8 @@ use broker_config::{
 };
 
 use crate::admin_users::AdminRole;
-use crate::api_auth::{resolve_credentials, ResolvedIdentity};
+use crate::api_auth::resolve_credentials;
+use crate::v5::auth::TokenInfo;
 use crate::ApiState;
 
 /// Stored exporter settings behind one short lock plus the registry.
@@ -585,44 +586,27 @@ fn unauthorized_response() -> Response {
 ///
 /// Returns `None` when the caller is authorised, or `Some(Response)` with
 /// 403 when a namespaced administrator requests a foreign namespace.
-fn authorize_namespace(
-    _state: &ApiState,
-    identity: &ResolvedIdentity,
-    requested_ns: Option<&str>,
-) -> Option<Response> {
-    let role = &identity.info.role;
+fn authorize_namespace(role: &AdminRole, requested_ns: Option<&str>) -> Option<Response> {
     let caller_ns = role.tenant();
     let is_global = matches!(role, AdminRole::Administrator | AdminRole::Viewer);
 
-    match requested_ns {
-        Some(ns) => {
-            if !is_global && caller_ns != Some(ns) {
-                // Namespaced caller requesting a foreign namespace -> 403.
-                return Some(
-                    (
-                        StatusCode::FORBIDDEN,
-                        [("content-type", "application/json")],
-                        Json(serde_json::json!({
-                            "code": "FORBIDDEN",
-                            "message": "namespace access denied",
-                        })),
-                    )
-                        .into_response(),
-                );
-            }
-            None
-        }
-        None => {
-            if !is_global {
-                // Namespaced caller with no `ns` param: scoped to their
-                // own namespace. Not a rejection; the exposition body
-                // filters to the caller's namespace.
-                None
-            } else {
-                None
-            }
+    if let Some(ns) = requested_ns {
+        if !is_global && caller_ns != Some(ns) {
+            // Namespaced caller requesting a foreign namespace -> 403.
+            return Some(
+                (
+                    StatusCode::FORBIDDEN,
+                    [("content-type", "application/json")],
+                    Json(serde_json::json!({
+                        "code": "FORBIDDEN",
+                        "message": "namespace access denied",
+                    })),
+                )
+                    .into_response(),
+            );
         }
     }
+    None
 }
 
 /// Resolves the set of namespaces to include in the namespaced exposition,
@@ -636,23 +620,22 @@ fn authorize_namespace(
 /// - No namespaces configured: empty set.
 fn authorized_namespaces(
     state: &ApiState,
-    identity: Option<&ResolvedIdentity>,
+    caller_role: Option<&AdminRole>,
     basic_auth_enabled: bool,
 ) -> Vec<String> {
-    let role = identity.map(|i| &i.info.role);
     let is_global = matches!(
-        role,
+        caller_role,
         Some(AdminRole::Administrator) | Some(AdminRole::Viewer)
     );
-    let caller_ns = role.and_then(|r| r.tenant());
+    let caller_ns = caller_role.and_then(|r| r.tenant());
 
     if state.namespaces.is_empty() {
         return Vec::new();
     }
 
-    // With basic auth disabled there is no authenticated caller, so an
+    // With basic auth disabled and no authenticated caller, an
     // unauthenticated scrape sees every configured namespace.
-    if !basic_auth_enabled && identity.is_none() {
+    if !basic_auth_enabled && caller_role.is_none() {
         return state.namespaces.managed_sorted();
     }
 
@@ -677,11 +660,11 @@ fn authorized_namespaces(
 /// namespaces exist, the body contains no series lines.
 fn namespaced_exposition_body(
     state: &ApiState,
-    caller: Option<&ResolvedIdentity>,
+    caller_role: Option<&AdminRole>,
     filter_ns: Option<&str>,
     basic_auth_enabled: bool,
 ) -> Response {
-    let namespaces = authorized_namespaces(state, caller, basic_auth_enabled);
+    let namespaces = authorized_namespaces(state, caller_role, basic_auth_enabled);
     let namespaces = match filter_ns {
         Some(ns) => {
             if namespaces.contains(&ns.to_string()) {
@@ -774,22 +757,48 @@ pub async fn get_prometheus_auth(
 
 /// `GET /prometheus/data_integration`: own-namespace-only namespaced
 /// series after basic auth (401) and namespace authorisation (403) checks.
+/// Resolve caller identity (from `require_api_auth` extension or request
+/// headers) and enforce namespace isolation on namespaced exposition routes.
+/// Even when `enable_basic_auth` is `false`, an authenticated tenant caller
+/// must remain scoped to its own namespace.
+fn namespaced_stats_response(
+    state: &ApiState,
+    caller: Option<Extension<TokenInfo>>,
+    headers: &HeaderMap,
+    query: &PrometheusQuery,
+) -> Response {
+    let conf = state.prometheus.get();
+    let resolved = resolve_credentials(state, headers);
+    let caller_role = caller
+        .as_ref()
+        .map(|Extension(info)| &info.role)
+        .or_else(|| resolved.as_ref().map(|id| &id.info.role));
+
+    if conf.enable_basic_auth && caller_role.is_none() {
+        return unauthorized_response();
+    }
+
+    if let Some(role) = caller_role {
+        if let Some(rejection) = authorize_namespace(role, query.ns.as_deref()) {
+            return rejection;
+        }
+    }
+
+    namespaced_exposition_body(
+        state,
+        caller_role,
+        query.ns.as_deref(),
+        conf.enable_basic_auth,
+    )
+}
+
 pub async fn get_prometheus_data_integration(
     State(state): State<ApiState>,
+    caller: Option<Extension<TokenInfo>>,
     headers: HeaderMap,
     Query(query): Query<PrometheusQuery>,
 ) -> Response {
-    let conf = state.prometheus.get();
-    if conf.enable_basic_auth {
-        let Some(identity) = resolve_credentials(&state, &headers) else {
-            return unauthorized_response();
-        };
-        if let Some(rejection) = authorize_namespace(&state, &identity, query.ns.as_deref()) {
-            return rejection;
-        }
-        return namespaced_exposition_body(&state, Some(&identity), query.ns.as_deref(), true);
-    }
-    namespaced_exposition_body(&state, None, query.ns.as_deref(), false)
+    namespaced_stats_response(&state, caller, &headers, &query)
 }
 
 /// `GET /prometheus/message_transformation`: same exposition as
@@ -809,20 +818,11 @@ pub async fn get_prometheus_message_transformation(
 /// configured namespace.
 pub async fn get_prometheus_namespaced_stats(
     State(state): State<ApiState>,
+    caller: Option<Extension<TokenInfo>>,
     headers: HeaderMap,
     Query(query): Query<PrometheusQuery>,
 ) -> Response {
-    let conf = state.prometheus.get();
-    if conf.enable_basic_auth {
-        let Some(identity) = resolve_credentials(&state, &headers) else {
-            return unauthorized_response();
-        };
-        if let Some(rejection) = authorize_namespace(&state, &identity, query.ns.as_deref()) {
-            return rejection;
-        }
-        return namespaced_exposition_body(&state, Some(&identity), query.ns.as_deref(), true);
-    }
-    namespaced_exposition_body(&state, None, query.ns.as_deref(), false)
+    namespaced_stats_response(&state, caller, &headers, &query)
 }
 
 /// `GET /prometheus/schema_validation`: same exposition as
@@ -1095,7 +1095,8 @@ mod tests {
         // The namespaced exposition is text/plain and, with no namespaces
         // configured, carries no tenant series.
         let (ns_status, ns_content_type, ns_text) = read_text(
-            get_prometheus_namespaced_stats(State(state.clone()), HeaderMap::new(), query()).await,
+            get_prometheus_namespaced_stats(State(state.clone()), None, HeaderMap::new(), query())
+                .await,
         )
         .await;
         assert_eq!(ns_status, StatusCode::OK);
