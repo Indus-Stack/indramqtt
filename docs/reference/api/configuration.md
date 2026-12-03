@@ -77,7 +77,7 @@ Media type `application/json`:
 
 Notes:
 
-- Send `snapshot`. An empty required string fails with 400.
+- Send `snapshot`. An invalid snapshot fails with 400 naming each offending setting.
 
 - Related calls sit on the same tag page.
 
@@ -400,7 +400,7 @@ Media type `application/json`:
 
 Notes:
 
-- Send `snapshot`. An empty required string fails with 400.
+- Send `snapshot`. An invalid snapshot fails with 400 naming each offending setting.
 
 - Related calls sit on the same tag page.
 
@@ -470,7 +470,7 @@ Media type `application/json`:
 
 Notes:
 
-- Send `snapshot`. An empty required string fails with 400.
+- Send `snapshot`. An invalid snapshot fails with 400 naming each offending setting.
 
 - Related calls sit on the same tag page.
 

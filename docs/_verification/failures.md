@@ -240,6 +240,18 @@ call is missing.
 - Broker gave: not run. No gate ran this call.
 - Date: 2026-10-13.
 
+## `GET /api/v1/rules/functions`
+- Input: `GET /api/v1/rules/functions`.
+- Expected: the catalog of supported streaming SQL functions. Source: served document.
+- Broker gave: not run. No gate ran this call.
+- Date: 2026-12-03.
+
+## `POST /api/v1/rules/test`
+- Input: `POST /api/v1/rules/test` with `sql_query`, `topic`, and `payload`.
+- Expected: 200 with `matched` and `projected`, or 400 on invalid SQL or topic. Source: served document.
+- Broker gave: not run. No gate ran this call.
+- Date: 2026-12-03.
+
 ## `POST /api/v1/config/validate`
 - Input: `POST /api/v1/config/validate` with a candidate snapshot.
 - Expected: 200 on a clean candidate, 400 naming offenders. Source: `validate_config` in `broker-api`.
