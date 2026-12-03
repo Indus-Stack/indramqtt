@@ -208,3 +208,55 @@ test = "rf01_rule_events_through_broker"
 
 [items."event:$events/schema_validation_failed"]
 test = "rf01_rule_events_through_broker"
+
+[items."fn:bitnot(i)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_03_bitnot_norm"
+
+[items."fn:bitand(x, y)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_03_bitand_norm"
+
+[items."fn:bitor(x, y)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_03_bitor_norm"
+
+[items."fn:bitxor(x, y)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_03_bitxor_norm"
+
+[items."fn:bitsl(x, n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_03_bitsl_norm"
+
+[items."fn:bitsr(x, n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_03_bitsr_norm"
+
+[items."fn:bitsize(b)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_03_bitsize_norm"
+
+[items."fn:bytesize(b)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_03_bytesize_norm"
+
+[items."fn:subbits(b, len)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_03_subbits2_norm"
+
+[items."fn:subbits(b, start, len)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_03_subbits3_norm"
+
+[items."fn:subbits(b, start, len, type)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_03_subbits4_int"
+
+[items."fn:subbits(b, start, len, type, signedness)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_03_subbits5_signed_neg"
+
+[items."fn:subbits(b, start, len, type, signedness, endianness)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_03_subbits6_little"

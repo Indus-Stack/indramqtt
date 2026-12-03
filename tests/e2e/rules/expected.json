@@ -438,5 +438,1525 @@
         "retain": false
       }
     ]
+  },
+  {
+    "id": "rf2_03_bitnot_norm",
+    "covers": [
+      "fn:bitnot(i)"
+    ],
+    "sql": "SELECT bitnot(payload.i) AS v FROM \"rf2_03/bitnot/norm\"",
+    "input": {
+      "topic": "rf2_03/bitnot/norm",
+      "payload": {
+        "i": 5
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitnot/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitnot/norm",
+        "payload": {
+          "v": -6
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitnot_zero",
+    "covers": [
+      "fn:bitnot(i)"
+    ],
+    "sql": "SELECT bitnot(payload.i) AS v FROM \"rf2_03/bitnot/zero\"",
+    "input": {
+      "topic": "rf2_03/bitnot/zero",
+      "payload": {
+        "i": 0
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitnot/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitnot/zero",
+        "payload": {
+          "v": -1
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitnot_neg",
+    "covers": [
+      "fn:bitnot(i)"
+    ],
+    "sql": "SELECT bitnot(payload.i) AS v FROM \"rf2_03/bitnot/neg\"",
+    "input": {
+      "topic": "rf2_03/bitnot/neg",
+      "payload": {
+        "i": -1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitnot/neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitnot/neg",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitnot_large",
+    "covers": [
+      "fn:bitnot(i)"
+    ],
+    "sql": "SELECT bitnot(payload.i) AS v FROM \"rf2_03/bitnot/large\"",
+    "input": {
+      "topic": "rf2_03/bitnot/large",
+      "payload": {
+        "i": 9223372036854775807
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitnot/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitnot/large",
+        "payload": {
+          "v": -9223372036854775808
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitand_norm",
+    "covers": [
+      "fn:bitand(x, y)"
+    ],
+    "sql": "SELECT bitand(payload.x, payload.y) AS v FROM \"rf2_03/bitand/norm\"",
+    "input": {
+      "topic": "rf2_03/bitand/norm",
+      "payload": {
+        "x": 12,
+        "y": 10
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitand/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitand/norm",
+        "payload": {
+          "v": 8
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitand_zero",
+    "covers": [
+      "fn:bitand(x, y)"
+    ],
+    "sql": "SELECT bitand(payload.x, payload.y) AS v FROM \"rf2_03/bitand/zero\"",
+    "input": {
+      "topic": "rf2_03/bitand/zero",
+      "payload": {
+        "x": 0,
+        "y": 255
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitand/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitand/zero",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitand_neg",
+    "covers": [
+      "fn:bitand(x, y)"
+    ],
+    "sql": "SELECT bitand(payload.x, payload.y) AS v FROM \"rf2_03/bitand/neg\"",
+    "input": {
+      "topic": "rf2_03/bitand/neg",
+      "payload": {
+        "x": -1,
+        "y": 15
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitand/neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitand/neg",
+        "payload": {
+          "v": 15
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitand_large",
+    "covers": [
+      "fn:bitand(x, y)"
+    ],
+    "sql": "SELECT bitand(payload.x, payload.y) AS v FROM \"rf2_03/bitand/large\"",
+    "input": {
+      "topic": "rf2_03/bitand/large",
+      "payload": {
+        "x": 9223372036854775807,
+        "y": 15
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitand/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitand/large",
+        "payload": {
+          "v": 15
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitor_norm",
+    "covers": [
+      "fn:bitor(x, y)"
+    ],
+    "sql": "SELECT bitor(payload.x, payload.y) AS v FROM \"rf2_03/bitor/norm\"",
+    "input": {
+      "topic": "rf2_03/bitor/norm",
+      "payload": {
+        "x": 12,
+        "y": 10
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitor/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitor/norm",
+        "payload": {
+          "v": 14
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitor_zero",
+    "covers": [
+      "fn:bitor(x, y)"
+    ],
+    "sql": "SELECT bitor(payload.x, payload.y) AS v FROM \"rf2_03/bitor/zero\"",
+    "input": {
+      "topic": "rf2_03/bitor/zero",
+      "payload": {
+        "x": 0,
+        "y": 0
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitor/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitor/zero",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitor_neg",
+    "covers": [
+      "fn:bitor(x, y)"
+    ],
+    "sql": "SELECT bitor(payload.x, payload.y) AS v FROM \"rf2_03/bitor/neg\"",
+    "input": {
+      "topic": "rf2_03/bitor/neg",
+      "payload": {
+        "x": -8,
+        "y": 3
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitor/neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitor/neg",
+        "payload": {
+          "v": -5
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitor_large",
+    "covers": [
+      "fn:bitor(x, y)"
+    ],
+    "sql": "SELECT bitor(payload.x, payload.y) AS v FROM \"rf2_03/bitor/large\"",
+    "input": {
+      "topic": "rf2_03/bitor/large",
+      "payload": {
+        "x": 9223372036854775800,
+        "y": 7
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitor/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitor/large",
+        "payload": {
+          "v": 9223372036854775807
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitxor_norm",
+    "covers": [
+      "fn:bitxor(x, y)"
+    ],
+    "sql": "SELECT bitxor(payload.x, payload.y) AS v FROM \"rf2_03/bitxor/norm\"",
+    "input": {
+      "topic": "rf2_03/bitxor/norm",
+      "payload": {
+        "x": 12,
+        "y": 10
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitxor/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitxor/norm",
+        "payload": {
+          "v": 6
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitxor_zero",
+    "covers": [
+      "fn:bitxor(x, y)"
+    ],
+    "sql": "SELECT bitxor(payload.x, payload.y) AS v FROM \"rf2_03/bitxor/zero\"",
+    "input": {
+      "topic": "rf2_03/bitxor/zero",
+      "payload": {
+        "x": 42,
+        "y": 0
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitxor/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitxor/zero",
+        "payload": {
+          "v": 42
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitxor_neg",
+    "covers": [
+      "fn:bitxor(x, y)"
+    ],
+    "sql": "SELECT bitxor(payload.x, payload.y) AS v FROM \"rf2_03/bitxor/neg\"",
+    "input": {
+      "topic": "rf2_03/bitxor/neg",
+      "payload": {
+        "x": -1,
+        "y": 5
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitxor/neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitxor/neg",
+        "payload": {
+          "v": -6
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitxor_large",
+    "covers": [
+      "fn:bitxor(x, y)"
+    ],
+    "sql": "SELECT bitxor(payload.x, payload.y) AS v FROM \"rf2_03/bitxor/large\"",
+    "input": {
+      "topic": "rf2_03/bitxor/large",
+      "payload": {
+        "x": 9223372036854775807,
+        "y": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitxor/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitxor/large",
+        "payload": {
+          "v": 9223372036854775806
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsl_norm",
+    "covers": [
+      "fn:bitsl(x, n)"
+    ],
+    "sql": "SELECT bitsl(payload.x, payload.n) AS v FROM \"rf2_03/bitsl/norm\"",
+    "input": {
+      "topic": "rf2_03/bitsl/norm",
+      "payload": {
+        "x": 3,
+        "n": 4
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsl/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsl/norm",
+        "payload": {
+          "v": 48
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsl_zero",
+    "covers": [
+      "fn:bitsl(x, n)"
+    ],
+    "sql": "SELECT bitsl(payload.x, payload.n) AS v FROM \"rf2_03/bitsl/zero\"",
+    "input": {
+      "topic": "rf2_03/bitsl/zero",
+      "payload": {
+        "x": 5,
+        "n": 0
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsl/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsl/zero",
+        "payload": {
+          "v": 5
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsl_neg_val",
+    "covers": [
+      "fn:bitsl(x, n)"
+    ],
+    "sql": "SELECT bitsl(payload.x, payload.n) AS v FROM \"rf2_03/bitsl/neg_val\"",
+    "input": {
+      "topic": "rf2_03/bitsl/neg_val",
+      "payload": {
+        "x": -3,
+        "n": 2
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsl/neg_val",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsl/neg_val",
+        "payload": {
+          "v": -12
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsl_large",
+    "covers": [
+      "fn:bitsl(x, n)"
+    ],
+    "sql": "SELECT bitsl(payload.x, payload.n) AS v FROM \"rf2_03/bitsl/large\"",
+    "input": {
+      "topic": "rf2_03/bitsl/large",
+      "payload": {
+        "x": 1,
+        "n": 62
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsl/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsl/large",
+        "payload": {
+          "v": 4611686018427387904
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsr_norm",
+    "covers": [
+      "fn:bitsr(x, n)"
+    ],
+    "sql": "SELECT bitsr(payload.x, payload.n) AS v FROM \"rf2_03/bitsr/norm\"",
+    "input": {
+      "topic": "rf2_03/bitsr/norm",
+      "payload": {
+        "x": 16,
+        "n": 2
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsr/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsr/norm",
+        "payload": {
+          "v": 4
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsr_zero",
+    "covers": [
+      "fn:bitsr(x, n)"
+    ],
+    "sql": "SELECT bitsr(payload.x, payload.n) AS v FROM \"rf2_03/bitsr/zero\"",
+    "input": {
+      "topic": "rf2_03/bitsr/zero",
+      "payload": {
+        "x": 5,
+        "n": 0
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsr/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsr/zero",
+        "payload": {
+          "v": 5
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsr_neg_val",
+    "covers": [
+      "fn:bitsr(x, n)"
+    ],
+    "sql": "SELECT bitsr(payload.x, payload.n) AS v FROM \"rf2_03/bitsr/neg_val\"",
+    "input": {
+      "topic": "rf2_03/bitsr/neg_val",
+      "payload": {
+        "x": -16,
+        "n": 2
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsr/neg_val",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsr/neg_val",
+        "payload": {
+          "v": -4
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsr_large",
+    "covers": [
+      "fn:bitsr(x, n)"
+    ],
+    "sql": "SELECT bitsr(payload.x, payload.n) AS v FROM \"rf2_03/bitsr/large\"",
+    "input": {
+      "topic": "rf2_03/bitsr/large",
+      "payload": {
+        "x": 9223372036854775807,
+        "n": 62
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsr/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsr/large",
+        "payload": {
+          "v": 1
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsize_norm",
+    "covers": [
+      "fn:bitsize(b)"
+    ],
+    "sql": "SELECT bitsize(payload.b) AS v FROM \"rf2_03/bitsize/norm\"",
+    "input": {
+      "topic": "rf2_03/bitsize/norm",
+      "payload": {
+        "b": "hello"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsize/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsize/norm",
+        "payload": {
+          "v": 40
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsize_empty",
+    "covers": [
+      "fn:bitsize(b)"
+    ],
+    "sql": "SELECT bitsize(payload.b) AS v FROM \"rf2_03/bitsize/empty\"",
+    "input": {
+      "topic": "rf2_03/bitsize/empty",
+      "payload": {
+        "b": ""
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsize/empty",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsize/empty",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsize_unicode",
+    "covers": [
+      "fn:bitsize(b)"
+    ],
+    "sql": "SELECT bitsize(payload.b) AS v FROM \"rf2_03/bitsize/unicode\"",
+    "input": {
+      "topic": "rf2_03/bitsize/unicode",
+      "payload": {
+        "b": "h\u00e9llo"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsize/unicode",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsize/unicode",
+        "payload": {
+          "v": 48
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsize_large",
+    "covers": [
+      "fn:bitsize(b)"
+    ],
+    "sql": "SELECT bitsize(payload.b) AS v FROM \"rf2_03/bitsize/large\"",
+    "input": {
+      "topic": "rf2_03/bitsize/large",
+      "payload": {
+        "b": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsize/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsize/large",
+        "payload": {
+          "v": 800
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bytesize_norm",
+    "covers": [
+      "fn:bytesize(b)"
+    ],
+    "sql": "SELECT bytesize(payload.b) AS v FROM \"rf2_03/bytesize/norm\"",
+    "input": {
+      "topic": "rf2_03/bytesize/norm",
+      "payload": {
+        "b": "hello"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bytesize/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bytesize/norm",
+        "payload": {
+          "v": 5
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bytesize_empty",
+    "covers": [
+      "fn:bytesize(b)"
+    ],
+    "sql": "SELECT bytesize(payload.b) AS v FROM \"rf2_03/bytesize/empty\"",
+    "input": {
+      "topic": "rf2_03/bytesize/empty",
+      "payload": {
+        "b": ""
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bytesize/empty",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bytesize/empty",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bytesize_unicode",
+    "covers": [
+      "fn:bytesize(b)"
+    ],
+    "sql": "SELECT bytesize(payload.b) AS v FROM \"rf2_03/bytesize/unicode\"",
+    "input": {
+      "topic": "rf2_03/bytesize/unicode",
+      "payload": {
+        "b": "h\u00e9llo"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bytesize/unicode",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bytesize/unicode",
+        "payload": {
+          "v": 6
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bytesize_large",
+    "covers": [
+      "fn:bytesize(b)"
+    ],
+    "sql": "SELECT bytesize(payload.b) AS v FROM \"rf2_03/bytesize/large\"",
+    "input": {
+      "topic": "rf2_03/bytesize/large",
+      "payload": {
+        "b": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bytesize/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bytesize/large",
+        "payload": {
+          "v": 100
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits2_norm",
+    "covers": [
+      "fn:subbits(b, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 8) AS v FROM \"rf2_03/subbits2/norm\"",
+    "input": {
+      "topic": "rf2_03/subbits2/norm",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits2/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits2/norm",
+        "payload": {
+          "v": 65
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits2_nibble",
+    "covers": [
+      "fn:subbits(b, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 4) AS v FROM \"rf2_03/subbits2/nibble\"",
+    "input": {
+      "topic": "rf2_03/subbits2/nibble",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits2/nibble",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits2/nibble",
+        "payload": {
+          "v": 4
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits2_zero",
+    "covers": [
+      "fn:subbits(b, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 0) AS v FROM \"rf2_03/subbits2/zero\"",
+    "input": {
+      "topic": "rf2_03/subbits2/zero",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits2/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits2/zero",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits2_clamp",
+    "covers": [
+      "fn:subbits(b, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 32) AS v FROM \"rf2_03/subbits2/clamp\"",
+    "input": {
+      "topic": "rf2_03/subbits2/clamp",
+      "payload": {
+        "b": "A"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits2/clamp",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits2/clamp",
+        "payload": {
+          "v": 65
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits2_unicode",
+    "covers": [
+      "fn:subbits(b, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 8) AS v FROM \"rf2_03/subbits2/unicode\"",
+    "input": {
+      "topic": "rf2_03/subbits2/unicode",
+      "payload": {
+        "b": "\u00e9"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits2/unicode",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits2/unicode",
+        "payload": {
+          "v": 195
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits3_norm",
+    "covers": [
+      "fn:subbits(b, start, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 9, 8) AS v FROM \"rf2_03/subbits3/norm\"",
+    "input": {
+      "topic": "rf2_03/subbits3/norm",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits3/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits3/norm",
+        "payload": {
+          "v": 66
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits3_nibble",
+    "covers": [
+      "fn:subbits(b, start, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 5, 4) AS v FROM \"rf2_03/subbits3/nibble\"",
+    "input": {
+      "topic": "rf2_03/subbits3/nibble",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits3/nibble",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits3/nibble",
+        "payload": {
+          "v": 1
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits3_zero_len",
+    "covers": [
+      "fn:subbits(b, start, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 0) AS v FROM \"rf2_03/subbits3/zero_len\"",
+    "input": {
+      "topic": "rf2_03/subbits3/zero_len",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits3/zero_len",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits3/zero_len",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits3_unicode",
+    "covers": [
+      "fn:subbits(b, start, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 9, 8) AS v FROM \"rf2_03/subbits3/unicode\"",
+    "input": {
+      "topic": "rf2_03/subbits3/unicode",
+      "payload": {
+        "b": "\u00e9"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits3/unicode",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits3/unicode",
+        "payload": {
+          "v": 169
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits4_int",
+    "covers": [
+      "fn:subbits(b, start, len, type)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 16, 'integer') AS v FROM \"rf2_03/subbits4/int\"",
+    "input": {
+      "topic": "rf2_03/subbits4/int",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits4/int",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits4/int",
+        "payload": {
+          "v": 16706
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits4_float",
+    "covers": [
+      "fn:subbits(b, start, len, type)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 32, 'float') AS v FROM \"rf2_03/subbits4/float\"",
+    "input": {
+      "topic": "rf2_03/subbits4/float",
+      "payload": {
+        "b": "ABCD"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits4/float",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits4/float",
+        "payload": {
+          "v": 12.141422271728516
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits4_float64",
+    "covers": [
+      "fn:subbits(b, start, len, type)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 64, 'float') AS v FROM \"rf2_03/subbits4/float64\"",
+    "input": {
+      "topic": "rf2_03/subbits4/float64",
+      "payload": {
+        "b": "ABCDEFGH"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits4/float64",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits4/float64",
+        "payload": {
+          "v": 2393736.541207228
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits5_unsigned",
+    "covers": [
+      "fn:subbits(b, start, len, type, signedness)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 8, 'integer', 'unsigned') AS v FROM \"rf2_03/subbits5/unsigned\"",
+    "input": {
+      "topic": "rf2_03/subbits5/unsigned",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits5/unsigned",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits5/unsigned",
+        "payload": {
+          "v": 65
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits5_signed_pos",
+    "covers": [
+      "fn:subbits(b, start, len, type, signedness)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 8, 'integer', 'signed') AS v FROM \"rf2_03/subbits5/signed_pos\"",
+    "input": {
+      "topic": "rf2_03/subbits5/signed_pos",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits5/signed_pos",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits5/signed_pos",
+        "payload": {
+          "v": 65
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits5_signed_neg",
+    "covers": [
+      "fn:subbits(b, start, len, type, signedness)"
+    ],
+    "sql": "SELECT subbits(payload.b, 2, 7, 'integer', 'signed') AS v FROM \"rf2_03/subbits5/signed_neg\"",
+    "input": {
+      "topic": "rf2_03/subbits5/signed_neg",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits5/signed_neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits5/signed_neg",
+        "payload": {
+          "v": -63
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits6_big",
+    "covers": [
+      "fn:subbits(b, start, len, type, signedness, endianness)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 16, 'integer', 'unsigned', 'big') AS v FROM \"rf2_03/subbits6/big\"",
+    "input": {
+      "topic": "rf2_03/subbits6/big",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits6/big",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits6/big",
+        "payload": {
+          "v": 16706
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits6_little",
+    "covers": [
+      "fn:subbits(b, start, len, type, signedness, endianness)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 16, 'integer', 'unsigned', 'little') AS v FROM \"rf2_03/subbits6/little\"",
+    "input": {
+      "topic": "rf2_03/subbits6/little",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits6/little",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits6/little",
+        "payload": {
+          "v": 16961
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits6_float_little",
+    "covers": [
+      "fn:subbits(b, start, len, type, signedness, endianness)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 32, 'float', 'signed', 'little') AS v FROM \"rf2_03/subbits6/float_little\"",
+    "input": {
+      "topic": "rf2_03/subbits6/float_little",
+      "payload": {
+        "b": "ABCD"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits6/float_little",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits6/float_little",
+        "payload": {
+          "v": 781.0352172851562
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
   }
 ]

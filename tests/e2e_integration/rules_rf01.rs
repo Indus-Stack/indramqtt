@@ -2,7 +2,7 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 /// Helper: read next MQTT PUBLISH packet on `sub` within `timeout`, auto-acking QoS 1.
-async fn next_republish(
+pub(crate) async fn next_republish(
     sub: &mut tokio::net::TcpStream,
     timeout: std::time::Duration,
 ) -> Option<Sy02Publish> {
@@ -27,7 +27,12 @@ async fn next_republish(
 }
 
 /// Helper: subscribe to a filter on an already-connected MQTT 3.1.1 socket and wait for SUBACK.
-async fn sub_and_wait(sock: &mut tokio::net::TcpStream, pid: u16, filter: &str, qos: u8) {
+pub(crate) async fn sub_and_wait(
+    sock: &mut tokio::net::TcpStream,
+    pid: u16,
+    filter: &str,
+    qos: u8,
+) {
     send_mqtt(sock, &sy02_subscribe(pid, &[(filter, qos)])).await;
     let (hdr, _body) = recv_mqtt(sock).await;
     assert_eq!(hdr & 0xF0, 0x90, "expected SUBACK for {filter}");
@@ -49,7 +54,7 @@ async fn unsub_and_wait(sock: &mut tokio::net::TcpStream, pid: u16, filter: &str
 }
 
 /// Helper: publish over MQTT 3.1.1 and wait for PUBACK when qos == 1.
-async fn pub_and_ack(
+pub(crate) async fn pub_and_ack(
     sock: &mut tokio::net::TcpStream,
     topic: &str,
     pid: u16,
@@ -85,7 +90,7 @@ fn rf01_publish5_qos1_expiry(
 }
 
 /// Helper: resolve workspace root even when `CARGO_MANIFEST_DIR` is a member crate.
-fn rf01_workspace_root() -> std::path::PathBuf {
+pub(crate) fn rf01_workspace_root() -> std::path::PathBuf {
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     if manifest.join("tests/e2e/rules/inventory.json").is_file() {
         manifest
@@ -210,8 +215,39 @@ fn rf01_rule_inventory_coverage_check() {
         }
     }
 
-    let fn_count = inv["functions"].as_array().map_or(0, Vec::len);
-    println!("RF-02 functions deferred count: {fn_count}");
+    let mut deferred_fn_count = 0usize;
+    let fns = inv["functions"].as_array().expect("inventory functions");
+    for item in fns {
+        let cat = item["category"].as_str().unwrap_or("");
+        if cat != "3. Bitwise" && cat != "4. Bit and byte" {
+            deferred_fn_count += 1;
+            continue;
+        }
+        let sig = item["signature"].as_str().expect("function signature");
+        let key = format!("fn:{sig}");
+        match mapped.get(&key) {
+            None => missing.push(format!("{key} (not in coverage.toml)")),
+            Some(e) if e.not_built.is_some() => {
+                let reason = e.not_built.as_deref().unwrap_or("");
+                if !reason.contains(".rs:") {
+                    missing.push(format!("{key} (not_built missing file:line)"));
+                } else {
+                    not_built_items.push(format!("{key}: {reason}"));
+                }
+            }
+            Some(e) if e.test.as_deref().unwrap_or("").is_empty() => {
+                missing.push(format!("{key} (empty test name)"))
+            }
+            Some(e) => {
+                if let Some(case_id) = &e.case {
+                    if !exp_ids.contains(case_id) {
+                        missing.push(format!("{key} (unknown expected.json case {case_id})"));
+                    }
+                }
+            }
+        }
+    }
+    println!("RF-02 functions deferred count: {deferred_fn_count}");
     println!("RF-01 not-built items: {not_built_items:?}");
     assert!(
         missing.is_empty(),
@@ -221,7 +257,7 @@ fn rf01_rule_inventory_coverage_check() {
 
 /// Runs one recorded expectation case from `tests/e2e/rules/expected.json`
 /// through real MQTT sockets and the `/api/v5/rules` management API.
-async fn run_expected_case(
+pub(crate) async fn run_expected_case(
     kernel: &Kernel,
     sub: &mut tokio::net::TcpStream,
     pub_sock: &mut tokio::net::TcpStream,

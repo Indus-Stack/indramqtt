@@ -751,7 +751,8 @@ pub(crate) async fn mv00_api(
     path: &str,
     body: serde_json::Value,
 ) -> (u16, serde_json::Value) {
-    let mut request = reqwest::Client::new()
+    let mut request = kernel
+        .http
         .request(
             method,
             format!("http://127.0.0.1:{}{path}", kernel.api_port),
