@@ -260,3 +260,52 @@ case = "rf2_03_subbits5_signed_neg"
 [items."fn:subbits(b, start, len, type, signedness, endianness)"]
 test = "rf01_rule_expected_differential_cases_through_broker"
 case = "rf2_03_subbits6_little"
+
+# RF2-05 type check functions
+[items."fn:is_null"]
+test = "rf2_05_rule_type_checks_is_null_defect_through_broker"
+case = "rf2_05_is_null"
+
+[items."fn:is_null_var"]
+test = "rf2_05_rule_type_checks_through_broker"
+case = "rf2_05_is_null_var"
+
+[items."fn:is_not_null"]
+test = "rf2_05_rule_type_checks_is_not_null_defect_through_broker"
+case = "rf2_05_is_not_null"
+
+[items."fn:is_not_null_var"]
+test = "rf2_05_rule_type_checks_through_broker"
+case = "rf2_05_is_not_null_var"
+
+[items."fn:is_str"]
+test = "rf2_05_rule_type_checks_through_broker"
+case = "rf2_05_is_str"
+
+[items."fn:is_bool"]
+test = "rf2_05_rule_type_checks_through_broker"
+case = "rf2_05_is_bool"
+
+[items."fn:is_int"]
+test = "rf2_05_rule_type_checks_through_broker"
+case = "rf2_05_is_int"
+
+[items."fn:is_float"]
+test = "rf2_05_rule_type_checks_through_broker"
+case = "rf2_05_is_float"
+
+[items."fn:is_num"]
+test = "rf2_05_rule_type_checks_through_broker"
+case = "rf2_05_is_num"
+
+[items."fn:is_map"]
+test = "rf2_05_rule_type_checks_through_broker"
+case = "rf2_05_is_map"
+
+[items."fn:is_array"]
+test = "rf2_05_rule_type_checks_through_broker"
+case = "rf2_05_is_array"
+
+[items."fn:is_empty"]
+test = "rf2_05_rule_type_checks_through_broker"
+case = "rf2_05_is_empty"

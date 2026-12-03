@@ -1958,5 +1958,838 @@
         "retain": false
       }
     ]
+  },
+  {
+    "id": "rf2_05_is_null",
+    "covers": [
+      "fn:is_null"
+    ],
+    "sql": "SELECT is_null(payload.n) AS on_null, is_null(payload.missing) AS on_missing, is_null(payload.s) AS on_str, is_null(payload.empty_s) AS on_empty_str, is_null(payload.uni) AS on_unicode, is_null(payload.z) AS on_zero, is_null(payload.zero_f) AS on_zero_f, is_null(payload.neg) AS on_neg, is_null(payload.neg_f) AS on_neg_f, is_null(payload.big) AS on_big, is_null(payload.big_f) AS on_big_f, is_null(payload.f) AS on_float, is_null(payload.b_true) AS on_true, is_null(payload.b_false) AS on_false, is_null(payload.arr_empty) AS on_arr_empty, is_null(payload.arr_full) AS on_arr_full, is_null(payload.obj_empty) AS on_obj_empty, is_null(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_null\"",
+    "input": {
+      "topic": "rf2_05/c/is_null",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_null",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": false,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": false,
+          "on_neg": false,
+          "on_missing": true,
+          "on_float": false,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": false,
+          "on_big": false,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_null_var",
+    "covers": [
+      "fn:is_null_var"
+    ],
+    "sql": "SELECT is_null_var(payload.n) AS on_null, is_null_var(payload.missing) AS on_missing, is_null_var(payload.s) AS on_str, is_null_var(payload.empty_s) AS on_empty_str, is_null_var(payload.uni) AS on_unicode, is_null_var(payload.z) AS on_zero, is_null_var(payload.zero_f) AS on_zero_f, is_null_var(payload.neg) AS on_neg, is_null_var(payload.neg_f) AS on_neg_f, is_null_var(payload.big) AS on_big, is_null_var(payload.big_f) AS on_big_f, is_null_var(payload.f) AS on_float, is_null_var(payload.b_true) AS on_true, is_null_var(payload.b_false) AS on_false, is_null_var(payload.arr_empty) AS on_arr_empty, is_null_var(payload.arr_full) AS on_arr_full, is_null_var(payload.obj_empty) AS on_obj_empty, is_null_var(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_null_var\"",
+    "input": {
+      "topic": "rf2_05/c/is_null_var",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_null_var",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_null_var",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": false,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": true,
+          "on_neg_f": false,
+          "on_neg": false,
+          "on_missing": true,
+          "on_float": false,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": false,
+          "on_big": false,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_not_null",
+    "covers": [
+      "fn:is_not_null"
+    ],
+    "sql": "SELECT is_not_null(payload.n) AS on_null, is_not_null(payload.missing) AS on_missing, is_not_null(payload.s) AS on_str, is_not_null(payload.empty_s) AS on_empty_str, is_not_null(payload.uni) AS on_unicode, is_not_null(payload.z) AS on_zero, is_not_null(payload.zero_f) AS on_zero_f, is_not_null(payload.neg) AS on_neg, is_not_null(payload.neg_f) AS on_neg_f, is_not_null(payload.big) AS on_big, is_not_null(payload.big_f) AS on_big_f, is_not_null(payload.f) AS on_float, is_not_null(payload.b_true) AS on_true, is_not_null(payload.b_false) AS on_false, is_not_null(payload.arr_empty) AS on_arr_empty, is_not_null(payload.arr_full) AS on_arr_full, is_not_null(payload.obj_empty) AS on_obj_empty, is_not_null(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_not_null\"",
+    "input": {
+      "topic": "rf2_05/c/is_not_null",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_not_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_not_null",
+        "payload": {
+          "on_zero_f": true,
+          "on_zero": true,
+          "on_unicode": true,
+          "on_true": true,
+          "on_str": true,
+          "on_obj_full": true,
+          "on_obj_empty": true,
+          "on_null": true,
+          "on_neg_f": true,
+          "on_neg": true,
+          "on_missing": false,
+          "on_float": true,
+          "on_false": true,
+          "on_empty_str": true,
+          "on_big_f": true,
+          "on_big": true,
+          "on_arr_full": true,
+          "on_arr_empty": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_not_null_var",
+    "covers": [
+      "fn:is_not_null_var"
+    ],
+    "sql": "SELECT is_not_null_var(payload.n) AS on_null, is_not_null_var(payload.missing) AS on_missing, is_not_null_var(payload.s) AS on_str, is_not_null_var(payload.empty_s) AS on_empty_str, is_not_null_var(payload.uni) AS on_unicode, is_not_null_var(payload.z) AS on_zero, is_not_null_var(payload.zero_f) AS on_zero_f, is_not_null_var(payload.neg) AS on_neg, is_not_null_var(payload.neg_f) AS on_neg_f, is_not_null_var(payload.big) AS on_big, is_not_null_var(payload.big_f) AS on_big_f, is_not_null_var(payload.f) AS on_float, is_not_null_var(payload.b_true) AS on_true, is_not_null_var(payload.b_false) AS on_false, is_not_null_var(payload.arr_empty) AS on_arr_empty, is_not_null_var(payload.arr_full) AS on_arr_full, is_not_null_var(payload.obj_empty) AS on_obj_empty, is_not_null_var(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_not_null_var\"",
+    "input": {
+      "topic": "rf2_05/c/is_not_null_var",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_not_null_var",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_not_null_var",
+        "payload": {
+          "on_zero_f": true,
+          "on_zero": true,
+          "on_unicode": true,
+          "on_true": true,
+          "on_str": true,
+          "on_obj_full": true,
+          "on_obj_empty": true,
+          "on_null": false,
+          "on_neg_f": true,
+          "on_neg": true,
+          "on_missing": false,
+          "on_float": true,
+          "on_false": true,
+          "on_empty_str": true,
+          "on_big_f": true,
+          "on_big": true,
+          "on_arr_full": true,
+          "on_arr_empty": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_str",
+    "covers": [
+      "fn:is_str"
+    ],
+    "sql": "SELECT is_str(payload.n) AS on_null, is_str(payload.missing) AS on_missing, is_str(payload.s) AS on_str, is_str(payload.empty_s) AS on_empty_str, is_str(payload.uni) AS on_unicode, is_str(payload.z) AS on_zero, is_str(payload.zero_f) AS on_zero_f, is_str(payload.neg) AS on_neg, is_str(payload.neg_f) AS on_neg_f, is_str(payload.big) AS on_big, is_str(payload.big_f) AS on_big_f, is_str(payload.f) AS on_float, is_str(payload.b_true) AS on_true, is_str(payload.b_false) AS on_false, is_str(payload.arr_empty) AS on_arr_empty, is_str(payload.arr_full) AS on_arr_full, is_str(payload.obj_empty) AS on_obj_empty, is_str(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_str\"",
+    "input": {
+      "topic": "rf2_05/c/is_str",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_str",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_str",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": false,
+          "on_unicode": true,
+          "on_true": false,
+          "on_str": true,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": false,
+          "on_neg": false,
+          "on_missing": false,
+          "on_float": false,
+          "on_false": false,
+          "on_empty_str": true,
+          "on_big_f": false,
+          "on_big": false,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_bool",
+    "covers": [
+      "fn:is_bool"
+    ],
+    "sql": "SELECT is_bool(payload.n) AS on_null, is_bool(payload.missing) AS on_missing, is_bool(payload.s) AS on_str, is_bool(payload.empty_s) AS on_empty_str, is_bool(payload.uni) AS on_unicode, is_bool(payload.z) AS on_zero, is_bool(payload.zero_f) AS on_zero_f, is_bool(payload.neg) AS on_neg, is_bool(payload.neg_f) AS on_neg_f, is_bool(payload.big) AS on_big, is_bool(payload.big_f) AS on_big_f, is_bool(payload.f) AS on_float, is_bool(payload.b_true) AS on_true, is_bool(payload.b_false) AS on_false, is_bool(payload.arr_empty) AS on_arr_empty, is_bool(payload.arr_full) AS on_arr_full, is_bool(payload.obj_empty) AS on_obj_empty, is_bool(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_bool\"",
+    "input": {
+      "topic": "rf2_05/c/is_bool",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_bool",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_bool",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": false,
+          "on_unicode": false,
+          "on_true": true,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": false,
+          "on_neg": false,
+          "on_missing": false,
+          "on_float": false,
+          "on_false": true,
+          "on_empty_str": false,
+          "on_big_f": false,
+          "on_big": false,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_int",
+    "covers": [
+      "fn:is_int"
+    ],
+    "sql": "SELECT is_int(payload.n) AS on_null, is_int(payload.missing) AS on_missing, is_int(payload.s) AS on_str, is_int(payload.empty_s) AS on_empty_str, is_int(payload.uni) AS on_unicode, is_int(payload.z) AS on_zero, is_int(payload.zero_f) AS on_zero_f, is_int(payload.neg) AS on_neg, is_int(payload.neg_f) AS on_neg_f, is_int(payload.big) AS on_big, is_int(payload.big_f) AS on_big_f, is_int(payload.f) AS on_float, is_int(payload.b_true) AS on_true, is_int(payload.b_false) AS on_false, is_int(payload.arr_empty) AS on_arr_empty, is_int(payload.arr_full) AS on_arr_full, is_int(payload.obj_empty) AS on_obj_empty, is_int(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_int\"",
+    "input": {
+      "topic": "rf2_05/c/is_int",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_int",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_int",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": true,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": false,
+          "on_neg": true,
+          "on_missing": false,
+          "on_float": false,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": false,
+          "on_big": true,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_float",
+    "covers": [
+      "fn:is_float"
+    ],
+    "sql": "SELECT is_float(payload.n) AS on_null, is_float(payload.missing) AS on_missing, is_float(payload.s) AS on_str, is_float(payload.empty_s) AS on_empty_str, is_float(payload.uni) AS on_unicode, is_float(payload.z) AS on_zero, is_float(payload.zero_f) AS on_zero_f, is_float(payload.neg) AS on_neg, is_float(payload.neg_f) AS on_neg_f, is_float(payload.big) AS on_big, is_float(payload.big_f) AS on_big_f, is_float(payload.f) AS on_float, is_float(payload.b_true) AS on_true, is_float(payload.b_false) AS on_false, is_float(payload.arr_empty) AS on_arr_empty, is_float(payload.arr_full) AS on_arr_full, is_float(payload.obj_empty) AS on_obj_empty, is_float(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_float\"",
+    "input": {
+      "topic": "rf2_05/c/is_float",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_float",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_float",
+        "payload": {
+          "on_zero_f": true,
+          "on_zero": false,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": true,
+          "on_neg": false,
+          "on_missing": false,
+          "on_float": true,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": true,
+          "on_big": false,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_num",
+    "covers": [
+      "fn:is_num"
+    ],
+    "sql": "SELECT is_num(payload.n) AS on_null, is_num(payload.missing) AS on_missing, is_num(payload.s) AS on_str, is_num(payload.empty_s) AS on_empty_str, is_num(payload.uni) AS on_unicode, is_num(payload.z) AS on_zero, is_num(payload.zero_f) AS on_zero_f, is_num(payload.neg) AS on_neg, is_num(payload.neg_f) AS on_neg_f, is_num(payload.big) AS on_big, is_num(payload.big_f) AS on_big_f, is_num(payload.f) AS on_float, is_num(payload.b_true) AS on_true, is_num(payload.b_false) AS on_false, is_num(payload.arr_empty) AS on_arr_empty, is_num(payload.arr_full) AS on_arr_full, is_num(payload.obj_empty) AS on_obj_empty, is_num(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_num\"",
+    "input": {
+      "topic": "rf2_05/c/is_num",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_num",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_num",
+        "payload": {
+          "on_zero_f": true,
+          "on_zero": true,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": true,
+          "on_neg": true,
+          "on_missing": false,
+          "on_float": true,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": true,
+          "on_big": true,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_map",
+    "covers": [
+      "fn:is_map"
+    ],
+    "sql": "SELECT is_map(payload.n) AS on_null, is_map(payload.missing) AS on_missing, is_map(payload.s) AS on_str, is_map(payload.empty_s) AS on_empty_str, is_map(payload.uni) AS on_unicode, is_map(payload.z) AS on_zero, is_map(payload.zero_f) AS on_zero_f, is_map(payload.neg) AS on_neg, is_map(payload.neg_f) AS on_neg_f, is_map(payload.big) AS on_big, is_map(payload.big_f) AS on_big_f, is_map(payload.f) AS on_float, is_map(payload.b_true) AS on_true, is_map(payload.b_false) AS on_false, is_map(payload.arr_empty) AS on_arr_empty, is_map(payload.arr_full) AS on_arr_full, is_map(payload.obj_empty) AS on_obj_empty, is_map(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_map\"",
+    "input": {
+      "topic": "rf2_05/c/is_map",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_map",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_map",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": false,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": true,
+          "on_obj_empty": true,
+          "on_null": false,
+          "on_neg_f": false,
+          "on_neg": false,
+          "on_missing": false,
+          "on_float": false,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": false,
+          "on_big": false,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_array",
+    "covers": [
+      "fn:is_array"
+    ],
+    "sql": "SELECT is_array(payload.n) AS on_null, is_array(payload.missing) AS on_missing, is_array(payload.s) AS on_str, is_array(payload.empty_s) AS on_empty_str, is_array(payload.uni) AS on_unicode, is_array(payload.z) AS on_zero, is_array(payload.zero_f) AS on_zero_f, is_array(payload.neg) AS on_neg, is_array(payload.neg_f) AS on_neg_f, is_array(payload.big) AS on_big, is_array(payload.big_f) AS on_big_f, is_array(payload.f) AS on_float, is_array(payload.b_true) AS on_true, is_array(payload.b_false) AS on_false, is_array(payload.arr_empty) AS on_arr_empty, is_array(payload.arr_full) AS on_arr_full, is_array(payload.obj_empty) AS on_obj_empty, is_array(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_array\"",
+    "input": {
+      "topic": "rf2_05/c/is_array",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_array",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_array",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": false,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": false,
+          "on_neg": false,
+          "on_missing": false,
+          "on_float": false,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": false,
+          "on_big": false,
+          "on_arr_full": true,
+          "on_arr_empty": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_empty",
+    "covers": [
+      "fn:is_empty"
+    ],
+    "sql": "SELECT is_empty(payload.empty_s) AS on_empty_str, is_empty(payload.arr_empty) AS on_arr_empty, is_empty(payload.arr_full) AS on_arr_full, is_empty(payload.obj_empty) AS on_obj_empty, is_empty(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_empty\"",
+    "input": {
+      "topic": "rf2_05/c/is_empty",
+      "payload": {
+        "empty_s": "",
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_empty",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_empty",
+        "payload": {
+          "on_empty_str": true,
+          "on_arr_empty": true,
+          "on_arr_full": false,
+          "on_obj_empty": true,
+          "on_obj_full": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_empty_edges",
+    "covers": [
+      "fn:is_empty"
+    ],
+    "sql": "SELECT is_empty(payload.n) AS on_null, is_empty(payload.missing) AS on_missing, is_empty(payload.s) AS on_str, is_empty(payload.uni) AS on_unicode, is_empty(payload.z) AS on_zero, is_empty(payload.neg) AS on_neg, is_empty(payload.f) AS on_float, is_empty(payload.b_false) AS on_false FROM \"rf2_05/c/is_empty_edges\"",
+    "input": {
+      "topic": "rf2_05/c/is_empty_edges",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_empty_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
   }
 ]

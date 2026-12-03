@@ -304,6 +304,17 @@ pub(crate) async fn run_expected_case(
     *pid += 1;
     pub_and_ack(pub_sock, in_topic, *pid, in_qos, in_retain, &in_payload).await;
 
+    if expected_msgs.is_empty() {
+        if let Some(unexpected) = next_republish(sub, std::time::Duration::from_millis(1500)).await
+        {
+            panic!(
+                "case {cid}: expected no republished message, got topic={} payload={}",
+                unexpected.topic,
+                String::from_utf8_lossy(&unexpected.payload)
+            );
+        }
+    }
+
     let mut actual = Vec::new();
     for _ in 0..expected_msgs.len() {
         let msg = next_republish(sub, std::time::Duration::from_secs(3))
@@ -362,7 +373,8 @@ async fn rf01_rule_expected_differential_cases_through_broker() {
     let mut pid = 10u16;
 
     for case in &cases {
-        if case["id"].as_str() == Some("arithmetic_ops") {
+        let cid = case["id"].as_str().unwrap_or("");
+        if cid == "arithmetic_ops" || cid.starts_with("rf2_05_") {
             continue;
         }
         run_expected_case(&kernel, &mut sub, &mut pub_sock, &mut pid, case).await;

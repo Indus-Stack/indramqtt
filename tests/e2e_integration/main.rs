@@ -287,6 +287,7 @@ mod relational;
 mod rules;
 mod rules_rf01;
 mod rules_rf2_03;
+mod rules_rf2_05;
 mod runtime;
 mod sharding;
 mod sources;
