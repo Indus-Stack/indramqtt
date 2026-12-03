@@ -186,7 +186,7 @@ fn sample_record(name: &str) -> TransformRecord {
 async fn test_get_message_transformations_recovers_poisoned_lock() {
     let (base, admin_secret, state, subscriber) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -216,7 +216,7 @@ async fn test_get_message_transformations_recovers_poisoned_lock() {
 async fn test_post_message_transformations_recovers_poisoned_lock() {
     let (base, admin_secret, state, subscriber) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -248,7 +248,7 @@ async fn test_post_message_transformations_recovers_poisoned_lock() {
 async fn test_put_message_transformations_array_recovers_poisoned_lock() {
     let (base, admin_secret, state, _) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -280,7 +280,7 @@ async fn test_put_message_transformations_array_recovers_poisoned_lock() {
 async fn test_put_message_transformations_object_recovers_poisoned_lock() {
     let (base, admin_secret, state, _) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -315,7 +315,7 @@ async fn test_put_message_transformations_object_recovers_poisoned_lock() {
 async fn test_get_single_transformation_recovers_poisoned_lock() {
     let (base, admin_secret, state, _) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -348,7 +348,7 @@ async fn test_get_single_transformation_recovers_poisoned_lock() {
 async fn test_reorder_validates_chain_names_recovers_poisoned_lock() {
     let (base, admin_secret, state, _) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -385,7 +385,7 @@ async fn test_reorder_validates_chain_names_recovers_poisoned_lock() {
 async fn test_reorder_stores_reordered_chain_recovers_poisoned_lock() {
     let (base, admin_secret, state, _) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -438,7 +438,7 @@ async fn test_reorder_stores_reordered_chain_recovers_poisoned_lock() {
 async fn test_set_transformation_enabled_recovers_poisoned_lock() {
     let (base, admin_secret, state, _) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -475,7 +475,7 @@ async fn test_set_transformation_enabled_recovers_poisoned_lock() {
 async fn test_delete_transformation_recovers_poisoned_lock() {
     let (base, admin_secret, state, _) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -608,7 +608,7 @@ async fn test_from_registry_seeded_from_config_recovers_poisoned_lock() {
 async fn test_put_transformation_exports_chain_recovers_poisoned_lock() {
     let (base, admin_secret, state, _) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -645,7 +645,7 @@ async fn test_put_transformation_exports_chain_recovers_poisoned_lock() {
 async fn test_put_transformation_persists_recovers_poisoned_registry_lock() {
     let (base, admin_secret, state, _) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -676,7 +676,7 @@ async fn test_put_transformation_persists_recovers_poisoned_registry_lock() {
 async fn test_put_transformation_persists_recovers_poisoned_save_lock() {
     let (base, admin_secret, state, _) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 

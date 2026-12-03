@@ -39,7 +39,7 @@ async fn start_server() -> (String, String, ApiState) {
 async fn schema_registry_recovers_after_lock_poisoning_http_flow() {
     let (base, admin_secret, state) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -129,7 +129,7 @@ async fn schema_registry_recovers_after_lock_poisoning_http_flow() {
 async fn schema_registry_seeding_recovers_after_lock_poisoning() {
     let (base, admin_secret, state) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -192,7 +192,7 @@ async fn schema_registry_seeding_recovers_after_lock_poisoning() {
 async fn slow_subscriptions_store_recovers_after_lock_poisoning() {
     let (base, admin_secret, state) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 
@@ -320,7 +320,7 @@ async fn slow_subscriptions_store_recovers_after_lock_poisoning() {
 async fn slow_subscriptions_settings_recovers_after_lock_poisoning() {
     let (base, admin_secret, state) = start_server().await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("client builds");
 

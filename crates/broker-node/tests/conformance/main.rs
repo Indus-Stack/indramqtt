@@ -37,6 +37,7 @@ mod ta_030;
 mod ta_032;
 mod ta_034;
 mod ta_035;
+mod ta_036;
 mod ta_037;
 mod ta_038;
 mod ta_039;
