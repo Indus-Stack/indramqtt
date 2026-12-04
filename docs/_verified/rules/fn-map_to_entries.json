@@ -1,0 +1,59 @@
+{
+  "cases": [
+    {
+      "matched": true,
+      "payload": {
+        "items": {
+          "a": 1
+        }
+      },
+      "projected": {
+        "v": [
+          {
+            "key": "a",
+            "value": 1
+          }
+        ]
+      },
+      "sql": "SELECT map_to_entries(items) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "temperature": 72.5
+      },
+      "projected": {
+        "v": []
+      },
+      "sql": "SELECT map_to_entries(map_new()) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "temperature": 72.5
+      },
+      "projected": {
+        "v": null
+      },
+      "sql": "SELECT map_to_entries(1) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "temperature": 72.5
+      },
+      "projected": {
+        "v": null
+      },
+      "sql": "SELECT map_to_entries() AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    }
+  ],
+  "item": "fn-map_to_entries",
+  "request": "POST /api/v1/rules/test",
+  "returncode": 0,
+  "verified": true
+}

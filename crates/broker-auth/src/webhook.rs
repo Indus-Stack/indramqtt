@@ -285,6 +285,7 @@ impl WebhookAuth {
     pub fn try_new(config: WebhookConfig) -> crate::Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(config.effective_request_timeout())
+            .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(config.effective_pool_size())
             // Idle-keepalive 90 s: the HTTP client's upstream default, kept
             // so a steady publisher reuses one pooled verdict connection
@@ -301,7 +302,13 @@ impl WebhookAuth {
     pub fn new(config: WebhookConfig) -> Self {
         match Self::try_new(config.clone()) {
             Ok(auth) => auth,
-            Err(_) => Self::from_client(config, reqwest::Client::new()),
+            Err(_) => {
+                let fallback = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap_or_else(|_| reqwest::Client::new());
+                Self::from_client(config, fallback)
+            }
         }
     }
 
@@ -1152,5 +1159,71 @@ mod tests {
             "TTL expiry must re-ask the endpoint exactly once"
         );
         ttl_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn redirect_302_is_not_followed_and_fails_closed() {
+        use axum::{
+            extract::State,
+            http::{header, StatusCode},
+            response::IntoResponse,
+            routing::post,
+            Router,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let trap_hits = Arc::new(AtomicUsize::new(0));
+        let trap_state = Arc::clone(&trap_hits);
+        let trap_app = Router::new()
+            .route(
+                "/secret",
+                post(|State(hits): State<Arc<AtomicUsize>>| async move {
+                    hits.fetch_add(1, Ordering::Relaxed);
+                    axum::Json(serde_json::json!({"allow": true}))
+                }),
+            )
+            .with_state(trap_state);
+        let trap_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind trap listener");
+        let trap_addr = trap_listener.local_addr().expect("trap addr");
+        let trap_handle = tokio::spawn(async move {
+            let _ = axum::serve(trap_listener, trap_app).await;
+        });
+
+        let redirect_target = format!("http://{trap_addr}/secret");
+        let redirect_app = Router::new().route(
+            "/auth",
+            post(move || {
+                let location = redirect_target.clone();
+                async move { (StatusCode::FOUND, [(header::LOCATION, location)]).into_response() }
+            }),
+        );
+        let redirect_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind redirect listener");
+        let redirect_addr = redirect_listener.local_addr().expect("redirect addr");
+        let redirect_handle = tokio::spawn(async move {
+            let _ = axum::serve(redirect_listener, redirect_app).await;
+        });
+
+        let auth = WebhookAuth::new(WebhookConfig {
+            endpoint_url: format!("http://{redirect_addr}/auth"),
+            request_timeout_ms: 2_000,
+            ..WebhookConfig::default()
+        });
+        let result = auth.authenticate("c1", Some("u1"), Some(b"p1")).await;
+        assert!(
+            result.is_err(),
+            "302 redirect from auth webhook must fail closed"
+        );
+        assert_eq!(
+            trap_hits.load(Ordering::Relaxed),
+            0,
+            "WebhookAuth must not follow 302 redirects"
+        );
+
+        redirect_handle.abort();
+        trap_handle.abort();
     }
 }

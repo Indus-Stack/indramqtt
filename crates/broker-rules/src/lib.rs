@@ -27,6 +27,7 @@ pub mod events;
 pub mod functions;
 /// Bounded on-disk spill buffer behind [`BackpressurePolicy::SpillToDisk`].
 pub mod spill;
+pub mod ssrf_guard;
 /// Standard rule SQL dialect front end: parser plus lowering onto the
 /// streaming engine's AST (one engine, one fast path).
 pub mod std_sql;
@@ -3552,6 +3553,12 @@ impl RuleEngine {
         self.engine_config.store(Arc::new(conf));
     }
 
+    /// Lock-free reader for the live SSRF configuration snapshot.
+    pub fn ssrf_reader(&self) -> Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync> {
+        let handle = Arc::clone(&self.engine_config);
+        Arc::new(move || handle.load().ssrf.clone())
+    }
+
     /// Swap the ingress transformation chain (W3-32). Management-plane
     /// and boot only: every validated transform create/replace swaps the
     /// whole ordered chain, and boot rebuilds it once from the registry
@@ -5199,8 +5206,13 @@ fn parse_rule_sql(sql: &str) -> Result<ParsedStdRule, RuleEngineError> {
                 std_rule.explicit_keys.clone(),
             ))
         }
+        Err(std_err) if std_err.is_depth_exceeded() => Err(RuleEngineError::InvalidRule(format!(
+            "invalid sql_query: {std_err}"
+        ))),
         Err(std_err) => {
             let normalized = normalize_from_target(&rewritten);
+            std_sql::ensure_fallback_sql_depth(&normalized)
+                .map_err(RuleEngineError::InvalidRule)?;
             match rekuiper_sql::Parser::new(&normalized).parse_select() {
                 Ok(mut stmt) => {
                     apply_implicit_group_window(&mut stmt);
@@ -5229,8 +5241,10 @@ pub fn rule_sql_sources(sql: &str) -> Result<Vec<StdSource>, String> {
     let rewritten = rewrite_colliding_functions(&stripped);
     match std_sql::parse_std_rule(&rewritten) {
         Ok(rule) => Ok(rule.sources),
+        Err(std_err) if std_err.is_depth_exceeded() => Err(format!("invalid sql_query: {std_err}")),
         Err(std_err) => {
             let normalized = normalize_from_target(&rewritten);
+            std_sql::ensure_fallback_sql_depth(&normalized)?;
             match rekuiper_sql::Parser::new(&normalized).parse_select() {
                 Ok(_) => match from_target_text(&stripped) {
                     Some(target) if !target.trim().is_empty() => {
@@ -5611,6 +5625,7 @@ pub fn rewrite_colliding_functions(sql: &str) -> String {
         ("concat", "std_concat"),
         ("length", "std_length"),
         ("rtrim", "std_rtrim"),
+        ("replace", "std_replace"),
     ];
     let bytes = sql.as_bytes();
     let n = bytes.len();
@@ -5962,8 +5977,10 @@ fn parse_rule_sql_for_tester(sql: &str) -> Result<ParsedStdRule, String> {
                 std_rule.explicit_keys.clone(),
             ))
         }
+        Err(std_err) if std_err.is_depth_exceeded() => Err(format!("invalid sql_query: {std_err}")),
         Err(std_err) => {
             let normalized = normalize_from_target(&rewritten);
+            std_sql::ensure_fallback_sql_depth(&normalized)?;
             match rekuiper_sql::Parser::new(&normalized).parse_select() {
                 Ok(mut stmt) => {
                     apply_implicit_group_window(&mut stmt);

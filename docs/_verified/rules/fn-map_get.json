@@ -1,0 +1,68 @@
+{
+  "cases": [
+    {
+      "matched": true,
+      "payload": {
+        "items": {
+          "a": {
+            "b": 2
+          }
+        }
+      },
+      "projected": {
+        "v": 2
+      },
+      "sql": "SELECT map_get('a.b', items) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "items": {
+          "a": {
+            "b": 2
+          }
+        }
+      },
+      "projected": {
+        "v": 9
+      },
+      "sql": "SELECT map_get('missing', items, 9) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "items": {
+          "a": {
+            "b": 2
+          }
+        }
+      },
+      "projected": {
+        "v": null
+      },
+      "sql": "SELECT map_get('missing', items) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    },
+    {
+      "matched": true,
+      "payload": {
+        "items": {
+          "a": {
+            "b": 2
+          }
+        }
+      },
+      "projected": {
+        "v": null
+      },
+      "sql": "SELECT map_get(1, items) AS v FROM \"sensors/+\"",
+      "topic": "sensors/kitchen"
+    }
+  ],
+  "item": "fn-map_get",
+  "request": "POST /api/v1/rules/test",
+  "returncode": 0,
+  "verified": true
+}

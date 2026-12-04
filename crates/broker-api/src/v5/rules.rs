@@ -17,6 +17,8 @@ use crate::ApiState;
 
 use crate::node_scope::local_node_name;
 
+use crate::v5::connector_ssrf::{refused_target, target_changed, validate_webhook_target};
+
 // ---------------------------------------------------------------------------
 // Streaming Rules (W3-13, C06-18/C06-19/C06-20): paged list, validated
 // create with duplicate rejection, and delete with a 404 for unknown ids,
@@ -1640,6 +1642,12 @@ pub(crate) fn connector_persist_error(error: broker_config::ConfigError) -> Resp
 /// Otherwise a TCP connect with the document's health check timeout
 /// (`resource_opts.health_check_timeout`, default 60 s) decides.
 pub(crate) async fn probe_connector_reachable(body: &serde_json::Value) -> bool {
+    let kind = body.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    if kind == "kafka_consumer" && body.get("authentication").is_some_and(|a| a.is_object()) {
+        return super::sources::probe_kafka_connector_doc(body)
+            .await
+            .is_ok();
+    }
     match extract_target_host_port(body) {
         Some(target) => check_tcp_reachable(&target, probe_health_check_timeout(body))
             .await
@@ -3429,6 +3437,7 @@ fn normalize_connector_document(conn_type: &str, body: &mut serde_json::Value) {
 fn webhook_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(broker_connectors::DEFAULT_WEBHOOK_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_default()
 }
@@ -7845,6 +7854,17 @@ pub async fn create_connector(
             .into_response();
         }
     }
+    if let Err(error) = validate_webhook_target(&body, &conn_type) {
+        return ApiError::BadRequest(format!("connector {name:?} {error} (connector create)"))
+            .into_response();
+    }
+    let settings = state.rule_engine_config.get();
+    if let Some(host) = refused_target(&body, &conn_type, &settings.ssrf) {
+        return ApiError::BadRequest(format!(
+            "connector {name:?} target {host} is denied by the SSRF request-filter policy"
+        ))
+        .into_response();
+    }
     // A RocketMQ topic is a bare name. The connector-only form keeps no
     // sink under lane B, so validate the stored target here instead.
     if crate::v5::action_sinks::canonical_action_kind(&conn_type) == "rocketmq" {
@@ -8277,6 +8297,19 @@ pub async fn update_connector(
     // owned sink go into one staged map. A failure answers 400 naming
     // the action and the field, keeps every old sink (the old
     // generation keeps delivering) and leaves the stored row untouched.
+    if let Err(error) = validate_webhook_target(&body, &conn_type) {
+        return ApiError::BadRequest(format!("connector {bare:?} {error} (connector update)"))
+            .into_response();
+    }
+    let settings = state.rule_engine_config.get();
+    if target_changed(&body, &stored) {
+        if let Some(host) = refused_target(&body, &conn_type, &settings.ssrf) {
+            return ApiError::BadRequest(format!(
+                "connector {bare:?} target {host} is denied by the SSRF request-filter policy"
+            ))
+            .into_response();
+        }
+    }
     // Every dependent action must accept the new connector settings
     // before anything swaps in; each action's owned sink is built here
     // staged (built, never published): on success the staged sinks swap
@@ -9212,7 +9245,7 @@ pub(crate) async fn check_tcp_reachable(
 /// specification defaults a target reachability check to 60 s; a missing,
 /// blank or unparseable value fails closed at that default instead of an
 /// invented value. The outer probe constant still caps the whole request.
-fn probe_health_check_timeout(body: &serde_json::Value) -> Duration {
+pub(crate) fn probe_health_check_timeout(body: &serde_json::Value) -> Duration {
     // Reason: the reference probe default is 60 s for one reachability dial.
     const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
     // Reason: fixed scale factors map duration units to nanoseconds.
@@ -9363,7 +9396,7 @@ async fn probe_http_root(target: &str, use_tls: bool) -> Result<(), String> {
 /// every certificate in the file. An unreadable file trusts no root, so
 /// the probe fails closed. Without the variable the default roots stay.
 pub(crate) fn probe_http_client() -> reqwest::Client {
-    let mut builder = reqwest::Client::builder();
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
     if let Some(path) = std::env::var_os("SSL_CERT_FILE") {
         builder = builder.tls_built_in_root_certs(false);
         if let Ok(pem) = std::fs::read(path) {
@@ -9420,17 +9453,13 @@ pub(crate) async fn probe_http_root_with(
     } else {
         format!("http://{target}/")
     };
-    client
-        .get(url.as_str())
-        .send()
-        .await
-        .map(|_| ())
-        .map_err(|error| {
-            format!(
-                "search handshake to {target} failed: {}",
-                probe_error_chain(&error)
-            )
-        })
+    let response = client.get(url.as_str()).send().await.map_err(|error| {
+        format!(
+            "search handshake to {target} failed: {}",
+            probe_error_chain(&error)
+        )
+    })?;
+    broker_rules::ssrf_guard::check_probe_redirect(target, response.status().as_u16())
 }
 
 /// True when the probe body names an `https://` endpoint, so the
@@ -9640,6 +9669,13 @@ pub const CONNECTOR_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::fr
 // The rulebook does not decide the exact per-kind schemas; the current
 // choice validates the kind against the W3-17 registry and dials the
 // exposed network target, storing nothing, until the checker pins it.
+fn check_probe_ssrf(state: &ApiState, target: &str) -> Option<Response> {
+    let ssrf = state.rule_engine_config.get().ssrf;
+    broker_rules::ssrf_guard::validate_probe_target(target, &ssrf)
+        .err()
+        .map(probe_failed)
+}
+
 fn probe_failed(message: impl ToString) -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -9651,7 +9687,10 @@ fn probe_failed(message: impl ToString) -> Response {
         .into_response()
 }
 
-pub async fn probe_connector(body: Option<Json<serde_json::Value>>) -> Response {
+pub async fn probe_connector(
+    State(state): State<ApiState>,
+    body: Option<Json<serde_json::Value>>,
+) -> Response {
     let body = match body {
         Some(Json(b)) => b,
         None => return probe_failed("request body is required"),
@@ -9715,7 +9754,25 @@ pub async fn probe_connector(body: Option<Json<serde_json::Value>>) -> Response 
             None
         }
     });
+    if kind == "kafka_consumer" {
+        if let Some(bootstrap) = body
+            .get("bootstrap_hosts")
+            .or_else(|| body.get("bootstrap_servers"))
+            .or_else(|| body.get("servers"))
+            .and_then(|value| value.as_str())
+        {
+            let ssrf = state.rule_engine_config.get().ssrf;
+            if let Err(error) =
+                broker_rules::ssrf_guard::validate_probe_target_list(bootstrap, &ssrf)
+            {
+                return probe_failed(error);
+            }
+        }
+    }
     if let Some(target) = target {
+        if let Some(r) = check_probe_ssrf(&state, &target) {
+            return r;
+        }
         let dial = tokio::time::timeout(
             CONNECTOR_PROBE_TIMEOUT,
             check_tcp_reachable(&target, probe_health_check_timeout(&body)),
@@ -9723,6 +9780,13 @@ pub async fn probe_connector(body: Option<Json<serde_json::Value>>) -> Response 
         .await;
         match dial {
             Ok(Ok(())) => {
+                if kind == "kafka_consumer"
+                    && body.get("authentication").is_some_and(|a| a.is_object())
+                {
+                    if let Err(err) = super::sources::probe_kafka_connector_doc(&body).await {
+                        return probe_failed(err);
+                    }
+                }
                 if probe_kind_needs_http_handshake(&kind) {
                     let use_tls = probe_body_wants_tls(&body);
                     match tokio::time::timeout(
@@ -9912,6 +9976,9 @@ pub async fn probe_action(
         }
     });
     if let Some(target) = target {
+        if let Some(r) = check_probe_ssrf(&state, &target) {
+            return r;
+        }
         let dial = tokio::time::timeout(
             ACTION_PROBE_TIMEOUT,
             check_tcp_reachable(&target, probe_health_check_timeout(&body)),
@@ -9993,7 +10060,10 @@ fn is_known_source_type(kind: &str) -> bool {
 /// allocation, no state on publish/deliver), performs single-request bounded
 /// work capped by [`SOURCE_PROBE_TIMEOUT`], writes to no store, registers no
 /// runtime, and leaves nothing running after return.
-pub async fn probe_source(body: Option<Json<serde_json::Value>>) -> Response {
+pub async fn probe_source(
+    State(state): State<ApiState>,
+    body: Option<Json<serde_json::Value>>,
+) -> Response {
     let body = match body {
         Some(Json(b)) => b,
         None => return probe_failed("request body is required"),
@@ -10029,10 +10099,16 @@ pub async fn probe_source(body: Option<Json<serde_json::Value>>) -> Response {
             "source type {kind} has no ingress runtime in this broker"
         ));
     }
+    if kind == "kafka_consumer" {
+        return super::sources::probe_kafka_source(&state, &body).await;
+    }
     // Runtime probe hook (the W3-23 dial path): kinds that expose a network
     // target get one bounded dial; kinds without one count as reachable once
     // the kind itself validated, matching the connector/action probes.
     if let Some(target) = extract_target_host_port(&body) {
+        if let Some(r) = check_probe_ssrf(&state, &target) {
+            return r;
+        }
         let dial = tokio::time::timeout(
             SOURCE_PROBE_TIMEOUT,
             check_tcp_reachable(&target, probe_health_check_timeout(&body)),

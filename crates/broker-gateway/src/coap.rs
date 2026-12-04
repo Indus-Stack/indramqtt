@@ -1049,4 +1049,60 @@ mod observer_session_tests {
         assert!(handler.remove_observer("a/b", other, &Bytes::from_static(b"o3")));
         assert!(!handler.has_observers());
     }
+
+    #[test]
+    fn test_coap_query_params_and_connection_path() {
+        let msg = CoapMessage {
+            message_type: CoapType::Confirmable,
+            code: CoapCode::POST,
+            message_id: 1,
+            token: Bytes::from_static(b"tok"),
+            options: vec![
+                CoapOption {
+                    number: option_number::URI_PATH,
+                    value: Bytes::from_static(b"mqtt"),
+                },
+                CoapOption {
+                    number: option_number::URI_PATH,
+                    value: Bytes::from_static(b"connection"),
+                },
+                CoapOption {
+                    number: option_number::URI_QUERY,
+                    value: Bytes::from_static(b"clientid=client1"),
+                },
+                CoapOption {
+                    number: option_number::URI_QUERY,
+                    value: Bytes::from_static(b"username=admin&password=public"),
+                },
+            ],
+            payload: Bytes::new(),
+        };
+
+        assert!(msg.is_connection_path());
+
+        let params = msg.query_params();
+        assert_eq!(params.get("clientid").map(String::as_str), Some("client1"));
+        assert_eq!(params.get("username").map(String::as_str), Some("admin"));
+        assert_eq!(params.get("password").map(String::as_str), Some("public"));
+        assert_eq!(msg.query_param("clientid"), Some("client1"));
+
+        assert_eq!(CoapCode::SERVICE_UNAVAILABLE.0, 163);
+
+        let encoded = msg.encode();
+        let decoded = CoapMessage::decode(&encoded).expect("decode message");
+        assert!(decoded.is_connection_path());
+        let dec_params = decoded.query_params();
+        assert_eq!(
+            dec_params.get("clientid").map(String::as_str),
+            Some("client1")
+        );
+        assert_eq!(
+            dec_params.get("username").map(String::as_str),
+            Some("admin")
+        );
+        assert_eq!(
+            dec_params.get("password").map(String::as_str),
+            Some("public")
+        );
+    }
 }

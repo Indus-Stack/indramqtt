@@ -214,6 +214,9 @@ test = "greptimedb_buffer_capacity_fails_closed_through_broker"
 [items."greptimedb.timeout_ms"]
 test = "greptimedb_timeout_applied_through_broker"
 
+[items."greptimedb.collision_seq_column"]
+test = "greptimedb_collision_seq_column_through_broker"
+
 # kafka
 [items."kafka.bootstrap_servers"]
 test = "kafka_forward_through_broker"
@@ -357,16 +360,16 @@ test = "iotdb_batch_size_through_broker"
 test = "iotdb_batch_bytes_through_broker"
 
 [items."iotdb.linger_ms"]
-not_built = { file = "crates/broker-connectors-enterprise/src/iotdb.rs", line = 797, reason = "the sink has no background timer to flush on linger_ms alone" }
+not_built = { file = "crates/broker-connectors-enterprise/src/iotdb.rs", line = 821, reason = "the sink flushes only from send or send_batch and has no background timer to flush on linger_ms alone" }
 
 [items."iotdb.max_retries"]
 test = "iotdb_retry_through_broker"
 
 [items."iotdb.initial_backoff_ms"]
-test = "iotdb_retry_through_broker"
+not_built = { file = "crates/broker-connectors-enterprise/src/iotdb.rs", line = 649, reason = "ruling 2026-11-16 (b).4 forbids an assertion on backoff times; accepted, stored and returned via HTTP API (live effect is not measured)" }
 
 [items."iotdb.max_backoff_ms"]
-test = "iotdb_retry_through_broker"
+not_built = { file = "crates/broker-connectors-enterprise/src/iotdb.rs", line = 650, reason = "ruling 2026-11-16 (b).4 forbids an assertion on backoff times; accepted, stored and returned via HTTP API (live effect is not measured)" }
 
 [items."iotdb.timeout_ms"]
 not_built = { file = "crates/broker-api/src/lib.rs", line = 2395, reason = "live timeout requires docker pause or a delay server not available in qualification; setting is proved through HTTP API per ruling (b).7" }
@@ -642,3 +645,171 @@ test = "opc_ua_linger_through_broker"
 
 [items."opc_ua.timeout_ms"]
 not_built = { file = "crates/broker-connectors-enterprise/src/opc_ua.rs", line = 1081, reason = "DriverOpcUaTransport does not apply timeout_ms and no delay server exists in qual; accepted and stored via HTTP API" }
+
+# postgres
+[items."postgres.connection_url"]
+test = "postgres_auth_through_broker"
+
+[items."postgres.sql_template"]
+test = "postgres_forward_through_broker"
+
+[items."postgres.pool_size"]
+test = "postgres_pool_size_through_broker"
+
+[items."postgres.batch_size"]
+test = "postgres_batch_size_through_broker"
+
+[items."postgres.batch_timeout_ms"]
+test = "postgres_batch_timeout_through_broker"
+
+[items."postgres.tls"]
+test = "postgres_tls_through_api"
+# cassandra
+[items."cassandra.contact_points"]
+test = "cassandra_end_to_end_through_broker"
+[items."cassandra.keyspace"]
+test = "cassandra_end_to_end_through_broker"
+[items."cassandra.table_template"]
+test = "cassandra_end_to_end_through_broker"
+[items."cassandra.partition_key_template"]
+test = "cassandra_end_to_end_through_broker"
+[items."cassandra.cql_statement_template"]
+test = "cassandra_end_to_end_through_broker"
+[items."cassandra.consistency"]
+test = "cassandra_consistency_through_broker"
+[items."cassandra.consistency.One"]
+test = "cassandra_consistency_through_broker"
+[items."cassandra.consistency.Quorum"]
+test = "cassandra_consistency_through_broker"
+[items."cassandra.consistency.LocalQuorum"]
+test = "cassandra_consistency_through_broker"
+[items."cassandra.consistency.All"]
+test = "cassandra_consistency_through_broker"
+[items."cassandra.auth"]
+test = "cassandra_auth_through_broker"
+[items."cassandra.auth.None"]
+test = "cassandra_auth_through_broker"
+[items."cassandra.auth.Password"]
+test = "cassandra_auth_through_broker"
+[items."cassandra.ttl_secs"]
+test = "cassandra_ttl_through_broker"
+[items."cassandra.batch_size"]
+test = "cassandra_batch_size_through_broker"
+[items."cassandra.batch_bytes"]
+test = "cassandra_batch_bytes_through_broker"
+[items."cassandra.linger_ms"]
+test = "cassandra_linger_through_broker"
+[items."cassandra.max_retries"]
+test = "cassandra_retry_through_outage"
+[items."cassandra.initial_backoff_ms"]
+test = "cassandra_retry_through_outage"
+[items."cassandra.max_backoff_ms"]
+test = "cassandra_retry_through_outage"
+[items."cassandra.timeout_ms"]
+test = "cassandra_retry_through_outage"
+# oracle
+[items."oracle.url"]
+test = "oracle_settings_through_api"
+
+[items."oracle.schema"]
+test = "oracle_settings_through_api"
+
+[items."oracle.table"]
+test = "oracle_settings_through_api"
+
+[items."oracle.username"]
+test = "oracle_settings_through_api"
+
+[items."oracle.password"]
+test = "oracle_settings_through_api"
+
+[items."oracle.custom_upsert"]
+test = "oracle_settings_through_api"
+
+[items."oracle.key_columns"]
+test = "oracle_settings_through_api"
+
+[items."oracle.batch_size"]
+test = "oracle_batch_size_through_broker"
+
+[items."oracle.buffer_capacity"]
+test = "oracle_buffer_capacity_through_api"
+
+[items."oracle.timeout_ms"]
+test = "oracle_timeout_through_broker"
+
+[items."oracle.tls"]
+not_built = { file = "crates/broker-connectors-enterprise/src/oracle.rs", line = 29, reason = "OracleSinkConfig has no tls field; ORDS uses reqwest defaults and TNS uses driver defaults" }
+
+[items."pulsar.service_url"]
+test = "pulsar_forward_through_broker"
+
+[items."pulsar.tenant"]
+test = "pulsar_forward_through_broker"
+
+[items."pulsar.namespace"]
+test = "pulsar_forward_through_broker"
+
+[items."pulsar.topic"]
+test = "pulsar_forward_through_broker"
+
+[items."pulsar.auth"]
+test = "pulsar_forward_through_broker"
+
+[items."pulsar.auth.None"]
+test = "pulsar_forward_through_broker"
+
+[items."pulsar.auth.Token"]
+test = "pulsar_auth_token_through_api"
+
+[items."pulsar.partition_key_template"]
+test = "pulsar_key_strategy_properties_through_broker"
+
+[items."pulsar.strategy"]
+test = "pulsar_key_strategy_properties_through_broker"
+
+[items."pulsar.properties"]
+test = "pulsar_key_strategy_properties_through_broker"
+
+[items."pulsar.batch_size"]
+test = "pulsar_batch_size_through_broker"
+
+[items."pulsar.batch_bytes"]
+test = "pulsar_batch_bytes_through_broker"
+
+[items."pulsar.linger_ms"]
+test = "pulsar_linger_through_broker"
+
+[items."pulsar.max_retries"]
+test = "pulsar_retry_through_broker"
+
+[items."pulsar.initial_backoff_ms"]
+test = "pulsar_retry_through_broker"
+
+[items."pulsar.max_backoff_ms"]
+test = "pulsar_retry_through_broker"
+
+[items."pulsar.timeout_ms"]
+test = "pulsar_timeout_through_broker"
+
+[items."pulsar.tls"]
+not_built = { file = "crates/broker-connectors-enterprise/src/pulsar.rs", line = 160, reason = "PulsarSinkConfig has no tls field" }
+
+# rabbitmq
+[items."rabbitmq.endpoint"]
+test = "rabbitmq_end_to_end_through_broker"
+
+[items."rabbitmq.exchange"]
+test = "rabbitmq_end_to_end_through_broker"
+
+[items."rabbitmq.routing_key_template"]
+test = "rabbitmq_end_to_end_through_broker"
+
+[items."rabbitmq.delivery_mode"]
+test = "rabbitmq_delivery_mode_through_broker"
+
+[items."rabbitmq.extra_headers"]
+test = "rabbitmq_extra_headers_through_broker"
+
+[items."rabbitmq.payload_template"]
+test = "rabbitmq_payload_template_through_broker"

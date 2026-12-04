@@ -603,7 +603,6 @@ pub trait RocketMqTransport: Send + Sync {
         topic: &str,
         client_id: &str,
         datetime: &str,
-        authorization: Option<&str>,
         messages: Vec<RocketMqMessage>,
     ) -> Result<()>;
 }
@@ -642,7 +641,6 @@ impl RocketMqTransport for MockRocketMqTransport {
         topic: &str,
         client_id: &str,
         datetime: &str,
-        authorization: Option<&str>,
         messages: Vec<RocketMqMessage>,
     ) -> Result<()> {
         use base64::Engine;
@@ -656,7 +654,7 @@ impl RocketMqTransport for MockRocketMqTransport {
             topic: topic.to_string(),
             client_id: client_id.to_string(),
             datetime: datetime.to_string(),
-            authorization: authorization.map(str::to_string),
+            authorization: None,
             messages: messages
                 .into_iter()
                 .map(|message| RocketMqEnvelopeMessage {
@@ -675,6 +673,8 @@ impl RocketMqTransport for MockRocketMqTransport {
 pub struct TcpRocketMqTransport {
     endpoint: String,
     timeout: Duration,
+    access_key: Option<String>,
+    secret_key: Option<String>,
     conn: AsyncMutex<Option<TcpStream>>,
 }
 
@@ -684,6 +684,8 @@ impl TcpRocketMqTransport {
         Ok(Self {
             endpoint: config.endpoints[0].clone(),
             timeout: config.timeout(),
+            access_key: config.access_key.clone(),
+            secret_key: config.secret_key.clone(),
             conn: AsyncMutex::new(None),
         })
     }
@@ -778,15 +780,27 @@ impl RocketMqTransport for TcpRocketMqTransport {
         topic: &str,
         client_id: &str,
         datetime: &str,
-        authorization: Option<&str>,
         messages: Vec<RocketMqMessage>,
     ) -> Result<()> {
         use base64::Engine;
+        let authorization = match (&self.access_key, &self.secret_key) {
+            (Some(ak), Some(sk)) => {
+                let body_md5 = md5_hex(
+                    &serde_json::to_vec(&messages_md5_input(&messages)).unwrap_or_default(),
+                );
+                Some(authorization_header(
+                    ak,
+                    sk,
+                    &signing_string(client_id, datetime, topic, &body_md5),
+                ))
+            }
+            _ => None,
+        };
         let frame = encode_envelope(&RocketMqEnvelope {
             topic: topic.to_string(),
             client_id: client_id.to_string(),
             datetime: datetime.to_string(),
-            authorization: authorization.map(str::to_string),
+            authorization,
             messages: messages
                 .into_iter()
                 .map(|message| RocketMqEnvelopeMessage {
@@ -1256,7 +1270,6 @@ impl RocketMqTransport for RemotingRocketMqTransport {
         topic: &str,
         _client_id: &str,
         _datetime: &str,
-        _authorization: Option<&str>,
         messages: Vec<RocketMqMessage>,
     ) -> Result<()> {
         let route = fetch_broker_route(
@@ -1447,25 +1460,9 @@ impl RocketMqSink {
         let millis = now_millis();
         let datetime = rfc3339_millis(millis);
         let messages = self.build_messages(&pending, millis)?;
-        let body_md5 =
-            md5_hex(&serde_json::to_vec(&messages_md5_input(&messages)).unwrap_or_default());
-        let authorization = match (&self.config.access_key, &self.config.secret_key) {
-            (Some(ak), Some(sk)) => Some(authorization_header(
-                ak,
-                sk,
-                &signing_string(&self.client_id, &datetime, &self.config.topic, &body_md5),
-            )),
-            _ => None,
-        };
         match self
             .transport
-            .send_messages(
-                &self.config.topic,
-                &self.client_id,
-                &datetime,
-                authorization.as_deref(),
-                messages,
-            )
+            .send_messages(&self.config.topic, &self.client_id, &datetime, messages)
             .await
         {
             Ok(()) => {
@@ -1883,11 +1880,7 @@ mod tests {
                 .unwrap(),
             br#"{"client_id":"d7"}"#.to_vec()
         );
-        assert!(envelopes[0]
-            .authorization
-            .as_deref()
-            .unwrap()
-            .starts_with("MQ rocket-key:"));
+        assert!(envelopes[0].authorization.is_none());
 
         // Transport failures restore the buffer and engage backoff.
         transport.fail_next(10);
@@ -1964,7 +1957,6 @@ mod tests {
                 "rocket-telemetry",
                 sink.client_id(),
                 "2026-09-12T11:18:09.123Z",
-                Some("MQ rocket-key:test"),
                 messages,
             )
             .await
@@ -1980,9 +1972,12 @@ mod tests {
         }
         assert!(finished, "fake proxy never consumed the envelope");
         server.await.expect("fake proxy task");
-        assert_eq!(
-            *seen_auth.lock().unwrap(),
-            vec!["MQ rocket-key:test".to_string()]
+        let seen = seen_auth.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(
+            seen[0].starts_with("MQ rocket-key:") && seen[0].len() > "MQ rocket-key:".len(),
+            "unexpected auth header: {:?}",
+            seen[0]
         );
     }
 

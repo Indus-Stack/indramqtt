@@ -1,0 +1,1 @@
+`auth.enabled` controls whether `auth.superusers` bypasses ACL rules at boot. The default is `true`. When `false`, the superuser list is cleared, while client authentication checks still follow `auth.allow_anonymous` and the configured backends.

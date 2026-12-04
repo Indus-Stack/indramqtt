@@ -1,0 +1,9 @@
+{
+  "action": "Boot with auth.allow_anonymous = true and connect without a username or password.",
+  "config": "[auth]\nallow_anonymous = true\n",
+  "item": "auth.allow_anonymous",
+  "kind": "setting",
+  "output": "anonymous-accepted",
+  "returncode": 0,
+  "verified": true
+}

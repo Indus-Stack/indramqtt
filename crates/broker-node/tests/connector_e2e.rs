@@ -6,6 +6,8 @@
 //! It publishes on a real socket.
 //! It reads the result where a user sees it.
 
+#[path = "connector_e2e/cassandra_e2e.rs"]
+mod cassandra_e2e;
 #[path = "connector_e2e/e2e_support/mod.rs"]
 mod e2e_support;
 #[path = "connector_e2e/gcp_pubsub_e2e.rs"]
@@ -20,6 +22,10 @@ mod influxdb_e2e;
 mod iotdb_e2e;
 #[path = "connector_e2e/kafka_e2e.rs"]
 mod kafka_e2e;
+#[path = "connector_e2e/lf01_connector_core_e2e.rs"]
+mod lf01_connector_core_e2e;
+#[path = "connector_e2e/lf08_topic_path_e2e.rs"]
+mod lf08_topic_path_e2e;
 #[path = "connector_e2e/mn10_e2e.rs"]
 mod mn10_e2e;
 #[path = "connector_e2e/mongodb_e2e.rs"]
@@ -34,7 +40,15 @@ mod mysql_e2e;
 mod opc_ua_e2e;
 #[path = "connector_e2e/opentsdb_e2e.rs"]
 mod opentsdb_e2e;
+#[path = "connector_e2e/oracle_e2e.rs"]
+mod oracle_e2e;
 #[path = "connector_e2e/pending_bound_e2e.rs"]
 mod pending_bound_e2e;
+#[path = "connector_e2e/postgres_e2e.rs"]
+mod postgres_e2e;
+#[path = "connector_e2e/pulsar_e2e.rs"]
+mod pulsar_e2e;
+#[path = "connector_e2e/rabbitmq_e2e.rs"]
+mod rabbitmq_e2e;
 #[path = "connector_e2e/shutdown_flush_e2e.rs"]
 mod shutdown_flush_e2e;

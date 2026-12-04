@@ -635,6 +635,11 @@ struct FakeState {
 /// Source: common server request cap.
 const MAX_FAKE_BODY_BYTES: usize = 1_048_576;
 
+/// Maximum fake request header kept in memory (64 KiB).
+/// Reason: 64 KiB caps a hostile header.
+/// Source: common server header cap.
+const MAX_FAKE_HEADER_BYTES: usize = 65_536;
+
 /// Serves one HTTP exchange against the expected Basic value.
 /// Records the path and body only when the credential matches.
 async fn serve_fake(mut stream: tokio::net::TcpStream, state: Arc<FakeState>, slow: bool) {
@@ -648,9 +653,7 @@ async fn serve_fake(mut stream: tokio::net::TcpStream, state: Arc<FakeState>, sl
             Ok(Ok(_)) => raw.push(byte[0]),
             _ => return,
         }
-        // Reason: 64 KiB caps a hostile header.
-        // Source: common server header cap.
-        if raw.len() > 65_536 {
+        if raw.len() > MAX_FAKE_HEADER_BYTES {
             return;
         }
         if raw.ends_with(b"\r\n\r\n") {
@@ -1105,20 +1108,17 @@ async fn greptimedb_buffer_capacity_fails_closed_through_broker() {
             "ce2-greptime-buf",
         )
         .await;
-    // Publish all six rows on one socket.
-    // The first two rows fill the buffer, so the linger sweep skips it.
-    // Reason: 2 ms keeps the two buffered stamps in different milliseconds.
-    // Source: server last-row merge on one series.
-    const ROW_SPACING: Duration = Duration::from_millis(2);
+    // Publish all six rows in one tight loop on a single socket after the
+    // queue starts empty, so the first two fill buffer_capacity=2 well
+    // inside the 50 ms linger window and the remaining four fail closed.
+    // Distinct device names keep the two buffered rows separate under
+    // last-row merge without sleeping inside the linger window.
     let mut publisher = broker.connect("ce2-greptime-buf-pub").await;
     for value in 1..=6 {
-        if value > 1 {
-            tokio::time::sleep(ROW_SPACING).await;
-        }
         publisher
             .publish(
                 "ce2/greptime/buf",
-                format!(r#"{{"device": "dev-f", "val": 1.0, "seq": {value}}}"#).as_bytes(),
+                format!(r#"{{"device": "dev-f-{value}", "val": 1.0, "seq": {value}}}"#).as_bytes(),
                 0,
             )
             .await;
@@ -1399,6 +1399,89 @@ async fn greptimedb_persist_across_restart_through_broker() {
         .await,
     );
     assert_eq!(seqs, vec![11, 12], "both epochs survive: {seqs:?}");
+
+    drop_table(&client, &sql_url, &table).await;
+    broker.finish().await;
+}
+
+/// Configured `collision_seq_column` overrides payload field with monotonic sequence.
+///
+/// Creates a v5 connector with `collision_seq_column = "seq"` and publishes two
+/// messages carrying `"seq": 999999`; the table stores `[1, 2]`.
+#[tokio::test]
+#[ignore = "needs a real server (see GREPTIMEDB_* env)"]
+async fn greptimedb_collision_seq_column_through_broker() {
+    let endpoint = qual_env("GREPTIMEDB_ENDPOINT");
+    let database = qual_env("GREPTIMEDB_DATABASE");
+    let base = check_ident(&qual_env("GREPTIMEDB_TABLE"));
+    let table = format!("{base}_collision_seq");
+    let client = reqwest::Client::builder()
+        // Reason: 30 s bounds one slow query.
+        // Source: pipeline timeout budget.
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("query client builds");
+    let sql_url = format!("{}/sql?db={database}", api_base(&endpoint));
+    drop_table(&client, &sql_url, &table).await;
+    ensure_ms_table(&client, &sql_url, &table).await;
+
+    let broker = TestBroker::start("").await;
+    let (status, body) = broker
+        .api(
+            reqwest::Method::POST,
+            "/api/v5/connectors",
+            json!({
+                "name": "ce2-greptime-collision-seq",
+                "type": "greptimedb",
+                "server": endpoint,
+                "database": database,
+                "table": table,
+                "format": "sql",
+                "precision": "ms",
+                "collision_seq_column": "seq",
+            }),
+        )
+        .await;
+    assert_eq!(status, 201, "v5 connector creates: {body}");
+    broker
+        .create_forward_rule(
+            "ce2-greptime-collision-seq-rule",
+            "ce2/greptime/collision_seq",
+            "ce2-greptime-collision-seq",
+        )
+        .await;
+
+    broker
+        .publish(
+            "ce2-greptime-collision-seq-pub1",
+            "ce2/greptime/collision_seq",
+            br#"{"device": "dev-c", "val": 1.0, "seq": 999999}"#,
+            0,
+        )
+        .await;
+    broker
+        .publish(
+            "ce2-greptime-collision-seq-pub2",
+            "ce2/greptime/collision_seq",
+            br#"{"device": "dev-c", "val": 2.0, "seq": 999999}"#,
+            0,
+        )
+        .await;
+    wait_count(&client, &sql_url, &table, 2).await;
+
+    let seqs = query_cells(
+        &sql_body(
+            &client,
+            &sql_url,
+            &format!("SELECT seq FROM {table} ORDER BY seq"),
+        )
+        .await,
+    );
+    assert_eq!(
+        seqs,
+        vec![1, 2],
+        "collision_seq_column must override payload seq: {seqs:?}"
+    );
 
     drop_table(&client, &sql_url, &table).await;
     broker.finish().await;

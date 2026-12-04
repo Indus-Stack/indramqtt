@@ -622,7 +622,18 @@ async fn schema_and_type_listings_hide_every_non_ready_kind() {
         source_kinds.contains(&"mqtt"),
         "source_types lists the ready ingress kind mqtt: {source_kinds:?}"
     );
-    for unsupported in ["kafka_consumer", "gcp_pubsub_consumer", "rabbitmq"] {
+    if cfg!(feature = "kafka") {
+        assert!(
+            source_kinds.contains(&"kafka_consumer"),
+            "source_types lists kafka_consumer: {source_kinds:?}"
+        );
+    } else {
+        assert!(
+            !source_kinds.contains(&"kafka_consumer"),
+            "source_types omits kafka_consumer without kafka feature: {source_kinds:?}"
+        );
+    }
+    for unsupported in ["gcp_pubsub_consumer", "rabbitmq"] {
         assert!(
             !source_kinds.contains(&unsupported),
             "source_types lists no kind without ingress {unsupported}: {source_kinds:?}"

@@ -1,0 +1,34 @@
+[example]
+area = "metrics"
+item = "indramqtt_transport_sent_total"
+kind = "setting"
+expect = "transport_sent>=1"
+expected = "Delivering a message to a subscriber increments indramqtt_transport_sent_total to at least 1."
+source = "`crates/broker-node/src/link_harness.rs` increments `transport_sent` on successful batch writes."
+action = "Subscribe one client, publish from another, receive the frame, and read `GET /api/v1/metrics`."
+config = '''
+[auth]
+allow_anonymous = true
+'''
+script = '''
+def metric_val(name):
+    status, body = http("GET", "/api/v1/metrics")
+    assert status == 200, (status, body)
+    for line in body.splitlines():
+        if line.startswith(name + " "):
+            return int(float(line.split()[-1]))
+    raise AssertionError(f"metric {name} not found in /api/v1/metrics")
+
+from config_probe import *
+sub, _, _ = connect("m-tx-sub", v5=True)
+subscribe(sub, "docs/metrics/tx", 0, v5=True)
+pub, _, _ = connect("m-tx-pub", v5=True)
+publish(pub, "docs/metrics/tx", b"hello", qos=0, v5=True)
+head, _ = packet(sub)
+assert (head & 0xF0) == 0x30, hex(head)
+ok = wait_for(lambda: metric_val("indramqtt_transport_sent_total") >= 1)
+assert ok, metric_val("indramqtt_transport_sent_total")
+disconnect(sub)
+disconnect(pub)
+print("transport_sent>=1")
+'''

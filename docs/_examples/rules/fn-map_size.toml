@@ -1,0 +1,32 @@
+[example]
+area = "rules"
+item = "fn-map_size"
+kind = "rule-test"
+
+[[case]]
+sql = "SELECT map_size(items) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"items": {"a": 1, "b": 2}}'
+expect_matched = true
+expect_projected = '{"v": 2}'
+
+[[case]]
+sql = "SELECT map_size(map_new()) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5}'
+expect_matched = true
+expect_projected = '{"v": 0}'
+
+[[case]]
+sql = "SELECT map_size(1) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5}'
+expect_matched = true
+expect_projected = '{"v": null}'
+
+[[case]]
+sql = "SELECT map_size() AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5}'
+expect_matched = true
+expect_projected = '{"v": null}'

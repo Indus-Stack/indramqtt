@@ -1,0 +1,18 @@
+[example]
+area = "rules"
+item = "fn-regex_replace"
+kind = "rule-test"
+
+[[case]]
+sql = "SELECT regex_replace('a1b2', '[0-9]', 'X') AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5, "count": 3, "items": {"a": 1}, "tags": [1, 2], "name": "", "flag": null, "nums": [10, 20, 30]}'
+expect_matched = true
+expect_projected = "{\"v\": \"aXbX\"}"
+
+[[case]]
+sql = "SELECT regex_replace('a1', '[', 'X') AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5, "count": 3, "items": {"a": 1}, "tags": [1, 2], "name": "", "flag": null, "nums": [10, 20, 30]}'
+expect_matched = true
+expect_projected = "{\"v\": null}"

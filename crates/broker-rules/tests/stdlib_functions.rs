@@ -1051,7 +1051,7 @@ fn std_system_state_context() {
     table(
         "getenv",
         vec![
-            (vec![s("STD_QQQ_MISSING_12345")], s("")),
+            (vec![s("STD_QQQ_MISSING_12345")], Value::Null),
             (vec![json!(1)], Value::Null),
             (vec![], Value::Null),
         ],

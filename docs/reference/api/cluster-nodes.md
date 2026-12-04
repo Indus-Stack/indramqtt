@@ -46,6 +46,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Node status with live counts |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 

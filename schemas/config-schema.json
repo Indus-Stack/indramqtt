@@ -480,12 +480,12 @@
             },
             "psk_enabled": {
               "default": false,
-              "description": "Whether the kernel TLS listener accepts pre-shared-key handshakes. Off keeps certificate handshakes unchanged. On serves PSK suites from the identity store with no certificate.",
+              "description": "Switches the kernel TLS listener to pre-shared-key mode. Off keeps certificate handshakes unchanged. On boots with no certificate.",
               "type": "boolean"
             },
             "psk_keys_file": {
               "default": "",
-              "description": "Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty keeps the store empty, so every handshake fails closed.",
+              "description": "Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty boots with an empty path.",
               "type": "string"
             },
             "verify": {

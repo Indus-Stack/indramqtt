@@ -1,0 +1,1 @@
+`auth.password_hash` sets the hashing algorithm for newly created or updated local user passwords. The default is `"sha256"`, and `"bcrypt"` is the alternative. Existing stored verifiers continue to verify and migrate lazily on login.

@@ -1,0 +1,39 @@
+[example]
+area = "metrics"
+item = "indramqtt_messages_dropped_total"
+kind = "setting"
+expect = "dropped>=1"
+expected = "Delivering a message larger than a v5 subscriber's Maximum Packet Size increments indramqtt_messages_dropped_total."
+source = "`crates/broker-node/src/main.rs` increments `messages_dropped` when `v5_egress_refused` rejects an oversized frame."
+action = "Connect a v5 subscriber with Maximum Packet Size 32, publish a 100-byte payload, and read `GET /api/v1/metrics`."
+config = '''
+[auth]
+allow_anonymous = true
+'''
+script = '''
+def metric_val(name):
+    status, body = http("GET", "/api/v1/metrics")
+    assert status == 200, (status, body)
+    for line in body.splitlines():
+        if line.startswith(name + " "):
+            return int(float(line.split()[-1]))
+    raise AssertionError(f"metric {name} not found in /api/v1/metrics")
+
+import socket, struct
+from config_probe import *
+sock = socket.create_connection(("127.0.0.1", MQTT_PORT), timeout=10)
+sock.settimeout(10)
+props = bytes([0x27]) + struct.pack("!I", 32)
+body = word("MQTT") + b"\x05\x02" + struct.pack("!H", 60) + bytes([len(props)]) + props + word("m-drop-sub")
+sock.sendall(frame(16, body))
+head, ack = packet(sock)
+assert head == 32 and ack[:2] == b"\x00\x00", (head, ack.hex())
+subscribe(sock, "docs/metrics/drop", 0, v5=True)
+pub, _, _ = connect("m-drop-pub", v5=True)
+publish(pub, "docs/metrics/drop", b"x" * 100, qos=0, v5=True)
+ok = wait_for(lambda: metric_val("indramqtt_messages_dropped_total") >= 1)
+assert ok, metric_val("indramqtt_messages_dropped_total")
+disconnect(sock)
+disconnect(pub)
+print("dropped>=1")
+'''

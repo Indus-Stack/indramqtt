@@ -1,0 +1,18 @@
+[example]
+area = "rules"
+item = "fn-regex_extract"
+kind = "rule-test"
+
+[[case]]
+sql = "SELECT regex_extract('dev-42-ok', '([a-z]+)-([0-9]+)') AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5, "count": 3, "items": {"a": 1}, "tags": [1, 2], "name": "", "flag": null, "nums": [10, 20, 30]}'
+expect_matched = true
+expect_projected = "{\"v\": [\"dev\", \"42\"]}"
+
+[[case]]
+sql = "SELECT regex_extract('nomatch', '([0-9]+)') AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5, "count": 3, "items": {"a": 1}, "tags": [1, 2], "name": "", "flag": null, "nums": [10, 20, 30]}'
+expect_matched = true
+expect_projected = "{\"v\": []}"

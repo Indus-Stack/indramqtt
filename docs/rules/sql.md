@@ -234,6 +234,21 @@ unmatched
 - `FOREACH ... DO *` is refused. Name the fields or omit `DO`.
 - `FOREACH` never combines with `GROUP BY`.
 - Analytic `OVER` clauses belong to the streaming dialect only.
+- Expressions nest at most 128 levels (`MAX_EXPR_DEPTH`). Deeper expressions return a parse error.
+
+## Dialect version and accepted contract
+
+This page pins the broker Rule SQL dialect to `rekuiper-sql` `2026.12.1` and `rekuiper-core` `2026.12.1` in `crates/broker-rules/Cargo.toml`.
+
+| Construct | Disposition | Behaviour |
+|---|---|---|
+| `CASE WHEN ... THEN ... ELSE ... END` | Accepted | Branches inside `SELECT` and `WHERE`; missing `ELSE` yields `null`. |
+| `$events/*` sources | Accepted | Evaluates on broker event drain; MQTT ingress never matches an event source. |
+| Nested expressions | Accepted | Evaluates nested arithmetic and scalar calls in `SELECT` and `WHERE`. |
+| `FOREACH <array> DO <fields>` | Accepted | Expands one array element per row; `INCASE` and `WHERE` bind `item`. |
+| `FOREACH * DO` | Refused | Returns `400 BAD_REQUEST` on rule create and replace. |
+| `FOREACH ... GROUP BY <window>` | Refused | Returns `400 BAD_REQUEST` on rule create and replace. |
+| `GROUP BY COUNTWINDOW(n)` and `GROUP BY <key>` | Accepted | Aggregates and groups rows in `SELECT` order. |
 
 ## Next steps
 

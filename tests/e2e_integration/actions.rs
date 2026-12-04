@@ -25,6 +25,32 @@ async fn mv01_wait_queued(kernel: &Kernel, action: &str, rows: u64) {
     }
 }
 
+/// Polls `GET /api/v5/actions/{action}/metrics` until `ready(&body)` is
+/// true or `STEP` elapses, returning the last metrics body. Reason: action
+/// delivery and metrics counters update asynchronously after a receiver
+/// reads a request or a sibling action finishes.
+async fn mv01_wait_metrics(
+    kernel: &Kernel,
+    action: &str,
+    ready: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let deadline = tokio::time::Instant::now() + STEP;
+    loop {
+        let (status, body) = mv00_api(
+            kernel,
+            reqwest::Method::GET,
+            &format!("/api/v5/actions/{action}/metrics"),
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_eq!(status, 200, "action metrics: {body}");
+        if ready(&body) || tokio::time::Instant::now() >= deadline {
+            return body;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 /// A buffered batch survives an update, a disable and a delete: each
 /// swap drains the old runtime before it stops it.
 #[tokio::test]
@@ -151,6 +177,7 @@ async fn mv01_action_buffer_drains_on_update_disable_and_delete() {
         )
         .await;
     }
+    mv01_wait_queued(&kernel, "mv01-drain", 2).await;
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
@@ -1070,14 +1097,10 @@ async fn mv01_mixed_kind_rule_delivers_owned_actions_and_counts_refused_failure(
         .expect("capture lock");
     assert_eq!(captured.len(), 1, "the pgsql action delivered once");
     assert_eq!(captured[0].1.len(), 1, "one engine row");
-    let (status, body) = mv00_api(
-        &kernel,
-        reqwest::Method::GET,
-        "/api/v5/actions/mv01-mixed-refused/metrics",
-        serde_json::Value::Null,
-    )
+    let body = mv01_wait_metrics(&kernel, "mv01-mixed-refused", |b| {
+        b["metrics"]["failed"].as_u64() == Some(1)
+    })
     .await;
-    assert_eq!(status, 200, "refused-kind metrics: {body}");
     assert_eq!(body["metrics"]["success"], serde_json::json!(0), "{body}");
     assert_eq!(body["metrics"]["failed"], serde_json::json!(1), "{body}");
     kernel.finish().await;
@@ -1377,14 +1400,10 @@ async fn mv01_v5_action_and_v1_connector_share_a_name_and_survive_restart() {
     );
     // The v1 forward on the same bare name does not inflate the v5 action
     // metrics: only the two v5 fires count.
-    let (status, body) = mv00_api(
-        &kernel,
-        reqwest::Method::GET,
-        "/api/v5/actions/shared/metrics",
-        serde_json::Value::Null,
-    )
+    let body = mv01_wait_metrics(&kernel, "shared", |b| {
+        b["metrics"]["success"].as_u64() == Some(2) && b["metrics"]["inflight"].as_u64() == Some(0)
+    })
     .await;
-    assert_eq!(status, 200, "action metrics: {body}");
     assert_eq!(body["metrics"]["matched"], serde_json::json!(2), "{body}");
     assert_eq!(body["metrics"]["success"], serde_json::json!(2), "{body}");
     // Restart: the v5 action replay rebuilds under its dispatch key. The
@@ -1413,14 +1432,10 @@ async fn mv01_v5_action_and_v1_connector_share_a_name_and_survive_restart() {
     );
     // The v1 rule fired on the same bare name after the restart too. Its
     // forward must not credit the v5 action's metrics.
-    let (status, body) = mv00_api(
-        &kernel,
-        reqwest::Method::GET,
-        "/api/v5/actions/shared/metrics",
-        serde_json::Value::Null,
-    )
+    let body = mv01_wait_metrics(&kernel, "shared", |b| {
+        b["metrics"]["success"].as_u64() == Some(2) && b["metrics"]["inflight"].as_u64() == Some(0)
+    })
     .await;
-    assert_eq!(status, 200, "post-restart action metrics: {body}");
     assert_eq!(
         body["metrics"]["matched"],
         serde_json::json!(2),

@@ -1,5 +1,35 @@
 use super::*;
 
+/// Waits until `action` has recorded `expected` successful deliveries and has
+/// no inflight work remaining.
+async fn ro01_wait_action_success(
+    kernel: &Kernel,
+    action: &str,
+    expected: u64,
+) -> serde_json::Value {
+    let deadline = tokio::time::Instant::now() + STEP;
+    loop {
+        let (status, body) = mv00_api(
+            kernel,
+            reqwest::Method::GET,
+            &format!("/api/v5/actions/{action}/metrics"),
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_eq!(status, 200, "action metrics: {body}");
+        if body["metrics"]["success"].as_u64() == Some(expected)
+            && body["metrics"]["inflight"].as_u64() == Some(0)
+        {
+            return body;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "action {action} did not reach success={expected} inflight=0 in time: {body}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 /// RO-01: an action runtime applies its stored options through a real
 /// publish, keeps its counters per action, resets every counter and
 /// rebuilds the same runtime from the store after a restart.
@@ -105,14 +135,7 @@ async fn ro01_action_runtime_applies_options_through_publish_and_restart() {
         .expect("HTTP delivery in time")
         .expect("HTTP receiver task");
     assert_eq!(received.len(), 2, "the batch reached the target");
-    let (status, body) = mv00_api(
-        &kernel,
-        reqwest::Method::GET,
-        "/api/v5/actions/ro01-restart-action/metrics",
-        serde_json::Value::Null,
-    )
-    .await;
-    assert_eq!(status, 200, "{body}");
+    let body = ro01_wait_action_success(&kernel, "ro01-restart-action", 2).await;
     assert_eq!(body["metrics"]["matched"], 2, "{body}");
     assert_eq!(body["metrics"]["success"], 2, "{body}");
     assert_eq!(body["metrics"]["failed"], 0, "{body}");
@@ -711,14 +734,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
         .expect("inflight delivery in time")
         .expect("HTTP receiver task");
     assert_eq!(received.len(), 2, "both rows reached the target");
-    let (status, body) = mv00_api(
-        &kernel,
-        reqwest::Method::GET,
-        "/api/v5/actions/ro01-f-inflight/metrics",
-        serde_json::Value::Null,
-    )
-    .await;
-    assert_eq!(status, 200, "{body}");
+    let body = ro01_wait_action_success(&kernel, "ro01-f-inflight", 2).await;
     assert_eq!(body["metrics"]["matched"], 2, "{body}");
     assert_eq!(body["metrics"]["success"], 2, "{body}");
     let (status, _) = mv00_api(
@@ -861,14 +877,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
         .expect("worker delivery in time")
         .expect("HTTP receiver task");
     assert_eq!(received.len(), 4, "the worker batch reached the target");
-    let (status, body) = mv00_api(
-        &kernel,
-        reqwest::Method::GET,
-        "/api/v5/actions/ro01-f-worker/metrics",
-        serde_json::Value::Null,
-    )
-    .await;
-    assert_eq!(status, 200, "{body}");
+    let body = ro01_wait_action_success(&kernel, "ro01-f-worker", 4).await;
     assert_eq!(body["metrics"]["matched"], 4, "{body}");
     assert_eq!(body["metrics"]["success"], 4, "{body}");
     let (status, _) = mv00_api(
@@ -970,14 +979,7 @@ async fn ro01_inflight_window_bounds_concurrent_driver_calls_through_publish() {
         peak, 2,
         "the inflight window bounds the concurrent driver calls"
     );
-    let (status, body) = mv00_api(
-        &kernel,
-        reqwest::Method::GET,
-        "/api/v5/actions/ro01-inflight-action/metrics",
-        serde_json::Value::Null,
-    )
-    .await;
-    assert_eq!(status, 200, "{body}");
+    let body = ro01_wait_action_success(&kernel, "ro01-inflight-action", 4).await;
     assert_eq!(body["metrics"]["matched"], 4, "{body}");
     assert_eq!(body["metrics"]["success"], 4, "{body}");
     let (status, _) = mv00_api(
@@ -1098,14 +1100,7 @@ async fn ro01_worker_pool_size_caps_driver_batches_through_publish() {
         captured.iter().all(|(_, rows)| rows.len() == 2),
         "each driver batch holds two rows"
     );
-    let (status, body) = mv00_api(
-        &kernel,
-        reqwest::Method::GET,
-        "/api/v5/actions/ro01-worker-action/metrics",
-        serde_json::Value::Null,
-    )
-    .await;
-    assert_eq!(status, 200, "{body}");
+    let body = ro01_wait_action_success(&kernel, "ro01-worker-action", 4).await;
     assert_eq!(body["metrics"]["matched"], 4, "{body}");
     assert_eq!(body["metrics"]["success"], 4, "{body}");
     let (status, _) = mv00_api(
@@ -1325,5 +1320,38 @@ async fn ro01_inflight_window_one_keeps_publish_order() {
     )
     .await;
     assert_eq!(status, 204);
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn lf08_malformed_batch_timeout_ms_refused_and_integer_accepted() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let kernel = spawn_kernel("").await;
+    let conn =
+        serde_json::json!({"name": "lf08-c", "type": "webhook", "url": format!("http://{addr}")});
+    let (s, b) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/connectors", conn).await;
+    assert_eq!(s, 201, "{b}");
+    let mut act = serde_json::json!({
+        "name": "lf08-a", "type": "webhook", "connector": "lf08-c",
+        "parameters": {"path": "/lf08"}, "resource_opts": {"batch_timeout_ms": "bad"},
+    });
+    let (s, b) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/actions",
+        act.clone(),
+    )
+    .await;
+    assert_eq!(s, 400, "malformed batch_timeout_ms refused: {b}");
+    assert!(
+        b.to_string().contains("batch_timeout_ms"),
+        "names batch_timeout_ms: {b}"
+    );
+    act["resource_opts"]["batch_timeout_ms"] = serde_json::json!(1000);
+    let (s, b) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/actions", act).await;
+    assert_eq!(s, 201, "valid batch_timeout_ms accepted: {b}");
     kernel.finish().await;
 }

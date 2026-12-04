@@ -186,6 +186,37 @@ fn indramqtt_flags_match_live_help() {
     }
 }
 
+/// Parses subcommand names from clap `--help` output.
+fn parse_help_subcommands(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_commands = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed == "Commands:" {
+            in_commands = true;
+            continue;
+        }
+        if !in_commands {
+            continue;
+        }
+        if trimmed.is_empty() {
+            if !out.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if !line.starts_with(' ') && !line.starts_with('\t') {
+            break;
+        }
+        if let Some(name) = trimmed.split_whitespace().next() {
+            if name != "help" && name.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn ctl_commands_match_live_help() {
     let page = read_cli_page();
@@ -197,20 +228,43 @@ fn ctl_commands_match_live_help() {
         top.contains(&"--endpoint".to_string()),
         "ctl shows --endpoint"
     );
-    // Each top-level command answers its own --help.
-    let mut groups: Vec<String> = commands
-        .iter()
-        .filter_map(|command| command.split_whitespace().nth(2).map(str::to_string))
-        .collect();
-    groups.sort();
-    groups.dedup();
-    assert!(groups.contains(&"status".to_string()), "page lists status");
+    let top_help = std::process::Command::new(&ctl)
+        .args(["ctl", "--help"])
+        .output()
+        .expect("ctl --help runs");
+    assert!(top_help.status.success(), "indra ctl --help succeeds");
+    let top_text = String::from_utf8_lossy(&top_help.stdout).to_string()
+        + &String::from_utf8_lossy(&top_help.stderr);
+    let groups = parse_help_subcommands(&top_text);
+    assert!(
+        groups.contains(&"status".to_string()),
+        "ctl --help lists status"
+    );
+    let mut live_commands = Vec::new();
     for group in &groups {
         let output = std::process::Command::new(&ctl)
             .args(["ctl", group.as_str(), "--help"])
             .output()
             .expect("ctl command runs");
         assert!(output.status.success(), "indra ctl {group} --help succeeds");
+        let sub_text = String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr);
+        let subs = parse_help_subcommands(&sub_text);
+        if subs.is_empty() {
+            live_commands.push(format!("indra ctl {group}"));
+        } else {
+            for sub in subs {
+                live_commands.push(format!("indra ctl {group} {sub}"));
+            }
+        }
+    }
+    live_commands.sort();
+    live_commands.dedup();
+    for cmd in &live_commands {
+        assert!(commands.contains(cmd), "page documents live command {cmd}");
+    }
+    for cmd in &commands {
+        assert!(live_commands.contains(cmd), "live help owns {cmd}");
     }
 }
 

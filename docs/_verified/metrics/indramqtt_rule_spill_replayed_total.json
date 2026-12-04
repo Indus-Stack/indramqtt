@@ -1,0 +1,9 @@
+{
+  "action": "Pre-populate `spill-00000001.log`, start `indramqtt` with `rules_engine.spill_dir`, wait for replay, and read `GET /api/v1/metrics`.",
+  "config": "[auth]\nallow_anonymous = true\n",
+  "item": "indramqtt_rule_spill_replayed_total",
+  "kind": "setting",
+  "output": "replayed>=1",
+  "returncode": 0,
+  "verified": true
+}

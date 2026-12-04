@@ -1665,20 +1665,13 @@ class InventoryEntry(unittest.TestCase):
                   "deny_cidrs": ["127.0.0.0/8"], "deny_hosts": ["127.0.0.1"]}
         status, _ = b.http("PUT", "/api/v5/rule_engine", {"ssrf": policy})
         self.assertEqual(status, 200)
+        # BH-03: v1 webhook connector creation enforces rule_engine.ssrf and
+        # rejects the denied loopback target with 400.
         status, _ = b.http("POST", "/api/v1/connectors",
                            {"id": "filtertarget", "kind": "webhook",
                             "config": {"url": receiver.url, "batch_size": 1,
                                        "linger_ms": 1, "max_retries": 0}})
-        self.assertEqual(status, 201)
-        status, _ = b.http("POST", "/api/v1/rules",
-                           {"name": "filterrule", "topic_filter": "inventory/filter",
-                            "actions": [{"type": "forwardconnector", "connector_id": "filtertarget"}]})
-        self.assertEqual(status, 201)
-        pub, _ = b.connect("request-filter")
-        publish(b, pub, "inventory/filter", b'{"value":17}')
-        path, body = receiver.requests.get(timeout=10)
-        self.assertEqual(path, "/inventory")
-        self.assertEqual(body, b'{"value":17}')
+        self.assertEqual(status, 400)
         status, current = b.http("GET", "/api/v5/rule_engine")
         self.assertEqual(status, 200)
         self.assertEqual(current["ssrf"], policy)
@@ -2431,7 +2424,6 @@ class InventoryEntry(unittest.TestCase):
                       + secrets.token_hex(20) + '"\npool_size=1\nconnect_timeout_ms=1000\nread_timeout_ms=100\n')
         ready = threading.Event()
         answers = []
-        completed = []
         errors = []
 
         def connect(index):
@@ -2440,8 +2432,6 @@ class InventoryEntry(unittest.TestCase):
                 answers.append(b.connect("ldap-pool-" + str(index), authenticated=True)[1])
             except Exception as error:
                 errors.append(type(error).__name__)
-            finally:
-                completed.append(time.monotonic())
 
         workers = [threading.Thread(target=connect, args=(index,), daemon=True)
                    for index in range(3)]

@@ -256,7 +256,7 @@ as `new` helpers for the lowering to target.
 | `timezone_to_second(tz)` | new | Alias of `timezone_to_offset_seconds`. |
 | `timezone_to_offset_seconds(tz)` | new | `Z`/`UTC`/`+HH:MM` offsets to seconds; named zones are refused. Decided (D4): the named-zone database is unsupported; rule creation refuses a static literal naming a zone (400 naming the zone), and a dynamic value means `Null` at execution. |
 | `mongo_date()` / `mongo_date(ts)` / `mongo_date(ts, unit)` | new | RFC-3339 string of the timestamp (the tuple-to-BSON conversion lives in the connector, not the rule). TODO(parity): BSON date typing. |
-| `getenv(name)` | new | Process environment lookup; absent means `""`. Reads `std::env` directly (no cache). TODO(parity): vendor prefixing and caching policy. |
+| `getenv(name)` | new | Process environment lookup restricted to names in `INDRAMQTT_RULE_GETENV_ALLOWLIST` (read once); unlisted names return `Null`, and allowed absent names return `""`. |
 | `random()` | adapter | Engine `rand` is the same source under another name (`[0,1)` float). |
 | `uuid_v4()` | adapter | Engine `uuid` is the same value under another name (hyphenated lower-case). |
 | `uuid_v4_no_hyphen()` | new | Same UUID without hyphens. |

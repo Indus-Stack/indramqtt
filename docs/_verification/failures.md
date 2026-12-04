@@ -234,23 +234,23 @@ call is missing.
 - Broker gave: not run. No gate ran this call.
 - Date: 2026-10-13.
 
-## `POST /api/v1/rules/test`
-- Input: `POST /api/v1/rules/test` with `sql_query`, `topic`, `payload`.
-- Expected: the match result. Source: `test_rule` in `broker-api`.
-- Broker gave: not run. No gate ran this call.
-- Date: 2026-10-13.
-
-## `GET /api/v1/rules/functions`
-- Input: `GET /api/v1/rules/functions`.
-- Expected: the function catalogue. Source: served document.
-- Broker gave: not run. No gate ran this call.
-- Date: 2026-10-13.
-
 ## `GET /api/v1/rules/sources`
 - Input: `GET /api/v1/rules/sources`.
 - Expected: the event source list. Source: served document.
 - Broker gave: not run. No gate ran this call.
 - Date: 2026-10-13.
+
+## `GET /api/v1/rules/functions`
+- Input: `GET /api/v1/rules/functions`.
+- Expected: the catalog of supported streaming SQL functions. Source: served document.
+- Broker gave: not run. No gate ran this call.
+- Date: 2026-12-03.
+
+## `POST /api/v1/rules/test`
+- Input: `POST /api/v1/rules/test` with `sql_query`, `topic`, and `payload`.
+- Expected: 200 with `matched` and `projected`, or 400 on invalid SQL or topic. Source: served document.
+- Broker gave: not run. No gate ran this call.
+- Date: 2026-12-03.
 
 ## `POST /api/v1/config/validate`
 - Input: `POST /api/v1/config/validate` with a candidate snapshot.
@@ -1061,6 +1061,230 @@ AssertionError: 10`.
 AssertionError: 60`.
 - Date: 2026-11-11.
 
+## DX2-072 item `indramqtt_dead_mailbox_dropped_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_dead_mailbox_dropped_total.toml` and this action: Publish a message and check `indramqtt_dead_mailbox_dropped_total`.
+- Expected: indramqtt_dead_mailbox_dropped_total increments to at least 1 when its condition occurs. Source: `crates/broker-router/src/lib.rs` increments `dead_mailbox_dropped` only when a shard mailbox receiver is closed.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_dead_mailbox_dropped_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_detached_clean_dropped_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_detached_clean_dropped_total.toml` and this action: Disconnect a clean subscriber, publish, and check `indramqtt_detached_clean_dropped_total`.
+- Expected: indramqtt_detached_clean_dropped_total increments to at least 1 when its condition occurs. Source: `crates/broker-node/src/main.rs` increments `detached_clean_dropped` only when routing hits a detached clean session.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_detached_clean_dropped_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_puback_deferred_released_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_puback_deferred_released_total.toml` and this action: Publish QoS 1 and check `indramqtt_puback_deferred_released_total`.
+- Expected: indramqtt_puback_deferred_released_total increments to at least 1 when its condition occurs. Source: `crates/broker-observability/src/lib.rs` defines `inc_puback_deferred_released`; no runtime call site exists in `broker-node`.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_puback_deferred_released_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_puback_deferred_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_puback_deferred_total.toml` and this action: Publish QoS 1 to an offline durable subscriber and check `indramqtt_puback_deferred_total`.
+- Expected: indramqtt_puback_deferred_total increments to at least 1 when its condition occurs. Source: `crates/broker-node/src/main.rs` increments `puback_deferred` only when offline persistence fails.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_puback_deferred_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_rule_spill_dropped_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_rule_spill_dropped_total.toml` and this action: Start broker and check `indramqtt_rule_spill_dropped_total`.
+- Expected: indramqtt_rule_spill_dropped_total increments to at least 1 when its condition occurs. Source: `crates/broker-rules/src/lib.rs` increments `rule_spill_dropped` only when spill refuses an overflow event.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_rule_spill_dropped_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_rule_spill_spilled_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_rule_spill_spilled_total.toml` and this action: Start broker with `rules_engine.spill_dir` and check `indramqtt_rule_spill_spilled_total`.
+- Expected: indramqtt_rule_spill_spilled_total increments to at least 1 when its condition occurs. Source: `crates/broker-rules/src/lib.rs` increments `rule_spill_spilled` only when `try_push` overflows the 1024-entry rule input channel.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_rule_spill_spilled_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_transport_send_failed_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_transport_send_failed_total.toml` and this action: Publish a message and check `indramqtt_transport_send_failed_total`.
+- Expected: indramqtt_transport_send_failed_total increments to at least 1 when its condition occurs. Source: `crates/broker-node/src/link_harness.rs` increments `transport_send_failed` only on a BrokerLink socket write failure.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_transport_send_failed_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-072 item `indramqtt_unknown_conn_dropped_total`
+
+- Input: the configuration in `docs/_examples/metrics/indramqtt_unknown_conn_dropped_total.toml` and this action: Publish a message and check `indramqtt_unknown_conn_dropped_total`.
+- Expected: indramqtt_unknown_conn_dropped_total increments to at least 1 when its condition occurs. Source: `crates/broker-router/src/lib.rs` increments `unknown_conn_dropped` only on an internal `conn_id` table miss.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 14, in <module>
+AssertionError: indramqtt_unknown_conn_dropped_total remained 0`.
+- Date: 2026-12-02.
+
+## DX2-061 item `ldap.base_dn`
+
+- Input: the configuration in `docs/_examples/config/ldap.base_dn.toml` and this action: Connect with directory credentials while no LDAP server runs in the docs sandbox.
+- Expected: Search under base_dn and accept a valid directory user. Source: `crates/broker-auth/src/ldap.rs` searches under `base_dn` for the connecting user.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0004')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `ldap.bind_dn`
+
+- Input: the configuration in `docs/_examples/config/ldap.bind_dn.toml` and this action: Connect with directory credentials while no LDAP server runs in the docs sandbox.
+- Expected: Bind with bind_dn and accept a valid directory user. Source: `crates/broker-auth/src/ldap.rs` binds as `bind_dn` before searching.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0004')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `ldap.bind_password`
+
+- Input: the configuration in `docs/_examples/config/ldap.bind_password.toml` and this action: Connect with directory credentials while no LDAP server runs in the docs sandbox.
+- Expected: Bind with bind_password and accept a valid directory user. Source: `crates/broker-auth/src/ldap.rs` supplies `bind_password` for the service bind.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0004')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `ldap.user_filter`
+
+- Input: the configuration in `docs/_examples/config/ldap.user_filter.toml` and this action: Connect with directory credentials while no LDAP server runs in the docs sandbox.
+- Expected: Locate the user with user_filter and accept a valid directory user. Source: `crates/broker-auth/src/ldap.rs` substitutes `{username}` in `user_filter`.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0004')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `ldap.group_attribute`
+
+- Input: the configuration in `docs/_examples/config/ldap.group_attribute.toml` and this action: Connect with directory credentials while no LDAP server runs in the docs sandbox.
+- Expected: Read group_attribute and accept a directory member. Source: `crates/broker-auth/src/ldap.rs` reads `group_attribute` from the user entry.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0004')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `ldap.required_group`
+
+- Input: the configuration in `docs/_examples/config/ldap.required_group.toml` and this action: Connect with directory credentials while no LDAP server runs in the docs sandbox.
+- Expected: Check required_group and accept a directory member. Source: `crates/broker-auth/src/ldap.rs` verifies `required_group` membership.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0004')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `ldap.ca_cert_path`
+
+- Input: the configuration in `docs/_examples/config/ldap.ca_cert_path.toml` and this action: Connect with directory credentials while no LDAP server runs in the docs sandbox.
+- Expected: Verify the ldaps:// server against ca_cert_path and accept a valid user. Source: `crates/broker-auth/src/ldap.rs` adds `ca_cert_path` to TLS roots for `ldaps://`.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0004')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `ldap.pool_size`
+
+- Input: the configuration in `docs/_examples/config/ldap.pool_size.toml` and this action: Connect with directory credentials while no LDAP server runs in the docs sandbox.
+- Expected: Authenticate through a bounded pool of 4 concurrent directory slots. Source: `crates/broker-auth/src/ldap.rs` bounds concurrent directory binds with `pool_size`.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0004')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `ldap.connect_timeout_ms`
+
+- Input: the configuration in `docs/_examples/config/ldap.connect_timeout_ms.toml` and this action: Connect with directory credentials while no LDAP server runs in the docs sandbox.
+- Expected: Connect to the live directory within connect_timeout_ms and accept a valid user. Source: `crates/broker-auth/src/ldap.rs` bounds TCP/TLS connect with `connect_timeout_ms`.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0004')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `ldap.read_timeout_ms`
+
+- Input: the configuration in `docs/_examples/config/ldap.read_timeout_ms.toml` and this action: Connect with directory credentials while no LDAP server runs in the docs sandbox.
+- Expected: Complete directory bind and search within read_timeout_ms and accept a valid user. Source: `crates/broker-auth/src/ldap.rs` bounds each bind/search round-trip with `read_timeout_ms`.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0004')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `kerberos.keytab_path`
+
+- Input: the configuration in `docs/_examples/config/kerberos.keytab_path.toml` and this action: Connect with a Kerberos AP-REQ-shaped password while no keytab or KDC runs in the docs sandbox.
+- Expected: Load the keytab and accept a valid Kerberos AP-REQ token. Source: `crates/broker-auth/src/kerberos.rs` loads the service key from `keytab_path`.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0005')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `kerberos.service_principal`
+
+- Input: the configuration in `docs/_examples/config/kerberos.service_principal.toml` and this action: Connect with a Kerberos AP-REQ-shaped password while no keytab or KDC runs in the docs sandbox.
+- Expected: Match the ticket service principal and accept a valid Kerberos token. Source: `crates/broker-auth/src/kerberos.rs` matches `service_principal` against the keytab and ticket.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0005')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `kerberos.realm`
+
+- Input: the configuration in `docs/_examples/config/kerberos.realm.toml` and this action: Connect with a Kerberos AP-REQ-shaped password while no keytab or KDC runs in the docs sandbox.
+- Expected: Verify the service realm and accept a valid Kerberos token. Source: `crates/broker-auth/src/kerberos.rs` checks the service realm against `realm`.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0005')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `kerberos.allowed_realms`
+
+- Input: the configuration in `docs/_examples/config/kerberos.allowed_realms.toml` and this action: Connect with a Kerberos AP-REQ-shaped password while no keytab or KDC runs in the docs sandbox.
+- Expected: Accept a valid Kerberos token from an allowed client realm. Source: `crates/broker-auth/src/kerberos.rs` restricts client principals to `allowed_realms`.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0005')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `kerberos.clock_skew_secs`
+
+- Input: the configuration in `docs/_examples/config/kerberos.clock_skew_secs.toml` and this action: Connect with a Kerberos AP-REQ-shaped password while no keytab or KDC runs in the docs sandbox.
+- Expected: Validate ticket timestamps within clock_skew_secs and accept a valid token. Source: `crates/broker-auth/src/kerberos.rs` applies `clock_skew_secs` to ticket and authenticator timestamps.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0005')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `kerberos.role_map`
+
+- Input: the configuration in `docs/_examples/config/kerberos.role_map.toml` and this action: Connect with a Kerberos AP-REQ-shaped password while no keytab or KDC runs in the docs sandbox.
+- Expected: Map the verified principal role via role_map and accept the CONNECT. Source: `crates/broker-auth/src/kerberos.rs` maps verified principals using `role_map`.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0005')`.
+- Date: 2026-12-02.
+
+## DX2-061 item `kerberos.replay_max_entries`
+
+- Input: the configuration in `docs/_examples/config/kerberos.replay_max_entries.toml` and this action: Connect with a Kerberos AP-REQ-shaped password while no keytab or KDC runs in the docs sandbox.
+- Expected: Track authenticators in a bounded replay cache of 256 entries and accept a fresh token. Source: `crates/broker-auth/src/kerberos.rs` bounds the authenticator replay cache to `replay_max_entries`.
+- Broker gave: `Traceback (most recent call last):
+  File "<stdin>", line 23, in <module>
+AssertionError: (32, '0005')`.
+- Date: 2026-12-02.
 ## DX2-056 item `gateway.coap_allow_insecure_network`
 
 - Input: the configuration in `docs/_examples/config/gateway.coap_allow_insecure_network.toml` and this action: Send a CoAP POST to `/ps/docs/coap` and read the MQTT subscriber.

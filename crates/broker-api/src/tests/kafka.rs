@@ -1,3 +1,4 @@
+#[cfg(any(feature = "kafka", feature = "confluent"))]
 use super::*;
 
 /// Kafka protocol helpers for the MV-03a broker fakes: one

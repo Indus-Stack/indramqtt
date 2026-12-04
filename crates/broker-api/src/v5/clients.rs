@@ -369,7 +369,17 @@ pub async fn get_client(
 /// kick counts as unexpected (MT-05), so the caller fires the taken will
 /// into its registration tenant. The detach itself never fires, so the
 /// edge's later death notice finds an empty slot and cannot double-fire.
-fn kick_one(state: &ApiState, client_id: &str) -> (bool, Option<broker_session::StoredWill>) {
+fn kick_one(
+    state: &ApiState,
+    client_id: &str,
+) -> (
+    bool,
+    Option<(
+        std::sync::Arc<broker_session::Session>,
+        broker_session::StoredWill,
+        u32,
+    )>,
+) {
     // Bare-id rule: default tenant first, then the one other tenant
     // that holds the id. The detach runs in the owning tenant, so one
     // tenant's kick never drops another tenant's namesake session.
@@ -409,11 +419,14 @@ fn kick_one(state: &ApiState, client_id: &str) -> (bool, Option<broker_session::
             "kick: cannot build ConnClose frame: {error}"
         ),
     }
+    let delay_secs = will
+        .as_ref()
+        .map_or(0, |w| session.effective_will_delay_secs(w));
     state.conns.unregister(conn_id);
     state
         .sessions
         .unbind_connection_in_tenant(&tenant, client_id, conn_id);
-    (true, will)
+    (true, will.map(|w| (session, w, delay_secs)))
 }
 
 pub async fn kick_client(State(state): State<ApiState>, Path(client_id): Path<String>) -> Response {
@@ -423,7 +436,15 @@ pub async fn kick_client(State(state): State<ApiState>, Path(client_id): Path<St
         // report not-found with the documented error shape.
         return ApiError::ClientIdNotFound("client not found".to_string()).into_response();
     }
-    if let Some(will) = will {
+    if let Some((session, will, delay_secs)) = will {
+        if delay_secs > 0 {
+            if let Some(tx) = state.will_delay_tx.as_ref() {
+                if let Err(err) = tx.send((session, will, delay_secs)) {
+                    fire_kicked_will(&state, err.0 .1).await;
+                }
+                return StatusCode::NO_CONTENT.into_response();
+            }
+        }
         fire_kicked_will(&state, will).await;
     }
     StatusCode::NO_CONTENT.into_response()
@@ -449,7 +470,15 @@ pub async fn batch_kick_clients(State(state): State<ApiState>, body: Bytes) -> R
     let mut fired_wills = Vec::new();
     for client_id in &client_ids {
         let (closed, will) = kick_one(&state, client_id);
-        if let (true, Some(will)) = (closed, will) {
+        if let (true, Some((session, will, delay_secs))) = (closed, will) {
+            if delay_secs > 0 {
+                if let Some(tx) = state.will_delay_tx.as_ref() {
+                    if let Err(err) = tx.send((session, will, delay_secs)) {
+                        fired_wills.push(err.0 .1);
+                    }
+                    continue;
+                }
+            }
             fired_wills.push(will);
         }
     }
@@ -2633,6 +2662,7 @@ mod tests {
             qos: QoS::AtMostOnce,
             retain: true,
             payload: Bytes::from_static(b"bye-kick"),
+            will_delay_interval: 0,
         }));
 
         // Live subscribers in tenant-a and tenant-b on the same topic.

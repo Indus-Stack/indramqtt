@@ -45,6 +45,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Prometheus text exposition of live counters |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 

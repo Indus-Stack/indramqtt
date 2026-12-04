@@ -42,6 +42,7 @@ pub(crate) struct Kernel {
     pub(crate) api_port: u16,
     pub(crate) scratch: std::path::PathBuf,
     pub(crate) config_dir: std::path::PathBuf,
+    pub(crate) http: reqwest::Client,
 }
 
 impl Kernel {
@@ -106,6 +107,7 @@ impl Kernel {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
         self.child = child;
+        self.http = http;
     }
 }
 
@@ -267,6 +269,7 @@ pub(crate) async fn try_spawn_kernel(extra_toml: &str) -> Result<Kernel, BootFai
         api_port,
         scratch,
         config_dir,
+        http,
     })
 }
 
@@ -282,6 +285,14 @@ mod pipeline;
 mod protocol;
 mod relational;
 mod rules;
+mod rules_rf01;
+mod rules_rf2_03;
+mod rules_rf2_05;
+mod rules_rf2_07;
+mod rules_rf2_08;
+mod rules_rf2_09;
+mod rules_rf2_10;
+mod rules_rf2_14;
 mod runtime;
 mod sharding;
 mod sources;

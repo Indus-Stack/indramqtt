@@ -45,6 +45,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Array of connected client identifiers |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 
@@ -96,6 +98,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Client session details |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 | 404 | Client not found |
 
 Response `200` body:

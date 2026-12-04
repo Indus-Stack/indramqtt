@@ -1,0 +1,32 @@
+[example]
+area = "rules"
+item = "fn-mput"
+kind = "rule-test"
+
+[[case]]
+sql = "SELECT mput('a', 1, map_new()) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5}'
+expect_matched = true
+expect_projected = '{"v": {"a": 1}}'
+
+[[case]]
+sql = "SELECT mput('a.b', 2, map_new()) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5}'
+expect_matched = true
+expect_projected = '{"v": {"a.b": 2}}'
+
+[[case]]
+sql = "SELECT mput('a', 1, 1) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5}'
+expect_matched = true
+expect_projected = '{"v": null}'
+
+[[case]]
+sql = "SELECT mput('a', 1) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"temperature": 72.5}'
+expect_matched = true
+expect_projected = '{"v": null}'

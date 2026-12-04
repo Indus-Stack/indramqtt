@@ -25,6 +25,22 @@ const NEGATIVE_WAIT: Duration = Duration::from_secs(5);
 /// Reason: 30 s bounds query response latency.
 /// Source: pipeline timeout budget.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Poll interval while waiting for rows on a local write.
+/// Reason: 100 ms polls a local write without load.
+/// Source: loopback delivery is instant.
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// Delay between publishes so timestamps stay distinct on one series.
+/// Reason: 10 ms keeps ten stamps distinct on one series.
+/// Source: server keys a row by the millisecond stamp.
+const STAMP_GAP: Duration = Duration::from_millis(10);
+/// Wait before asserting that an incomplete batch did not flush early.
+/// Reason: 300 ms lets a wrong early flush show its row.
+/// Source: loopback delivery is instant.
+const EARLY_FLUSH_WAIT: Duration = Duration::from_millis(300);
+/// Wait past the 50 ms linger window in the linger test.
+/// Reason: 150 ms exceeds the 50 ms linger window.
+/// Source: linger test window.
+const LINGER_WAIT: Duration = Duration::from_millis(150);
 
 fn qual_env(name: &str) -> String {
     std::env::var(name)
@@ -131,19 +147,7 @@ async fn finish_db(client: &Http, rest: &str, auth: &str, database: &str, broker
 }
 
 async fn row_count(client: &Http, rest: &str, auth: &str, device: &str) -> usize {
-    let (status, text) = post_json(
-        client,
-        format!("{rest}/query"),
-        auth,
-        json!({"sql": format!("SELECT * FROM {device}"), "row_limit": 1000}).to_string(),
-    )
-    .await;
-    if !(200..=299).contains(&status) {
-        return 0;
-    }
-    let Ok(doc) = serde_json::from_str::<Value>(&text) else {
-        return 0;
-    };
+    let doc = query(client, rest, auth, &format!("SELECT * FROM {device}"), 1000).await;
     if let Some(ts) = doc.get("timestamps").and_then(|v| v.as_array()) {
         return ts.len();
     }
@@ -163,9 +167,7 @@ async fn wait_rows(client: &Http, rest: &str, auth: &str, device: &str, expect: 
             Instant::now() < deadline,
             "{device} waits for {expect} rows"
         );
-        // Reason: 100 ms polls a local write without load.
-        // Source: loopback delivery is instant.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
@@ -524,12 +526,10 @@ async fn iotdb_batch_size_through_broker() {
         json!({"batch_size": 10, "linger_ms": 60_000}),
     );
     let rule = setup_rule(&broker, "iotdb-bsize", "iotdb/batch/size", cfg).await;
-    // Reason: 10 ms keeps ten stamps distinct on one series.
-    // Source: server keys a row by the millisecond stamp.
     let mut publisher = broker.connect("bsize-pub").await;
     for seq in 0..9 {
         if seq > 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(STAMP_GAP).await;
         }
         publisher
             .publish(
@@ -540,15 +540,13 @@ async fn iotdb_batch_size_through_broker() {
             .await;
     }
     drop(publisher);
-    // Reason: 300 ms lets a wrong early flush show its row.
-    // Source: loopback delivery is instant.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(EARLY_FLUSH_WAIT).await;
     assert_eq!(
         row_count(&client, &rest, &auth, &device).await,
         0,
         "nine rows stay pending"
     );
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    tokio::time::sleep(STAMP_GAP).await;
     broker
         .publish("bsize-pub10", "iotdb/batch/size", br#"{"seq":9}"#, 0)
         .await;
@@ -586,11 +584,10 @@ async fn iotdb_batch_bytes_through_broker() {
 }
 
 // BUG(parity): with batch_size > 1 and no later publish, linger_ms does not flush the partial batch.
-/// A partial batch waits for the next publish (linger_ms has no timer).
+/// A partial batch must flush once `linger_ms` elapses without a second publish.
 #[tokio::test]
 #[ignore = "defect: no time-triggered flush; partial batch stays pending without second publish"]
 async fn iotdb_linger_through_broker() {
-    let endpoint = qual_env("IOTDB_ENDPOINT");
     let (client, rest, auth, database) = real_setup().await;
     let device = format!("{database}.linger");
     let broker = TestBroker::start("").await;
@@ -605,29 +602,27 @@ async fn iotdb_linger_through_broker() {
     broker
         .publish("linger-pub1", "iotdb/linger", br#"{"seq":1}"#, 0)
         .await;
-    // Reason: 150 ms exceeds the 50 ms linger window.
-    // Source: linger test window.
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    // Assert 0 rows after the linger window with one buffered row.
+    tokio::time::sleep(LINGER_WAIT).await;
     assert_eq!(
         row_count(&client, &rest, &auth, &device).await,
-        0,
-        "partial batch stays pending"
+        1,
+        "partial batch flushes after linger_ms"
     );
-    // Publish the second row and assert the flush.
-    broker
-        .publish("linger-pub2", "iotdb/linger", br#"{"seq":2}"#, 0)
-        .await;
-    wait_rows(&client, &rest, &auth, &device, 2).await;
-    // HTTP API proof: accept, store, return (ruling g, R-KNOWN-LIMIT).
+    finish_db(&client, &rest, &auth, &database, broker).await;
+}
+
+/// HTTP API proof for `linger_ms`: accepted, stored, and returned.
+#[tokio::test]
+async fn iotdb_linger_api_through_broker() {
+    let broker = TestBroker::start("").await;
     let (v5_status, v5_body) = broker
         .api(
             reqwest::Method::POST,
             "/api/v5/connectors",
             json!({
-                "name": "iotdb-linger-api", "type": "iotdb", "endpoint": &endpoint,
-                "username": qual_env("IOTDB_USER"), "password": qual_env("IOTDB_PASSWORD"),
-                "device": format!("{database}.linger_api"), "measurements": ["seq"],
+                "name": "iotdb-linger-api", "type": "iotdb", "endpoint": "http://127.0.0.1:18080",
+                "username": "root", "password": "root",
+                "device": "root.qual_b323.linger_api", "measurements": ["seq"],
                 "types": ["int64"], "linger_ms": 50,
             }),
         )
@@ -642,7 +637,46 @@ async fn iotdb_linger_through_broker() {
         .await;
     assert_eq!(get_status, 200, "v5 reads back linger_ms: {get_body}");
     assert_eq!(get_body.get("linger_ms").and_then(|v| v.as_u64()), Some(50));
-    finish_db(&client, &rest, &auth, &database, broker).await;
+    broker.finish().await;
+}
+
+/// HTTP API proof for `initial_backoff_ms` and `max_backoff_ms`: accepted, stored, and returned.
+#[tokio::test]
+async fn iotdb_backoff_api_through_broker() {
+    let broker = TestBroker::start("").await;
+    let (v5_status, v5_body) = broker
+        .api(
+            reqwest::Method::POST,
+            "/api/v5/connectors",
+            json!({
+                "name": "iotdb-backoff-api", "type": "iotdb", "endpoint": "http://127.0.0.1:18080",
+                "username": "root", "password": "root",
+                "device": "root.qual_b323.backoff_api", "measurements": ["seq"],
+                "types": ["int64"], "initial_backoff_ms": 25, "max_backoff_ms": 250,
+            }),
+        )
+        .await;
+    assert_eq!(v5_status, 201, "v5 accepts backoff settings: {v5_body}");
+    let (get_status, get_body) = broker
+        .api(
+            reqwest::Method::GET,
+            "/api/v5/connectors/iotdb-backoff-api",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        get_status, 200,
+        "v5 reads back backoff settings: {get_body}"
+    );
+    assert_eq!(
+        get_body.get("initial_backoff_ms").and_then(|v| v.as_u64()),
+        Some(25)
+    );
+    assert_eq!(
+        get_body.get("max_backoff_ms").and_then(|v| v.as_u64()),
+        Some(250)
+    );
+    broker.finish().await;
 }
 
 /// A transient status retries and writes one row (retry trio).
@@ -650,7 +684,7 @@ async fn iotdb_linger_through_broker() {
 #[ignore = "needs no server; loopback target counts retries per CTO ruling 2026-11-16 (b).4"]
 async fn iotdb_retry_through_broker() {
     let target = TestTarget::start_http().await;
-    target.set_status_sequence(&[503, 503]);
+    target.set_status_sequence(&[503, 503, 503, 503]);
     let endpoint = format!("{}/rest/v2", target.address());
     let broker = TestBroker::start("").await;
     let cfg = iotdb_config(
@@ -659,7 +693,7 @@ async fn iotdb_retry_through_broker() {
         &["seq"],
         &["INT64"],
         json!({
-            "batch_size": 1, "max_retries": 2, "initial_backoff_ms": 1, "max_backoff_ms": 2,
+            "batch_size": 1, "max_retries": 4, "initial_backoff_ms": 1, "max_backoff_ms": 2,
         }),
     );
     let rule = setup_rule(&broker, "iotdb-retry", "iotdb/retry", cfg).await;
@@ -669,8 +703,8 @@ async fn iotdb_retry_through_broker() {
     broker.wait_for_action_success(&rule, 1, ROW_WAIT).await;
     assert_eq!(
         target.http_statuses(),
-        vec![503, 503, 200],
-        "two retries plus one success"
+        vec![503, 503, 503, 503, 200],
+        "four retries plus one success"
     );
     let records = target.records();
     assert_eq!(records.len(), 1, "one accepted tablet after the retries");

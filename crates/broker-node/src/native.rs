@@ -2013,7 +2013,8 @@ pub(crate) fn encoded_publish_out_len(frame: &BrokerFrame, level: u8) -> Option<
         },
         level,
         &mut out,
-    );
+    )
+    .ok()?;
     Some(out.len())
 }
 
@@ -2116,7 +2117,7 @@ fn encode_frame(frame: &BrokerFrame, level: u8, out: &mut Vec<u8>) -> FrameEffec
             let Some(publish) = decode_publish_out(meta) else {
                 return FrameEffect::Close;
             };
-            wire::encode_publish(
+            if wire::encode_publish(
                 &PublishOut {
                     dup: publish.dup,
                     qos: publish.qos,
@@ -2132,7 +2133,11 @@ fn encode_frame(frame: &BrokerFrame, level: u8, out: &mut Vec<u8>) -> FrameEffec
                 },
                 level,
                 out,
-            );
+            )
+            .is_err()
+            {
+                return FrameEffect::Close;
+            }
             FrameEffect::None
         }
         OpCode::SessionBinding => {
@@ -2341,6 +2346,7 @@ fn bind_request(
             payload: Bytes::from(will.payload),
             qos: will.qos,
             retain: will.retain,
+            will_delay_interval: will.will_delay_interval,
         }),
         cert_cn: peer_cert.cn.clone(),
         cert_subject: peer_cert.subject.clone(),
@@ -2911,7 +2917,28 @@ async fn drain_inbound(
                 if conn.connected || !conn.client_id.is_empty() {
                     return Err(WireError::Malformed("second CONNECT"));
                 }
-                let connect = wire::decode_connect(&body)?;
+                let connect = match wire::decode_connect(&body) {
+                    Ok(connect) => connect,
+                    Err(WireError::Malformed("duplicate will delay interval")) => {
+                        wire::encode_connack_v5(
+                            false,
+                            0x82,
+                            &ConnackProperties::default(),
+                            &mut sink.out.lock(),
+                        );
+                        return Ok(Some(Stop::Clean));
+                    }
+                    Err(WireError::Malformed("truncated will delay interval")) => {
+                        wire::encode_connack_v5(
+                            false,
+                            0x81,
+                            &ConnackProperties::default(),
+                            &mut sink.out.lock(),
+                        );
+                        return Ok(Some(Stop::Clean));
+                    }
+                    Err(err) => return Err(err),
+                };
                 conn.level = if connect.level == 5 { 5 } else { 4 };
                 sink.level.store(conn.level, Ordering::Relaxed);
                 conn.auth_method = connect

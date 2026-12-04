@@ -34,7 +34,7 @@
 use rekuiper_core::plugin::{get_global_udf_registry, UdfFn};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -251,6 +251,9 @@ fn split_path(path: &str) -> Vec<String> {
 }
 
 fn get_path(obj: &serde_json::Map<String, Value>, path: &str) -> Value {
+    if path.is_empty() {
+        return obj.get("").cloned().unwrap_or(Value::Null);
+    }
     let mut cur = Value::Object(obj.clone());
     for part in split_path(path) {
         match cur {
@@ -265,6 +268,10 @@ fn get_path(obj: &serde_json::Map<String, Value>, path: &str) -> Value {
 }
 
 fn put_path(obj: &mut serde_json::Map<String, Value>, path: &str, val: Value) {
+    if path.is_empty() {
+        obj.insert(String::new(), val);
+        return;
+    }
     let parts = split_path(path);
     if parts.is_empty() {
         return;
@@ -2358,7 +2365,7 @@ fn func_hash(args: &[Value]) -> Value {
 /// families). The check ignores case and surrounding space.
 pub(crate) fn refused_hash_algorithm(algo: &str) -> bool {
     let lower = algo.trim().to_ascii_lowercase();
-    lower.starts_with("sha3") || lower.starts_with("blake2")
+    (lower != "sha384" && lower.starts_with("sha3")) || lower.starts_with("blake2")
 }
 
 fn func_hash_to_range(args: &[Value]) -> Value {
@@ -3225,11 +3232,25 @@ fn func_getenv(args: &[Value]) -> Value {
     let Some(name) = args[0].as_str().map(str::to_string) else {
         return Value::Null;
     };
-    // Reads the process environment directly with no cache. Absent means "".
-    // Must allocate the result String. Reason: names are capped at 4 KiB
-    // (POSIX minimum `ARG_MAX` neighbourhood; env names are short) so a
-    // probe cannot carry an unbounded key on the publish path.
+    // Names are capped at 4 KiB so a probe cannot carry an unbounded key
+    // on the publish path. Allowed values are read at evaluation time.
     if name.len() > 4096 {
+        return Value::Null;
+    }
+    // Rules can be created by tenant administrators. Process environment
+    // values may include credentials for every tenant, so expose only names
+    // the broker operator explicitly opted into at process startup.
+    static ALLOWED_NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+    let allowed = ALLOWED_NAMES.get_or_init(|| {
+        std::env::var("INDRAMQTT_RULE_GETENV_ALLOWLIST")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect()
+    });
+    if !allowed.contains(&name) {
         return Value::Null;
     }
     capped_string(std::env::var(&name).unwrap_or_default())
@@ -3481,5 +3502,6 @@ pub fn ensure_stdlib_registered() {
         add("std_base64_encode", func_base64_encode_full);
         add("std_base64_decode", func_base64_decode_full);
         add("std_rtrim", func_rtrim_full);
+        add("std_replace", func_replace);
     });
 }

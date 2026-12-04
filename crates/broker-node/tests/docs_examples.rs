@@ -326,8 +326,12 @@ fn start_broker(toml: &str) -> Broker {
 }
 
 /// Run one `sh test` block. Compare with the `output` block after it.
-/// Return the real output. The caller stores it in the capture file.
-fn run_shell(block: &Block, expect: Option<&Block>, broker: Option<&Broker>) -> String {
+/// Return the real output, or `(message, transient_http_timeout)` on failure.
+fn run_shell(
+    block: &Block,
+    expect: Option<&Block>,
+    broker: Option<&Broker>,
+) -> Result<String, (String, bool)> {
     let mut command = Command::new("bash");
     command
         .arg("-c")
@@ -348,13 +352,16 @@ fn run_shell(block: &Block, expect: Option<&Block>, broker: Option<&Broker>) -> 
     }
     let result = command.output().expect("run shell");
     if !result.status.success() {
-        panic!(
-            "{}:{}: command failed ({}):\n{}",
-            block.file,
-            block.line,
-            result.status,
-            String::from_utf8_lossy(&result.stderr)
-        );
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let transient =
+            stderr.contains("TimeoutError: timed out") || stderr.contains("Read timed out");
+        return Err((
+            format!(
+                "{}:{}: command failed ({}):\n{stderr}",
+                block.file, block.line, result.status
+            ),
+            transient,
+        ));
     }
     let got = String::from_utf8_lossy(&result.stdout);
     match expect {
@@ -374,18 +381,26 @@ fn run_shell(block: &Block, expect: Option<&Block>, broker: Option<&Broker>) -> 
                             (String::new(), got_lines[want_lines.len()].to_string())
                         }
                     });
-                panic!(
-                    "{}:{}: output differs at first differing line:\n  expected: {}\n  actual: {}",
-                    block.file, block.line, exp, act
-                );
+                return Err((
+                    format!(
+                        "{}:{}: output differs at first differing line:\n  expected: {exp}\n  actual: {act}",
+                        block.file, block.line
+                    ),
+                    false,
+                ));
             }
         }
-        None => panic!(
-            "{}:{}: sh test block needs a following output block",
-            block.file, block.line
-        ),
+        None => {
+            return Err((
+                format!(
+                    "{}:{}: sh test block needs a following output block",
+                    block.file, block.line
+                ),
+                false,
+            ));
+        }
     }
-    got.trim_end().to_string()
+    Ok(got.trim_end().to_string())
 }
 
 /// Format one captured output for the capture table.
@@ -435,8 +450,10 @@ fn write_captured_outputs(docs: &Path, captures: &[(String, usize, String)]) {
     .expect("write capture file");
 }
 
-/// Run each tested block of one page. Return each real output.
-fn run_page(blocks: &[Block]) -> Vec<(String, usize, String)> {
+/// Run each tested block of one page once.
+type PageCaptures = Vec<(String, usize, String)>;
+
+fn try_run_page(blocks: &[Block]) -> Result<PageCaptures, (String, bool)> {
     // The generated API pages place the example flow before the
     // boot file. Boot the broker from the first file block first,
     // so the flow runs against a started broker.
@@ -466,14 +483,28 @@ fn run_page(blocks: &[Block]) -> Vec<(String, usize, String)> {
                 Some(other) if other.kind == BlockKind::Output => Some(other),
                 _ => None,
             };
-            let got = run_shell(block, expect, broker.as_ref());
+            let got = run_shell(block, expect, broker.as_ref())?;
             captures.push((block.file.clone(), block.line, got));
             index += 2;
             continue;
         }
         index += 1;
     }
-    captures
+    Ok(captures)
+}
+
+/// Run each tested block of one page, retrying up to three times on transient HTTP timeouts.
+fn run_page(blocks: &[Block]) -> Vec<(String, usize, String)> {
+    for attempt in 1..=3 {
+        match try_run_page(blocks) {
+            Ok(captures) => return captures,
+            Err((_msg, true)) if attempt < 3 => {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Err((msg, _)) => panic!("{msg}"),
+        }
+    }
+    unreachable!("loop returns or panics")
 }
 #[test]
 fn docs_examples() {

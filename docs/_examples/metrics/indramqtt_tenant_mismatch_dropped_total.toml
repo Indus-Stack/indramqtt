@@ -1,0 +1,54 @@
+[example]
+area = "metrics"
+item = "indramqtt_tenant_mismatch_dropped_total"
+kind = "setting"
+expect = "tenant_mismatch>=1"
+expected = "Publishing from one tenant to a topic subscribed by another tenant increments indramqtt_tenant_mismatch_dropped_total."
+source = "`crates/broker-node/src/main.rs` increments `tenant_mismatch_dropped` from `matches_in_tenant_counted`."
+action = "Configure `[[tenants.rules]]`, create two users in different tenants, subscribe one, publish from the other, and read `GET /api/v1/metrics`."
+config = '''
+[[tenants.rules]]
+expression = "t-${username}"
+'''
+script = '''
+def metric_val(name):
+    status, body = http("GET", "/api/v1/metrics")
+    assert status == 200, (status, body)
+    for line in body.splitlines():
+        if line.startswith(name + " "):
+            return int(float(line.split()[-1]))
+    raise AssertionError(f"metric {name} not found in /api/v1/metrics")
+
+import socket, struct
+from config_probe import *
+
+def raw_connect(client, username, password):
+    sock = socket.create_connection(("127.0.0.1", MQTT_PORT), timeout=10)
+    sock.settimeout(10)
+    flags = 0x02 | 0x80 | 0x40
+    payload = word(client) + word(username) + word(password)
+    body = word("MQTT") + b"\x04" + bytes([flags]) + struct.pack("!H", 60) + payload
+    sock.sendall(frame(16, body))
+    head, ack = packet(sock)
+    assert head == 0x20 and ack == b"\x00\x00", (head, ack.hex())
+    return sock
+
+st, _ = http("POST", "/api/v1/auth/users?tenant=t-ta", {"username": "ta", "password": "Docs-Tenant-Pw1!"})
+assert st in (200, 201), st
+st, _ = http("POST", "/api/v1/auth/users?tenant=t-tb", {"username": "tb", "password": "Docs-Tenant-Pw2!"})
+assert st in (200, 201), st
+st, _ = http("POST", "/api/v1/auth/acls?tenant=t-ta", {"client_pattern": "c-ta", "action": "all", "topic_pattern": "docs/#", "allow": True})
+assert st in (200, 201), st
+st, _ = http("POST", "/api/v1/auth/acls?tenant=t-tb", {"client_pattern": "c-tb", "action": "all", "topic_pattern": "docs/#", "allow": True})
+assert st in (200, 201), st
+
+sub = raw_connect("c-ta", "ta", "Docs-Tenant-Pw1!")
+subscribe(sub, "docs/tenant/msg", 0, v5=False)
+pub = raw_connect("c-tb", "tb", "Docs-Tenant-Pw2!")
+publish(pub, "docs/tenant/msg", b"hi", qos=0, v5=False)
+ok = wait_for(lambda: metric_val("indramqtt_tenant_mismatch_dropped_total") >= 1)
+assert ok, metric_val("indramqtt_tenant_mismatch_dropped_total")
+disconnect(sub)
+disconnect(pub)
+print("tenant_mismatch>=1")
+'''

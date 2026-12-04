@@ -805,8 +805,42 @@ async fn mn05_probe_uses_configured_health_timeout() {
         );
     }
 
-    // An unroutable address hangs until the configured timeout, so the
-    // timeout value is visible in the refusal message on both probes.
+    // Bind a local listener with backlog 1 and fill its accept queue so
+    // any further connect hangs until the configured timeout on any host.
+    // Minimum listen backlog so the accept queue fills predictably.
+    const ACCEPT_BACKLOG: u32 = 1;
+    // Upper bound on connections used to saturate a backlog-1 accept queue.
+    const MAX_QUEUE_FILL_ATTEMPTS: usize = 8;
+    // Short loopback dial timeout to detect when the accept queue is full.
+    const FILL_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
+    let hang_socket = tokio::net::TcpSocket::new_v4().expect("create IPv4 socket");
+    hang_socket
+        .bind("127.0.0.1:0".parse().expect("parse loopback bind addr"))
+        .expect("bind loopback socket");
+    let hang_listener = hang_socket
+        .listen(ACCEPT_BACKLOG)
+        .expect("listen with backlog 1");
+    let hang_addr = hang_listener.local_addr().expect("read local addr");
+    let mut _held_conns = Vec::new();
+    let mut queue_full = false;
+    for _ in 0..MAX_QUEUE_FILL_ATTEMPTS {
+        match tokio::time::timeout(
+            FILL_CONNECT_TIMEOUT,
+            tokio::net::TcpStream::connect(hang_addr),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => _held_conns.push(stream),
+            Ok(Err(err)) => panic!("unexpected connect error filling accept queue: {err}"),
+            Err(_) => {
+                queue_full = true;
+                break;
+            }
+        }
+    }
+    assert!(queue_full, "accept queue must fill and stall new connects");
+    let hang_url = format!("http://{hang_addr}");
+
     for path in ["/api/v5/connectors_probe", "/api/v5/actions_probe"] {
         let (status, body) = mv00_api(
             &kernel,
@@ -814,7 +848,7 @@ async fn mn05_probe_uses_configured_health_timeout() {
             path,
             serde_json::json!({
                 "type": "webhook",
-                "url": "http://192.0.2.1:81",
+                "url": hang_url,
                 "resource_opts": {"health_check_timeout": "1s"},
             }),
         )
@@ -833,7 +867,7 @@ async fn mn05_probe_uses_configured_health_timeout() {
             path,
             serde_json::json!({
                 "type": "webhook",
-                "url": "http://192.0.2.1:81",
+                "url": hang_url,
                 "resource_opts": {"health_check_timeout": "2s"},
             }),
         )
@@ -853,7 +887,7 @@ async fn mn05_probe_uses_configured_health_timeout() {
             path,
             serde_json::json!({
                 "type": "webhook",
-                "url": "http://192.0.2.1:81",
+                "url": hang_url,
             }),
         )
         .await;
@@ -1129,8 +1163,8 @@ async fn mv01_connector_update_dependent_build_failure_refuses_and_keeps_deliver
         .expect("HTTP receiver task");
     assert_eq!(received[0].1.as_slice(), &br#"{"f":1}"#[..]);
     // The URL only resolves through a file reference the environment
-    // cannot load: the dependent build fails closed and the update is
-    // refused with the action and field named.
+    // cannot load: connector validation fails closed and the update is
+    // refused with the connector and field named.
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
@@ -1142,12 +1176,12 @@ async fn mv01_connector_update_dependent_build_failure_refuses_and_keeps_deliver
         }),
     )
     .await;
-    assert_eq!(status, 400, "dependent build failure refuses: {body}");
+    assert_eq!(status, 400, "unresolvable webhook URL refuses: {body}");
     assert!(body["message"].is_string(), "{body}");
     let message = body["message"].as_str().expect("error message");
     assert!(
-        message.contains("mv01-break-action") && message.contains("url"),
-        "the refusal names the action and the field: {message}"
+        message.contains("mv01-break") && message.contains("url"),
+        "the refusal names the connector and the field: {message}"
     );
     // The old generation kept delivering.
     let receiver = mv01_spawn_http_receiver(Arc::clone(&listener), 1);

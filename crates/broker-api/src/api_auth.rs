@@ -94,8 +94,8 @@ const API_KEY_IDENTITY_TTL: std::time::Duration = std::time::Duration::from_secs
 /// an expired key.
 ///
 /// An API key of the key store has the name `api-key:<name>` in the audit
-/// log. A `viewer` key has the viewer role of a user who logged in, and
-/// any other key has the administrator role. The role and the scopes
+/// log. A `viewer` or `publisher` key has the viewer role of a user who
+/// logged in, and an `administrator` key has the administrator role. The role and the scopes
 /// limit the paths (see [`crate::v5::api_keys::key_decision`]). An
 /// operator key from the environment has no scopes and no path limit: the
 /// person who sets the environment of the process controls the broker
@@ -138,12 +138,10 @@ pub fn resolve_credentials(state: &ApiState, headers: &HeaderMap) -> Option<Reso
 /// The identity of a request that an API key of the key store signed.
 fn key_identity(key: ResolvedApiKey) -> ResolvedIdentity {
     let role = match (key.grant.role, key.namespace) {
-        (KeyRole::Viewer, Some(ns)) => AdminRole::TenantViewer(ns),
-        (KeyRole::Viewer, None) => AdminRole::Viewer,
-        (KeyRole::Administrator | KeyRole::Publisher, Some(ns)) => {
-            AdminRole::TenantAdministrator(ns)
-        }
-        (KeyRole::Administrator | KeyRole::Publisher, None) => AdminRole::Administrator,
+        (KeyRole::Viewer | KeyRole::Publisher, Some(ns)) => AdminRole::TenantViewer(ns),
+        (KeyRole::Viewer | KeyRole::Publisher, None) => AdminRole::Viewer,
+        (KeyRole::Administrator, Some(ns)) => AdminRole::TenantAdministrator(ns),
+        (KeyRole::Administrator, None) => AdminRole::Administrator,
     };
     ResolvedIdentity {
         info: TokenInfo {
@@ -321,6 +319,7 @@ fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> boo
         ["actions"] | ["actions", _] | ["actions_summary"] => true,
         ["certs", "ns", ns, "list"] => *ns == tenant && get,
         ["certs", "ns", ns, "name", _] => *ns == tenant,
+        ["prometheus", "namespaced_stats" | "data_integration"] => get,
         _ => false,
     }
 }
@@ -364,7 +363,12 @@ fn user_may_call(info: &TokenInfo, path: &str) -> bool {
         // A dashboard login user holds a bearer token. The public list
         // and the login-only scopes handle each bearer-only route above.
         PathAccess::BearerOnly => true,
-        PathAccess::Closed => info.scopes.is_none(),
+        // Unscoped global administrators reach the router so unknown/removed
+        // routes return 404; viewers, tenant admins, and scoped callers fail
+        // closed with 403.
+        PathAccess::Closed => {
+            info.scopes.is_none() && matches!(info.role, AdminRole::Administrator)
+        }
     }
 }
 
@@ -480,7 +484,9 @@ pub async fn require_api_auth(
         return unauthorized("missing or invalid credentials");
     };
     let method = req.method().clone();
-    let path = req.uri().path().to_string();
+    let Some(path) = canonical_scope_path(req.uri().path()) else {
+        return forbidden();
+    };
     if let Some(grant) = &identity.key_grant {
         match crate::v5::api_keys::key_decision(grant, &path) {
             KeyDecision::Allowed => {}
@@ -499,13 +505,8 @@ pub async fn require_api_auth(
                 .is_none_or(|grant| grant.scopes.is_none() && grant.role == KeyRole::Administrator),
     );
     let info = identity.info;
-    if identity.is_login_user {
-        let Some(path) = canonical_scope_path(&path) else {
-            return login_scope_forbidden();
-        };
-        if !user_may_call(&info, &path) {
-            return login_scope_forbidden();
-        }
+    if identity.is_login_user && !user_may_call(&info, &path) {
+        return login_scope_forbidden();
     }
     // `resolve_credentials` already loaded the user fresh from the store
     // (revoking tokens of deleted users), so `info` carries the current
@@ -515,6 +516,10 @@ pub async fn require_api_auth(
     let is_logout = method == axum::http::Method::POST && path == "/api/v5/logout";
     let is_current_user = method == axum::http::Method::GET && path == "/api/v5/current_user";
     let own_change = is_own_change_pwd(&method, &path, &info.username);
+    let is_publisher_publish = identity.key_grant.as_ref().is_some_and(|grant| {
+        grant.role == KeyRole::Publisher
+            && crate::v5::api_keys::access_for_path(&path) == PathAccess::Scope("publish")
+    });
 
     if must_change && !(own_change || is_logout || is_current_user) {
         return password_change_required();
@@ -523,7 +528,8 @@ pub async fn require_api_auth(
         && !(method == axum::http::Method::GET
             || is_logout
             || own_change
-            || is_mfa_self_service(&method, &path))
+            || is_mfa_self_service(&method, &path)
+            || is_publisher_publish)
     {
         return forbidden();
     }
@@ -695,5 +701,71 @@ mod tests {
             scopes: None,
         };
         assert!(!user_may_call(&reserved_info, "/api/v5/users"));
+    }
+
+    #[test]
+    fn unscoped_viewer_is_denied_on_closed_paths() {
+        let expires_at = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        for (username, role, scopes) in [
+            ("viewer", AdminRole::Viewer, None),
+            ("tview", AdminRole::TenantViewer("t1".to_string()), None),
+            (
+                "tadmin",
+                AdminRole::TenantAdministrator("t1".to_string()),
+                None,
+            ),
+            (
+                "scoped-admin",
+                AdminRole::Administrator,
+                Some(vec!["monitoring".to_string()]),
+            ),
+        ] {
+            let info = TokenInfo {
+                username: username.to_string(),
+                role,
+                expires_at,
+                must_change_password: false,
+                scopes,
+            };
+            assert!(
+                !user_may_call(&info, "/api/v5/unmapped_closed_route"),
+                "{username} must be denied on closed paths"
+            );
+        }
+
+        let admin_info = TokenInfo {
+            username: "admin".to_string(),
+            role: AdminRole::Administrator,
+            expires_at,
+            must_change_password: false,
+            scopes: None,
+        };
+        assert!(user_may_call(&admin_info, "/api/v5/unmapped_closed_route"));
+    }
+
+    #[test]
+    fn key_identity_maps_publisher_to_viewer_role() {
+        let global_pub = ResolvedApiKey {
+            name: "pub-global".to_string(),
+            grant: KeyGrant {
+                role: KeyRole::Publisher,
+                scopes: None,
+            },
+            namespace: None,
+        };
+        assert_eq!(key_identity(global_pub).info.role, AdminRole::Viewer);
+
+        let tenant_pub = ResolvedApiKey {
+            name: "pub-tenant".to_string(),
+            grant: KeyGrant {
+                role: KeyRole::Publisher,
+                scopes: None,
+            },
+            namespace: Some("t1".to_string()),
+        };
+        assert_eq!(
+            key_identity(tenant_pub).info.role,
+            AdminRole::TenantViewer("t1".to_string())
+        );
     }
 }

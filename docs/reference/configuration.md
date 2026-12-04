@@ -1953,9 +1953,31 @@ Switch authentication checks on or off.
 
 ### `auth.enabled`
 
-Whether authentication checks apply to client connects.
+`auth.enabled` controls whether `auth.superusers` bypasses ACL rules at boot. The default is `true`. When `false`, the superuser list is cleared, while client authentication checks still follow `auth.allow_anonymous` and the configured backends.
 
 Type: `bool`. Default: `true`. Range: `true | false`. Restart: `not proven`.
+
+Example configuration:
+
+```toml no-test
+# Reason: the verifier boots the broker with this file.
+[auth]
+enabled = false
+allow_anonymous = false
+superusers = ["docs-super"]
+```
+
+Action:
+
+```text
+Boot with auth.enabled = false and superusers = ['docs-super'], install a deny ACL rule on docs/secret, and subscribe as docs-super.
+```
+
+Captured output:
+
+```output
+superuser-disabled
+```
 
 Notes:
 
@@ -1964,9 +1986,30 @@ Notes:
 
 ### `auth.password_hash`
 
-Password hashing algorithm for stored credentials.
+`auth.password_hash` sets the hashing algorithm for newly created or updated local user passwords. The default is `"sha256"`, and `"bcrypt"` is the alternative. Existing stored verifiers continue to verify and migrate lazily on login.
 
 Type: `enum string`. Default: `"sha256"`. Range: `sha256 | bcrypt`. Restart: `not proven`.
+
+Example configuration:
+
+```toml no-test
+# Reason: the verifier boots the broker with this file.
+[auth]
+password_hash = "bcrypt"
+allow_anonymous = false
+```
+
+Action:
+
+```text
+Create a user through the management API with bcrypt enabled, check the stored hash prefix, and connect with right and wrong passwords.
+```
+
+Captured output:
+
+```output
+bcrypt-verified
+```
 
 Notes:
 
@@ -1975,9 +2018,29 @@ Notes:
 
 ### `auth.allow_anonymous`
 
-Whether anonymous connections are accepted while no users are configured.
+`auth.allow_anonymous` controls whether anonymous MQTT connections are accepted when no local users or external authentication backends are configured. The default is `false`. Any configured user or external backend disables anonymous access.
 
 Type: `bool`. Default: `false`. Range: `true | false`. Restart: `not proven`.
+
+Example configuration:
+
+```toml no-test
+# Reason: the verifier boots the broker with this file.
+[auth]
+allow_anonymous = true
+```
+
+Action:
+
+```text
+Boot with auth.allow_anonymous = true and connect without a username or password.
+```
+
+Captured output:
+
+```output
+anonymous-accepted
+```
 
 Notes:
 
@@ -1986,9 +2049,31 @@ Notes:
 
 ### `auth.superusers`
 
-Superuser usernames bypassing ACL rules.
+`auth.superusers` lists usernames that bypass ACL checks on publish and subscribe while `auth.enabled` is `true`. The default is `["admin", "root"]`. Up to 100 non-empty usernames are allowed.
 
 Type: `string list`. Default: `["admin", "root"]`. Range: `0..=100 entries`. Restart: `not proven`.
+
+Example configuration:
+
+```toml no-test
+# Reason: the verifier boots the broker with this file.
+[auth]
+enabled = true
+allow_anonymous = false
+superusers = ["docs-super"]
+```
+
+Action:
+
+```text
+Create a superuser and a regular user, install a deny ACL rule on docs/secret, and subscribe with both.
+```
+
+Captured output:
+
+```output
+superuser-bypassed
+```
 
 Notes:
 
@@ -2351,9 +2436,33 @@ Check passwords against a directory.
 
 ### `ldap.server_url`
 
-Directory server URL for LDAP authentication. Empty disables LDAP.
+`ldap.server_url` sets the directory server URL (`ldap://` or `ldaps://`) for LDAP authentication. Empty disables LDAP. When set, anonymous connections are refused and credentialed connections fall back to the directory when no local user matches.
 
 Type: `string`. Default: `""`. Range: `empty disables LDAP, else ldap:// or ldaps:// URL`. Restart: `not proven`.
+
+Example configuration:
+
+```toml no-test
+# Reason: the verifier boots the broker with this file.
+[auth]
+allow_anonymous = true
+
+[ldap]
+server_url = "ldap://127.0.0.1:9"
+base_dn = "dc=docs,dc=local"
+```
+
+Action:
+
+```text
+Connect anonymously and with a password while the LDAP server stays unreachable.
+```
+
+Captured output:
+
+```output
+anonymous-refused credential-denied
+```
 
 Notes:
 
@@ -2362,113 +2471,53 @@ Notes:
 
 ### `ldap.base_dn`
 
-Base DN under which directory users are searched.
-
-Type: `string`. Default: `""`. Range: `any DN; required when LDAP is enabled`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `ldap.bind_dn`
 
-Service account DN used for the initial bind plus search.
-
-Type: `string`. Default: `""`. Range: `any DN`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `ldap.bind_password`
 
-Service account password for the initial bind.
-
-Type: `string`. Default: `""`. Range: `any string`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `ldap.user_filter`
 
-User search filter with a {username} placeholder, escaped per RFC 4515.
-
-Type: `string`. Default: `"(uid={username})"`. Range: `must contain {username} when LDAP is enabled`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `ldap.group_attribute`
 
-User-entry attribute listing directory groups.
-
-Type: `string`. Default: `"memberOf"`. Range: `non-empty when LDAP is enabled`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `ldap.required_group`
 
-Required group DN: the entry must list this DN to connect.
-
-Type: `string`. Default: `""`. Range: `any DN; empty disables the group check`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `ldap.ca_cert_path`
 
-Path to a PEM CA certificate for private directories.
-
-Type: `path string`. Default: `""`. Range: `PEM file path; empty uses system roots`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `ldap.pool_size`
 
-Bound on concurrent directory authentications.
-
-Type: `usize`. Default: `8`. Range: `1..=32`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `ldap.connect_timeout_ms`
 
-Timeout covering TCP connect plus TLS handshake.
-
-Type: `u64`. Default: `5000`. Range: `100..=60000 ms`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `ldap.read_timeout_ms`
 
-Timeout covering each directory bind/search round-trip.
-
-Type: `u64`. Default: `5000`. Range: `100..=60000 ms`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.
@@ -2495,80 +2544,38 @@ Check tickets against a keytab.
 
 ### `kerberos.keytab_path`
 
-Keytab file for Kerberos authentication. Empty disables Kerberos.
-
-Type: `path string`. Default: `""`. Range: `keytab v2 file; empty disables Kerberos`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `kerberos.service_principal`
 
-Service principal name held in the keytab.
-
-Type: `string`. Default: `""`. Range: `required when Kerberos is enabled`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `kerberos.realm`
 
-Expected service realm. Empty disables the realm check on the service name.
-
-Type: `string`. Default: `""`. Range: `any realm; empty disables the realm check`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `kerberos.allowed_realms`
 
-Trusted client realms. Empty allows any realm that verifies.
-
-Type: `string list`. Default: `[]`. Range: `0..=32 entries`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `kerberos.clock_skew_secs`
 
-Clock-skew allowance in seconds for ticket validity and authenticator timestamps.
-
-Type: `u64`. Default: `300`. Range: `1..=3600 seconds`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `kerberos.role_map`
 
-Comma-separated principal=role mappings for verified client principals.
-
-Type: `string`. Default: `""`. Range: `comma-separated principal=role pairs; empty leaves every principal at user`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 ### `kerberos.replay_max_entries`
 
-Replay-cache bound for Kerberos authenticators.
-
-Type: `usize`. Default: `1024`. Range: `16..=8192`. Restart: `not proven`.
-
-Notes:
-
-- A wrong type fails validation.
-- Related settings sit in the same group.
+> [!WARNING]
+> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.

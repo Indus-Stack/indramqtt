@@ -1,0 +1,9 @@
+{
+  "action": "Connect anonymously and with a password while the LDAP server stays unreachable.",
+  "config": "[auth]\nallow_anonymous = true\n\n[ldap]\nserver_url = \"ldap://127.0.0.1:9\"\nbase_dn = \"dc=docs,dc=local\"\n",
+  "item": "ldap.server_url",
+  "kind": "setting",
+  "output": "anonymous-refused credential-denied",
+  "returncode": 0,
+  "verified": true
+}

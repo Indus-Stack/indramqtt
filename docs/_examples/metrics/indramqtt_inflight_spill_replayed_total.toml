@@ -1,0 +1,48 @@
+[example]
+area = "metrics"
+item = "indramqtt_inflight_spill_replayed_total"
+kind = "setting"
+expect = "spill_replayed>=2"
+expected = "Reconnecting a durable session with 2 spilled QoS 1 entries replays them and increments indramqtt_inflight_spill_replayed_total."
+source = "`crates/broker-node/src/main.rs` increments `inflight_spill_replayed` on reconnect replay."
+action = "Spill 2 QoS 1 messages with `max_qos1_inflight = 2`, disconnect, reconnect with `clean=False`, and read `GET /api/v1/metrics`."
+config = '''
+[session]
+max_qos1_inflight = 2
+max_qos1_spill = 5
+[auth]
+allow_anonymous = true
+'''
+script = '''
+def metric_val(name):
+    status, body = http("GET", "/api/v1/metrics")
+    assert status == 200, (status, body)
+    for line in body.splitlines():
+        if line.startswith(name + " "):
+            return int(float(line.split()[-1]))
+    raise AssertionError(f"metric {name} not found in /api/v1/metrics")
+
+import socket, struct
+from config_probe import *
+sub, _, _ = connect("m-rep-sub", v5=True, clean=False, expiry=300)
+subscribe(sub, "docs/metrics/rep", 1, v5=True)
+pub, _, _ = connect("m-rep-pub", v5=True)
+for i in range(4):
+    publish(pub, "docs/metrics/rep", f"m{i}".encode(), qos=1, v5=True)
+ok1 = wait_for(lambda: metric_val("indramqtt_inflight_spilled_total") >= 2)
+assert ok1, metric_val("indramqtt_inflight_spilled_total")
+disconnect(sub)
+time.sleep(0.2)
+sub2 = socket.create_connection(("127.0.0.1", MQTT_PORT), timeout=10)
+sub2.settimeout(10)
+props = bytes([0x11]) + struct.pack("!I", 300)
+body = word("MQTT") + b"\x05\x00" + struct.pack("!H", 60) + bytes([len(props)]) + props + word("m-rep-sub")
+sub2.sendall(frame(16, body))
+head, ack = packet(sub2)
+assert head == 32 and len(ack) >= 2 and ack[1] == 0, (head, ack.hex())
+ok2 = wait_for(lambda: metric_val("indramqtt_inflight_spill_replayed_total") >= 2)
+assert ok2, metric_val("indramqtt_inflight_spill_replayed_total")
+disconnect(sub2)
+disconnect(pub)
+print("spill_replayed>=2")
+'''

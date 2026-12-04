@@ -523,6 +523,11 @@ OPERATION_NOTES = {
         "The counters live in memory and restart at zero.",
         "`verifications` counts blocking password hashes. `dedup_joins` counts CONNECTs that shared one leader check.",
     ],
+    "listConnectors": [
+        "Related calls sit on the same tag page.",
+        "SSRF guard: `webhook`, `http`, `rest`, and `mqtt_bridge` targets are checked against the active `rule_engine.ssrf` policy at creation; denied targets fail with `400`, and HTTP sinks do not follow `3xx` redirects.",
+        "Probe SSRF guard: `POST /api/v5/connectors_probe`, `POST /api/v5/actions_probe`, and `POST /api/v5/sources_probe` validate targets against `rule_engine.ssrf` before dialing, always block link-local metadata addresses (`169.254.0.0/16`, `fe80::/10`, `::ffff:169.254.0.0/112`) unless listed in `allow_cidrs`, and do not follow HTTP `3xx` redirects.",
+    ],
 }
 
 
@@ -541,14 +546,26 @@ def operation_notes(method: str, op: dict) -> list:
         else {}
     )
     required = []
+    props = {}
     if isinstance(body, dict) and "application/json" in body:
         media = body["application/json"]
         schema = media.get("schema", {}) if isinstance(media, dict) else {}
         if isinstance(schema, dict) and isinstance(schema.get("required"), list):
             required = schema["required"]
+            if isinstance(schema.get("properties"), dict):
+                props = schema["properties"]
     if required:
         names = ", ".join(f"`{name}`" for name in required)
-        notes.append(f"Send {names}. An empty required string fails with 400.")
+        has_object = any(
+            isinstance(props.get(name), dict) and props[name].get("type") == "object"
+            for name in required
+        )
+        if has_object:
+            notes.append(
+                f"Send {names}. An invalid snapshot fails with 400 naming each offending setting."
+            )
+        else:
+            notes.append(f"Send {names}. An empty required string fails with 400.")
     responses = op.get("responses", {})
     if isinstance(responses, dict):
         if "201" in responses:
@@ -561,6 +578,31 @@ def operation_notes(method: str, op: dict) -> list:
             notes.append("A token for another installation fails with 409.")
     notes.append("Related calls sit on the same tag page.")
     return notes
+
+
+def check_api_failures(spec: dict) -> None:
+    """Require a record in failures.md for every unverified API operation."""
+    try:
+        failures_text = API_FAILURES.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SystemExit(f"cannot read {API_FAILURES}: {exc}") from exc
+    missing = []
+    for path, methods in sorted(spec.get("paths", {}).items()):
+        if not isinstance(methods, dict):
+            continue
+        for method, op in sorted(methods.items()):
+            if method.lower() not in {"get", "post", "put", "delete", "patch"} or not isinstance(op, dict):
+                continue
+            item = op.get("operationId", "")
+            key = (method.lower(), path)
+            if (item and api_verified(item)) or key in VERIFIED_FLOW_OPS or key in VERIFIED_CHECK_OPS:
+                continue
+            has_heading = f"## `{method.upper()} {path}`" in failures_text
+            has_item = bool(item) and f"item `{item}`" in failures_text
+            if not (has_heading or has_item):
+                missing.append(f"{method.upper()} {path}")
+    if missing:
+        raise SystemExit(f"unverified API operations missing from failures.md: {', '.join(missing)}")
 
 
 def operation_verified(method: str, path: str, op: dict) -> str:
@@ -712,7 +754,7 @@ TAG_DIAGRAM = {
 
 GENERIC_DIAGRAM = [
     "flowchart LR",
-    '    Op["operator"] -- "HTTPS plus INDRA_API_KEY" --> API["management API"]',
+    '    Op["operator"] -- "HTTP plus INDRA_API_KEY" --> API["management API"]',
     '    API -- "apply" --> R["router"]',
 ]
 
@@ -809,7 +851,7 @@ s, b = call("GET", f"/api/v1/rules/{rule_id}")
 assert s == 200, b
 assert "doc-rule-1" in b, b
 s, b = call("DELETE", f"/api/v1/rules/{rule_id}")
-assert s in (200, 204), b
+assert s == 204, b
 s, b = call("GET", f"/api/v1/rules/{rule_id}")
 assert s == 404, b
 print("OK")
@@ -861,7 +903,7 @@ s, b = call("GET", "/api/v1/auth/users")
 assert s == 200, b
 assert "doc-user-1" in b, b
 s, b = call("DELETE", "/api/v1/auth/users/doc-user-1")
-assert s in (200, 204), b
+assert s == 204, b
 s, b = call("GET", "/api/v1/auth/users")
 assert s == 200, b
 assert "doc-user-1" not in b, b
@@ -939,6 +981,7 @@ PY""",
 
 def api_pages(spec: dict) -> dict:
     """Render one page per tag plus the index page."""
+    check_api_failures(spec)
     tags = spec.get("tags", [])
     paths = spec.get("paths", {})
     by_tag: dict = {}
@@ -970,13 +1013,13 @@ def api_pages(spec: dict) -> dict:
         "",
         POSITIONING,
         "",
-        "Read and change broker state through HTTPS. Use it when a client "
+        "Read and change broker state through HTTP. Use it when a client "
         "or a script must operate the broker. You get JSON rows.",
         "",
         mermaid_fence(
             [
                 "flowchart LR",
-                '    Op["operator"] -- "HTTPS plus INDRA_API_KEY" --> API["management API"]',
+                '    Op["operator"] -- "HTTP plus INDRA_API_KEY" --> API["management API"]',
                 '    API -- "GET /api/v1/clients" --> S["sessions"]',
                 '    API -- "POST /api/v1/rules" --> R["rule engine"]',
                 '    API -- "POST /api/v1/auth/users" --> U["users"]',
@@ -1551,22 +1594,58 @@ CTL_COMMANDS = [
 ]
 
 
+def _parse_rust_enum_variants(src: str, enum_name: str) -> list:
+    """Return top-level variant names of a Rust enum."""
+    match = re.search(rf"enum {re.escape(enum_name)}\s*\{{(.*?)\n\}}", src, re.DOTALL)
+    if not match:
+        return []
+    variants = []
+    for line in match.group(1).splitlines():
+        vm = re.match(r"^    ([A-Z][A-Za-z0-9_]*)\s*(?:\{|,|//|$)", line)
+        if vm:
+            variants.append(vm.group(1))
+    return variants
+
+
 def check_cli_against_sources() -> None:
-    """Check each documented flag against the command definitions."""
+    """Check documented flags and commands against the sources in both directions."""
     main_src = read_text(ROOT / "crates" / "broker-node" / "src" / "main.rs")
-    # Each flag of the table must occur as a field of Args.
-    for flag, _kind, _default, _home, _effect in INDRA_MQTT_FLAGS:
-        long = flag.split(", ")[-1].lstrip("-").replace("-", "_")
+    doc_flags = {flag.split(", ")[-1].lstrip("-").replace("-", "_") for flag, *_ in INDRA_MQTT_FLAGS}
+    for long in sorted(doc_flags):
         if not re.search(rf"\b{re.escape(long)}\s*:", main_src):
-            raise SystemExit(f"flag {flag} is missing from the Args struct")
+            raise SystemExit(f"flag --{long.replace('_', '-')} is missing from the Args struct")
+    args_match = re.search(r"struct Args\s*\{(.*?)\n\}", main_src, re.DOTALL)
+    if args_match:
+        hidden = False
+        for line in args_match.group(1).splitlines():
+            if "hide = true" in line:
+                hidden = True
+                continue
+            fm = re.match(r"^\s*(?:pub\s+)?([a-z_][a-z0-9_]*)\s*:", line)
+            if fm:
+                field = fm.group(1)
+                if not hidden and field not in doc_flags:
+                    raise SystemExit(f"live Args field --{field.replace('_', '-')} is undocumented")
+                hidden = False
     indra_src = read_text(ROOT / "crates" / "broker-node" / "src" / "indra.rs")
-    # Each documented command must occur as a variant of the ctl tree.
-    for command, _effect in CTL_COMMANDS:
+    doc_cmds = {command for command, _effect in CTL_COMMANDS}
+    for command in sorted(doc_cmds):
         words = command.split()[1:]
         for word in words:
             variant = word.capitalize()
             if not re.search(rf"\b{re.escape(variant)}\b", indra_src):
                 raise SystemExit(f"command {command} is missing from the ctl tree")
+    live_cmds = set()
+    for variant in _parse_rust_enum_variants(indra_src, "CtlCommand"):
+        subs = _parse_rust_enum_variants(indra_src, f"{variant}Command")
+        if subs:
+            for sub in subs:
+                live_cmds.add(f"ctl {variant.lower()} {sub.lower()}")
+        else:
+            live_cmds.add(f"ctl {variant.lower()}")
+    missing_cmds = sorted(live_cmds - doc_cmds)
+    if missing_cmds:
+        raise SystemExit(f"live ctl commands are undocumented: {', '.join(missing_cmds)}")
 
 
 def cli_page() -> str:

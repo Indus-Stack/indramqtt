@@ -43,6 +43,7 @@ pub mod http;
 pub mod influxdb;
 #[cfg(feature = "kafka")]
 pub mod kafka;
+pub mod kafka_source;
 pub mod kinesis;
 pub mod mqtt_bridge;
 pub mod mqtt_source;
@@ -95,6 +96,11 @@ pub use kafka::{
     is_terminal_driver_message as is_kafka_terminal_driver_message, murmur2, partition_for_key,
     rdkafka_client_config as rdkafka_kafka_client_config, render_topic_template, KafkaRecord,
     KafkaSink, KafkaSinkConfig, KafkaTransport, MemoryKafkaTransport, RdkafkaKafkaTransport,
+};
+pub use kafka_source::{
+    default_kafka_group_id, probe_kafka_connector, probe_kafka_source_partition0, run_kafka_source,
+    KafkaEncodingMode, KafkaOffsetResetPolicy, KafkaSourceAuth, KafkaSourceConfig,
+    KafkaSourceEvent, KafkaSourceHandler, KafkaSourceMessage, MAX_KAFKA_INFLIGHT,
 };
 pub use mqtt_bridge::{
     decode_publish, decode_remaining_length, encode_publish, encode_remaining_length,
@@ -365,6 +371,7 @@ pub const DEFAULT_WEBHOOK_TIMEOUT: Duration = Duration::from_secs(5);
 /// dispatch failures; transport errors are connection failures.
 pub struct HttpWebhookSink {
     url: String,
+    url_template_error: Option<String>,
     headers: HeaderMap,
     client: reqwest::Client,
     timeout: Duration,
@@ -395,14 +402,34 @@ pub fn resolve_field_secret(value: &str) -> String {
     }
 }
 
+/// A webhook may substitute the MQTT topic in its path or query, but the
+/// destination scheme and authority must be fixed before SSRF admission.
+pub fn validate_webhook_url_template(value: &str) -> std::result::Result<(), String> {
+    let Some((_, remainder)) = value.split_once("://") else {
+        return Err("webhook URL must be an absolute HTTP(S) URL".to_string());
+    };
+    let authority = remainder.split(['/', '?', '#']).next().unwrap_or(remainder);
+    if authority.contains("${topic}") {
+        return Err("webhook URL cannot use ${topic} in its authority".to_string());
+    }
+    let parsed = reqwest::Url::parse(value)
+        .map_err(|_| "webhook URL must be an absolute HTTP(S) URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("webhook URL must have an HTTP(S) host".to_string());
+    }
+    Ok(())
+}
+
 impl HttpWebhookSink {
     pub fn new(url: String, headers: HeaderMap, client: reqwest::Client) -> Self {
         // Connector URLs may be secret references; resolve at construction
         // (use time) so the snapshot keeps the reference while the live
         // sink dials the real target.
         let url = resolve_field_secret(&url);
+        let url_template_error = validate_webhook_url_template(&url).err();
         Self {
             url,
+            url_template_error,
             headers,
             client,
             timeout: DEFAULT_WEBHOOK_TIMEOUT,
@@ -449,6 +476,9 @@ fn encode_topic_path(value: &str) -> String {
 #[async_trait]
 impl Sink for HttpWebhookSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
+        if let Some(error) = &self.url_template_error {
+            return Err(ConnectorError::Dispatch(error.clone()));
+        }
         // Render the `${topic}` template per event. The action path
         // joins the event topic (for example `/ingest/${topic}` with
         // topic `a/b` dials `/ingest/a/b`). The stored target keeps the
@@ -479,6 +509,9 @@ impl Sink for HttpWebhookSink {
     }
 
     async fn probe(&self) -> std::result::Result<(), String> {
+        if let Some(error) = &self.url_template_error {
+            return Err(error.clone());
+        }
         let result = probe_webhook_target(&self.url, self.timeout).await;
         let mut health = self
             .health
@@ -591,6 +624,13 @@ impl Sink for ConsoleLoggerSink {
 /// management clones cheap.
 pub const MAX_V1_CONNECTORS: usize = 512;
 
+/// Reason [`ConnectorManager::register_v1`] refused a v1 connector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V1RegisterError {
+    DuplicateId,
+    StoreFull,
+}
+
 /// One-lock result for a rule forward. See
 /// [`ConnectorManager::forward_lookup`].
 pub struct ForwardLookup {
@@ -669,23 +709,27 @@ impl ConnectorManager {
 
     /// Register one connector of the v1 `/connectors` path. It lives in
     /// the live map under its bare id but stays outside the v5 action
-    /// name space. Returns false when the name space is full and the id
-    /// is new; a replace of an existing id always succeeds.
+    /// name space. Refuses when the id already exists or when the name
+    /// space is full.
     /// It writes straight to the live map, never to a staged v5
     /// generation, so a v5 stage cannot adopt it.
-    pub fn register_v1(&self, id: impl Into<String>, sink: Arc<dyn Sink>) -> bool {
+    pub fn register_v1(
+        &self,
+        id: impl Into<String>,
+        sink: Arc<dyn Sink>,
+    ) -> std::result::Result<(), V1RegisterError> {
         let id = id.into();
-        {
-            let mut ids = self.v1_ids.write();
-            if !ids.contains(&id) && ids.len() >= MAX_V1_CONNECTORS {
-                return false;
-            }
-            ids.insert(id.clone());
+        let mut ids = self.v1_ids.write();
+        let mut live = self.connectors.write();
+        if ids.contains(&id) || live.contains_key(&id) {
+            return Err(V1RegisterError::DuplicateId);
         }
-        self.connectors
-            .write()
-            .insert(id.clone(), RegisteredConnector::new_v1(id, sink));
-        true
+        if ids.len() >= MAX_V1_CONNECTORS {
+            return Err(V1RegisterError::StoreFull);
+        }
+        ids.insert(id.clone());
+        live.insert(id.clone(), RegisteredConnector::new_v1(id, sink));
+        Ok(())
     }
 
     /// True when the id belongs to the v1 `/connectors` path.
@@ -1344,18 +1388,21 @@ mod tests {
     fn test_v1_registry_has_a_finite_bound() {
         let manager = ConnectorManager::new();
         for index in 0..MAX_V1_CONNECTORS {
-            assert!(
+            assert_eq!(
                 manager.register_v1(format!("v1-{index}"), Arc::new(RecordingSink::default())),
+                Ok(()),
                 "a new v1 id below the bound registers"
             );
         }
-        assert!(
-            !manager.register_v1("v1-over".to_string(), Arc::new(RecordingSink::default())),
+        assert_eq!(
+            manager.register_v1("v1-over".to_string(), Arc::new(RecordingSink::default())),
+            Err(V1RegisterError::StoreFull),
             "a new v1 id past the bound is refused"
         );
-        assert!(
+        assert_eq!(
             manager.register_v1("v1-0".to_string(), Arc::new(RecordingSink::default())),
-            "a replace of an existing v1 id still succeeds"
+            Err(V1RegisterError::DuplicateId),
+            "a duplicate v1 id is refused"
         );
         assert!(manager.is_v1_connector("v1-0"));
     }
@@ -1632,6 +1679,21 @@ mod tests {
         StatusCode::OK
     }
 
+    /// A topic must never be able to select the webhook destination host.
+    #[tokio::test]
+    async fn webhook_rejects_topic_template_in_authority_before_dial() {
+        let sink = HttpWebhookSink::new(
+            "http://${topic}:8080/hook".to_string(),
+            HeaderMap::new(),
+            reqwest::Client::new(),
+        );
+        let topic = Topic::new("127.0.0.1").expect("valid topic");
+        assert!(sink
+            .send(&topic, &Bytes::from_static(b"{}"), QoS::AtMostOnce)
+            .await
+            .is_err());
+    }
+
     /// In-process HTTP test: an ephemeral Axum server receives exactly
     /// what the webhook sink posts — byte-identical JSON included.
     #[tokio::test]
@@ -1864,6 +1926,150 @@ mod tests {
         }
     }
 
+    /// Find the line index of the closing brace for a test body starting at `start`.
+    /// This ignores braces inside string literals (plain, raw, byte), char literals,
+    /// `//` line comments and `/* ... */` block comments.
+    fn live_test_body_end(lines: &[&str], start: usize) -> usize {
+        if lines.is_empty() {
+            return 0;
+        }
+        let mut depth = 0i32;
+        let mut started = false;
+        let mut in_string = false;
+        let mut raw_hashes: Option<usize> = None;
+        let mut block_comment_depth = 0usize;
+        let mut k = start;
+        while k < lines.len() {
+            let chars: Vec<char> = lines[k].chars().collect();
+            let mut idx = 0usize;
+            while idx < chars.len() {
+                let ch = chars[idx];
+                if block_comment_depth > 0 {
+                    if ch == '/' && idx + 1 < chars.len() && chars[idx + 1] == '*' {
+                        block_comment_depth += 1;
+                        idx += 2;
+                        continue;
+                    }
+                    if ch == '*' && idx + 1 < chars.len() && chars[idx + 1] == '/' {
+                        block_comment_depth -= 1;
+                        idx += 2;
+                        continue;
+                    }
+                    idx += 1;
+                    continue;
+                }
+                if let Some(hashes) = raw_hashes {
+                    if ch == '"'
+                        && idx + hashes < chars.len()
+                        && chars[idx + 1..=idx + hashes].iter().all(|&c| c == '#')
+                    {
+                        raw_hashes = None;
+                        idx += 1 + hashes;
+                        continue;
+                    }
+                    idx += 1;
+                    continue;
+                }
+                if in_string {
+                    if ch == '\\' {
+                        idx += 2;
+                        continue;
+                    }
+                    if ch == '"' {
+                        in_string = false;
+                    }
+                    idx += 1;
+                    continue;
+                }
+                if ch == '/' && idx + 1 < chars.len() && chars[idx + 1] == '/' {
+                    break;
+                }
+                if ch == '/' && idx + 1 < chars.len() && chars[idx + 1] == '*' {
+                    block_comment_depth = 1;
+                    idx += 2;
+                    continue;
+                }
+                let prev_ident =
+                    idx > 0 && (chars[idx - 1].is_ascii_alphanumeric() || chars[idx - 1] == '_');
+                if !prev_ident {
+                    let r_pos = if ch == 'r' {
+                        Some(idx)
+                    } else if (ch == 'b' || ch == 'c')
+                        && idx + 1 < chars.len()
+                        && chars[idx + 1] == 'r'
+                    {
+                        Some(idx + 1)
+                    } else {
+                        None
+                    };
+                    if let Some(rp) = r_pos {
+                        let mut p = rp + 1;
+                        while p < chars.len() && chars[p] == '#' {
+                            p += 1;
+                        }
+                        if p < chars.len() && chars[p] == '"' {
+                            raw_hashes = Some(p - (rp + 1));
+                            idx = p + 1;
+                            continue;
+                        }
+                    }
+                }
+                if ch == '"' {
+                    in_string = true;
+                    idx += 1;
+                    continue;
+                }
+                if ch == '\'' {
+                    // Distinguish char literals from lifetimes such as `'a`.
+                    if idx + 1 < chars.len() && chars[idx + 1] == '\\' {
+                        idx += 2;
+                        while idx < chars.len() && chars[idx] != '\'' {
+                            idx += 1;
+                        }
+                        idx += 1;
+                        continue;
+                    }
+                    if idx + 2 < chars.len() && chars[idx + 1] != '\'' && chars[idx + 2] == '\'' {
+                        idx += 3;
+                        continue;
+                    }
+                    idx += 1;
+                    continue;
+                }
+                if ch == '{' {
+                    depth += 1;
+                    started = true;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+                idx += 1;
+            }
+            if started && depth <= 0 {
+                return k;
+            }
+            k += 1;
+        }
+        lines.len().saturating_sub(1)
+    }
+
+    #[test]
+    fn test_live_test_body_end_ignores_braces_in_literals_and_comments() {
+        let lines = [
+            "async fn test_qualify_example() {",
+            r#"    let s = "}";"#,
+            r#"    let b = b"{"torn": tru";"#,
+            r##"    let r1 = r#"{"a": ""}"}"#;"##,
+            r##"    let r2 = br#"{"x": "}"}"#;"##,
+            "    let c = '}';",
+            "    // }",
+            "    /* } /* { */ } */",
+            "    assert!(true);",
+            "}",
+            "fn next_fn() {}",
+        ];
+        assert_eq!(live_test_body_end(&lines, 0), 9);
+    }
+
     #[test]
     fn test_live_qualification_never_skips() {
         // Scan live tests for early exit.
@@ -1908,25 +2114,8 @@ mod tests {
                     if j >= lines.len() {
                         break;
                     }
-                    let mut depth = 0i32;
-                    let mut started = false;
-                    let mut k = j;
-                    while k < lines.len() {
-                        for ch in lines[k].chars() {
-                            if ch == '{' {
-                                depth += 1;
-                                started = true;
-                            } else if ch == '}' {
-                                depth -= 1;
-                            }
-                        }
-                        if started && depth <= 0 {
-                            break;
-                        }
-                        k += 1;
-                    }
+                    let end = live_test_body_end(&lines, j);
                     count += 1;
-                    let end = k.min(lines.len().saturating_sub(1));
                     for (off, &line) in lines.iter().enumerate().take(end + 1).skip(i) {
                         if line.trim_start().starts_with("//") {
                             continue;
@@ -1938,7 +2127,7 @@ mod tests {
                             bad.push(format!("{}:{} has bypass message", path.display(), off + 1));
                         }
                     }
-                    i = k + 1;
+                    i = end + 1;
                 }
             }
         }

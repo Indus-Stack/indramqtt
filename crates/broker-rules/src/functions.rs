@@ -440,6 +440,13 @@ impl<'a> RowVars<'a> {
 
     /// The value a name stands for, as JSON.
     fn value(&self, name: &str) -> Option<Value> {
+        if name == "." {
+            return self.object().cloned().or_else(|| {
+                Some(Value::String(
+                    String::from_utf8_lossy(self.raw).into_owned(),
+                ))
+            });
+        }
         let path = split_path(name)?;
         let first = *path.first()?;
         let object = self.object();

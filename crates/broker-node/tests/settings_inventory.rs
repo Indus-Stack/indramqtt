@@ -214,9 +214,9 @@ fn az01_typed_field_coverage_and_table_are_current() {
 
 // Regression test: LDAP pool_size and timeouts from indra.toml reach the
 // live authenticator. Boots the kernel from a file with pool_size=4 and
-// 3000 ms timeouts, drives concurrent credentialed CONNECTs against a fake
-// directory that never answers binds, and asserts at most 4 simultaneous
-// directory connections (the pool bound). Before the fix the default
+// 3000 ms timeouts. Drives concurrent credentialed CONNECTs against a silent
+// fake directory and asserts 4 simultaneous directory connections (the pool
+// bound). Before the fix the default
 // pool_size of 8 lets 8 concurrent connections reach the directory, so
 // this assert fails. The explain API then reports the live values
 // 4 / 3000 / 3000 instead of the defaults 8 / 5000 / 5000.
@@ -403,7 +403,7 @@ async fn ldap_file_pool_and_timeouts_reach_live_authenticator() {
             .expect("client task ends");
     }
 
-    // Pool bound applied: at most POOL_SIZE simultaneous directory
+    // Pool bound applied: exactly POOL_SIZE simultaneous directory
     // connections. Before the fix (default pool_size=8) this would be 8.
     let max = max_seen.load(Ordering::Relaxed);
     assert_eq!(
@@ -443,8 +443,9 @@ async fn ldap_file_pool_and_timeouts_reach_live_authenticator() {
 }
 
 // Returns a stable copy of the kernel binary under test.
-// Reason: the gate host can remove target artifacts while a test runs.
-// Source: CE-01.gates.log lines 40-51.
+// Reason: copying the built binary to a per-process temp directory prevents
+// concurrent rebuilds or target-directory cleanups from removing or overwriting
+// the executable while the test spawns and runs it.
 fn stable_kernel_binary() -> &'static Path {
     static STABLE: OnceLock<std::path::PathBuf> = OnceLock::new();
     STABLE.get_or_init(|| {

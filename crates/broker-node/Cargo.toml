@@ -85,6 +85,10 @@ path = "tests/qos2_inbound_limits.rs"
 name = "tenant_rules_socket"
 path = "tests/tenant_rules_socket.rs"
 
+[[test]]
+name = "tenant_metrics"
+path = "tests/tenant_metrics.rs"
+
 [dependencies]
 brokerlink = { workspace = true }
 broker-protocol = { workspace = true }
@@ -216,3 +220,18 @@ mongodb = { version = "3", default-features = false, features = ["compat-3-0-0",
 # The OPC-UA e2e helper reads node values back through this driver.
 # The version and features match crates/broker-connectors-enterprise.
 async-opcua = { version = "0.19", default-features = false, features = ["client"] }
+# The PostgreSQL e2e helper reads rows back through this driver.
+# The version matches crates/broker-connectors.
+tokio-postgres = { version = "0.7" }
+# The Cassandra e2e helper reads rows back through this driver.
+# The version matches crates/broker-connectors-enterprise.
+scylla = { version = "1.9" }
+# The Oracle e2e helper reads rows back through this driver.
+# The version matches crates/broker-connectors-enterprise.
+oracle-rs = { version = "0.1" }
+# The Pulsar e2e helper reads messages back through this driver.
+# The version and features match crates/broker-connectors-enterprise.
+pulsar = { version = "6", default-features = false, features = ["tokio-runtime", "protobuf-src"] }
+# The RabbitMQ e2e helper reads messages back through this driver.
+# The version and features match crates/broker-connectors.
+lapin = { version = "4", default-features = false, features = ["tokio", "rustls"] }

@@ -21,6 +21,10 @@ pub fn init_tracing_with_level(level: &str) {
 /// Lock-free node metrics. An instance lives in node `Shared` state and
 /// is shared with the management API; per-instance (never global) so
 /// multi-node in-process tests stay isolated.
+/// Hard cap on distinct tenant namespaces tracked in the per-tenant maps
+/// (R-CLARIFY-1121(6): default bound 10,000).
+pub const MAX_TENANT_NAMESPACES: usize = 10_000;
+
 #[derive(Debug, Default)]
 pub struct Metrics {
     messages_received: AtomicU64,
@@ -119,13 +123,23 @@ pub struct Metrics {
     qos0_shed_by_client: std::sync::RwLock<HashMap<String, u64>>,
     puback_deferred: AtomicU64,
     puback_deferred_released: AtomicU64,
+    // Per-tenant byte and message counters (PV-10). Bounded to 10,000
+    // namespaces: recording a brand-new namespace when the map is already at
+    // the cap is refused and counted in `tenant_namespace_refusals`.
+    // Guarded by a plain mutex: bumps happen only on message ingress/egress,
+    // reads clone the map.
+    tenant_bytes_received: std::sync::RwLock<HashMap<String, AtomicU64>>,
+    tenant_bytes_sent: std::sync::RwLock<HashMap<String, AtomicU64>>,
+    tenant_messages_received: std::sync::RwLock<HashMap<String, AtomicU64>>,
+    tenant_messages_sent: std::sync::RwLock<HashMap<String, AtomicU64>>,
+    tenant_namespace_refusals: AtomicU64,
 }
 
 /// One consistent read of every counter for API handlers.
 ///
 /// Plain data (no atomics): handlers copy once per request instead of
 /// racing individual loads across a scrape.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MetricsSnapshot {
     pub messages_received: u64,
     pub messages_forwarded: u64,
@@ -175,6 +189,11 @@ pub struct MetricsSnapshot {
     pub egress_qos0_shed: u64,
     pub puback_deferred: u64,
     pub puback_deferred_released: u64,
+    pub tenant_bytes_received: HashMap<String, u64>,
+    pub tenant_bytes_sent: HashMap<String, u64>,
+    pub tenant_messages_received: HashMap<String, u64>,
+    pub tenant_messages_sent: HashMap<String, u64>,
+    pub tenant_namespace_refusals: u64,
 }
 
 impl Metrics {
@@ -793,6 +812,118 @@ impl Metrics {
         self.puback_deferred_released.load(Ordering::Relaxed)
     }
 
+    /// One ingress byte received for tenant `ns`.
+    pub fn inc_tenant_bytes_received_by(&self, ns: &str, n: u64) -> u64 {
+        if let Ok(mut map) = self.tenant_bytes_received.write() {
+            if map.len() >= MAX_TENANT_NAMESPACES && !map.contains_key(ns) {
+                self.tenant_namespace_refusals
+                    .fetch_add(1, Ordering::Relaxed);
+                return 0;
+            }
+            let total = map
+                .entry(ns.to_string())
+                .or_insert(AtomicU64::new(0))
+                .fetch_add(n, Ordering::Relaxed)
+                + n;
+            return total;
+        }
+        0
+    }
+
+    /// One egress byte sent for tenant `ns`.
+    pub fn inc_tenant_bytes_sent_by(&self, ns: &str, n: u64) -> u64 {
+        if let Ok(mut map) = self.tenant_bytes_sent.write() {
+            if map.len() >= MAX_TENANT_NAMESPACES && !map.contains_key(ns) {
+                self.tenant_namespace_refusals
+                    .fetch_add(1, Ordering::Relaxed);
+                return 0;
+            }
+            let total = map
+                .entry(ns.to_string())
+                .or_insert(AtomicU64::new(0))
+                .fetch_add(n, Ordering::Relaxed)
+                + n;
+            return total;
+        }
+        0
+    }
+
+    /// One ingress message received for tenant `ns`.
+    pub fn inc_tenant_messages_received(&self, ns: &str) -> u64 {
+        self.inc_tenant_messages_received_by(ns, 1)
+    }
+
+    pub fn inc_tenant_messages_received_by(&self, ns: &str, n: u64) -> u64 {
+        if let Ok(mut map) = self.tenant_messages_received.write() {
+            if map.len() >= MAX_TENANT_NAMESPACES && !map.contains_key(ns) {
+                self.tenant_namespace_refusals
+                    .fetch_add(1, Ordering::Relaxed);
+                return 0;
+            }
+            let total = map
+                .entry(ns.to_string())
+                .or_insert(AtomicU64::new(0))
+                .fetch_add(n, Ordering::Relaxed)
+                + n;
+            return total;
+        }
+        0
+    }
+
+    /// One egress message sent for tenant `ns`.
+    pub fn inc_tenant_messages_sent(&self, ns: &str) -> u64 {
+        self.inc_tenant_messages_sent_by(ns, 1)
+    }
+
+    pub fn inc_tenant_messages_sent_by(&self, ns: &str, n: u64) -> u64 {
+        if let Ok(mut map) = self.tenant_messages_sent.write() {
+            if map.len() >= MAX_TENANT_NAMESPACES && !map.contains_key(ns) {
+                self.tenant_namespace_refusals
+                    .fetch_add(1, Ordering::Relaxed);
+                return 0;
+            }
+            let total = map
+                .entry(ns.to_string())
+                .or_insert(AtomicU64::new(0))
+                .fetch_add(n, Ordering::Relaxed)
+                + n;
+            return total;
+        }
+        0
+    }
+
+    /// Ingress bytes received for tenant `ns`.
+    pub fn tenant_bytes_received(&self, ns: &str) -> u64 {
+        self.tenant_bytes_received
+            .read()
+            .map(|map| map.get(ns).map(|a| a.load(Ordering::Relaxed)).unwrap_or(0))
+            .unwrap_or(0)
+    }
+
+    /// Egress bytes sent for tenant `ns`.
+    pub fn tenant_bytes_sent(&self, ns: &str) -> u64 {
+        self.tenant_bytes_sent
+            .read()
+            .map(|map| map.get(ns).map(|a| a.load(Ordering::Relaxed)).unwrap_or(0))
+            .unwrap_or(0)
+    }
+
+    /// Ingress messages received for tenant `ns`.
+    pub fn tenant_messages_received(&self, ns: &str) -> u64 {
+        self.tenant_messages_received
+            .read()
+            .map(|map| map.get(ns).map(|a| a.load(Ordering::Relaxed)).unwrap_or(0))
+            .unwrap_or(0)
+    }
+
+    /// Egress messages sent for tenant `ns`.
+    pub fn tenant_messages_sent(&self, ns: &str) -> u64 {
+        self.tenant_messages_sent
+            .read()
+            .map(|map| map.get(ns).map(|a| a.load(Ordering::Relaxed)).unwrap_or(0))
+            .unwrap_or(0)
+    }
+
     /// Copy every counter in one call for API handlers.
     pub fn snapshot(&self) -> MetricsSnapshot {
         MetricsSnapshot {
@@ -844,6 +975,43 @@ impl Metrics {
             egress_qos0_shed: self.egress_qos0_shed(),
             puback_deferred: self.puback_deferred(),
             puback_deferred_released: self.puback_deferred_released(),
+            tenant_bytes_received: self
+                .tenant_bytes_received
+                .read()
+                .map(|map| {
+                    map.iter()
+                        .map(|(k, v)| (k.clone(), v.load(Ordering::Relaxed)))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            tenant_bytes_sent: self
+                .tenant_bytes_sent
+                .read()
+                .map(|map| {
+                    map.iter()
+                        .map(|(k, v)| (k.clone(), v.load(Ordering::Relaxed)))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            tenant_messages_received: self
+                .tenant_messages_received
+                .read()
+                .map(|map| {
+                    map.iter()
+                        .map(|(k, v)| (k.clone(), v.load(Ordering::Relaxed)))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            tenant_messages_sent: self
+                .tenant_messages_sent
+                .read()
+                .map(|map| {
+                    map.iter()
+                        .map(|(k, v)| (k.clone(), v.load(Ordering::Relaxed)))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            tenant_namespace_refusals: self.tenant_namespace_refusals.load(Ordering::Relaxed),
         }
     }
 

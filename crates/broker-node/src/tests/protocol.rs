@@ -1429,6 +1429,7 @@ async fn disconnect_v5_with_will_reason_publishes_will() {
         qos: QoS::AtMostOnce,
         retain: false,
         payload: Bytes::from_static(b"bye"),
+        will_delay_interval: 0,
     }));
     // DISCONNECT with 0x04 arrives as an unbind with reason.
     let mut meta = Vec::new();

@@ -56,15 +56,16 @@
 // connector operation) so the resulting state is visible without a
 // second read.
 //
-// Source ingress: only `mqtt` has an ingress runtime in this broker. The
-// runtime connects to the source connector, subscribes to the configured
-// remote topic, and publishes each remote message into the local broker.
-// A reference source kind without a runtime is refused at create and
-// update with `400`. A stored record of an older version stays readable
-// and reports `disconnected` with the reason.
-// TODO(parity): `kafka_consumer`, `gcp_pubsub_consumer` and `rabbitmq`
-// have no ingress runtime yet. The reference defines them, so they stay
-// open until a later task adds the driver consumer and its loopback test.
+// Source ingress: `mqtt` and `kafka_consumer` (with the `kafka` feature)
+// have ingress runtimes in this broker. Each runtime connects to its
+// source connector, reads the configured remote topic, and publishes
+// each message into the local broker. A reference source kind without a
+// runtime is refused at create and update with `400`. A stored record
+// of an older version stays readable and reports `disconnected` with
+// the reason.
+// TODO(parity): `gcp_pubsub_consumer` and `rabbitmq` have no ingress
+// runtime yet. The reference defines them, so they stay open until a
+// later task adds each driver consumer and its loopback test.
 
 use axum::{
     extract::{Path, Query, State},
@@ -95,9 +96,12 @@ const MAX_SOURCE_ID_LEN: usize = broker_config::MAX_SOURCE_ID_LEN;
 
 /// Source kinds with a working ingress runtime. Reason: a source that
 /// cannot receive from the external system is a facade; the create and
-/// update paths refuse it instead of reporting it as connected. The
-/// reference defines four usable kinds; only the MQTT subscriber runs
-/// here. The other three wait for their driver consumer.
+/// update paths refuse it instead of reporting it as connected. Both
+/// `mqtt` and `kafka_consumer` (when `kafka` is enabled) run here; the
+/// remaining reference kinds wait for their driver consumer.
+#[cfg(feature = "kafka")]
+pub const SUPPORTED_SOURCE_TYPES: &[&str] = &["mqtt", "kafka_consumer"];
+#[cfg(not(feature = "kafka"))]
 pub const SUPPORTED_SOURCE_TYPES: &[&str] = &["mqtt"];
 
 /// True when `kind` has a working ingress runtime in this build.
@@ -367,7 +371,7 @@ fn split_source_body(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let parameters = match obj.get("parameters") {
+    let mut parameters = match obj.get("parameters") {
         None => serde_json::json!({}),
         Some(value) if value.is_object() => value.clone(),
         Some(_) => return Err("field `parameters` must be an object".to_string()),
@@ -387,11 +391,62 @@ fn split_source_body(
         .map(str::trim)
         .filter(|topic| !topic.is_empty())
         .ok_or_else(|| "missing required field: parameters.topic".to_string())?;
-    broker_protocol::TopicFilter::new(topic)
-        .map_err(|err| format!("invalid source topic filter {topic:?}: {err}"))?;
-    // Reject partial-level wildcards such as `sensors/temp+` that the wire driver rejects.
-    if !is_valid_mqtt_wildcards(topic) {
-        return Err(format!("invalid source topic filter {topic:?}"));
+    if kind == "kafka_consumer" {
+        if topic.len() > 249
+            || topic == "."
+            || topic == ".."
+            || !topic
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+        {
+            return Err(format!("invalid kafka source topic {topic:?}"));
+        }
+        for mode_field in ["key_encoding_mode", "value_encoding_mode"] {
+            if let Some(val) = parameters.get(mode_field) {
+                let Some(mode) = val.as_str() else {
+                    return Err(format!("field `parameters.{mode_field}` must be a string"));
+                };
+                if !matches!(mode, "none" | "base64") {
+                    return Err(format!(
+                        "field `parameters.{mode_field}` must be \"none\" or \"base64\""
+                    ));
+                }
+            }
+        }
+        if let Some(val) = parameters.get("offset_reset_policy") {
+            let Some(policy) = val.as_str() else {
+                return Err("field `parameters.offset_reset_policy` must be a string".to_string());
+            };
+            if !matches!(policy, "latest" | "earliest") {
+                return Err(
+                    "field `parameters.offset_reset_policy` must be \"latest\" or \"earliest\""
+                        .to_string(),
+                );
+            }
+        }
+        let needs_default_group = match parameters.get("group_id") {
+            None => true,
+            Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::String(s)) => s.trim().is_empty(),
+            Some(_) => {
+                return Err("field `parameters.group_id` must be a string".to_string());
+            }
+        };
+        if needs_default_group {
+            if let Some(map) = parameters.as_object_mut() {
+                map.insert(
+                    "group_id".to_string(),
+                    serde_json::Value::String(broker_connectors::default_kafka_group_id(&id)),
+                );
+            }
+        }
+    } else {
+        broker_protocol::TopicFilter::new(topic)
+            .map_err(|err| format!("invalid source topic filter {topic:?}: {err}"))?;
+        // Reject partial-level wildcards such as `sensors/temp+` that the wire driver rejects.
+        if !is_valid_mqtt_wildcards(topic) {
+            return Err(format!("invalid source topic filter {topic:?}"));
+        }
     }
     if let Some(qos_val) = parameters.get("qos") {
         let qos = qos_val
@@ -446,6 +501,8 @@ pub struct SourceStore {
     /// Serialises export-commit-save so concurrent mutations cannot
     /// interleave into a lost update on disk.
     save_lock: Mutex<()>,
+    /// Serializes Kafka topic admission with insert/replace.
+    topic_guard: Mutex<()>,
 }
 
 impl SourceStore {
@@ -456,6 +513,7 @@ impl SourceStore {
             runtime: RwLock::new(HashMap::new()),
             registry: RwLock::new(None),
             save_lock: Mutex::new(()),
+            topic_guard: Mutex::new(()),
         }
     }
 
@@ -965,7 +1023,18 @@ pub async fn create_source(
     };
     let id = entry.id.clone();
     let enable = entry.enable;
-    match state.sources.insert(entry.clone()) {
+    let inserted = {
+        let _guard = state
+            .sources
+            .topic_guard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Err(reason) = ensure_kafka_topic_unique(&state.sources, &entry, None) {
+            return ApiError::BadRequest(reason).into_response();
+        }
+        state.sources.insert(entry.clone())
+    };
+    match inserted {
         Ok(entry) => {
             // W3-29: register a zeroed per-source metric record and mirror
             // the flag into the engine's lock-free ingress snapshot so the
@@ -1113,7 +1182,18 @@ pub async fn update_source(
         Ok(entry) => entry,
         Err(reason) => return ApiError::BadRequest(reason).into_response(),
     };
-    if !state.sources.replace(&bare, entry.clone()) {
+    let replaced = {
+        let _guard = state
+            .sources
+            .topic_guard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Err(reason) = ensure_kafka_topic_unique(&state.sources, &entry, Some(&bare)) {
+            return ApiError::BadRequest(reason).into_response();
+        }
+        state.sources.replace(&bare, entry.clone())
+    };
+    if !replaced {
         return ApiError::NotFound(format!("source {id:?} not found")).into_response();
     }
     // W3-29: keep the metric record registered across replaces (counters
@@ -1450,6 +1530,204 @@ pub async fn get_sources_summary(State(state): State<ApiState>) -> Response {
     (StatusCode::OK, Json(rows)).into_response()
 }
 
+/// Reject duplicate Kafka topic assignments on the same connector.
+fn ensure_kafka_topic_unique(
+    store: &SourceStore,
+    candidate: &SourceEntry,
+    exclude_id: Option<&str>,
+) -> Result<(), String> {
+    if candidate.source_type != "kafka_consumer" || candidate.connector.trim().is_empty() {
+        return Ok(());
+    }
+    let Some(topic) = candidate
+        .parameters
+        .get("topic")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    for existing in store.snapshot() {
+        if exclude_id.is_some_and(|ex| ex == existing.id) {
+            continue;
+        }
+        let existing_connector = existing
+            .connector
+            .rsplit_once(':')
+            .map_or(existing.connector.as_str(), |(_, name)| name);
+        let candidate_connector = candidate
+            .connector
+            .rsplit_once(':')
+            .map_or(candidate.connector.as_str(), |(_, name)| name);
+        if existing.source_type != "kafka_consumer" || existing_connector != candidate_connector {
+            continue;
+        }
+        let existing_topic = existing
+            .parameters
+            .get("topic")
+            .and_then(|v| v.as_str())
+            .map(str::trim);
+        if existing_topic == Some(topic) {
+            return Err(format!(
+                "Topics [\"{topic}\"] already exist in other sources associated with this connector."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Parse Kafka authentication and TLS settings from a connector or probe JSON object.
+pub fn parse_kafka_auth_and_tls(
+    doc: &serde_json::Value,
+) -> (broker_connectors::KafkaSourceAuth, bool) {
+    let tls_enable = doc
+        .get("ssl")
+        .and_then(|v| v.get("enable"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let auth = match doc.get("authentication") {
+        Some(serde_json::Value::Object(map)) => {
+            let username = map
+                .get("username")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let password = map
+                .get("password")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mechanism = map
+                .get("mechanism")
+                .and_then(|v| v.as_str())
+                .unwrap_or("plain")
+                .to_string();
+            if username.is_empty() && password.is_empty() {
+                broker_connectors::KafkaSourceAuth::None
+            } else {
+                broker_connectors::KafkaSourceAuth::Sasl {
+                    mechanism,
+                    username,
+                    password,
+                }
+            }
+        }
+        _ => broker_connectors::KafkaSourceAuth::None,
+    };
+    (auth, tls_enable)
+}
+
+/// Probe a Kafka connector using librdkafka metadata and credentials.
+pub(crate) async fn probe_kafka_connector_doc(doc: &serde_json::Value) -> Result<(), String> {
+    let bootstrap = doc
+        .get("bootstrap_hosts")
+        .or_else(|| doc.get("bootstrap_servers"))
+        .or_else(|| doc.get("servers"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing required field: bootstrap_hosts".to_string())?;
+    let (auth, tls_enable) = parse_kafka_auth_and_tls(doc);
+    let timeout = super::rules::probe_health_check_timeout(doc);
+    broker_connectors::probe_kafka_connector(bootstrap, &auth, tls_enable, timeout).await
+}
+
+/// Probe a `kafka_consumer` source, checking broker reachability and partition 0 leader.
+pub(crate) async fn probe_kafka_source(state: &ApiState, body: &serde_json::Value) -> Response {
+    let connector_doc = body
+        .get("connector")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|id| state.connectors.get(id));
+
+    let bootstrap = body
+        .get("bootstrap_hosts")
+        .or_else(|| body.get("bootstrap_servers"))
+        .or_else(|| body.get("servers"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            connector_doc.as_ref().and_then(|doc| {
+                doc.get("bootstrap_hosts")
+                    .or_else(|| doc.get("bootstrap_servers"))
+                    .or_else(|| doc.get("servers"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+        });
+
+    let Some(bootstrap) = bootstrap else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "code": "TEST_FAILED",
+                "message": "missing required field: bootstrap_hosts"
+            })),
+        )
+            .into_response();
+    };
+
+    let ssrf = state.rule_engine_config.get().ssrf;
+    if let Err(error) = broker_rules::ssrf_guard::validate_probe_target_list(bootstrap, &ssrf) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"code": "TEST_FAILED", "message": error})),
+        )
+            .into_response();
+    }
+
+    let (auth, tls_enable) = connector_doc
+        .as_ref()
+        .map(parse_kafka_auth_and_tls)
+        .unwrap_or_else(|| parse_kafka_auth_and_tls(body));
+
+    let topic = body
+        .get("parameters")
+        .and_then(|p| p.get("topic"))
+        .or_else(|| body.get("topic"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let res = match topic {
+        Some(topic_name) => {
+            broker_connectors::probe_kafka_source_partition0(
+                bootstrap,
+                topic_name,
+                &auth,
+                tls_enable,
+                super::rules::SOURCE_PROBE_TIMEOUT,
+            )
+            .await
+        }
+        None => {
+            broker_connectors::probe_kafka_connector(
+                bootstrap,
+                &auth,
+                tls_enable,
+                super::rules::SOURCE_PROBE_TIMEOUT,
+            )
+            .await
+        }
+    };
+
+    match res {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(message) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "code": "TEST_FAILED",
+                "message": message
+            })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1476,6 +1754,22 @@ mod tests {
         assert_eq!(found.id, "a");
         assert!(found.enable);
         assert!(store.get("nope").is_none());
+    }
+
+    #[test]
+    fn kafka_topic_uniqueness_normalizes_connector_reference() {
+        let store = SourceStore::new();
+        let mut first = entry("first", true);
+        first.source_type = "kafka_consumer".to_string();
+        first.connector = "kafka:upstream".to_string();
+        first.parameters = serde_json::json!({"topic": "events"});
+        store.insert(first).expect("first source inserted");
+
+        let mut second = entry("second", true);
+        second.source_type = "kafka_consumer".to_string();
+        second.connector = "upstream".to_string();
+        second.parameters = serde_json::json!({"topic": "events"});
+        assert!(ensure_kafka_topic_unique(&store, &second, None).is_err());
     }
 
     #[test]

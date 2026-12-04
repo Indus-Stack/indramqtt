@@ -186,7 +186,7 @@ impl AclAction {
 }
 
 /// One ordered ACL entry: first match wins.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AclRule {
     pub client_pattern: String,
     pub action: AclAction,

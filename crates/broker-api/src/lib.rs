@@ -78,6 +78,13 @@ pub struct ApiState {
     /// path; the async `serve_api` forwarder routes this copy after the
     /// connection is unregistered and drops it by design.
     pub edge_tx: UnboundedSender<BrokerFrame>,
+    pub will_delay_tx: Option<
+        UnboundedSender<(
+            Arc<broker_session::Session>,
+            broker_session::StoredWill,
+            u32,
+        )>,
+    >,
     /// Ban directory for `/api/v5/banned` (W1-01): bounded matcher map
     /// with lazy expiry. Management-plane only; never touched on the
     /// per-message path.
@@ -649,6 +656,7 @@ impl ApiState {
             config: Arc::clone(&config),
             node_id,
             edge_tx,
+            will_delay_tx: None,
             bans: Arc::new(crate::v5::banned::BanStore::new()),
             alarms,
             monitor: Arc::new(crate::v5::monitor::MonitorHistory::new()),
@@ -766,6 +774,7 @@ impl ApiState {
             config: Arc::clone(&config),
             node_id: "indra-node-1".to_string(),
             edge_tx,
+            will_delay_tx: None,
             bans: Arc::new(crate::v5::banned::BanStore::new()),
             alarms: Arc::new(crate::v5::alarms::AlarmStore::new()),
             monitor: Arc::new(crate::v5::monitor::MonitorHistory::new()),
@@ -1728,6 +1737,22 @@ async fn create_connector(
             return bad_request(message);
         }
     }
+    let ssrf_kind = match kind.as_str() {
+        "webhook" | "http" | "rest" => Some("webhook"),
+        "mqtt_bridge" | "mqtt-bridge" | "bridge" => Some("mqtt"),
+        _ => None,
+    };
+    if let Some(ssrf_kind) = ssrf_kind {
+        let settings = state.rule_engine_config.get();
+        if let Some(host) =
+            v5::connector_ssrf::refused_target(&req.config, ssrf_kind, &settings.ssrf)
+        {
+            return bad_request(format!(
+                "connector {:?} target {host} is denied by the SSRF request-filter policy",
+                req.id
+            ));
+        }
+    }
     let built = build_connector(&req).await;
     match built {
         Ok((kind, sink)) => {
@@ -1736,12 +1761,17 @@ async fn create_connector(
             // the v5 connector store. The persisted v5 connectors and
             // their boot replay therefore never adopt a v1 row. The name
             // space has a finite bound so it cannot grow without limit.
-            if !state.engine.connectors().register_v1(req.id.clone(), sink) {
-                return bad_request(format!(
-                    "v1 connector store holds {} entries, at most {}",
-                    broker_connectors::MAX_V1_CONNECTORS,
-                    broker_connectors::MAX_V1_CONNECTORS
-                ));
+            if let Err(err) = state.engine.connectors().register_v1(req.id.clone(), sink) {
+                return match err {
+                    broker_connectors::V1RegisterError::DuplicateId => {
+                        bad_request(format!("connector id \"{}\" already exists", req.id))
+                    }
+                    broker_connectors::V1RegisterError::StoreFull => bad_request(format!(
+                        "v1 connector store holds {} entries, at most {}",
+                        broker_connectors::MAX_V1_CONNECTORS,
+                        broker_connectors::MAX_V1_CONNECTORS
+                    )),
+                };
             }
             (
                 StatusCode::CREATED,
@@ -1968,8 +1998,12 @@ pub async fn build_connector(
                 config
                     .validate()
                     .map_err(|e| format!("invalid webhook config: {e}"))?;
+                let client = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .map_err(|e| format!("invalid webhook client: {e}"))?;
                 let transport = std::sync::Arc::new(
-                    broker_connectors::ReqwestHttpTransport::new(&config, reqwest::Client::new())
+                    broker_connectors::ReqwestHttpTransport::new(&config, client)
                         .map_err(|e| format!("invalid webhook transport: {e}"))?,
                 );
                 let sink = broker_connectors::HttpSink::new(config, transport)

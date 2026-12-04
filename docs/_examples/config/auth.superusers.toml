@@ -1,0 +1,59 @@
+[example]
+area = "config"
+item = "auth.superusers"
+kind = "setting"
+expect = "superuser-bypassed"
+expected = "A user listed in auth.superusers subscribes to a restricted topic while a non-superuser is denied by the ACL."
+source = "`crates/broker-node/src/main.rs` and `crates/broker-auth/src/lib.rs` bypass ACL checks for usernames in `auth.superusers`."
+action = "Create a superuser and a regular user, install a deny ACL rule on docs/secret, and subscribe with both."
+config = '''
+[auth]
+enabled = true
+allow_anonymous = false
+superusers = ["docs-super"]
+'''
+script = '''
+from config_probe import *
+import socket
+import struct
+
+def connect_user(client, username, password):
+    sock = socket.create_connection(("127.0.0.1", MQTT_PORT), timeout=10)
+    sock.settimeout(10)
+    payload = word(client) + word(username) + word(password)
+    body = word("MQTT") + b"\x04" + bytes([0xC2]) + struct.pack("!H", 60) + payload
+    sock.sendall(frame(16, body))
+    head, ack = packet(sock)
+    assert head == 0x20 and ack == b"\x00\x00", (head, ack.hex())
+    return sock
+
+def sub_code(sock, topic):
+    body = b"\x00\x01" + word(topic) + b"\x00"
+    sock.sendall(frame(130, body))
+    head, ack = packet(sock)
+    assert head == 0x90 and len(ack) >= 3, (head, ack.hex())
+    return ack[2]
+
+for u in ("docs-super", "docs-regular"):
+    st, bd = http("POST", "/api/v1/auth/users", {"username": u, "password": "docs-password"})
+    assert st in (200, 201), (st, bd)
+
+st, bd = http(
+    "POST",
+    "/api/v5/authorization/sources/built_in_database/rules/all",
+    {"rules": [{"topic": "docs/secret", "permission": "deny", "action": "all"}]},
+)
+assert st == 204, (st, bd)
+
+s1 = connect_user("super-cli", "docs-super", "docs-password")
+c1 = sub_code(s1, "docs/secret")
+disconnect(s1)
+assert c1 == 0x00, hex(c1)
+
+s2 = connect_user("reg-cli", "docs-regular", "docs-password")
+c2 = sub_code(s2, "docs/secret")
+disconnect(s2)
+assert c2 == 0x80, hex(c2)
+
+print("superuser-bypassed")
+'''

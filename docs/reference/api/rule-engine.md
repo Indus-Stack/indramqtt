@@ -45,6 +45,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Array of configured rules |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 
@@ -127,6 +129,8 @@ Responses:
 |---|---|
 | 201 | Rule created |
 | 400 | Invalid rule |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 | 500 | Rule save failed after the in-memory write |
 
 
@@ -177,6 +181,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Catalog of supported streaming functions |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 
@@ -246,6 +252,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | List of event sources |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 
@@ -290,11 +298,12 @@ Request body:
 
 Media type `application/json`:
 
-Required: `sql_query`, `topic`, `payload`.
+Required: `topic`, `payload`.
 
 | Field | Type | Description |
 |---|---|---|
 | `sql_query` | string |  |
+| `topic_filter` | string |  |
 | `topic` | string |  |
 | `payload` | string |  |
 
@@ -304,6 +313,9 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Rule test evaluation result |
+| 400 | Invalid SQL query, topic, or topic filter |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 
@@ -324,7 +336,7 @@ Media type `application/json`:
 
 Notes:
 
-- Send `sql_query`, `topic`, `payload`. An empty required string fails with 400.
+- Send `topic`, `payload`. An empty required string fails with 400.
 
 - Related calls sit on the same tag page.
 
@@ -340,6 +352,7 @@ curl -s -X POST 'http://127.0.0.1:18083/api/v1/rules/test' \
   -H "Content-Type: application/json" \
   -d '{
   "sql_query": "SELECT * FROM \"sensors/#\"",
+  "topic_filter": "sensors/#",
   "topic": "sensors/1",
   "payload": "{\"temp\": 21}"
 }'
@@ -355,7 +368,7 @@ Parameters:
 
 | Name | In | Required | Type | Description |
 |---|---|---|---|---|
-| `id` | path | true | string |  |
+| `id` | path | true | string | Rule id |
 
 Request body:
 
@@ -366,6 +379,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 204 | Rule deleted |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 | 404 | Rule not found |
 | 500 | Rule save failed after the in-memory write |
 
@@ -399,7 +414,7 @@ Parameters:
 
 | Name | In | Required | Type | Description |
 |---|---|---|---|---|
-| `id` | path | true | string |  |
+| `id` | path | true | string | Rule id |
 
 Request body:
 
@@ -410,6 +425,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Rule details |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 | 404 | Rule not found |
 
 
@@ -459,7 +476,7 @@ s, b = call("GET", f"/api/v1/rules/{rule_id}")
 assert s == 200, b
 assert "doc-rule-1" in b, b
 s, b = call("DELETE", f"/api/v1/rules/{rule_id}")
-assert s in (200, 204), b
+assert s == 204, b
 s, b = call("GET", f"/api/v1/rules/{rule_id}")
 assert s == 404, b
 print("OK")

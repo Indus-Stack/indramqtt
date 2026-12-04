@@ -182,7 +182,7 @@ Set `kind` to `mqtt_bridge`.
 | `topic_template` | no | Remap template with `${topic}`, `${qos}`, and `${timestamp}`. Default `${topic}`. An unknown, unclosed, or empty variable is refused. A result with `+` or `#`, or an empty result, is refused. |
 | `qos_override` | no | Forced outbound QoS. Default preserves ingress. Must be 0, 1, or 2. A value above 2 is refused. |
 | `retain_override` | no | Forced retain flag. Default false. |
-| `max_inflight` | no | Max buffered rows before backpressure errors. Default 10000. `null` means no count bound. The default bounds one slow remote broker. |
+| `max_inflight` | no | Max buffered rows before backpressure errors. Default 10000 on v1 (1000 on v5). `null` removes the count bound on v1 and gives 1000 on v5. |
 | `max_batch_size` | no | Flush trigger row count. Default 100. Must exceed 0. `null` means no count bound. The default keeps the rule worker small. |
 | `linger_ms` | no | Linger flush window in ms. Default 100. `null` means no time bound. |
 | `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. |

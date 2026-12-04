@@ -1,0 +1,1 @@
+`ldap.server_url` sets the directory server URL (`ldap://` or `ldaps://`) for LDAP authentication. Empty disables LDAP. When set, anonymous connections are refused and credentialed connections fall back to the directory when no local user matches.

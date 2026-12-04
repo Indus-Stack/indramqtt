@@ -188,26 +188,29 @@ async fn recv(sock: &mut TcpStream) -> (u8, Vec<u8>) {
 
 /// Wait for the socket to close within `STEP`.
 /// A timeout names the calling line.
-async fn expect_closed(sock: &mut TcpStream) {
+#[track_caller]
+fn expect_closed(sock: &mut TcpStream) -> impl std::future::Future<Output = ()> + '_ {
     let location = std::panic::Location::caller();
-    let mut buf = [0u8; 16];
-    tokio::time::timeout(STEP, async move {
-        loop {
-            match sock.read(&mut buf).await {
-                Ok(0) => return,
-                Ok(_) => {}
-                Err(_) => return,
+    async move {
+        let mut buf = [0u8; 16];
+        tokio::time::timeout(STEP, async move {
+            loop {
+                match sock.read(&mut buf).await {
+                    Ok(0) => return,
+                    Ok(_) => {}
+                    Err(_) => return,
+                }
             }
-        }
-    })
-    .await
-    .unwrap_or_else(|e| {
-        panic!(
-            "{}:{}: socket did not close within STEP: {e}",
-            location.file(),
-            location.line()
-        );
-    });
+        })
+        .await
+        .unwrap_or_else(|e| {
+            panic!(
+                "{}:{}: socket did not close within STEP: {e}",
+                location.file(),
+                location.line()
+            );
+        });
+    }
 }
 
 fn push_varint(mut n: usize, out: &mut Vec<u8>) {
@@ -325,6 +328,10 @@ fn parse_auth_props(mut slice: &[u8]) -> (Option<String>, Option<Vec<u8>>) {
                 p += 2;
                 data = Some(slice[p..p + len].to_vec());
                 p += len;
+            }
+            0x1C => {
+                let len = u16::from_be_bytes([slice[p], slice[p + 1]]) as usize;
+                p += 2 + len;
             }
             0x1F | 0x12 => {
                 let len = u16::from_be_bytes([slice[p], slice[p + 1]]) as usize;
@@ -759,5 +766,34 @@ async fn jwt_enhanced_auth_connect_and_reject() {
     expect_closed(&mut miss_sock).await;
 
     let _ = std::fs::remove_file(&cert_path);
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn refused_bind_does_not_increment_connections_and_closes() {
+    let kernel = boot_kernel("refused-bind", "[auth]\nallow_anonymous = false\n").await;
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(&mut sock, &connect_v5("cid-refused-bind", None, None)).await;
+    let (h, b) = recv(&mut sock).await;
+    assert_eq!(h & 0xF0, 0x20);
+    let (reason, _, _) = parse_connack(&b);
+    assert_ne!(reason, 0);
+    expect_closed(&mut sock).await;
+
+    let http = reqwest::Client::new();
+    let stats: serde_json::Value = http
+        .get(format!("http://127.0.0.1:{}/api/v5/stats", kernel.api_port))
+        .bearer_auth(API_KEY)
+        .send()
+        .await
+        .expect("get stats")
+        .error_for_status()
+        .expect("stats status")
+        .json()
+        .await
+        .expect("stats json");
+    assert_eq!(stats[0]["connections.count"], 0);
+    assert_eq!(stats[0]["connections.max"], 0);
+
     kernel.finish().await;
 }

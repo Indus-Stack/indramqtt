@@ -1,0 +1,30 @@
+[example]
+area = "metrics"
+item = "indramqtt_connections_active"
+kind = "setting"
+expect = "connections_active=1->0"
+expected = "Connecting one MQTT client sets indramqtt_connections_active to 1, and disconnecting returns it to 0."
+source = "`crates/broker-node/src/main.rs` updates `connections_active` on edge bind and unbind."
+action = "Connect one client, read `GET /api/v1/metrics`, disconnect, and read `GET /api/v1/metrics` again."
+config = '''
+[auth]
+allow_anonymous = true
+'''
+script = '''
+def metric_val(name):
+    status, body = http("GET", "/api/v1/metrics")
+    assert status == 200, (status, body)
+    for line in body.splitlines():
+        if line.startswith(name + " "):
+            return int(float(line.split()[-1]))
+    raise AssertionError(f"metric {name} not found in /api/v1/metrics")
+
+from config_probe import *
+sock, _, _ = connect("m-conn-active", v5=True)
+val1 = wait_for(lambda: metric_val("indramqtt_connections_active") == 1)
+assert val1, metric_val("indramqtt_connections_active")
+disconnect(sock)
+val0 = wait_for(lambda: metric_val("indramqtt_connections_active") == 0)
+assert val0, metric_val("indramqtt_connections_active")
+print("connections_active=1->0")
+'''

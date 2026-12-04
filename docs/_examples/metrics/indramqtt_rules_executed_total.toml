@@ -1,0 +1,36 @@
+[example]
+area = "metrics"
+item = "indramqtt_rules_executed_total"
+kind = "setting"
+expect = "rules_executed>=1"
+expected = "Publishing a message that matches a rule increments indramqtt_rules_executed_total to at least 1."
+source = "`crates/broker-node/src/main.rs` increments `rules_executed` for each matching ingress rule."
+action = "Create a rule via `POST /api/v1/rules`, publish a matching message, and read `GET /api/v1/metrics`."
+config = '''
+[auth]
+allow_anonymous = true
+'''
+script = '''
+def metric_val(name):
+    status, body = http("GET", "/api/v1/metrics")
+    assert status == 200, (status, body)
+    for line in body.splitlines():
+        if line.startswith(name + " "):
+            return int(float(line.split()[-1]))
+    raise AssertionError(f"metric {name} not found in /api/v1/metrics")
+
+from config_probe import *
+st, res = http("POST", "/api/v1/rules", {
+    "name": "m-rule-1",
+    "topic_filter": "docs/metrics/rule/#",
+    "actions": [],
+    "enabled": True,
+})
+assert st in (200, 201), (st, res)
+pub, _, _ = connect("m-rule-pub", v5=True)
+publish(pub, "docs/metrics/rule/1", b"hi", qos=0, v5=True)
+ok = wait_for(lambda: metric_val("indramqtt_rules_executed_total") >= 1)
+assert ok, metric_val("indramqtt_rules_executed_total")
+disconnect(pub)
+print("rules_executed>=1")
+'''

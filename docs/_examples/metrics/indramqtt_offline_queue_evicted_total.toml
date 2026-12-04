@@ -1,0 +1,35 @@
+[example]
+area = "metrics"
+item = "indramqtt_offline_queue_evicted_total"
+kind = "setting"
+expect = "evicted>=2"
+expected = "Publishing 4 QoS 1 messages to a detached durable session with max_offline_queue = 2 evicts 2 entries."
+source = "`crates/broker-node/src/main.rs` increments `offline_queue_evicted` when the offline queue evicts oldest entries."
+action = "Set `session.max_offline_queue = 2`, detach a durable v5 subscriber, publish 4 QoS 1 messages, and read `GET /api/v1/metrics`."
+config = '''
+[session]
+max_offline_queue = 2
+[auth]
+allow_anonymous = true
+'''
+script = '''
+def metric_val(name):
+    status, body = http("GET", "/api/v1/metrics")
+    assert status == 200, (status, body)
+    for line in body.splitlines():
+        if line.startswith(name + " "):
+            return int(float(line.split()[-1]))
+    raise AssertionError(f"metric {name} not found in /api/v1/metrics")
+
+from config_probe import *
+sub, _, _ = connect("m-off-sub", v5=True, clean=False, expiry=300)
+subscribe(sub, "docs/metrics/off", 1, v5=True)
+disconnect(sub)
+pub, _, _ = connect("m-off-pub", v5=True)
+for i in range(4):
+    publish(pub, "docs/metrics/off", f"m{i}".encode(), qos=1, v5=True)
+ok = wait_for(lambda: metric_val("indramqtt_offline_queue_evicted_total") >= 2)
+assert ok, metric_val("indramqtt_offline_queue_evicted_total")
+disconnect(pub)
+print("evicted>=2")
+'''

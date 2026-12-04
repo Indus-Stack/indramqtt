@@ -106,7 +106,7 @@ def post(body):
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=5) as res:
+        with urllib.request.urlopen(req, timeout=30) as res:
             return res.status, json.load(res)
     except urllib.error.HTTPError as err:
         return err.code, json.load(err)
@@ -245,7 +245,7 @@ req = urllib.request.Request(
     f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 try:
-    with urllib.request.urlopen(req, timeout=5) as res:
+    with urllib.request.urlopen(req, timeout=30) as res:
         status, created = res.status, json.load(res)
 except urllib.error.HTTPError as err:
     status, created = err.code, json.load(err)

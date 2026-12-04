@@ -1,0 +1,9 @@
+{
+  "action": "Connect one client, read `GET /api/v1/metrics`, disconnect, and read `GET /api/v1/metrics` again.",
+  "config": "[auth]\nallow_anonymous = true\n",
+  "item": "indramqtt_connections_active",
+  "kind": "setting",
+  "output": "connections_active=1->0",
+  "returncode": 0,
+  "verified": true
+}

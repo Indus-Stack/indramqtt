@@ -53,6 +53,8 @@ Responses:
 |---|---|
 | 200 | Setting diff with redacted secrets |
 | 400 | Candidate names each offending setting |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 
@@ -75,7 +77,7 @@ Media type `application/json`:
 
 Notes:
 
-- Send `snapshot`. An empty required string fails with 400.
+- Send `snapshot`. An invalid snapshot fails with 400 naming each offending setting.
 
 - Related calls sit on the same tag page.
 
@@ -116,6 +118,8 @@ Responses:
 |---|---|
 | 200 | Effective value with source layer |
 | 400 | Query key is missing |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 | 404 | Unknown setting key |
 
 Response `200` body:
@@ -165,6 +169,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Version list without snapshots |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 
@@ -222,7 +228,8 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Version with redacted snapshot |
-| 403 | The query secrets=raw needs a full administrator |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions, password change required, or raw secrets denied to non-full administrator |
 | 404 | Version does not exist |
 
 Response `200` body:
@@ -302,7 +309,11 @@ Responses:
 | Status | Description |
 |---|---|
 | 200 | Restored version with applied diff |
+| 400 | Snapshot validation failed |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 | 404 | Version does not exist |
+| 500 | Backend refused or restore failed |
 
 
 Notes:
@@ -355,6 +366,8 @@ Responses:
 |---|---|
 | 200 | Reloaded version with applied diff |
 | 400 | Candidate names each offending setting |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 | 500 | Reload failed after validation |
 
 Response `200` body:
@@ -387,7 +400,7 @@ Media type `application/json`:
 
 Notes:
 
-- Send `snapshot`. An empty required string fails with 400.
+- Send `snapshot`. An invalid snapshot fails with 400 naming each offending setting.
 
 - Related calls sit on the same tag page.
 
@@ -435,6 +448,8 @@ Responses:
 |---|---|
 | 200 | Candidate applies cleanly |
 | 400 | Candidate names each offending setting |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
 
 Response `200` body:
 
@@ -455,7 +470,7 @@ Media type `application/json`:
 
 Notes:
 
-- Send `snapshot`. An empty required string fails with 400.
+- Send `snapshot`. An invalid snapshot fails with 400 naming each offending setting.
 
 - Related calls sit on the same tag page.
 

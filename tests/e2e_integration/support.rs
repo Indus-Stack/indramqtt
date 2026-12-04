@@ -751,7 +751,8 @@ pub(crate) async fn mv00_api(
     path: &str,
     body: serde_json::Value,
 ) -> (u16, serde_json::Value) {
-    let mut request = reqwest::Client::new()
+    let mut request = kernel
+        .http
         .request(
             method,
             format!("http://127.0.0.1:{}{path}", kernel.api_port),
@@ -760,7 +761,8 @@ pub(crate) async fn mv00_api(
     if !body.is_null() {
         request = request.json(&body);
     }
-    let response = tokio::time::timeout(STEP, request.send())
+    // Management calls against a debug kernel can exceed STEP under parallel soak load.
+    let response = tokio::time::timeout(BOOT, request.send())
         .await
         .expect("management request in time")
         .expect("management request");

@@ -98,6 +98,8 @@ pub struct StoredWill {
     pub qos: QoS,
     pub retain: bool,
     pub payload: Bytes,
+    /// MQTT 5.0 Will Delay Interval in seconds (0 means publish immediately).
+    pub will_delay_interval: u32,
 }
 
 /// Credential-derived ACL rule stored on an authenticated session (e.g. JWT
@@ -273,6 +275,8 @@ pub struct Session {
     /// decide the transport-death policy; current choice avoids spurious
     /// publishes while the edge may still hold the socket.
     pub last_will: RwLock<Option<StoredWill>>,
+    /// Epoch millis when a pending delayed will is scheduled to publish.
+    pub pending_will_deadline_ms: RwLock<Option<u64>>,
     /// Effective username that owns this session, if any. Maintained by
     /// the edge at bind time; drives per-user quota accounting and event
     /// attribution. In open mode this value is the claimed MQTT username.
@@ -992,6 +996,7 @@ impl Session {
             outbound_alias_max: AtomicU16::new(0),
             keepalive_secs: RwLock::new(0),
             last_will: RwLock::new(None),
+            pending_will_deadline_ms: RwLock::new(None),
             tenant_id: RwLock::new(crate::tenant::DEFAULT_TENANT_ID.to_string()),
             tenant_is_default: AtomicBool::new(true),
             username: RwLock::new(None),
@@ -2612,6 +2617,21 @@ impl Session {
     /// True when a will is stored.
     pub fn has_will(&self) -> bool {
         self.last_will.read().is_some()
+    }
+
+    /// Computes `min(will_delay_interval, session_expiry_interval)` in seconds.
+    pub fn effective_will_delay_secs(&self, will: &StoredWill) -> u32 {
+        will.will_delay_interval.min(self.session_expiry())
+    }
+
+    /// Records or clears the pending delayed will deadline in epoch milliseconds.
+    pub fn set_pending_will_deadline_ms(&self, deadline_ms: Option<u64>) {
+        *self.pending_will_deadline_ms.write() = deadline_ms;
+    }
+
+    /// Returns the pending delayed will deadline in epoch milliseconds, if armed.
+    pub fn pending_will_deadline_ms(&self) -> Option<u64> {
+        *self.pending_will_deadline_ms.read()
     }
 }
 
@@ -4868,6 +4888,7 @@ mod tests {
             qos: broker_protocol::QoS::AtLeastOnce,
             retain: true,
             payload: Bytes::from_static(b"gone"),
+            will_delay_interval: 0,
         }));
         let taken = session.take_last_will().expect("will stored");
         assert_eq!(taken.topic.as_str(), "will/test");
@@ -4882,6 +4903,7 @@ mod tests {
             qos: broker_protocol::QoS::AtMostOnce,
             retain: false,
             payload: Bytes::from_static(b"x"),
+            will_delay_interval: 0,
         }));
         session.set_last_will(None);
         assert!(session.take_last_will().is_none());

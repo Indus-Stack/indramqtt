@@ -1,0 +1,44 @@
+[example]
+area = "config"
+item = "ldap.server_url"
+kind = "setting"
+expect = "anonymous-refused credential-denied"
+expected = "An anonymous CONNECT is refused and a directory CONNECT fails closed while the LDAP server stays unreachable."
+source = "`crates/broker-node/src/main.rs` disables open mode when `ldap.server_url` is set, and `crates/broker-auth/src/ldap.rs` fails closed on connect error."
+action = "Connect anonymously and with a password while the LDAP server stays unreachable."
+config = '''
+[auth]
+allow_anonymous = true
+
+[ldap]
+server_url = "ldap://127.0.0.1:9"
+base_dn = "dc=docs,dc=local"
+'''
+script = '''
+from config_probe import *
+import socket
+import struct
+
+def raw_connect(client, username=None, password=None):
+    sock = socket.create_connection(("127.0.0.1", MQTT_PORT), timeout=10)
+    sock.settimeout(10)
+    flags = 0x02
+    payload = word(client)
+    if username is not None:
+        flags |= 0x80
+        payload += word(username)
+    if password is not None:
+        flags |= 0x40
+        payload += word(password)
+    body = word("MQTT") + b"\x04" + bytes([flags]) + struct.pack("!H", 60) + payload
+    sock.sendall(frame(16, body))
+    head, ack = packet(sock)
+    sock.close()
+    return head, ack
+
+head, ack = raw_connect("anon-ldap")
+assert head == 0x20 and ack == b"\x00\x05", (head, ack.hex())
+head, ack = raw_connect("user-ldap", "docs-user", "wrong-password")
+assert head == 0x20 and ack == b"\x00\x04", (head, ack.hex())
+print("anonymous-refused credential-denied")
+'''

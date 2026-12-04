@@ -15,13 +15,11 @@ bytes = { workspace = true }
 async-trait = { workspace = true }
 arc-swap = { workspace = true }
 parking_lot = { workspace = true }
-rekuiper-sql = { git = "https://github.com/Indus-Stack/rekuiper.git", rev = "afffe8c4154d458410940307c2b96f0495d5c031" }
-# Same revision as rekuiper-sql: only the public user-function registry is
-# used (no engine behaviour is changed by this dependency).
-rekuiper-core = { git = "https://github.com/Indus-Stack/rekuiper.git", rev = "afffe8c4154d458410940307c2b96f0495d5c031" }
-# Pinned to the revision DEP-01 sets (rule engine with sqlx 0.8 and a
-# maintained YAML library); moving to a newer revision is a separate,
-# reviewed task.
+rekuiper-sql = "2026.12.1"
+# Same release as rekuiper-sql: only the public user-function registry and
+# embedded runtime primitives are used (no engine behaviour is changed by
+# this dependency).
+rekuiper-core = "2026.12.1"
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

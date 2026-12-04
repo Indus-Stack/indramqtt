@@ -175,6 +175,7 @@ pub fn ingress_to_stream_record(
     StreamRecord {
         timestamp: crate::now_ms() as i64,
         data: SharedMap::new(data.into_iter().collect()),
+        meta: None,
     }
 }
 

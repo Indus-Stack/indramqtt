@@ -161,6 +161,47 @@ async fn removed_sources_rulenotest_routes_return_404() {
 }
 
 #[tokio::test]
+async fn rule_test_rejects_excessive_nesting_and_accepts_valid_depth() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    let open16 = "(".repeat(16);
+    let close16 = ")".repeat(16);
+    let ok_sql = format!("SELECT {open16}1 + 2{close16} AS v FROM \"sensors/+\"");
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rule_test",
+            json!({"sql": ok_sql, "topic": "sensors/a", "payload": {}}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["matched"], json!(true));
+
+    let open512 = "(".repeat(512);
+    let close512 = ")".repeat(512);
+    let bad_sql = format!("SELECT {open512}1{close512} FROM \"sensors/+\"");
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rule_test",
+            json!({"sql": bad_sql, "topic": "sensors/a", "payload": {}}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400);
+    assert_eq!(body["code"], json!("BAD_REQUEST"));
+
+    let (status, _) = server
+        .post_auth(
+            "/api/v5/rules",
+            json!({"sql": bad_sql, "actions": []}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
 async fn rule_test_offline_match_no_match_side_effect_free() {
     // W3-12 failing test: POST /rule_test evaluates a rule body
     // against a sample through the served management API on `ApiState`
@@ -1300,7 +1341,18 @@ async fn source_types_lists_documented_names() {
         kinds.contains(&"mqtt"),
         "type list holds the documented ingress kind mqtt"
     );
-    for unsupported in ["kafka_consumer", "gcp_pubsub_consumer", "rabbitmq"] {
+    if cfg!(feature = "kafka") {
+        assert!(
+            kinds.contains(&"kafka_consumer"),
+            "type list holds kafka_consumer when kafka feature is enabled"
+        );
+    } else {
+        assert!(
+            !kinds.contains(&"kafka_consumer"),
+            "type list omits kafka_consumer when kafka feature is disabled"
+        );
+    }
+    for unsupported in ["gcp_pubsub_consumer", "rabbitmq"] {
         assert!(
             !kinds.contains(unsupported),
             "type list has no ingress-less kind {unsupported}"

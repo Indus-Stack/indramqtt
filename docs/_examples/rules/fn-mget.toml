@@ -1,0 +1,39 @@
+[example]
+area = "rules"
+item = "fn-mget"
+kind = "rule-test"
+
+[[case]]
+sql = "SELECT mget('a', items) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"items": {"a": 1, "a.b": 2}}'
+expect_matched = true
+expect_projected = '{"v": 1}'
+
+[[case]]
+sql = "SELECT mget('a.b', items) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"items": {"a": 1, "a.b": 2}}'
+expect_matched = true
+expect_projected = '{"v": 2}'
+
+[[case]]
+sql = "SELECT mget('missing', items, 7) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"items": {"a": 1, "a.b": 2}}'
+expect_matched = true
+expect_projected = '{"v": 7}'
+
+[[case]]
+sql = "SELECT mget('missing', items) AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"items": {"a": 1, "a.b": 2}}'
+expect_matched = true
+expect_projected = '{"v": null}'
+
+[[case]]
+sql = "SELECT mget('a') AS v FROM \"sensors/+\""
+topic = "sensors/kitchen"
+payload = '{"items": {"a": 1, "a.b": 2}}'
+expect_matched = true
+expect_projected = '{"v": null}'

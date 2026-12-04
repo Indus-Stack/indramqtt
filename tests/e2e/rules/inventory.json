@@ -1,0 +1,2512 @@
+{
+  "schema_version": 1,
+  "summary": {
+    "clauses": 17,
+    "operators": 27,
+    "functions": 193,
+    "actions": 5,
+    "events": 11
+  },
+  "clauses": [
+    {
+      "name": "select",
+      "syntax": "SELECT <fields>",
+      "note": "Project fields or expressions"
+    },
+    {
+      "name": "select_wildcard",
+      "syntax": "SELECT *",
+      "note": "Project all payload fields"
+    },
+    {
+      "name": "alias",
+      "syntax": "<expr> AS <alias>",
+      "note": "Rename output field"
+    },
+    {
+      "name": "from",
+      "syntax": "FROM <source>[, ...]",
+      "note": "Topic filter, event source, or stream"
+    },
+    {
+      "name": "where",
+      "syntax": "WHERE <cond>",
+      "note": "Filter rows before projection"
+    },
+    {
+      "name": "foreach",
+      "syntax": "FOREACH <array>",
+      "note": "Expand array into one row per element"
+    },
+    {
+      "name": "do",
+      "syntax": "DO <fields>",
+      "note": "Project fields per FOREACH element"
+    },
+    {
+      "name": "incase",
+      "syntax": "INCASE <cond>",
+      "note": "Filter per FOREACH element"
+    },
+    {
+      "name": "case_when",
+      "syntax": "CASE [expr] WHEN <cond> THEN <res> [ELSE <res>] END",
+      "note": "Conditional expression"
+    },
+    {
+      "name": "group_by",
+      "syntax": "GROUP BY <expr>[, ...]",
+      "note": "Group rows or attach window"
+    },
+    {
+      "name": "having",
+      "syntax": "HAVING <cond>",
+      "note": "Filter grouped rows"
+    },
+    {
+      "name": "tumblingwindow",
+      "syntax": "GROUP BY TUMBLINGWINDOW(...)",
+      "note": "Streaming window clause"
+    },
+    {
+      "name": "hoppingwindow",
+      "syntax": "GROUP BY HOPPINGWINDOW(...)",
+      "note": "Streaming window clause"
+    },
+    {
+      "name": "slidingwindow",
+      "syntax": "GROUP BY SLIDINGWINDOW(...)",
+      "note": "Streaming window clause"
+    },
+    {
+      "name": "countwindow",
+      "syntax": "GROUP BY COUNTWINDOW(...)",
+      "note": "Streaming window clause"
+    },
+    {
+      "name": "sessionwindow",
+      "syntax": "GROUP BY SESSIONWINDOW(...)",
+      "note": "Streaming window clause"
+    },
+    {
+      "name": "statewindow",
+      "syntax": "GROUP BY STATEWINDOW(...)",
+      "note": "Streaming window clause"
+    }
+  ],
+  "operators": [
+    {
+      "name": "add",
+      "symbol": "+",
+      "category": "arithmetic"
+    },
+    {
+      "name": "sub",
+      "symbol": "-",
+      "category": "arithmetic"
+    },
+    {
+      "name": "mul",
+      "symbol": "*",
+      "category": "arithmetic"
+    },
+    {
+      "name": "div",
+      "symbol": "/",
+      "category": "arithmetic"
+    },
+    {
+      "name": "mod",
+      "symbol": "%",
+      "category": "arithmetic"
+    },
+    {
+      "name": "unary_neg",
+      "symbol": "-x",
+      "category": "arithmetic"
+    },
+    {
+      "name": "unary_pos",
+      "symbol": "+x",
+      "category": "arithmetic"
+    },
+    {
+      "name": "eq",
+      "symbol": "=",
+      "category": "comparison"
+    },
+    {
+      "name": "neq",
+      "symbol": "!= / <>",
+      "category": "comparison"
+    },
+    {
+      "name": "lt",
+      "symbol": "<",
+      "category": "comparison"
+    },
+    {
+      "name": "lte",
+      "symbol": "<=",
+      "category": "comparison"
+    },
+    {
+      "name": "gt",
+      "symbol": ">",
+      "category": "comparison"
+    },
+    {
+      "name": "gte",
+      "symbol": ">=",
+      "category": "comparison"
+    },
+    {
+      "name": "topic_match",
+      "symbol": "=~",
+      "category": "comparison"
+    },
+    {
+      "name": "like",
+      "symbol": "LIKE",
+      "category": "comparison"
+    },
+    {
+      "name": "not_like",
+      "symbol": "NOT LIKE",
+      "category": "comparison"
+    },
+    {
+      "name": "between",
+      "symbol": "BETWEEN ... AND ...",
+      "category": "comparison"
+    },
+    {
+      "name": "not_between",
+      "symbol": "NOT BETWEEN ... AND ...",
+      "category": "comparison"
+    },
+    {
+      "name": "in",
+      "symbol": "IN (...)",
+      "category": "comparison"
+    },
+    {
+      "name": "not_in",
+      "symbol": "NOT IN (...)",
+      "category": "comparison"
+    },
+    {
+      "name": "is_null",
+      "symbol": "IS NULL",
+      "category": "comparison"
+    },
+    {
+      "name": "is_not_null",
+      "symbol": "IS NOT NULL",
+      "category": "comparison"
+    },
+    {
+      "name": "and",
+      "symbol": "AND",
+      "category": "logical"
+    },
+    {
+      "name": "or",
+      "symbol": "OR",
+      "category": "logical"
+    },
+    {
+      "name": "not",
+      "symbol": "NOT",
+      "category": "logical"
+    },
+    {
+      "name": "field_access",
+      "symbol": ".",
+      "category": "accessor"
+    },
+    {
+      "name": "array_index",
+      "symbol": "[N]",
+      "category": "accessor"
+    }
+  ],
+  "functions": [
+    {
+      "name": "msgid",
+      "signature": "msgid()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "Message id from record meta (`id`, `msgid`, `__meta__.id`); absent means `Null`."
+    },
+    {
+      "name": "qos",
+      "signature": "qos()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "QoS (0/1/2) from record meta; absent means `Null`."
+    },
+    {
+      "name": "flags",
+      "signature": "flags()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "Flags object from record meta; absent means empty object."
+    },
+    {
+      "name": "flag",
+      "signature": "flag(name)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "Single flag by name; absent means `Null`."
+    },
+    {
+      "name": "topic",
+      "signature": "topic()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "Publish topic from record meta; absent means `Null`."
+    },
+    {
+      "name": "topic",
+      "signature": "topic(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "1-based topic level; out-of-range means `Null`."
+    },
+    {
+      "name": "clientid",
+      "signature": "clientid()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "Client id from record meta; absent means `Null`."
+    },
+    {
+      "name": "clientip",
+      "signature": "clientip()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "Same as `peerhost()` (alias)."
+    },
+    {
+      "name": "peerhost",
+      "signature": "peerhost()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "Peer address from record meta; absent means `Null`."
+    },
+    {
+      "name": "username",
+      "signature": "username()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "Username from record meta; absent means `Null`."
+    },
+    {
+      "name": "payload",
+      "signature": "payload()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "Raw payload: record `payload` field when present, else the whole record as JSON."
+    },
+    {
+      "name": "payload",
+      "signature": "payload(path)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "Dotted path into the JSON-decoded payload; non-JSON payload or missing path means `Null`."
+    },
+    {
+      "name": "contains_topic",
+      "signature": "contains_topic(filters, topic)",
+      "arg_types": [
+        "array",
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "Exact topic equality against a filter list."
+    },
+    {
+      "name": "contains_topic",
+      "signature": "contains_topic(filters, topic, qos)",
+      "arg_types": [
+        "array",
+        "string",
+        "integer"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "As above plus QoS equality."
+    },
+    {
+      "name": "contains_topic_match",
+      "signature": "contains_topic_match(filters, topic)",
+      "arg_types": [
+        "array",
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "Wildcard (`+`/`#`) match against a filter list."
+    },
+    {
+      "name": "contains_topic_match",
+      "signature": "contains_topic_match(filters, topic, qos)",
+      "arg_types": [
+        "array",
+        "string",
+        "integer"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "As above plus QoS equality."
+    },
+    {
+      "name": "null",
+      "signature": "null()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "Returns `Null`."
+    },
+    {
+      "name": "coalesce",
+      "signature": "coalesce(...)",
+      "arg_types": [
+        "any..."
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "1. Context / message accessors",
+      "notes": "First non-null argument. Engine built-in is identical."
+    },
+    {
+      "name": "coalesce_ne",
+      "signature": "coalesce_ne(...)",
+      "arg_types": [
+        "any..."
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "1. Context / message accessors",
+      "notes": "First non-null, non-empty-string argument."
+    },
+    {
+      "name": "abs",
+      "signature": "abs(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical."
+    },
+    {
+      "name": "acos",
+      "signature": "acos(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical (`Null` outside `[-1,1]` per engine)."
+    },
+    {
+      "name": "acosh",
+      "signature": "acosh(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "2. Math",
+      "notes": "Inverse hyperbolic cosine; `Null` for `n < 1`."
+    },
+    {
+      "name": "asin",
+      "signature": "asin(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical."
+    },
+    {
+      "name": "asinh",
+      "signature": "asinh(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "2. Math",
+      "notes": "Inverse hyperbolic sine."
+    },
+    {
+      "name": "atan",
+      "signature": "atan(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical."
+    },
+    {
+      "name": "atanh",
+      "signature": "atanh(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "2. Math",
+      "notes": "Inverse hyperbolic tangent; `Null` outside `(-1,1)`."
+    },
+    {
+      "name": "ceil",
+      "signature": "ceil(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical."
+    },
+    {
+      "name": "cos",
+      "signature": "cos(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical (radians)."
+    },
+    {
+      "name": "cosh",
+      "signature": "cosh(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical."
+    },
+    {
+      "name": "exp",
+      "signature": "exp(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical."
+    },
+    {
+      "name": "floor",
+      "signature": "floor(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical."
+    },
+    {
+      "name": "fmod",
+      "signature": "fmod(x, y)",
+      "arg_types": [
+        "number",
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "2. Math",
+      "notes": "Float remainder (`x - trunc(x/y)*y`); `Null` on zero divisor or non-numbers. Integer `mod/2` stays on the existing engine `mod`."
+    },
+    {
+      "name": "log",
+      "signature": "log(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Natural log, 1-arg form identical."
+    },
+    {
+      "name": "log10",
+      "signature": "log10(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical."
+    },
+    {
+      "name": "log2",
+      "signature": "log2(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical."
+    },
+    {
+      "name": "power",
+      "signature": "power(x, y)",
+      "arg_types": [
+        "number",
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical (`pow` is the engine alias)."
+    },
+    {
+      "name": "round",
+      "signature": "round(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "1-arg form identical."
+    },
+    {
+      "name": "sin",
+      "signature": "sin(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical."
+    },
+    {
+      "name": "sinh",
+      "signature": "sinh(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical."
+    },
+    {
+      "name": "sqrt",
+      "signature": "sqrt(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical (`Null` for negatives)."
+    },
+    {
+      "name": "tan",
+      "signature": "tan(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical."
+    },
+    {
+      "name": "tanh",
+      "signature": "tanh(n)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "2. Math",
+      "notes": "Identical."
+    },
+    {
+      "name": "bitnot",
+      "signature": "bitnot(i)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "3. Bitwise",
+      "notes": "Identical."
+    },
+    {
+      "name": "bitand",
+      "signature": "bitand(x, y)",
+      "arg_types": [
+        "number",
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "3. Bitwise",
+      "notes": "Identical."
+    },
+    {
+      "name": "bitor",
+      "signature": "bitor(x, y)",
+      "arg_types": [
+        "number",
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "3. Bitwise",
+      "notes": "Identical."
+    },
+    {
+      "name": "bitxor",
+      "signature": "bitxor(x, y)",
+      "arg_types": [
+        "number",
+        "number"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "3. Bitwise",
+      "notes": "Identical."
+    },
+    {
+      "name": "bitsl",
+      "signature": "bitsl(x, n)",
+      "arg_types": [
+        "number",
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "3. Bitwise",
+      "notes": "Arithmetic left shift; `Null` on wrong types. Negative shift means `Null` (fail closed)."
+    },
+    {
+      "name": "bitsr",
+      "signature": "bitsr(x, n)",
+      "arg_types": [
+        "number",
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "3. Bitwise",
+      "notes": "Arithmetic right shift; same failure rule as `bitsl`."
+    },
+    {
+      "name": "bitsize",
+      "signature": "bitsize(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "4. Bit and byte",
+      "notes": "Bit length of a string (bytes × 8); non-strings mean `Null`."
+    },
+    {
+      "name": "bytesize",
+      "signature": "bytesize(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "4. Bit and byte",
+      "notes": "Byte length of a string; non-strings mean `Null`. (Engine `numbytes` is the same measure under another name.)"
+    },
+    {
+      "name": "subbits",
+      "signature": "subbits(b, len)",
+      "arg_types": [
+        "bytes|string",
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "4. Bit and byte",
+      "notes": "First `len` bits of a string as binary string; see `subbits/3..6`."
+    },
+    {
+      "name": "subbits",
+      "signature": "subbits(b, start, len)",
+      "arg_types": [
+        "bytes|string",
+        "number",
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "4. Bit and byte",
+      "notes": "1-based bit slice; out-of-range start means `Null`, over-long length clamps."
+    },
+    {
+      "name": "subbits",
+      "signature": "subbits(b, start, len, type)",
+      "arg_types": [
+        "bytes|string",
+        "number",
+        "number",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "4. Bit and byte",
+      "notes": "As above with explicit type."
+    },
+    {
+      "name": "subbits",
+      "signature": "subbits(b, start, len, type, signedness)",
+      "arg_types": [
+        "bytes|string",
+        "number",
+        "number",
+        "any",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "4. Bit and byte",
+      "notes": "As above with explicit signedness."
+    },
+    {
+      "name": "subbits",
+      "signature": "subbits(b, start, len, type, signedness, endianness)",
+      "arg_types": [
+        "bytes|string",
+        "number",
+        "number",
+        "any",
+        "any",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "4. Bit and byte",
+      "notes": "Full form. Integer results are numbers; `float`/`bits` results are base64 strings (JSON-safe)."
+    },
+    {
+      "name": "str",
+      "signature": "str(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "Any value to string (numbers/bools rendered, arrays/objects as JSON, `Null` means `Null`)."
+    },
+    {
+      "name": "str_utf8",
+      "signature": "str_utf8(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "Same as `str` (JSON strings are UTF-8 by construction)."
+    },
+    {
+      "name": "str_utf16_le",
+      "signature": "str_utf16_le(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "UTF-16LE bytes of the string, base64-encoded (raw UTF-16LE is not valid UTF-8 and cannot sit in a JSON string)."
+    },
+    {
+      "name": "bool",
+      "signature": "bool(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "`true`/`false` stay; `1`/`0`, `\"true\"`/`\"false\"` convert; else `Null`."
+    },
+    {
+      "name": "int",
+      "signature": "int(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "Truncating conversion (floats truncate toward zero, numeric strings parse, bools map to 1/0); else `Null`."
+    },
+    {
+      "name": "float",
+      "signature": "float(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "Numeric conversion; numeric strings parse; bools map to 1.0/0.0; else `Null`."
+    },
+    {
+      "name": "float",
+      "signature": "float(v, decimals)",
+      "arg_types": [
+        "any",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "As above rounded to `decimals` places."
+    },
+    {
+      "name": "float2str",
+      "signature": "float2str(f, precision)",
+      "arg_types": [
+        "any",
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "Fixed-precision rendering; non-numbers mean `Null`."
+    },
+    {
+      "name": "map",
+      "signature": "map(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "JSON string to object, list of pairs to object, object identity; else `Null`."
+    },
+    {
+      "name": "bin2hexstr",
+      "signature": "bin2hexstr(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "Upper-case hex without prefix."
+    },
+    {
+      "name": "bin2hexstr",
+      "signature": "bin2hexstr(b, prefix)",
+      "arg_types": [
+        "bytes|string",
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "Upper-case hex with a binary prefix prepended."
+    },
+    {
+      "name": "hexstr2bin",
+      "signature": "hexstr2bin(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "Hex string to UTF-8 string bytes; malformed means `Null`."
+    },
+    {
+      "name": "hexstr2bin",
+      "signature": "hexstr2bin(s, prefix)",
+      "arg_types": [
+        "string",
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "As above after stripping the required prefix; missing prefix means `Null`."
+    },
+    {
+      "name": "sqlserver_bin2hexstr",
+      "signature": "sqlserver_bin2hexstr(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "5. Type conversion",
+      "notes": "`bin2hexstr` with `0x` prefix (alias)."
+    },
+    {
+      "name": "is_null",
+      "signature": "is_null(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "6. Type checks",
+      "notes": "`true` only for `Null`/`undefined`. Engine `isnull` is the same predicate under another name."
+    },
+    {
+      "name": "is_null_var",
+      "signature": "is_null_var(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "6. Type checks",
+      "notes": "`true` for `Null` and JSON `null`."
+    },
+    {
+      "name": "is_not_null",
+      "signature": "is_not_null(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "6. Type checks",
+      "notes": "Negation of `is_null`."
+    },
+    {
+      "name": "is_not_null_var",
+      "signature": "is_not_null_var(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "6. Type checks",
+      "notes": "Negation of `is_null_var`."
+    },
+    {
+      "name": "is_str",
+      "signature": "is_str(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "6. Type checks",
+      "notes": "Strings only. Engine `isnumeric`/`isnan` cover numbers; string predicate is new."
+    },
+    {
+      "name": "is_bool",
+      "signature": "is_bool(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "6. Type checks",
+      "notes": "Booleans only."
+    },
+    {
+      "name": "is_int",
+      "signature": "is_int(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "6. Type checks",
+      "notes": "Integers only (floats are not ints)."
+    },
+    {
+      "name": "is_float",
+      "signature": "is_float(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "6. Type checks",
+      "notes": "Floats only."
+    },
+    {
+      "name": "is_num",
+      "signature": "is_num(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "6. Type checks",
+      "notes": "Any number."
+    },
+    {
+      "name": "is_map",
+      "signature": "is_map(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "6. Type checks",
+      "notes": "Objects only."
+    },
+    {
+      "name": "is_array",
+      "signature": "is_array(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "6. Type checks",
+      "notes": "Arrays only."
+    },
+    {
+      "name": "is_empty",
+      "signature": "is_empty(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "6. Type checks",
+      "notes": "`\"\"`, `[]`, `{}` mean empty; `Null` means `true`."
+    },
+    {
+      "name": "lower",
+      "signature": "lower(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "7. Strings",
+      "notes": "Identical."
+    },
+    {
+      "name": "ltrim",
+      "signature": "ltrim(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "7. Strings",
+      "notes": "1-arg form identical (whitespace)."
+    },
+    {
+      "name": "reverse",
+      "signature": "reverse(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "7. Strings",
+      "notes": "Identical."
+    },
+    {
+      "name": "rtrim",
+      "signature": "rtrim(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "1-arg form identical; 2-arg char-strip form is `new` below."
+    },
+    {
+      "name": "rtrim",
+      "signature": "rtrim(s, chars)",
+      "arg_types": [
+        "string",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Strip trailing chars in `chars`."
+    },
+    {
+      "name": "rm_prefix",
+      "signature": "rm_prefix(s, prefix)",
+      "arg_types": [
+        "string",
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Remove prefix on match, else input unchanged."
+    },
+    {
+      "name": "strlen",
+      "signature": "strlen(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Engine `length` is the same measure under another name. Registered under the standard name (no collision with the array `length/1` row only if the engine resolves by static type; see colliding-name note below)."
+    },
+    {
+      "name": "substr",
+      "signature": "substr(s, start)",
+      "arg_types": [
+        "string",
+        "number"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Collides with engine `substr` (1-based). Standard indexing here follows the documented 0-based slice; the wrapper implements the standard form. Requires the engine to consult registered functions before built-ins (see §11)."
+    },
+    {
+      "name": "substr",
+      "signature": "substr(s, start, len)",
+      "arg_types": [
+        "string",
+        "number",
+        "number"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Same as above with explicit length."
+    },
+    {
+      "name": "trim",
+      "signature": "trim(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "7. Strings",
+      "notes": "1-arg form identical."
+    },
+    {
+      "name": "upper",
+      "signature": "upper(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "7. Strings",
+      "notes": "Identical."
+    },
+    {
+      "name": "split",
+      "signature": "split(s, sep)",
+      "arg_types": [
+        "string",
+        "string"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Collides with engine `split/2`. Standard form drops empty segments; the wrapper implements that. Same dispatch note as `substr`."
+    },
+    {
+      "name": "split",
+      "signature": "split(s, sep, opt)",
+      "arg_types": [
+        "string",
+        "string",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "`notrim`/`leading`/`trailing` (+ `*_notrim`) segment control."
+    },
+    {
+      "name": "concat",
+      "signature": "concat(a, b)",
+      "arg_types": [
+        "any",
+        "bytes|string"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Collides with engine variadic `concat`. 2-arg form concatenates two values as strings. Same dispatch note as `substr`."
+    },
+    {
+      "name": "concat",
+      "signature": "concat(list)",
+      "arg_types": [
+        "array"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "1-arg list form. Same dispatch note as `substr`."
+    },
+    {
+      "name": "tokens",
+      "signature": "tokens(s, seps)",
+      "arg_types": [
+        "string",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Split on any separator char, dropping empties."
+    },
+    {
+      "name": "tokens",
+      "signature": "tokens(s, seps, nocrlf)",
+      "arg_types": [
+        "string",
+        "any",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "As above additionally splitting on CR/LF."
+    },
+    {
+      "name": "sprintf_s",
+      "signature": "sprintf_s(fmt, args)",
+      "arg_types": [
+        "string",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "`~s`/`~p`-style formatting over an arg list."
+    },
+    {
+      "name": "pad",
+      "signature": "pad(s, len)",
+      "arg_types": [
+        "string",
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Right-pad (space) to `len`; longer inputs unchanged. Bounded by §11 cap."
+    },
+    {
+      "name": "pad",
+      "signature": "pad(s, len, side)",
+      "arg_types": [
+        "string",
+        "number",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "`leading`/`trailing`/`both` sides."
+    },
+    {
+      "name": "pad",
+      "signature": "pad(s, len, side, char)",
+      "arg_types": [
+        "string",
+        "number",
+        "any",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "As above with explicit pad char."
+    },
+    {
+      "name": "replace",
+      "signature": "replace(s, pat, rep)",
+      "arg_types": [
+        "string",
+        "string",
+        "any"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "3-arg form identical."
+    },
+    {
+      "name": "replace",
+      "signature": "replace(s, pat, rep, where)",
+      "arg_types": [
+        "string",
+        "string",
+        "any",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "`leading`/`trailing`/`all` occurrence control."
+    },
+    {
+      "name": "regex_match",
+      "signature": "regex_match(s, re)",
+      "arg_types": [
+        "string",
+        "any"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Engine `regexp_matches` is the same predicate under another name."
+    },
+    {
+      "name": "regex_replace",
+      "signature": "regex_replace(s, re, rep)",
+      "arg_types": [
+        "string",
+        "any",
+        "any"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Engine `regexp_replace` is the same operation under another name."
+    },
+    {
+      "name": "regex_extract",
+      "signature": "regex_extract(s, re)",
+      "arg_types": [
+        "string",
+        "any"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Engine `regexp_substring` returns the first match; the standard form returns the captured groups list. Wrapper implements the group list."
+    },
+    {
+      "name": "ascii",
+      "signature": "ascii(c)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "First byte/char code; empty means `Null`. Inverse of engine `chr`."
+    },
+    {
+      "name": "find",
+      "signature": "find(s, pat)",
+      "arg_types": [
+        "string",
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Leading search; returns the matched tail or `\"\"` when absent."
+    },
+    {
+      "name": "find",
+      "signature": "find(s, pat, dir)",
+      "arg_types": [
+        "string",
+        "string",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "`leading`/`trailing` direction."
+    },
+    {
+      "name": "join_to_string",
+      "signature": "join_to_string(list)",
+      "arg_types": [
+        "array"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Comma-space join of stringified elements."
+    },
+    {
+      "name": "join_to_string",
+      "signature": "join_to_string(sep, list)",
+      "arg_types": [
+        "string",
+        "array"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Explicit-separator join. (Engine `array_join` is the same idea with reversed argument order.)"
+    },
+    {
+      "name": "map_to_redis_hset_args",
+      "signature": "map_to_redis_hset_args(m)",
+      "arg_types": [
+        "map"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "Redis HSET field list (`[marker, k1, v1, ...]`); non-string keys dropped, floats rendered with 6 compact decimals."
+    },
+    {
+      "name": "join_to_sql_values_string",
+      "signature": "join_to_sql_values_string(list)",
+      "arg_types": [
+        "array"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "SQL value tuple `(a, b)` quoting strings with single quotes."
+    },
+    {
+      "name": "jq",
+      "signature": "jq(prog, json)",
+      "arg_types": [
+        "any",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "JSON projection. Implements the `.`-rooted dot-path subset (`.`, `.a`, `.a.b`) returning a list; anything else returns an empty list fail-closed. Default budget `DEFAULT_JQ_TIMEOUT_MS` (10 000 ms) applies."
+    },
+    {
+      "name": "jq",
+      "signature": "jq(prog, json, timeout_ms)",
+      "arg_types": [
+        "any",
+        "any",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "As above with an explicit budget in milliseconds (1..=3 600 000). Out-of-range or mistyped budgets return `Null`. A program past the deadline or past `MAX_JQ_PATH_SEGMENTS` (64) stops, returns `Null` and counts one `jq_timeout_count`."
+    },
+    {
+      "name": "unescape",
+      "signature": "unescape(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "7. Strings",
+      "notes": "`\\\\n \\\\t \\\\r \\\\b \\\\f \\\\v \\\\' \\\\\" \\\\? \\\\\\\\` and `\\\\xHH` escapes. Unknown escapes mean `Null` (fail closed)."
+    },
+    {
+      "name": "map_new",
+      "signature": "map_new()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "8. Maps",
+      "notes": "Empty object."
+    },
+    {
+      "name": "map_get",
+      "signature": "map_get(k, m)",
+      "arg_types": [
+        "string",
+        "map"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "8. Maps",
+      "notes": "Dotted-path get; missing means `Null`."
+    },
+    {
+      "name": "map_get",
+      "signature": "map_get(k, m, dflt)",
+      "arg_types": [
+        "string",
+        "map",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "8. Maps",
+      "notes": "As above with default."
+    },
+    {
+      "name": "map_put",
+      "signature": "map_put(k, v, m)",
+      "arg_types": [
+        "string",
+        "any",
+        "map"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "8. Maps",
+      "notes": "Dotted-path put (creates intermediate objects)."
+    },
+    {
+      "name": "map_keys",
+      "signature": "map_keys(m)",
+      "arg_types": [
+        "map"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "8. Maps",
+      "notes": "Engine `keys` is the same operation under another name."
+    },
+    {
+      "name": "map_values",
+      "signature": "map_values(m)",
+      "arg_types": [
+        "map"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "8. Maps",
+      "notes": "Engine `values` is the same operation under another name."
+    },
+    {
+      "name": "map_to_entries",
+      "signature": "map_to_entries(m)",
+      "arg_types": [
+        "map"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "8. Maps",
+      "notes": "`[{key, value}]` pair list."
+    },
+    {
+      "name": "map_size",
+      "signature": "map_size(m)",
+      "arg_types": [
+        "map"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "8. Maps",
+      "notes": "Key count; non-objects mean `Null`."
+    },
+    {
+      "name": "mget",
+      "signature": "mget(k, m)",
+      "arg_types": [
+        "string",
+        "map"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "8. Maps",
+      "notes": "Flat (non-dotted) get with atom/binary key equivalence approximated by exact match; kept for backward compatibility."
+    },
+    {
+      "name": "mget",
+      "signature": "mget(k, m, dflt)",
+      "arg_types": [
+        "string",
+        "map",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "8. Maps",
+      "notes": "Flat (non-dotted) get with atom/binary key equivalence approximated by exact match; kept for backward compatibility."
+    },
+    {
+      "name": "mput",
+      "signature": "mput(k, v, m)",
+      "arg_types": [
+        "string",
+        "any",
+        "map"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "8. Maps",
+      "notes": "Flat put; kept for backward compatibility."
+    },
+    {
+      "name": "nth",
+      "signature": "nth(n, list)",
+      "arg_types": [
+        "number",
+        "array"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "9. Arrays",
+      "notes": "1-based; out-of-range means `\"\"` per the documented behaviour; non-lists mean `Null`."
+    },
+    {
+      "name": "length",
+      "signature": "length(list)",
+      "arg_types": [
+        "array"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "9. Arrays",
+      "notes": "Same name as the engine string `length/1`. Array form returns element count. Requires type-directed dispatch (see §11)."
+    },
+    {
+      "name": "sublist",
+      "signature": "sublist(len, list)",
+      "arg_types": [
+        "number",
+        "array"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "9. Arrays",
+      "notes": "First `len` elements."
+    },
+    {
+      "name": "sublist",
+      "signature": "sublist(start, len, list)",
+      "arg_types": [
+        "number",
+        "number",
+        "array"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "9. Arrays",
+      "notes": "1-based slice; clamps like the engine `array_slice`."
+    },
+    {
+      "name": "first",
+      "signature": "first(list)",
+      "arg_types": [
+        "array"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "9. Arrays",
+      "notes": "Head element; empty or non-list means `Null` (fail closed; the reference raises)."
+    },
+    {
+      "name": "last",
+      "signature": "last(list)",
+      "arg_types": [
+        "array"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "9. Arrays",
+      "notes": "Last element; same failure rule as `first`."
+    },
+    {
+      "name": "contains",
+      "signature": "contains(elm, list)",
+      "arg_types": [
+        "any",
+        "array"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "9. Arrays",
+      "notes": "Engine `array_contains` is the same predicate with reversed argument order."
+    },
+    {
+      "name": "md5",
+      "signature": "md5(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Identical (lower-case hex)."
+    },
+    {
+      "name": "sha",
+      "signature": "sha(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "SHA-1 under the historical name; engine `sha1` is the same digest."
+    },
+    {
+      "name": "sha256",
+      "signature": "sha256(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": false,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Identical."
+    },
+    {
+      "name": "hash",
+      "signature": "hash(type, data)",
+      "arg_types": [
+        "any",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "`md5/sha/sha1/sha224/sha256/sha384/sha512` dispatch (lower-case hex); unknown algorithm means `Null`. Decided (D4): the `sha3_*`/`blake2*` families have no digest crate wired; rule creation refuses a static literal naming them (400 naming the algorithm), and a dynamic value means `Null` at execution."
+    },
+    {
+      "name": "hash_to_range",
+      "signature": "hash_to_range(v, min, max)",
+      "arg_types": [
+        "any",
+        "number",
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "SHA-256 hex mapped into `[min, max]`; bad range means `Null`."
+    },
+    {
+      "name": "map_to_range",
+      "signature": "map_to_range(v, min, max)",
+      "arg_types": [
+        "any",
+        "number",
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Integer (or binary bytes as unsigned) mapped into `[min, max]`; bad range means `Null`."
+    },
+    {
+      "name": "zip",
+      "signature": "zip(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "zlib-compressed bytes, base64-encoded (JSON-safe). See §11 encoding note."
+    },
+    {
+      "name": "unzip",
+      "signature": "unzip(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Inverse of `zip` (accepts the base64 form; also tries raw bytes)."
+    },
+    {
+      "name": "gzip",
+      "signature": "gzip(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "gzip-compressed bytes, base64-encoded. Requires the `flate2` crate (already locked)."
+    },
+    {
+      "name": "gunzip",
+      "signature": "gunzip(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Inverse of `gzip`."
+    },
+    {
+      "name": "zip_compress",
+      "signature": "zip_compress(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "zlib-compressed bytes, base64-encoded (same wire form as `zip`; kept as a separate name for compatibility)."
+    },
+    {
+      "name": "zip_uncompress",
+      "signature": "zip_uncompress(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Inverse of `zip_compress`."
+    },
+    {
+      "name": "lz4_compress",
+      "signature": "lz4_compress(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "LZ4-frame-compressed bytes, base64-encoded. Requires the `lz4_flex` crate (already locked)."
+    },
+    {
+      "name": "lz4_uncompress",
+      "signature": "lz4_uncompress(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Inverse of `lz4_compress`."
+    },
+    {
+      "name": "base64_encode",
+      "signature": "base64_encode(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "1-arg form identical."
+    },
+    {
+      "name": "base64_encode",
+      "signature": "base64_encode(b, o1)",
+      "arg_types": [
+        "bytes|string",
+        "string"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Collide with the 1-arg built-in. `no_padding`/`urlsafe` options per the documented forms. Same dispatch note as `substr`."
+    },
+    {
+      "name": "base64_encode",
+      "signature": "base64_encode(b, o1, o2)",
+      "arg_types": [
+        "bytes|string",
+        "string",
+        "string"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Collide with the 1-arg built-in. `no_padding`/`urlsafe` options per the documented forms. Same dispatch note as `substr`."
+    },
+    {
+      "name": "base64_decode",
+      "signature": "base64_decode(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "existing",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "1-arg form identical (valid UTF-8 only, else `Null`)."
+    },
+    {
+      "name": "base64_decode",
+      "signature": "base64_decode(s, o1)",
+      "arg_types": [
+        "string",
+        "string"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Same options as encode. Same dispatch note as `substr`."
+    },
+    {
+      "name": "base64_decode",
+      "signature": "base64_decode(s, o1, o2)",
+      "arg_types": [
+        "string",
+        "string",
+        "string"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Same options as encode. Same dispatch note as `substr`."
+    },
+    {
+      "name": "json_encode",
+      "signature": "json_encode(v)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Engine `to_json` is the same operation under another name."
+    },
+    {
+      "name": "json_decode",
+      "signature": "json_decode(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Engine `parse_json` is the same operation under another name."
+    },
+    {
+      "name": "term_encode",
+      "signature": "term_encode(t)",
+      "arg_types": [
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "JSON bytes of the term (the Erlang external-term framing has no JSON equivalent)."
+    },
+    {
+      "name": "term_decode",
+      "signature": "term_decode(b)",
+      "arg_types": [
+        "bytes|string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Inverse of `term_encode` (JSON parse; `safe`-style: atoms do not leak into the host)."
+    },
+    {
+      "name": "now_rfc3339",
+      "signature": "now_rfc3339()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Current UTC time, RFC-3339 seconds precision with `Z`."
+    },
+    {
+      "name": "now_rfc3339",
+      "signature": "now_rfc3339(unit)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "As above with `second`/`millisecond`/`microsecond`/`nanosecond` precision."
+    },
+    {
+      "name": "unix_ts_to_rfc3339",
+      "signature": "unix_ts_to_rfc3339(epoch)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Seconds to RFC-3339."
+    },
+    {
+      "name": "unix_ts_to_rfc3339",
+      "signature": "unix_ts_to_rfc3339(epoch, unit)",
+      "arg_types": [
+        "number",
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "With explicit `second`/`millisecond`/`microsecond`/`nanosecond` unit."
+    },
+    {
+      "name": "rfc3339_to_unix_ts",
+      "signature": "rfc3339_to_unix_ts(s)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "RFC-3339 to seconds; malformed means `Null`."
+    },
+    {
+      "name": "rfc3339_to_unix_ts",
+      "signature": "rfc3339_to_unix_ts(s, unit)",
+      "arg_types": [
+        "string",
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "With explicit output unit."
+    },
+    {
+      "name": "now_timestamp",
+      "signature": "now_timestamp()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Current epoch seconds."
+    },
+    {
+      "name": "now_timestamp",
+      "signature": "now_timestamp(unit)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "With explicit unit."
+    },
+    {
+      "name": "format_date",
+      "signature": "format_date(unit, offset, fmt)",
+      "arg_types": [
+        "string",
+        "string",
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Current time formatted (`yyyy/MM/dd HH:mm:ss` tokens)."
+    },
+    {
+      "name": "format_date",
+      "signature": "format_date(unit, offset, fmt, epoch)",
+      "arg_types": [
+        "string",
+        "string",
+        "string",
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "As above for an explicit epoch value."
+    },
+    {
+      "name": "date_to_unix_ts",
+      "signature": "date_to_unix_ts(unit, fmt, s)",
+      "arg_types": [
+        "string",
+        "string",
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Parse formatted date to epoch; malformed means `Null`."
+    },
+    {
+      "name": "date_to_unix_ts",
+      "signature": "date_to_unix_ts(unit, offset, fmt, s)",
+      "arg_types": [
+        "string",
+        "string",
+        "string",
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "As above with explicit offset."
+    },
+    {
+      "name": "timezone_to_second",
+      "signature": "timezone_to_second(tz)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Alias of `timezone_to_offset_seconds`."
+    },
+    {
+      "name": "timezone_to_offset_seconds",
+      "signature": "timezone_to_offset_seconds(tz)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "`Z`/`UTC`/`+HH:MM` offsets to seconds; named zones are refused. Decided (D4): the named-zone database is unsupported; rule creation refuses a static literal naming a zone (400 naming the zone), and a dynamic value means `Null` at execution."
+    },
+    {
+      "name": "mongo_date",
+      "signature": "mongo_date()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "RFC-3339 string of the timestamp (the tuple-to-BSON conversion lives in the connector, not the rule)."
+    },
+    {
+      "name": "mongo_date",
+      "signature": "mongo_date(ts)",
+      "arg_types": [
+        "number"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "RFC-3339 string of the timestamp (the tuple-to-BSON conversion lives in the connector, not the rule)."
+    },
+    {
+      "name": "mongo_date",
+      "signature": "mongo_date(ts, unit)",
+      "arg_types": [
+        "number",
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "RFC-3339 string of the timestamp (the tuple-to-BSON conversion lives in the connector, not the rule)."
+    },
+    {
+      "name": "getenv",
+      "signature": "getenv(name)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Process environment lookup restricted to names in `INDRAMQTT_RULE_GETENV_ALLOWLIST` (read once); unlisted names return `Null`, and allowed absent names return `\"\"`."
+    },
+    {
+      "name": "random",
+      "signature": "random()",
+      "arg_types": [],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Engine `rand` is the same source under another name (`[0,1)` float)."
+    },
+    {
+      "name": "uuid_v4",
+      "signature": "uuid_v4()",
+      "arg_types": [],
+      "served": "adapter",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Engine `uuid` is the same value under another name (hyphenated lower-case)."
+    },
+    {
+      "name": "uuid_v4_no_hyphen",
+      "signature": "uuid_v4_no_hyphen()",
+      "arg_types": [],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Same UUID without hyphens."
+    },
+    {
+      "name": "proc_dict_get",
+      "signature": "proc_dict_get(k)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Rule-worker-local slot; missing means `Null`. Bounded by §11 cap (fail closed past it)."
+    },
+    {
+      "name": "proc_dict_put",
+      "signature": "proc_dict_put(k, v)",
+      "arg_types": [
+        "string",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Set slot; returns the stored value."
+    },
+    {
+      "name": "proc_dict_del",
+      "signature": "proc_dict_del(k)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Delete slot; returns the removed value or `Null`."
+    },
+    {
+      "name": "kv_store_get",
+      "signature": "kv_store_get(k)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Node-global slot; same bound as `proc_dict`."
+    },
+    {
+      "name": "kv_store_get",
+      "signature": "kv_store_get(k, dflt)",
+      "arg_types": [
+        "string",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Node-global slot; same bound as `proc_dict`."
+    },
+    {
+      "name": "kv_store_put",
+      "signature": "kv_store_put(k, v)",
+      "arg_types": [
+        "string",
+        "any"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Set global slot; returns the stored value."
+    },
+    {
+      "name": "kv_store_del",
+      "signature": "kv_store_del(k)",
+      "arg_types": [
+        "string"
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Delete global slot; returns the removed value or `Null`."
+    },
+    {
+      "name": "schema_encode",
+      "signature": "schema_encode(...)",
+      "arg_types": [
+        "any..."
+      ],
+      "served": "deferred",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Schema-registry family, out of the MVP per the task. Rule creation refuses a static call with 400 naming the function."
+    },
+    {
+      "name": "schema_decode",
+      "signature": "schema_decode(...)",
+      "arg_types": [
+        "any..."
+      ],
+      "served": "deferred",
+      "registered_in_stdlib": true,
+      "category": "10. Hash, compression, encoding, dates, UUID/system, state",
+      "notes": "Schema-registry family, out of the MVP per the task. Rule creation refuses a static call with 400 naming the function."
+    },
+    {
+      "name": "div",
+      "signature": "div(...)",
+      "arg_types": [
+        "any..."
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "stdlib",
+      "notes": "Registered in stdlib.rs"
+    },
+    {
+      "name": "spb_decode",
+      "signature": "spb_decode(...)",
+      "arg_types": [
+        "any..."
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "stdlib",
+      "notes": "Registered in stdlib.rs"
+    },
+    {
+      "name": "spb_encode",
+      "signature": "spb_encode(...)",
+      "arg_types": [
+        "any..."
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "stdlib",
+      "notes": "Registered in stdlib.rs"
+    },
+    {
+      "name": "topic_match",
+      "signature": "topic_match(...)",
+      "arg_types": [
+        "any..."
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "stdlib",
+      "notes": "Registered in stdlib.rs"
+    }
+  ],
+  "actions": [
+    {
+      "name": "republish_v1",
+      "variant": "Republish",
+      "api_surface": "/api/v1/rules",
+      "note": "Native republish action"
+    },
+    {
+      "name": "log",
+      "variant": "Log",
+      "api_surface": "/api/v1/rules",
+      "note": "Structured log line action"
+    },
+    {
+      "name": "forward_connector",
+      "variant": "ForwardConnector",
+      "api_surface": "/api/v1/rules,/api/v5/rules",
+      "note": "Forward to stored action or connector"
+    },
+    {
+      "name": "republish",
+      "variant": "RepublishFn",
+      "api_surface": "/api/v5/rules",
+      "note": "Built-in republish function action"
+    },
+    {
+      "name": "console",
+      "variant": "Console",
+      "api_surface": "/api/v5/rules",
+      "note": "Built-in console function action"
+    }
+  ],
+  "events": [
+    {
+      "event": "$events/client_connected",
+      "description": "A client connected; fired at bind when the broker accepts the connection"
+    },
+    {
+      "event": "$events/client_disconnected",
+      "description": "A client disconnected; fired at unbind on clean close and at disconnect on TCP close"
+    },
+    {
+      "event": "$events/client_connack",
+      "description": "The broker answered a connect; fired at bind with the return code"
+    },
+    {
+      "event": "$events/client_check_authz_complete",
+      "description": "An authorization check finished; fired at subscribe and publish with the verdict"
+    },
+    {
+      "event": "$events/session_subscribed",
+      "description": "A session subscribed; fired at subscribe with the filter and options"
+    },
+    {
+      "event": "$events/session_unsubscribed",
+      "description": "A session unsubscribed; fired at unsubscribe with the filter"
+    },
+    {
+      "event": "$events/message_delivered",
+      "description": "A message reached a subscriber mailbox; fired at fan-out per delivery"
+    },
+    {
+      "event": "$events/message_acked",
+      "description": "A client acknowledged a message; fired at PUBACK with the packet id"
+    },
+    {
+      "event": "$events/message_dropped",
+      "description": "A message was dropped; fired at quota shed and at detached clean sessions"
+    },
+    {
+      "event": "$events/delivery_dropped",
+      "description": "A delivery missed its mailbox; fired at route failure for dead connections"
+    },
+    {
+      "event": "$events/schema_validation_failed",
+      "description": "A message failed schema validation; fired at ingress before message routing"
+    }
+  ]
+}

@@ -51,6 +51,7 @@ mod recovery;
 mod schema_validation;
 mod source_runtime;
 mod v5_props;
+mod will_delay;
 
 pub(crate) use recovery::{
     copy_startup_locks_to_api_state, load_defaults_registry_fallback, update_startup_locks,
@@ -2645,26 +2646,17 @@ async fn apply_bind_request_inner(
             let is_superuser = verified_connect_username
                 .as_deref()
                 .is_some_and(|name| shared.auth.is_superuser(name));
-            let incumbent_takeover_will = shared
-                .sessions
-                .get_in_tenant(&tenant_for_bind, &req.client_id)
-                .filter(|s| {
-                    *s.connected.read()
-                        && s.conn_id
-                            .read()
-                            .is_some_and(|id| id != frame.header.conn_id)
-                })
-                .and_then(|s| {
-                    s.take_last_will().map(|w| {
-                        (
-                            s.clone(),
-                            s.username.read().clone(),
-                            s.verified_username.read().clone(),
-                            s.peerhost.read().clone(),
-                            w,
-                        )
-                    })
-                });
+            let incumbent_takeover_will = will_delay::take_incumbent_will(
+                shared,
+                &tenant_for_bind,
+                &req.client_id,
+                frame.header.conn_id,
+            );
+            // A queued API-kick Will and this reconnect must observe one
+            // ordering: cancellation and the new binding form one step.
+            let reconnect_gate = shared.will_delay.reconnect_gate.lock().await;
+            will_delay::on_connect_bind(shared, &tenant_for_bind, &req.client_id, req.clean_start)
+                .await;
             let (session, present, expired_swept, stale_conn) =
                 shared.sessions.connect_bind_v5_in_tenant_with_acls(
                     &tenant_for_bind,
@@ -2687,6 +2679,7 @@ async fn apply_bind_request_inner(
                     }),
                     req.pending_acls.clone(),
                 );
+            drop(reconnect_gate);
             if present {
                 prune_revoked_subscriptions(shared, &session, &tenant_for_bind).await;
             }
@@ -2710,25 +2703,15 @@ async fn apply_bind_request_inner(
                     }
                 }
             }
-            if let Some((incumbent_sess, inc_user, inc_verified, inc_peer, inc_will)) =
-                incumbent_takeover_will
-            {
-                if stale_conn.is_some_and(|id| id != frame.header.conn_id) {
-                    let deliveries = publish_session_last_will(
-                        shared,
-                        &incumbent_sess,
-                        &tenant_for_bind,
-                        inc_user.as_deref(),
-                        inc_verified.as_deref(),
-                        inc_peer.as_deref(),
-                        inc_will,
-                    )
-                    .await;
-                    for (conn_id, routed) in deliveries {
-                        let _ = shared.conns.route(conn_id, routed);
-                    }
-                }
-            }
+            will_delay::finish_incumbent_takeover_will(
+                shared,
+                &tenant_for_bind,
+                frame.header.conn_id,
+                stale_conn,
+                req.clean_start,
+                incumbent_takeover_will,
+            )
+            .await;
             // X1-02: version-5 success carries session-present, the
             // granted expiry and the server limits; version-4 success
             // keeps today's 12-byte layout and bytes.
@@ -3206,6 +3189,7 @@ struct BindWill {
     payload: Bytes,
     qos: u8,
     retain: bool,
+    will_delay_interval: u32,
 }
 
 /// Decode `BindConnection` metadata. Test harness only.
@@ -3655,6 +3639,7 @@ fn decode_bind_will(rest: &[u8]) -> Result<(BindWill, &[u8]), &'static str> {
             payload,
             qos,
             retain: retain != 0,
+            will_delay_interval: 0,
         },
         &rest[base + 4 + payload_len..],
     ))
@@ -3676,6 +3661,7 @@ fn will_from_bind(req: &BindRequest) -> Result<Option<broker_session::StoredWill
         qos,
         retain: will.retain,
         payload: will.payload.clone(),
+        will_delay_interval: will.will_delay_interval,
     }))
 }
 
@@ -4452,6 +4438,7 @@ fn route_publish_out_deliveries(
 #[derive(Clone)]
 pub(crate) struct Shared {
     sessions: Arc<SessionManager>,
+    will_delay: Arc<will_delay::WillDelayStore>,
     router: Arc<Router>,
     conns: Arc<ConnTable>,
     engine: Arc<RuleEngine>,
@@ -4969,6 +4956,7 @@ impl Shared {
         }
         let shared = Self {
             sessions,
+            will_delay: Arc::new(will_delay::WillDelayStore::new()),
             router,
             conns,
             engine,
@@ -6053,6 +6041,9 @@ impl InMemoryBrokerSink {
         self.metrics.inc_publish_sent_by(enqueued);
         self.metrics.inc_delivered_by(enqueued);
         self.metrics.inc_bytes_sent_by(enqueued_bytes);
+        self.metrics
+            .inc_tenant_bytes_sent_by(tenant, enqueued_bytes);
+        self.metrics.inc_tenant_messages_sent_by(tenant, enqueued);
     }
 }
 
@@ -6278,6 +6269,19 @@ where
                         frame.header.conn_id,
                         0,
                         Bytes::from(vec![0x8E]),
+                        Bytes::new(),
+                    ) {
+                        let _ = transport.send(close).await;
+                    }
+                    shared.conns.unregister(frame.header.conn_id);
+                    return Ok(());
+                } else if !accepted {
+                    // Close refused connections early so they do not increment active connection stats.
+                    if let Ok(close) = BrokerFrame::new(
+                        OpCode::ConnClose,
+                        frame.header.conn_id,
+                        0,
+                        Bytes::new(),
                         Bytes::new(),
                     ) {
                         let _ = transport.send(close).await;
@@ -8137,6 +8141,12 @@ async fn apply_publish(
     let tenant: &str = tenant_buf
         .as_deref()
         .unwrap_or(broker_session::tenant::DEFAULT_TENANT_ID);
+    // Per-tenant ingress metering (PV-10): attribute bytes and messages
+    // to the publisher's namespace at receive time.
+    shared
+        .metrics
+        .inc_tenant_bytes_received_by(tenant, frame.total_frame_len() as u64);
+    shared.metrics.inc_tenant_messages_received(tenant);
     // A `$delayed/<secs>/<topic>` publish is authorised on the inner
     // target topic: the rules, the databases and the webhook decide on the
     // topic that the message reaches, never on the marker name. The
@@ -10893,13 +10903,13 @@ async fn apply_disconnect(frame: &BrokerFrame, shared: &Shared) -> Vec<(u64, Bro
     let Some(will) = will else {
         return Vec::new();
     };
-    publish_session_last_will(
+    will_delay::arm_or_publish_will(
         shared,
         &session,
         &tenant,
-        username.as_deref(),
-        verified_username.as_deref(),
-        peerhost.as_deref(),
+        username,
+        verified_username,
+        peerhost,
         will,
     )
     .await
@@ -11805,6 +11815,7 @@ fn start_background_tasks(shared: &Shared) {
     // running consumers. The task reads one bounded snapshot off the
     // publish path and stops an old consumer before it starts a new one.
     source_runtime::spawn(shared.clone());
+    will_delay::spawn(shared.clone());
 }
 
 /// Serve the management REST API on an already-bound listener.
@@ -11835,6 +11846,7 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
         .ok()
         .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
         .unwrap_or(true);
+    state.will_delay_tx = Some(shared.will_delay.api_sender());
     state.stats = shared.stats.clone();
     // Share the kernel's readiness flag (W1-27) so `GET /status` reports
     // the same atomic the kernel marks ready. One `Arc` clone, one load

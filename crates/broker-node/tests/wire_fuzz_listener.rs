@@ -732,7 +732,7 @@ async fn listener_wire_fuzz_stays_correct() {
     // Random illegal-order streams until the budget ends.
     let mut rng = Rng(seed | 1);
     let mut index: u64 = 0;
-    while Instant::now() < deadline {
+    while index == 0 || Instant::now() < deadline {
         let mut sock = dial(kernel.mqtt_port).await;
         let id = format!("fz-rand-{index}");
         let level = if rng.below(1) == 0 { 4 } else { 5 };

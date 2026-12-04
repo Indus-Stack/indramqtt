@@ -439,7 +439,7 @@ These broker functions read the current message and client. They take no payload
 
 | Function | What it does | Call shape |
 |---|---|---|
-| `getenv` | Environment value by name. Keys above 4 KiB yield null. | `getenv('REGION')` |
+| `getenv` | Environment value only for names in `INDRAMQTT_RULE_GETENV_ALLOWLIST`; other names and keys above 4 KiB yield null. | `getenv('REGION')` |
 | `random` | Random integer. | `random()` |
 | `uuid_v4` | New UUID text with hyphens. | `uuid_v4()` |
 | `uuid_v4_no_hyphen` | New UUID text without hyphens. | `uuid_v4_no_hyphen()` |

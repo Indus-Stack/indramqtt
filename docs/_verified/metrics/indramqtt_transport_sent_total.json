@@ -1,0 +1,9 @@
+{
+  "action": "Subscribe one client, publish from another, receive the frame, and read `GET /api/v1/metrics`.",
+  "config": "[auth]\nallow_anonymous = true\n",
+  "item": "indramqtt_transport_sent_total",
+  "kind": "setting",
+  "output": "transport_sent>=1",
+  "returncode": 0,
+  "verified": true
+}

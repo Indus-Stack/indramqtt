@@ -1,0 +1,7413 @@
+[
+  {
+    "id": "select_field_alias",
+    "covers": [
+      "clause:select",
+      "clause:alias",
+      "clause:from",
+      "op:field_access",
+      "action:republish"
+    ],
+    "sql": "SELECT payload.a AS val FROM \"rf01/c/select_alias\"",
+    "input": {
+      "topic": "rf01/c/select_alias",
+      "payload": {
+        "a": 42,
+        "b": 99
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/select_alias",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/select_alias",
+        "payload": {
+          "val": 42
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "nested_fields",
+    "covers": [
+      "op:field_access"
+    ],
+    "sql": "SELECT payload.user.profile.name AS uname FROM \"rf01/c/nested\"",
+    "input": {
+      "topic": "rf01/c/nested",
+      "payload": {
+        "user": {
+          "profile": {
+            "name": "alice"
+          }
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/nested",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/nested",
+        "payload": {
+          "uname": "alice"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "array_index_1based",
+    "covers": [
+      "op:array_index"
+    ],
+    "sql": "SELECT payload.arr[1] AS first, payload.arr[2] AS second FROM \"rf01/c/array\"",
+    "input": {
+      "topic": "rf01/c/array",
+      "payload": {
+        "arr": [
+          "alpha",
+          "beta",
+          "gamma"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/array",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/array",
+        "payload": {
+          "second": "beta",
+          "first": "alpha"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "arithmetic_ops",
+    "covers": [
+      "op:add",
+      "op:sub",
+      "op:mul",
+      "op:div",
+      "op:unary_neg",
+      "op:unary_pos"
+    ],
+    "sql": "SELECT payload.a + payload.b AS add_v, payload.a - payload.b AS sub_v, payload.a * payload.b AS mul_v, payload.a / payload.b AS div_v, -payload.b AS neg_v, +payload.b AS pos_v FROM \"rf01/c/arith\"",
+    "input": {
+      "topic": "rf01/c/arith",
+      "payload": {
+        "a": 10,
+        "b": 3
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/arith",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/arith",
+        "payload": {
+          "sub_v": 7,
+          "pos_v": 3,
+          "neg_v": -3,
+          "mul_v": 30,
+          "div_v": 3.3333333333333335,
+          "add_v": 13
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "string_concat",
+    "covers": [],
+    "sql": "SELECT concat(payload.first, payload.last) AS full FROM \"rf01/c/concat\"",
+    "input": {
+      "topic": "rf01/c/concat",
+      "payload": {
+        "first": "indra",
+        "last": "mqtt"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/concat",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/concat",
+        "payload": {
+          "full": "indramqtt"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "where_eq_match",
+    "covers": [
+      "clause:where",
+      "op:eq"
+    ],
+    "sql": "SELECT payload.v AS v FROM \"rf01/c/eq\" WHERE payload.v = 7",
+    "input": {
+      "topic": "rf01/c/eq",
+      "payload": {
+        "v": 7
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/eq",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/eq",
+        "payload": {
+          "v": 7
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "where_neq_match",
+    "covers": [
+      "op:neq"
+    ],
+    "sql": "SELECT payload.v AS v FROM \"rf01/c/neq\" WHERE payload.v != 7",
+    "input": {
+      "topic": "rf01/c/neq",
+      "payload": {
+        "v": 8
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/neq",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/neq",
+        "payload": {
+          "v": 8
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "where_lt_lte_gt_gte",
+    "covers": [
+      "op:lt",
+      "op:lte",
+      "op:gt",
+      "op:gte",
+      "op:and"
+    ],
+    "sql": "SELECT payload.v AS v FROM \"rf01/c/cmp\" WHERE payload.v > 4 AND payload.v >= 5 AND payload.v < 6 AND payload.v <= 5",
+    "input": {
+      "topic": "rf01/c/cmp",
+      "payload": {
+        "v": 5
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/cmp",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/cmp",
+        "payload": {
+          "v": 5
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "where_or_not",
+    "covers": [
+      "op:or",
+      "op:not"
+    ],
+    "sql": "SELECT payload.v AS v FROM \"rf01/c/ornot\" WHERE (payload.v = 1 OR payload.v = 2) AND NOT (payload.v = 1)",
+    "input": {
+      "topic": "rf01/c/ornot",
+      "payload": {
+        "v": 2
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/ornot",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/ornot",
+        "payload": {
+          "v": 2
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "where_topic_match",
+    "covers": [
+      "op:topic_match"
+    ],
+    "sql": "SELECT topic AS t, payload.v AS v FROM \"rf01/c/tmatch/#\" WHERE topic =~ 'rf01/c/tmatch/+/temp'",
+    "input": {
+      "topic": "rf01/c/tmatch/room1/temp",
+      "payload": {
+        "v": 21
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/tmatch",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/tmatch",
+        "payload": {
+          "v": 21,
+          "t": "rf01/c/tmatch/room1/temp"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "where_in",
+    "covers": [
+      "op:in"
+    ],
+    "sql": "SELECT payload.v AS v FROM \"rf01/c/in\" WHERE payload.v IN ('a', 'b')",
+    "input": {
+      "topic": "rf01/c/in",
+      "payload": {
+        "v": "b"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/in",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/in",
+        "payload": {
+          "v": "b"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "case_when_else",
+    "covers": [
+      "clause:case_when"
+    ],
+    "sql": "SELECT CASE WHEN payload.v > 10 THEN 'high' WHEN payload.v = 10 THEN 'eq' ELSE 'low' END AS lvl FROM \"rf01/c/case\"",
+    "input": {
+      "topic": "rf01/c/case",
+      "payload": {
+        "v": 10
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/case",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/case",
+        "payload": {
+          "lvl": "eq"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "foreach_do_incase",
+    "covers": [
+      "clause:do",
+      "clause:incase"
+    ],
+    "sql": "FOREACH payload.items DO item.n AS n INCASE item.n > 1 FROM \"rf01/c/foreach_do\"",
+    "input": {
+      "topic": "rf01/c/foreach_do",
+      "payload": {
+        "items": [
+          {
+            "n": 1
+          },
+          {
+            "n": 2
+          },
+          {
+            "n": 3
+          }
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf01/out/foreach_do",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf01/out/foreach_do",
+        "payload": {
+          "n": 2
+        },
+        "qos": 0,
+        "retain": false
+      },
+      {
+        "topic": "rf01/out/foreach_do",
+        "payload": {
+          "n": 3
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitnot_norm",
+    "covers": [
+      "fn:bitnot(i)"
+    ],
+    "sql": "SELECT bitnot(payload.i) AS v FROM \"rf2_03/bitnot/norm\"",
+    "input": {
+      "topic": "rf2_03/bitnot/norm",
+      "payload": {
+        "i": 5
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitnot/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitnot/norm",
+        "payload": {
+          "v": -6
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitnot_zero",
+    "covers": [
+      "fn:bitnot(i)"
+    ],
+    "sql": "SELECT bitnot(payload.i) AS v FROM \"rf2_03/bitnot/zero\"",
+    "input": {
+      "topic": "rf2_03/bitnot/zero",
+      "payload": {
+        "i": 0
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitnot/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitnot/zero",
+        "payload": {
+          "v": -1
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitnot_neg",
+    "covers": [
+      "fn:bitnot(i)"
+    ],
+    "sql": "SELECT bitnot(payload.i) AS v FROM \"rf2_03/bitnot/neg\"",
+    "input": {
+      "topic": "rf2_03/bitnot/neg",
+      "payload": {
+        "i": -1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitnot/neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitnot/neg",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitnot_large",
+    "covers": [
+      "fn:bitnot(i)"
+    ],
+    "sql": "SELECT bitnot(payload.i) AS v FROM \"rf2_03/bitnot/large\"",
+    "input": {
+      "topic": "rf2_03/bitnot/large",
+      "payload": {
+        "i": 9223372036854775807
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitnot/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitnot/large",
+        "payload": {
+          "v": -9223372036854775808
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitand_norm",
+    "covers": [
+      "fn:bitand(x, y)"
+    ],
+    "sql": "SELECT bitand(payload.x, payload.y) AS v FROM \"rf2_03/bitand/norm\"",
+    "input": {
+      "topic": "rf2_03/bitand/norm",
+      "payload": {
+        "x": 12,
+        "y": 10
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitand/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitand/norm",
+        "payload": {
+          "v": 8
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitand_zero",
+    "covers": [
+      "fn:bitand(x, y)"
+    ],
+    "sql": "SELECT bitand(payload.x, payload.y) AS v FROM \"rf2_03/bitand/zero\"",
+    "input": {
+      "topic": "rf2_03/bitand/zero",
+      "payload": {
+        "x": 0,
+        "y": 255
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitand/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitand/zero",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitand_neg",
+    "covers": [
+      "fn:bitand(x, y)"
+    ],
+    "sql": "SELECT bitand(payload.x, payload.y) AS v FROM \"rf2_03/bitand/neg\"",
+    "input": {
+      "topic": "rf2_03/bitand/neg",
+      "payload": {
+        "x": -1,
+        "y": 15
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitand/neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitand/neg",
+        "payload": {
+          "v": 15
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitand_large",
+    "covers": [
+      "fn:bitand(x, y)"
+    ],
+    "sql": "SELECT bitand(payload.x, payload.y) AS v FROM \"rf2_03/bitand/large\"",
+    "input": {
+      "topic": "rf2_03/bitand/large",
+      "payload": {
+        "x": 9223372036854775807,
+        "y": 15
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitand/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitand/large",
+        "payload": {
+          "v": 15
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitor_norm",
+    "covers": [
+      "fn:bitor(x, y)"
+    ],
+    "sql": "SELECT bitor(payload.x, payload.y) AS v FROM \"rf2_03/bitor/norm\"",
+    "input": {
+      "topic": "rf2_03/bitor/norm",
+      "payload": {
+        "x": 12,
+        "y": 10
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitor/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitor/norm",
+        "payload": {
+          "v": 14
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitor_zero",
+    "covers": [
+      "fn:bitor(x, y)"
+    ],
+    "sql": "SELECT bitor(payload.x, payload.y) AS v FROM \"rf2_03/bitor/zero\"",
+    "input": {
+      "topic": "rf2_03/bitor/zero",
+      "payload": {
+        "x": 0,
+        "y": 0
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitor/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitor/zero",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitor_neg",
+    "covers": [
+      "fn:bitor(x, y)"
+    ],
+    "sql": "SELECT bitor(payload.x, payload.y) AS v FROM \"rf2_03/bitor/neg\"",
+    "input": {
+      "topic": "rf2_03/bitor/neg",
+      "payload": {
+        "x": -8,
+        "y": 3
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitor/neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitor/neg",
+        "payload": {
+          "v": -5
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitor_large",
+    "covers": [
+      "fn:bitor(x, y)"
+    ],
+    "sql": "SELECT bitor(payload.x, payload.y) AS v FROM \"rf2_03/bitor/large\"",
+    "input": {
+      "topic": "rf2_03/bitor/large",
+      "payload": {
+        "x": 9223372036854775800,
+        "y": 7
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitor/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitor/large",
+        "payload": {
+          "v": 9223372036854775807
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitxor_norm",
+    "covers": [
+      "fn:bitxor(x, y)"
+    ],
+    "sql": "SELECT bitxor(payload.x, payload.y) AS v FROM \"rf2_03/bitxor/norm\"",
+    "input": {
+      "topic": "rf2_03/bitxor/norm",
+      "payload": {
+        "x": 12,
+        "y": 10
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitxor/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitxor/norm",
+        "payload": {
+          "v": 6
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitxor_zero",
+    "covers": [
+      "fn:bitxor(x, y)"
+    ],
+    "sql": "SELECT bitxor(payload.x, payload.y) AS v FROM \"rf2_03/bitxor/zero\"",
+    "input": {
+      "topic": "rf2_03/bitxor/zero",
+      "payload": {
+        "x": 42,
+        "y": 0
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitxor/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitxor/zero",
+        "payload": {
+          "v": 42
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitxor_neg",
+    "covers": [
+      "fn:bitxor(x, y)"
+    ],
+    "sql": "SELECT bitxor(payload.x, payload.y) AS v FROM \"rf2_03/bitxor/neg\"",
+    "input": {
+      "topic": "rf2_03/bitxor/neg",
+      "payload": {
+        "x": -1,
+        "y": 5
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitxor/neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitxor/neg",
+        "payload": {
+          "v": -6
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitxor_large",
+    "covers": [
+      "fn:bitxor(x, y)"
+    ],
+    "sql": "SELECT bitxor(payload.x, payload.y) AS v FROM \"rf2_03/bitxor/large\"",
+    "input": {
+      "topic": "rf2_03/bitxor/large",
+      "payload": {
+        "x": 9223372036854775807,
+        "y": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitxor/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitxor/large",
+        "payload": {
+          "v": 9223372036854775806
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsl_norm",
+    "covers": [
+      "fn:bitsl(x, n)"
+    ],
+    "sql": "SELECT bitsl(payload.x, payload.n) AS v FROM \"rf2_03/bitsl/norm\"",
+    "input": {
+      "topic": "rf2_03/bitsl/norm",
+      "payload": {
+        "x": 3,
+        "n": 4
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsl/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsl/norm",
+        "payload": {
+          "v": 48
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsl_zero",
+    "covers": [
+      "fn:bitsl(x, n)"
+    ],
+    "sql": "SELECT bitsl(payload.x, payload.n) AS v FROM \"rf2_03/bitsl/zero\"",
+    "input": {
+      "topic": "rf2_03/bitsl/zero",
+      "payload": {
+        "x": 5,
+        "n": 0
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsl/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsl/zero",
+        "payload": {
+          "v": 5
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsl_neg_val",
+    "covers": [
+      "fn:bitsl(x, n)"
+    ],
+    "sql": "SELECT bitsl(payload.x, payload.n) AS v FROM \"rf2_03/bitsl/neg_val\"",
+    "input": {
+      "topic": "rf2_03/bitsl/neg_val",
+      "payload": {
+        "x": -3,
+        "n": 2
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsl/neg_val",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsl/neg_val",
+        "payload": {
+          "v": -12
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsl_large",
+    "covers": [
+      "fn:bitsl(x, n)"
+    ],
+    "sql": "SELECT bitsl(payload.x, payload.n) AS v FROM \"rf2_03/bitsl/large\"",
+    "input": {
+      "topic": "rf2_03/bitsl/large",
+      "payload": {
+        "x": 1,
+        "n": 62
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsl/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsl/large",
+        "payload": {
+          "v": 4611686018427387904
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsr_norm",
+    "covers": [
+      "fn:bitsr(x, n)"
+    ],
+    "sql": "SELECT bitsr(payload.x, payload.n) AS v FROM \"rf2_03/bitsr/norm\"",
+    "input": {
+      "topic": "rf2_03/bitsr/norm",
+      "payload": {
+        "x": 16,
+        "n": 2
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsr/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsr/norm",
+        "payload": {
+          "v": 4
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsr_zero",
+    "covers": [
+      "fn:bitsr(x, n)"
+    ],
+    "sql": "SELECT bitsr(payload.x, payload.n) AS v FROM \"rf2_03/bitsr/zero\"",
+    "input": {
+      "topic": "rf2_03/bitsr/zero",
+      "payload": {
+        "x": 5,
+        "n": 0
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsr/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsr/zero",
+        "payload": {
+          "v": 5
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsr_neg_val",
+    "covers": [
+      "fn:bitsr(x, n)"
+    ],
+    "sql": "SELECT bitsr(payload.x, payload.n) AS v FROM \"rf2_03/bitsr/neg_val\"",
+    "input": {
+      "topic": "rf2_03/bitsr/neg_val",
+      "payload": {
+        "x": -16,
+        "n": 2
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsr/neg_val",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsr/neg_val",
+        "payload": {
+          "v": -4
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsr_large",
+    "covers": [
+      "fn:bitsr(x, n)"
+    ],
+    "sql": "SELECT bitsr(payload.x, payload.n) AS v FROM \"rf2_03/bitsr/large\"",
+    "input": {
+      "topic": "rf2_03/bitsr/large",
+      "payload": {
+        "x": 9223372036854775807,
+        "n": 62
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsr/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsr/large",
+        "payload": {
+          "v": 1
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsize_norm",
+    "covers": [
+      "fn:bitsize(b)"
+    ],
+    "sql": "SELECT bitsize(payload.b) AS v FROM \"rf2_03/bitsize/norm\"",
+    "input": {
+      "topic": "rf2_03/bitsize/norm",
+      "payload": {
+        "b": "hello"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsize/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsize/norm",
+        "payload": {
+          "v": 40
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsize_empty",
+    "covers": [
+      "fn:bitsize(b)"
+    ],
+    "sql": "SELECT bitsize(payload.b) AS v FROM \"rf2_03/bitsize/empty\"",
+    "input": {
+      "topic": "rf2_03/bitsize/empty",
+      "payload": {
+        "b": ""
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsize/empty",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsize/empty",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsize_unicode",
+    "covers": [
+      "fn:bitsize(b)"
+    ],
+    "sql": "SELECT bitsize(payload.b) AS v FROM \"rf2_03/bitsize/unicode\"",
+    "input": {
+      "topic": "rf2_03/bitsize/unicode",
+      "payload": {
+        "b": "héllo"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsize/unicode",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsize/unicode",
+        "payload": {
+          "v": 48
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bitsize_large",
+    "covers": [
+      "fn:bitsize(b)"
+    ],
+    "sql": "SELECT bitsize(payload.b) AS v FROM \"rf2_03/bitsize/large\"",
+    "input": {
+      "topic": "rf2_03/bitsize/large",
+      "payload": {
+        "b": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bitsize/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bitsize/large",
+        "payload": {
+          "v": 800
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bytesize_norm",
+    "covers": [
+      "fn:bytesize(b)"
+    ],
+    "sql": "SELECT bytesize(payload.b) AS v FROM \"rf2_03/bytesize/norm\"",
+    "input": {
+      "topic": "rf2_03/bytesize/norm",
+      "payload": {
+        "b": "hello"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bytesize/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bytesize/norm",
+        "payload": {
+          "v": 5
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bytesize_empty",
+    "covers": [
+      "fn:bytesize(b)"
+    ],
+    "sql": "SELECT bytesize(payload.b) AS v FROM \"rf2_03/bytesize/empty\"",
+    "input": {
+      "topic": "rf2_03/bytesize/empty",
+      "payload": {
+        "b": ""
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bytesize/empty",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bytesize/empty",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bytesize_unicode",
+    "covers": [
+      "fn:bytesize(b)"
+    ],
+    "sql": "SELECT bytesize(payload.b) AS v FROM \"rf2_03/bytesize/unicode\"",
+    "input": {
+      "topic": "rf2_03/bytesize/unicode",
+      "payload": {
+        "b": "héllo"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bytesize/unicode",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bytesize/unicode",
+        "payload": {
+          "v": 6
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_bytesize_large",
+    "covers": [
+      "fn:bytesize(b)"
+    ],
+    "sql": "SELECT bytesize(payload.b) AS v FROM \"rf2_03/bytesize/large\"",
+    "input": {
+      "topic": "rf2_03/bytesize/large",
+      "payload": {
+        "b": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/bytesize/large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/bytesize/large",
+        "payload": {
+          "v": 100
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits2_norm",
+    "covers": [
+      "fn:subbits(b, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 8) AS v FROM \"rf2_03/subbits2/norm\"",
+    "input": {
+      "topic": "rf2_03/subbits2/norm",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits2/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits2/norm",
+        "payload": {
+          "v": 65
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits2_nibble",
+    "covers": [
+      "fn:subbits(b, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 4) AS v FROM \"rf2_03/subbits2/nibble\"",
+    "input": {
+      "topic": "rf2_03/subbits2/nibble",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits2/nibble",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits2/nibble",
+        "payload": {
+          "v": 4
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits2_zero",
+    "covers": [
+      "fn:subbits(b, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 0) AS v FROM \"rf2_03/subbits2/zero\"",
+    "input": {
+      "topic": "rf2_03/subbits2/zero",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits2/zero",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits2/zero",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits2_clamp",
+    "covers": [
+      "fn:subbits(b, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 32) AS v FROM \"rf2_03/subbits2/clamp\"",
+    "input": {
+      "topic": "rf2_03/subbits2/clamp",
+      "payload": {
+        "b": "A"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits2/clamp",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits2/clamp",
+        "payload": {
+          "v": 65
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits2_unicode",
+    "covers": [
+      "fn:subbits(b, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 8) AS v FROM \"rf2_03/subbits2/unicode\"",
+    "input": {
+      "topic": "rf2_03/subbits2/unicode",
+      "payload": {
+        "b": "é"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits2/unicode",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits2/unicode",
+        "payload": {
+          "v": 195
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits3_norm",
+    "covers": [
+      "fn:subbits(b, start, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 9, 8) AS v FROM \"rf2_03/subbits3/norm\"",
+    "input": {
+      "topic": "rf2_03/subbits3/norm",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits3/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits3/norm",
+        "payload": {
+          "v": 66
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits3_nibble",
+    "covers": [
+      "fn:subbits(b, start, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 5, 4) AS v FROM \"rf2_03/subbits3/nibble\"",
+    "input": {
+      "topic": "rf2_03/subbits3/nibble",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits3/nibble",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits3/nibble",
+        "payload": {
+          "v": 1
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits3_zero_len",
+    "covers": [
+      "fn:subbits(b, start, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 0) AS v FROM \"rf2_03/subbits3/zero_len\"",
+    "input": {
+      "topic": "rf2_03/subbits3/zero_len",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits3/zero_len",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits3/zero_len",
+        "payload": {
+          "v": 0
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits3_unicode",
+    "covers": [
+      "fn:subbits(b, start, len)"
+    ],
+    "sql": "SELECT subbits(payload.b, 9, 8) AS v FROM \"rf2_03/subbits3/unicode\"",
+    "input": {
+      "topic": "rf2_03/subbits3/unicode",
+      "payload": {
+        "b": "é"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits3/unicode",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits3/unicode",
+        "payload": {
+          "v": 169
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits4_int",
+    "covers": [
+      "fn:subbits(b, start, len, type)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 16, 'integer') AS v FROM \"rf2_03/subbits4/int\"",
+    "input": {
+      "topic": "rf2_03/subbits4/int",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits4/int",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits4/int",
+        "payload": {
+          "v": 16706
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits4_float",
+    "covers": [
+      "fn:subbits(b, start, len, type)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 32, 'float') AS v FROM \"rf2_03/subbits4/float\"",
+    "input": {
+      "topic": "rf2_03/subbits4/float",
+      "payload": {
+        "b": "ABCD"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits4/float",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits4/float",
+        "payload": {
+          "v": 12.141422271728516
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits4_float64",
+    "covers": [
+      "fn:subbits(b, start, len, type)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 64, 'float') AS v FROM \"rf2_03/subbits4/float64\"",
+    "input": {
+      "topic": "rf2_03/subbits4/float64",
+      "payload": {
+        "b": "ABCDEFGH"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits4/float64",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits4/float64",
+        "payload": {
+          "v": 2393736.541207228
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits5_unsigned",
+    "covers": [
+      "fn:subbits(b, start, len, type, signedness)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 8, 'integer', 'unsigned') AS v FROM \"rf2_03/subbits5/unsigned\"",
+    "input": {
+      "topic": "rf2_03/subbits5/unsigned",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits5/unsigned",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits5/unsigned",
+        "payload": {
+          "v": 65
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits5_signed_pos",
+    "covers": [
+      "fn:subbits(b, start, len, type, signedness)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 8, 'integer', 'signed') AS v FROM \"rf2_03/subbits5/signed_pos\"",
+    "input": {
+      "topic": "rf2_03/subbits5/signed_pos",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits5/signed_pos",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits5/signed_pos",
+        "payload": {
+          "v": 65
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits5_signed_neg",
+    "covers": [
+      "fn:subbits(b, start, len, type, signedness)"
+    ],
+    "sql": "SELECT subbits(payload.b, 2, 7, 'integer', 'signed') AS v FROM \"rf2_03/subbits5/signed_neg\"",
+    "input": {
+      "topic": "rf2_03/subbits5/signed_neg",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits5/signed_neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits5/signed_neg",
+        "payload": {
+          "v": -63
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits6_big",
+    "covers": [
+      "fn:subbits(b, start, len, type, signedness, endianness)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 16, 'integer', 'unsigned', 'big') AS v FROM \"rf2_03/subbits6/big\"",
+    "input": {
+      "topic": "rf2_03/subbits6/big",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits6/big",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits6/big",
+        "payload": {
+          "v": 16706
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits6_little",
+    "covers": [
+      "fn:subbits(b, start, len, type, signedness, endianness)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 16, 'integer', 'unsigned', 'little') AS v FROM \"rf2_03/subbits6/little\"",
+    "input": {
+      "topic": "rf2_03/subbits6/little",
+      "payload": {
+        "b": "AB"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits6/little",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits6/little",
+        "payload": {
+          "v": 16961
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_03_subbits6_float_little",
+    "covers": [
+      "fn:subbits(b, start, len, type, signedness, endianness)"
+    ],
+    "sql": "SELECT subbits(payload.b, 1, 32, 'float', 'signed', 'little') AS v FROM \"rf2_03/subbits6/float_little\"",
+    "input": {
+      "topic": "rf2_03/subbits6/float_little",
+      "payload": {
+        "b": "ABCD"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_03/out/subbits6/float_little",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_03/out/subbits6/float_little",
+        "payload": {
+          "v": 781.0352172851562
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_null",
+    "covers": [
+      "fn:is_null"
+    ],
+    "sql": "SELECT is_null(payload.n) AS on_null, is_null(payload.missing) AS on_missing, is_null(payload.s) AS on_str, is_null(payload.empty_s) AS on_empty_str, is_null(payload.uni) AS on_unicode, is_null(payload.z) AS on_zero, is_null(payload.zero_f) AS on_zero_f, is_null(payload.neg) AS on_neg, is_null(payload.neg_f) AS on_neg_f, is_null(payload.big) AS on_big, is_null(payload.big_f) AS on_big_f, is_null(payload.f) AS on_float, is_null(payload.b_true) AS on_true, is_null(payload.b_false) AS on_false, is_null(payload.arr_empty) AS on_arr_empty, is_null(payload.arr_full) AS on_arr_full, is_null(payload.obj_empty) AS on_obj_empty, is_null(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_null\"",
+    "input": {
+      "topic": "rf2_05/c/is_null",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_null",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": false,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": false,
+          "on_neg": false,
+          "on_missing": true,
+          "on_float": false,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": false,
+          "on_big": false,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_null_var",
+    "covers": [
+      "fn:is_null_var"
+    ],
+    "sql": "SELECT is_null_var(payload.n) AS on_null, is_null_var(payload.missing) AS on_missing, is_null_var(payload.s) AS on_str, is_null_var(payload.empty_s) AS on_empty_str, is_null_var(payload.uni) AS on_unicode, is_null_var(payload.z) AS on_zero, is_null_var(payload.zero_f) AS on_zero_f, is_null_var(payload.neg) AS on_neg, is_null_var(payload.neg_f) AS on_neg_f, is_null_var(payload.big) AS on_big, is_null_var(payload.big_f) AS on_big_f, is_null_var(payload.f) AS on_float, is_null_var(payload.b_true) AS on_true, is_null_var(payload.b_false) AS on_false, is_null_var(payload.arr_empty) AS on_arr_empty, is_null_var(payload.arr_full) AS on_arr_full, is_null_var(payload.obj_empty) AS on_obj_empty, is_null_var(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_null_var\"",
+    "input": {
+      "topic": "rf2_05/c/is_null_var",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_null_var",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_null_var",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": false,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": true,
+          "on_neg_f": false,
+          "on_neg": false,
+          "on_missing": true,
+          "on_float": false,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": false,
+          "on_big": false,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_not_null",
+    "covers": [
+      "fn:is_not_null"
+    ],
+    "sql": "SELECT is_not_null(payload.n) AS on_null, is_not_null(payload.missing) AS on_missing, is_not_null(payload.s) AS on_str, is_not_null(payload.empty_s) AS on_empty_str, is_not_null(payload.uni) AS on_unicode, is_not_null(payload.z) AS on_zero, is_not_null(payload.zero_f) AS on_zero_f, is_not_null(payload.neg) AS on_neg, is_not_null(payload.neg_f) AS on_neg_f, is_not_null(payload.big) AS on_big, is_not_null(payload.big_f) AS on_big_f, is_not_null(payload.f) AS on_float, is_not_null(payload.b_true) AS on_true, is_not_null(payload.b_false) AS on_false, is_not_null(payload.arr_empty) AS on_arr_empty, is_not_null(payload.arr_full) AS on_arr_full, is_not_null(payload.obj_empty) AS on_obj_empty, is_not_null(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_not_null\"",
+    "input": {
+      "topic": "rf2_05/c/is_not_null",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_not_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_not_null",
+        "payload": {
+          "on_zero_f": true,
+          "on_zero": true,
+          "on_unicode": true,
+          "on_true": true,
+          "on_str": true,
+          "on_obj_full": true,
+          "on_obj_empty": true,
+          "on_null": true,
+          "on_neg_f": true,
+          "on_neg": true,
+          "on_missing": false,
+          "on_float": true,
+          "on_false": true,
+          "on_empty_str": true,
+          "on_big_f": true,
+          "on_big": true,
+          "on_arr_full": true,
+          "on_arr_empty": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_not_null_var",
+    "covers": [
+      "fn:is_not_null_var"
+    ],
+    "sql": "SELECT is_not_null_var(payload.n) AS on_null, is_not_null_var(payload.missing) AS on_missing, is_not_null_var(payload.s) AS on_str, is_not_null_var(payload.empty_s) AS on_empty_str, is_not_null_var(payload.uni) AS on_unicode, is_not_null_var(payload.z) AS on_zero, is_not_null_var(payload.zero_f) AS on_zero_f, is_not_null_var(payload.neg) AS on_neg, is_not_null_var(payload.neg_f) AS on_neg_f, is_not_null_var(payload.big) AS on_big, is_not_null_var(payload.big_f) AS on_big_f, is_not_null_var(payload.f) AS on_float, is_not_null_var(payload.b_true) AS on_true, is_not_null_var(payload.b_false) AS on_false, is_not_null_var(payload.arr_empty) AS on_arr_empty, is_not_null_var(payload.arr_full) AS on_arr_full, is_not_null_var(payload.obj_empty) AS on_obj_empty, is_not_null_var(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_not_null_var\"",
+    "input": {
+      "topic": "rf2_05/c/is_not_null_var",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_not_null_var",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_not_null_var",
+        "payload": {
+          "on_zero_f": true,
+          "on_zero": true,
+          "on_unicode": true,
+          "on_true": true,
+          "on_str": true,
+          "on_obj_full": true,
+          "on_obj_empty": true,
+          "on_null": false,
+          "on_neg_f": true,
+          "on_neg": true,
+          "on_missing": false,
+          "on_float": true,
+          "on_false": true,
+          "on_empty_str": true,
+          "on_big_f": true,
+          "on_big": true,
+          "on_arr_full": true,
+          "on_arr_empty": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_str",
+    "covers": [
+      "fn:is_str"
+    ],
+    "sql": "SELECT is_str(payload.n) AS on_null, is_str(payload.missing) AS on_missing, is_str(payload.s) AS on_str, is_str(payload.empty_s) AS on_empty_str, is_str(payload.uni) AS on_unicode, is_str(payload.z) AS on_zero, is_str(payload.zero_f) AS on_zero_f, is_str(payload.neg) AS on_neg, is_str(payload.neg_f) AS on_neg_f, is_str(payload.big) AS on_big, is_str(payload.big_f) AS on_big_f, is_str(payload.f) AS on_float, is_str(payload.b_true) AS on_true, is_str(payload.b_false) AS on_false, is_str(payload.arr_empty) AS on_arr_empty, is_str(payload.arr_full) AS on_arr_full, is_str(payload.obj_empty) AS on_obj_empty, is_str(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_str\"",
+    "input": {
+      "topic": "rf2_05/c/is_str",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_str",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_str",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": false,
+          "on_unicode": true,
+          "on_true": false,
+          "on_str": true,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": false,
+          "on_neg": false,
+          "on_missing": false,
+          "on_float": false,
+          "on_false": false,
+          "on_empty_str": true,
+          "on_big_f": false,
+          "on_big": false,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_bool",
+    "covers": [
+      "fn:is_bool"
+    ],
+    "sql": "SELECT is_bool(payload.n) AS on_null, is_bool(payload.missing) AS on_missing, is_bool(payload.s) AS on_str, is_bool(payload.empty_s) AS on_empty_str, is_bool(payload.uni) AS on_unicode, is_bool(payload.z) AS on_zero, is_bool(payload.zero_f) AS on_zero_f, is_bool(payload.neg) AS on_neg, is_bool(payload.neg_f) AS on_neg_f, is_bool(payload.big) AS on_big, is_bool(payload.big_f) AS on_big_f, is_bool(payload.f) AS on_float, is_bool(payload.b_true) AS on_true, is_bool(payload.b_false) AS on_false, is_bool(payload.arr_empty) AS on_arr_empty, is_bool(payload.arr_full) AS on_arr_full, is_bool(payload.obj_empty) AS on_obj_empty, is_bool(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_bool\"",
+    "input": {
+      "topic": "rf2_05/c/is_bool",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_bool",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_bool",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": false,
+          "on_unicode": false,
+          "on_true": true,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": false,
+          "on_neg": false,
+          "on_missing": false,
+          "on_float": false,
+          "on_false": true,
+          "on_empty_str": false,
+          "on_big_f": false,
+          "on_big": false,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_int",
+    "covers": [
+      "fn:is_int"
+    ],
+    "sql": "SELECT is_int(payload.n) AS on_null, is_int(payload.missing) AS on_missing, is_int(payload.s) AS on_str, is_int(payload.empty_s) AS on_empty_str, is_int(payload.uni) AS on_unicode, is_int(payload.z) AS on_zero, is_int(payload.zero_f) AS on_zero_f, is_int(payload.neg) AS on_neg, is_int(payload.neg_f) AS on_neg_f, is_int(payload.big) AS on_big, is_int(payload.big_f) AS on_big_f, is_int(payload.f) AS on_float, is_int(payload.b_true) AS on_true, is_int(payload.b_false) AS on_false, is_int(payload.arr_empty) AS on_arr_empty, is_int(payload.arr_full) AS on_arr_full, is_int(payload.obj_empty) AS on_obj_empty, is_int(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_int\"",
+    "input": {
+      "topic": "rf2_05/c/is_int",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_int",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_int",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": true,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": false,
+          "on_neg": true,
+          "on_missing": false,
+          "on_float": false,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": false,
+          "on_big": true,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_float",
+    "covers": [
+      "fn:is_float"
+    ],
+    "sql": "SELECT is_float(payload.n) AS on_null, is_float(payload.missing) AS on_missing, is_float(payload.s) AS on_str, is_float(payload.empty_s) AS on_empty_str, is_float(payload.uni) AS on_unicode, is_float(payload.z) AS on_zero, is_float(payload.zero_f) AS on_zero_f, is_float(payload.neg) AS on_neg, is_float(payload.neg_f) AS on_neg_f, is_float(payload.big) AS on_big, is_float(payload.big_f) AS on_big_f, is_float(payload.f) AS on_float, is_float(payload.b_true) AS on_true, is_float(payload.b_false) AS on_false, is_float(payload.arr_empty) AS on_arr_empty, is_float(payload.arr_full) AS on_arr_full, is_float(payload.obj_empty) AS on_obj_empty, is_float(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_float\"",
+    "input": {
+      "topic": "rf2_05/c/is_float",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_float",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_float",
+        "payload": {
+          "on_zero_f": true,
+          "on_zero": false,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": true,
+          "on_neg": false,
+          "on_missing": false,
+          "on_float": true,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": true,
+          "on_big": false,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_num",
+    "covers": [
+      "fn:is_num"
+    ],
+    "sql": "SELECT is_num(payload.n) AS on_null, is_num(payload.missing) AS on_missing, is_num(payload.s) AS on_str, is_num(payload.empty_s) AS on_empty_str, is_num(payload.uni) AS on_unicode, is_num(payload.z) AS on_zero, is_num(payload.zero_f) AS on_zero_f, is_num(payload.neg) AS on_neg, is_num(payload.neg_f) AS on_neg_f, is_num(payload.big) AS on_big, is_num(payload.big_f) AS on_big_f, is_num(payload.f) AS on_float, is_num(payload.b_true) AS on_true, is_num(payload.b_false) AS on_false, is_num(payload.arr_empty) AS on_arr_empty, is_num(payload.arr_full) AS on_arr_full, is_num(payload.obj_empty) AS on_obj_empty, is_num(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_num\"",
+    "input": {
+      "topic": "rf2_05/c/is_num",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_num",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_num",
+        "payload": {
+          "on_zero_f": true,
+          "on_zero": true,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": true,
+          "on_neg": true,
+          "on_missing": false,
+          "on_float": true,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": true,
+          "on_big": true,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_map",
+    "covers": [
+      "fn:is_map"
+    ],
+    "sql": "SELECT is_map(payload.n) AS on_null, is_map(payload.missing) AS on_missing, is_map(payload.s) AS on_str, is_map(payload.empty_s) AS on_empty_str, is_map(payload.uni) AS on_unicode, is_map(payload.z) AS on_zero, is_map(payload.zero_f) AS on_zero_f, is_map(payload.neg) AS on_neg, is_map(payload.neg_f) AS on_neg_f, is_map(payload.big) AS on_big, is_map(payload.big_f) AS on_big_f, is_map(payload.f) AS on_float, is_map(payload.b_true) AS on_true, is_map(payload.b_false) AS on_false, is_map(payload.arr_empty) AS on_arr_empty, is_map(payload.arr_full) AS on_arr_full, is_map(payload.obj_empty) AS on_obj_empty, is_map(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_map\"",
+    "input": {
+      "topic": "rf2_05/c/is_map",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_map",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_map",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": false,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": true,
+          "on_obj_empty": true,
+          "on_null": false,
+          "on_neg_f": false,
+          "on_neg": false,
+          "on_missing": false,
+          "on_float": false,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": false,
+          "on_big": false,
+          "on_arr_full": false,
+          "on_arr_empty": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_array",
+    "covers": [
+      "fn:is_array"
+    ],
+    "sql": "SELECT is_array(payload.n) AS on_null, is_array(payload.missing) AS on_missing, is_array(payload.s) AS on_str, is_array(payload.empty_s) AS on_empty_str, is_array(payload.uni) AS on_unicode, is_array(payload.z) AS on_zero, is_array(payload.zero_f) AS on_zero_f, is_array(payload.neg) AS on_neg, is_array(payload.neg_f) AS on_neg_f, is_array(payload.big) AS on_big, is_array(payload.big_f) AS on_big_f, is_array(payload.f) AS on_float, is_array(payload.b_true) AS on_true, is_array(payload.b_false) AS on_false, is_array(payload.arr_empty) AS on_arr_empty, is_array(payload.arr_full) AS on_arr_full, is_array(payload.obj_empty) AS on_obj_empty, is_array(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_array\"",
+    "input": {
+      "topic": "rf2_05/c/is_array",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_array",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_array",
+        "payload": {
+          "on_zero_f": false,
+          "on_zero": false,
+          "on_unicode": false,
+          "on_true": false,
+          "on_str": false,
+          "on_obj_full": false,
+          "on_obj_empty": false,
+          "on_null": false,
+          "on_neg_f": false,
+          "on_neg": false,
+          "on_missing": false,
+          "on_float": false,
+          "on_false": false,
+          "on_empty_str": false,
+          "on_big_f": false,
+          "on_big": false,
+          "on_arr_full": true,
+          "on_arr_empty": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_empty",
+    "covers": [
+      "fn:is_empty"
+    ],
+    "sql": "SELECT is_empty(payload.empty_s) AS on_empty_str, is_empty(payload.arr_empty) AS on_arr_empty, is_empty(payload.arr_full) AS on_arr_full, is_empty(payload.obj_empty) AS on_obj_empty, is_empty(payload.obj_full) AS on_obj_full FROM \"rf2_05/c/is_empty\"",
+    "input": {
+      "topic": "rf2_05/c/is_empty",
+      "payload": {
+        "empty_s": "",
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_empty",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_05/out/is_empty",
+        "payload": {
+          "on_empty_str": true,
+          "on_arr_empty": true,
+          "on_arr_full": false,
+          "on_obj_empty": true,
+          "on_obj_full": false
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_05_is_empty_edges",
+    "covers": [
+      "fn:is_empty"
+    ],
+    "sql": "SELECT is_empty(payload.n) AS on_null, is_empty(payload.missing) AS on_missing, is_empty(payload.s) AS on_str, is_empty(payload.uni) AS on_unicode, is_empty(payload.z) AS on_zero, is_empty(payload.neg) AS on_neg, is_empty(payload.f) AS on_float, is_empty(payload.b_false) AS on_false FROM \"rf2_05/c/is_empty_edges\"",
+    "input": {
+      "topic": "rf2_05/c/is_empty_edges",
+      "payload": {
+        "n": null,
+        "s": "hello",
+        "empty_s": "",
+        "uni": "héllo 🌍",
+        "z": 0,
+        "zero_f": 0.0,
+        "neg": -42,
+        "neg_f": -3.5,
+        "big": 9007199254740991,
+        "big_f": 1e+20,
+        "f": 3.14,
+        "b_true": true,
+        "b_false": false,
+        "arr_empty": [],
+        "arr_full": [
+          1,
+          2
+        ],
+        "obj_empty": {},
+        "obj_full": {
+          "k": "v"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_05/out/is_empty_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_sprintf_s",
+    "covers": [
+      "fn:sprintf_s"
+    ],
+    "sql": "SELECT sprintf_s('hello ~s #~p', payload.args) AS v FROM \"rf2_07/in/sprintf_s\"",
+    "input": {
+      "topic": "rf2_07/in/sprintf_s",
+      "payload": {
+        "args": [
+          "world",
+          42
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/sprintf_s",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/sprintf_s",
+        "payload": {
+          "v": "hello world #42"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_sprintf_s_fmt",
+    "covers": [
+      "fn:sprintf_s"
+    ],
+    "sql": "SELECT sprintf_s('~s~n~~', payload.u) AS u, sprintf_s('', payload.empty) AS e FROM \"rf2_07/in/sprintf_s_fmt\"",
+    "input": {
+      "topic": "rf2_07/in/sprintf_s_fmt",
+      "payload": {
+        "u": [
+          "café"
+        ],
+        "empty": []
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/sprintf_s_fmt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/sprintf_s_fmt",
+        "payload": {
+          "u": "café\n~",
+          "e": ""
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_sprintf_s_edges",
+    "covers": [
+      "fn:sprintf_s"
+    ],
+    "sql": "SELECT sprintf_s(payload.nil, payload.u) AS e3, sprintf_s('~s', payload.missing) AS e4, sprintf_s(123, payload.u) AS e5 FROM \"rf2_07/in/sprintf_s_edges\"",
+    "input": {
+      "topic": "rf2_07/in/sprintf_s_edges",
+      "payload": {
+        "u": [
+          "café"
+        ],
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/sprintf_s_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_pad_2",
+    "covers": [
+      "fn:pad"
+    ],
+    "sql": "SELECT pad(payload.s, 5) AS a, pad(payload.long, 3) AS b, pad(payload.s, 0) AS c, pad('', 3) AS d, pad(payload.u, 5) AS e FROM \"rf2_07/in/pad_2\"",
+    "input": {
+      "topic": "rf2_07/in/pad_2",
+      "payload": {
+        "s": "hi",
+        "long": "hello",
+        "u": "é"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/pad_2",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/pad_2",
+        "payload": {
+          "a": "hi   ",
+          "b": "hello",
+          "c": "hi",
+          "d": "   ",
+          "e": "é    "
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_pad_3",
+    "covers": [
+      "fn:pad"
+    ],
+    "sql": "SELECT pad(payload.s, 5, 'leading') AS a, pad(payload.s, 5, 'trailing') AS b, pad(payload.s, 6, 'both') AS c FROM \"rf2_07/in/pad_3\"",
+    "input": {
+      "topic": "rf2_07/in/pad_3",
+      "payload": {
+        "s": "hi"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/pad_3",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/pad_3",
+        "payload": {
+          "a": "   hi",
+          "b": "hi   ",
+          "c": "  hi  "
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_pad_4",
+    "covers": [
+      "fn:pad"
+    ],
+    "sql": "SELECT pad(payload.s, 5, 'leading', '0') AS a, pad(payload.s, 6, 'both', '*') AS b FROM \"rf2_07/in/pad_4\"",
+    "input": {
+      "topic": "rf2_07/in/pad_4",
+      "payload": {
+        "s": "42"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/pad_4",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/pad_4",
+        "payload": {
+          "a": "00042",
+          "b": "**42**"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_pad_edges",
+    "covers": [
+      "fn:pad"
+    ],
+    "sql": "SELECT pad('a', -1) AS neg, pad(payload.nil, 5) AS nilv, pad(payload.missing, 5) AS miss, pad(123, 5) AS wt, pad('a', 5, 'middle') AS bad_side, pad('a', 5, 'leading', 'xy') AS bad_ch FROM \"rf2_07/in/pad_edges\"",
+    "input": {
+      "topic": "rf2_07/in/pad_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/pad_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_replace_3",
+    "covers": [
+      "fn:replace"
+    ],
+    "sql": "SELECT replace('a-b-a', '-', ':') AS a, replace('abc', 'z', 'x') AS b, replace('', 'a', 'b') AS c, replace(payload.u, 'é', 'e') AS d FROM \"rf2_07/in/replace_3\"",
+    "input": {
+      "topic": "rf2_07/in/replace_3",
+      "payload": {
+        "u": "café"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/replace_3",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/replace_3",
+        "payload": {
+          "a": "a:b:a",
+          "b": "abc",
+          "c": "",
+          "d": "cafe"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_replace_4",
+    "covers": [
+      "fn:replace"
+    ],
+    "sql": "SELECT replace('xxabxx', 'xx', 'Y', 'leading') AS a, replace('xxabxx', 'xx', 'Y', 'trailing') AS b, replace('xxabxx', 'xx', 'Y', 'all') AS c FROM \"rf2_07/in/replace_4\"",
+    "input": {
+      "topic": "rf2_07/in/replace_4",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/replace_4",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/replace_4",
+        "payload": {
+          "a": "Yabxx",
+          "b": "xxabY",
+          "c": "YabY"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_replace_edges",
+    "covers": [
+      "fn:replace"
+    ],
+    "sql": "SELECT replace('abc', '', 'x') AS ep, replace(payload.nil, 'a', 'b') AS nilv, replace(payload.missing, 'a', 'b') AS miss, replace(123, '1', '2') AS wt FROM \"rf2_07/in/replace_edges\"",
+    "input": {
+      "topic": "rf2_07/in/replace_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/replace_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_regex_match",
+    "covers": [
+      "fn:regex_match"
+    ],
+    "sql": "SELECT regex_match('abc123', '^[a-z]+[0-9]+$') AS a, regex_match('abc', '^[0-9]+$') AS b, regex_match('', '^$') AS c, regex_match(payload.u, 'caf.') AS d FROM \"rf2_07/in/regex_match\"",
+    "input": {
+      "topic": "rf2_07/in/regex_match",
+      "payload": {
+        "u": "café"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/regex_match",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/regex_match",
+        "payload": {
+          "a": true,
+          "b": false,
+          "c": true,
+          "d": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_regex_match_edges",
+    "covers": [
+      "fn:regex_match"
+    ],
+    "sql": "SELECT regex_match(payload.nil, 'a') AS nilv, regex_match(payload.missing, 'a') AS miss, regex_match(123, '[0-9]+') AS wt FROM \"rf2_07/in/regex_match_edges\"",
+    "input": {
+      "topic": "rf2_07/in/regex_match_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/regex_match_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_regex_replace",
+    "covers": [
+      "fn:regex_replace"
+    ],
+    "sql": "SELECT regex_replace('a1b2c3', '[0-9]', 'X') AS a, regex_replace('', '[0-9]', 'X') AS b, regex_replace(payload.u, 'é', 'e') AS c FROM \"rf2_07/in/regex_replace\"",
+    "input": {
+      "topic": "rf2_07/in/regex_replace",
+      "payload": {
+        "u": "café"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/regex_replace",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/regex_replace",
+        "payload": {
+          "a": "aXbXcX",
+          "b": "",
+          "c": "cafe"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_regex_replace_edges",
+    "covers": [
+      "fn:regex_replace"
+    ],
+    "sql": "SELECT regex_replace(payload.nil, 'a', 'b') AS nilv, regex_replace(payload.missing, 'a', 'b') AS miss, regex_replace(123, '1', '2') AS wt FROM \"rf2_07/in/regex_replace_edges\"",
+    "input": {
+      "topic": "rf2_07/in/regex_replace_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/regex_replace_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_regex_extract",
+    "covers": [
+      "fn:regex_extract"
+    ],
+    "sql": "SELECT regex_extract('user-42-ok', '([a-z]+)-([0-9]+)') AS a, regex_extract('abc', '([0-9]+)') AS b, regex_extract('abc', 'abc') AS c, regex_extract('', '(a)') AS d FROM \"rf2_07/in/regex_extract\"",
+    "input": {
+      "topic": "rf2_07/in/regex_extract",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/regex_extract",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/regex_extract",
+        "payload": {
+          "a": [
+            "user",
+            "42"
+          ],
+          "b": [],
+          "c": [],
+          "d": []
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_regex_extract_edges",
+    "covers": [
+      "fn:regex_extract"
+    ],
+    "sql": "SELECT regex_extract(payload.nil, '(a)') AS nilv, regex_extract(payload.missing, '(a)') AS miss, regex_extract(123, '(1)') AS wt FROM \"rf2_07/in/regex_extract_edges\"",
+    "input": {
+      "topic": "rf2_07/in/regex_extract_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/regex_extract_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_ascii",
+    "covers": [
+      "fn:ascii"
+    ],
+    "sql": "SELECT ascii('A') AS a, ascii('abc') AS b, ascii(payload.u) AS d FROM \"rf2_07/in/ascii\"",
+    "input": {
+      "topic": "rf2_07/in/ascii",
+      "payload": {
+        "u": "é"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/ascii",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/ascii",
+        "payload": {
+          "a": 65,
+          "b": 97,
+          "d": 195
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_ascii_empty",
+    "covers": [
+      "fn:ascii"
+    ],
+    "sql": "SELECT ascii('') AS c FROM \"rf2_07/in/ascii_empty\"",
+    "input": {
+      "topic": "rf2_07/in/ascii_empty",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/ascii_empty",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_ascii_edges",
+    "covers": [
+      "fn:ascii"
+    ],
+    "sql": "SELECT ascii(payload.nil) AS nilv, ascii(payload.missing) AS miss, ascii(65) AS wt FROM \"rf2_07/in/ascii_edges\"",
+    "input": {
+      "topic": "rf2_07/in/ascii_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/ascii_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_find_2",
+    "covers": [
+      "fn:find"
+    ],
+    "sql": "SELECT find('hello world world', 'world') AS a, find('hello', 'xyz') AS b, find('', 'a') AS c, find(payload.u, 'é') AS d FROM \"rf2_07/in/find_2\"",
+    "input": {
+      "topic": "rf2_07/in/find_2",
+      "payload": {
+        "u": "café-bar"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/find_2",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/find_2",
+        "payload": {
+          "a": "world world",
+          "b": "",
+          "c": "",
+          "d": "é-bar"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_find_3",
+    "covers": [
+      "fn:find"
+    ],
+    "sql": "SELECT find('ab-cd-ab', 'ab', 'leading') AS a, find('ab-cd-ab', 'ab', 'trailing') AS b FROM \"rf2_07/in/find_3\"",
+    "input": {
+      "topic": "rf2_07/in/find_3",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/find_3",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/find_3",
+        "payload": {
+          "a": "ab-cd-ab",
+          "b": "ab"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_find_edges",
+    "covers": [
+      "fn:find"
+    ],
+    "sql": "SELECT find('abc', '') AS ep, find(payload.nil, 'a') AS nilv, find(payload.missing, 'a') AS miss, find(123, '1') AS wt FROM \"rf2_07/in/find_edges\"",
+    "input": {
+      "topic": "rf2_07/in/find_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/find_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_join_to_string_1",
+    "covers": [
+      "fn:join_to_string"
+    ],
+    "sql": "SELECT join_to_string(payload.arr) AS a, join_to_string(payload.empty) AS b, join_to_string(payload.u) AS c FROM \"rf2_07/in/join_to_string_1\"",
+    "input": {
+      "topic": "rf2_07/in/join_to_string_1",
+      "payload": {
+        "arr": [
+          "a",
+          1,
+          true
+        ],
+        "empty": [],
+        "u": [
+          "café",
+          "naïve"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/join_to_string_1",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/join_to_string_1",
+        "payload": {
+          "a": "a, 1, true",
+          "b": "",
+          "c": "café, naïve"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_join_to_string_2",
+    "covers": [
+      "fn:join_to_string"
+    ],
+    "sql": "SELECT join_to_string('|', payload.arr) AS a, join_to_string('', payload.arr) AS b FROM \"rf2_07/in/join_to_string_2\"",
+    "input": {
+      "topic": "rf2_07/in/join_to_string_2",
+      "payload": {
+        "arr": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/join_to_string_2",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/join_to_string_2",
+        "payload": {
+          "a": "a|b|c",
+          "b": "abc"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_join_to_string_edges",
+    "covers": [
+      "fn:join_to_string"
+    ],
+    "sql": "SELECT join_to_string(payload.nil) AS nilv, join_to_string(payload.missing) AS miss, join_to_string(123) AS wt FROM \"rf2_07/in/join_to_string_edges\"",
+    "input": {
+      "topic": "rf2_07/in/join_to_string_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/join_to_string_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_map_to_redis_hset_args",
+    "covers": [
+      "fn:map_to_redis_hset_args"
+    ],
+    "sql": "SELECT map_to_redis_hset_args(payload.ms) AS s, map_to_redis_hset_args(payload.mi) AS i, map_to_redis_hset_args(payload.mf) AS f, map_to_redis_hset_args(payload.mb) AS b, map_to_redis_hset_args(payload.empty) AS e FROM \"rf2_07/in/map_to_redis_hset_args\"",
+    "input": {
+      "topic": "rf2_07/in/map_to_redis_hset_args",
+      "payload": {
+        "ms": {
+          "k": "v"
+        },
+        "mi": {
+          "n": 42
+        },
+        "mf": {
+          "f": 1.5
+        },
+        "mb": {
+          "ok": true
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/map_to_redis_hset_args",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/map_to_redis_hset_args",
+        "payload": {
+          "s": [
+            "map_to_redis_hset_args",
+            "k",
+            "v"
+          ],
+          "i": [
+            "map_to_redis_hset_args",
+            "n",
+            "42"
+          ],
+          "f": [
+            "map_to_redis_hset_args",
+            "f",
+            "1.5"
+          ],
+          "b": [
+            "map_to_redis_hset_args",
+            "ok",
+            "true"
+          ],
+          "e": [
+            "map_to_redis_hset_args"
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_map_to_redis_hset_args_edges",
+    "covers": [
+      "fn:map_to_redis_hset_args"
+    ],
+    "sql": "SELECT map_to_redis_hset_args(payload.nil) AS nilv, map_to_redis_hset_args(payload.missing) AS miss, map_to_redis_hset_args(123) AS wt FROM \"rf2_07/in/map_to_redis_hset_args_edges\"",
+    "input": {
+      "topic": "rf2_07/in/map_to_redis_hset_args_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/map_to_redis_hset_args_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/map_to_redis_hset_args_edges",
+        "payload": {
+          "nilv": [
+            "map_to_redis_hset_args"
+          ],
+          "miss": [
+            "map_to_redis_hset_args"
+          ],
+          "wt": [
+            "map_to_redis_hset_args"
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_join_to_sql_values_string_simple",
+    "covers": [
+      "fn:join_to_sql_values_string"
+    ],
+    "sql": "SELECT join_to_sql_values_string(payload.arr) AS a, join_to_sql_values_string(payload.empty) AS b, join_to_sql_values_string(payload.u) AS c FROM \"rf2_07/in/join_to_sql_values_string_simple\"",
+    "input": {
+      "topic": "rf2_07/in/join_to_sql_values_string_simple",
+      "payload": {
+        "arr": [
+          "abc",
+          42
+        ],
+        "empty": [],
+        "u": [
+          "café"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/join_to_sql_values_string_simple",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/join_to_sql_values_string_simple",
+        "payload": {
+          "a": "'abc', 42",
+          "b": "",
+          "c": "'café'"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_join_to_sql_values_string",
+    "covers": [
+      "fn:join_to_sql_values_string"
+    ],
+    "sql": "SELECT join_to_sql_values_string(payload.arr) AS a FROM \"rf2_07/in/join_to_sql_values_string\"",
+    "input": {
+      "topic": "rf2_07/in/join_to_sql_values_string",
+      "payload": {
+        "arr": [
+          "o'hare",
+          42,
+          true
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/join_to_sql_values_string",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/join_to_sql_values_string",
+        "payload": {
+          "a": "'o\\'hare', 42, 'true'"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_join_to_sql_values_string_edges",
+    "covers": [
+      "fn:join_to_sql_values_string"
+    ],
+    "sql": "SELECT join_to_sql_values_string(payload.nil) AS nilv, join_to_sql_values_string(payload.missing) AS miss, join_to_sql_values_string('not_array') AS wt FROM \"rf2_07/in/join_to_sql_values_string_edges\"",
+    "input": {
+      "topic": "rf2_07/in/join_to_sql_values_string_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/join_to_sql_values_string_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_jq_2",
+    "covers": [
+      "fn:jq"
+    ],
+    "sql": "SELECT jq('.a.b', payload.doc) AS a, jq('.', payload.doc) AS b, jq('.u', payload.udoc) AS d FROM \"rf2_07/in/jq_2\"",
+    "input": {
+      "topic": "rf2_07/in/jq_2",
+      "payload": {
+        "doc": "{\"a\":{\"b\":42}}",
+        "udoc": "{\"u\":\"café\"}"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/jq_2",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/jq_2",
+        "payload": {
+          "a": [
+            42
+          ],
+          "b": [
+            {
+              "a": {
+                "b": 42
+              }
+            }
+          ],
+          "d": [
+            "café"
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_jq_missing_key",
+    "covers": [
+      "fn:jq"
+    ],
+    "sql": "SELECT jq('.z', payload.doc) AS c FROM \"rf2_07/in/jq_missing_key\"",
+    "input": {
+      "topic": "rf2_07/in/jq_missing_key",
+      "payload": {
+        "doc": "{\"a\":{\"b\":42}}"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/jq_missing_key",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/jq_missing_key",
+        "payload": {
+          "c": [
+            null
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_jq_3",
+    "covers": [
+      "fn:jq"
+    ],
+    "sql": "SELECT jq('.a.b', payload.doc, 1000) AS a FROM \"rf2_07/in/jq_3\"",
+    "input": {
+      "topic": "rf2_07/in/jq_3",
+      "payload": {
+        "doc": "{\"a\":{\"b\":42}}"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/jq_3",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/jq_3",
+        "payload": {
+          "a": [
+            42
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_jq_edges",
+    "covers": [
+      "fn:jq"
+    ],
+    "sql": "SELECT jq('', payload.doc) AS ep, jq('.a', 'not-json') AS badj, jq('.a', payload.nil) AS nilv, jq('.a', payload.missing) AS miss, jq(123, payload.doc) AS wt, jq('.a', payload.doc, -1) AS neg FROM \"rf2_07/in/jq_edges\"",
+    "input": {
+      "topic": "rf2_07/in/jq_edges",
+      "payload": {
+        "doc": "{\"a\":1}",
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/jq_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_07_unescape",
+    "covers": [
+      "fn:unescape"
+    ],
+    "sql": "SELECT unescape(payload.s) AS a, unescape('') AS b, unescape(payload.u) AS c FROM \"rf2_07/in/unescape\"",
+    "input": {
+      "topic": "rf2_07/in/unescape",
+      "payload": {
+        "s": "a\\nb\\tc\\x41\\\\",
+        "u": "café\\nbar"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/unescape",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_07/out/unescape",
+        "payload": {
+          "a": "a\nb\tcA\\",
+          "b": "",
+          "c": "café\nbar"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_07_unescape_edges",
+    "covers": [
+      "fn:unescape"
+    ],
+    "sql": "SELECT unescape('a\\q') AS bad, unescape(payload.nil) AS nilv, unescape(payload.missing) AS miss, unescape(123) AS wt FROM \"rf2_07/in/unescape_edges\"",
+    "input": {
+      "topic": "rf2_07/in/unescape_edges",
+      "payload": {
+        "nil": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_07/out/unescape_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_nth_normal",
+    "covers": [
+      "fn:nth(n, list)"
+    ],
+    "sql": "SELECT nth(2, payload.list) AS v FROM \"rf2_09/nth/normal\"",
+    "input": {
+      "topic": "rf2_09/nth/normal",
+      "payload": {
+        "list": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/nth_normal",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/nth_normal",
+        "payload": {
+          "v": "b"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_nth_unicode",
+    "covers": [
+      "fn:nth(n, list)"
+    ],
+    "sql": "SELECT nth(1, payload.u) AS u1 FROM \"rf2_09/nth/unicode\"",
+    "input": {
+      "topic": "rf2_09/nth/unicode",
+      "payload": {
+        "u": [
+          "αβγ",
+          "🚀"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/nth_unicode",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/nth_unicode",
+        "payload": {
+          "u1": "αβγ"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_length_normal",
+    "covers": [
+      "fn:length(list)"
+    ],
+    "sql": "SELECT length(payload.list) AS v FROM \"rf2_09/length/normal\"",
+    "input": {
+      "topic": "rf2_09/length/normal",
+      "payload": {
+        "list": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/length_normal",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/length_normal",
+        "payload": {
+          "v": 4
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_length_edges",
+    "covers": [
+      "fn:length(list)"
+    ],
+    "sql": "SELECT length(payload.empty) AS empty, length(payload.u) AS u, length(payload.big) AS big FROM \"rf2_09/length/edges\"",
+    "input": {
+      "topic": "rf2_09/length/edges",
+      "payload": {
+        "empty": [],
+        "u": [
+          "α",
+          "🚀",
+          "中"
+        ],
+        "big": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/length_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/length_edges",
+        "payload": {
+          "u": 3,
+          "empty": 0,
+          "big": 20
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_sublist2_normal",
+    "covers": [
+      "fn:sublist(len, list)"
+    ],
+    "sql": "SELECT sublist(2, payload.list) AS v FROM \"rf2_09/sublist2/normal\"",
+    "input": {
+      "topic": "rf2_09/sublist2/normal",
+      "payload": {
+        "list": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/sublist2_normal",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/sublist2_normal",
+        "payload": {
+          "v": [
+            "a",
+            "b"
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_sublist2_edges",
+    "covers": [
+      "fn:sublist(len, list)"
+    ],
+    "sql": "SELECT sublist(0, payload.list) AS zero, sublist(999999, payload.list) AS big, sublist(2, payload.empty) AS empty, sublist(1, payload.u) AS u FROM \"rf2_09/sublist2/edges\"",
+    "input": {
+      "topic": "rf2_09/sublist2/edges",
+      "payload": {
+        "list": [
+          10,
+          20,
+          30
+        ],
+        "empty": [],
+        "u": [
+          "α",
+          "🚀"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/sublist2_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/sublist2_edges",
+        "payload": {
+          "zero": [],
+          "u": [
+            "α"
+          ],
+          "empty": [],
+          "big": [
+            10,
+            20,
+            30
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_sublist3_normal",
+    "covers": [
+      "fn:sublist(start, len, list)"
+    ],
+    "sql": "SELECT sublist(2, 2, payload.list) AS v FROM \"rf2_09/sublist3/normal\"",
+    "input": {
+      "topic": "rf2_09/sublist3/normal",
+      "payload": {
+        "list": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/sublist3_normal",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/sublist3_normal",
+        "payload": {
+          "v": [
+            "b",
+            "c"
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_sublist3_edges",
+    "covers": [
+      "fn:sublist(start, len, list)"
+    ],
+    "sql": "SELECT sublist(1, 0, payload.list) AS zero_len, sublist(2, 999999, payload.list) AS big_len, sublist(100, 2, payload.list) AS big_start, sublist(1, 2, payload.empty) AS empty, sublist(2, 1, payload.u) AS u FROM \"rf2_09/sublist3/edges\"",
+    "input": {
+      "topic": "rf2_09/sublist3/edges",
+      "payload": {
+        "list": [
+          10,
+          20,
+          30
+        ],
+        "empty": [],
+        "u": [
+          "α",
+          "🚀",
+          "中"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/sublist3_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/sublist3_edges",
+        "payload": {
+          "zero_len": [],
+          "u": [
+            "🚀"
+          ],
+          "empty": [],
+          "big_start": [],
+          "big_len": [
+            20,
+            30
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_first_normal",
+    "covers": [
+      "fn:first(list)"
+    ],
+    "sql": "SELECT first(payload.list) AS v FROM \"rf2_09/first/normal\"",
+    "input": {
+      "topic": "rf2_09/first/normal",
+      "payload": {
+        "list": [
+          10,
+          20,
+          30
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/first_normal",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/first_normal",
+        "payload": {
+          "v": 10
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_first_unicode",
+    "covers": [
+      "fn:first(list)"
+    ],
+    "sql": "SELECT first(payload.u) AS u FROM \"rf2_09/first/unicode\"",
+    "input": {
+      "topic": "rf2_09/first/unicode",
+      "payload": {
+        "u": [
+          "🚀α",
+          "b"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/first_unicode",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/first_unicode",
+        "payload": {
+          "u": "🚀α"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_last_normal",
+    "covers": [
+      "fn:last(list)"
+    ],
+    "sql": "SELECT last(payload.list) AS v FROM \"rf2_09/last/normal\"",
+    "input": {
+      "topic": "rf2_09/last/normal",
+      "payload": {
+        "list": [
+          10,
+          20,
+          30
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/last_normal",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/last_normal",
+        "payload": {
+          "v": 30
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_last_unicode",
+    "covers": [
+      "fn:last(list)"
+    ],
+    "sql": "SELECT last(payload.u) AS u FROM \"rf2_09/last/unicode\"",
+    "input": {
+      "topic": "rf2_09/last/unicode",
+      "payload": {
+        "u": [
+          "a",
+          "中🚀"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/last_unicode",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/last_unicode",
+        "payload": {
+          "u": "中🚀"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_contains_normal",
+    "covers": [
+      "fn:contains(elm, list)"
+    ],
+    "sql": "SELECT contains('b', payload.list) AS hit, contains('z', payload.list) AS miss FROM \"rf2_09/contains/normal\"",
+    "input": {
+      "topic": "rf2_09/contains/normal",
+      "payload": {
+        "list": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/contains_normal",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/contains_normal",
+        "payload": {
+          "miss": false,
+          "hit": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_contains_edges",
+    "covers": [
+      "fn:contains(elm, list)"
+    ],
+    "sql": "SELECT contains(1, payload.empty) AS empty, contains(0, payload.nums) AS zero, contains(-5, payload.nums) AS neg, contains(999999999999, payload.nums) AS big, contains('🚀', payload.u) AS u FROM \"rf2_09/contains/edges\"",
+    "input": {
+      "topic": "rf2_09/contains/edges",
+      "payload": {
+        "empty": [],
+        "nums": [
+          0,
+          -5,
+          999999999999
+        ],
+        "u": [
+          "α",
+          "🚀"
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/contains_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/contains_edges",
+        "payload": {
+          "zero": true,
+          "u": true,
+          "neg": true,
+          "empty": false,
+          "big": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_contains_null_elem",
+    "covers": [
+      "fn:contains(elm, list)"
+    ],
+    "sql": "SELECT contains(payload.n, payload.list_with_null) AS has_null FROM \"rf2_09/contains/null_elem\"",
+    "input": {
+      "topic": "rf2_09/contains/null_elem",
+      "payload": {
+        "n": null,
+        "list_with_null": [
+          1,
+          null,
+          2
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/contains_null_elem",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_09/out/contains_null_elem",
+        "payload": {
+          "has_null": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_09_nth_out_of_range",
+    "covers": [
+      "fn:nth(n, list)"
+    ],
+    "sql": "SELECT nth(0, payload.list) AS zero, nth(-1, payload.list) AS neg, nth(999999999, payload.list) AS big, nth(1, payload.empty) AS empty FROM \"rf2_09/nth/oor\"",
+    "input": {
+      "topic": "rf2_09/nth/oor",
+      "payload": {
+        "list": [
+          10,
+          20
+        ],
+        "empty": []
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/nth_oor",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_nth_null_missing",
+    "covers": [
+      "fn:nth(n, list)"
+    ],
+    "sql": "SELECT nth(1, payload.n) AS null_list, nth(1, payload.missing) AS missing_list, nth(payload.n, payload.list) AS null_idx FROM \"rf2_09/nth/null\"",
+    "input": {
+      "topic": "rf2_09/nth/null",
+      "payload": {
+        "list": [
+          10,
+          20
+        ],
+        "n": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/nth_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_nth_wrong_type",
+    "covers": [
+      "fn:nth(n, list)"
+    ],
+    "sql": "SELECT nth(1, payload.not_list) AS bad_list, nth('bad', payload.list) AS bad_idx FROM \"rf2_09/nth/wrong\"",
+    "input": {
+      "topic": "rf2_09/nth/wrong",
+      "payload": {
+        "list": [
+          10,
+          20
+        ],
+        "not_list": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/nth_wrong",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_length_null_missing",
+    "covers": [
+      "fn:length(list)"
+    ],
+    "sql": "SELECT length(payload.n) AS null_v, length(payload.missing) AS missing_v FROM \"rf2_09/length/null\"",
+    "input": {
+      "topic": "rf2_09/length/null",
+      "payload": {
+        "n": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/length_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_length_wrong_type",
+    "covers": [
+      "fn:length(list)"
+    ],
+    "sql": "SELECT length(payload.num) AS num_v, length(payload.obj) AS obj_v FROM \"rf2_09/length/wrong\"",
+    "input": {
+      "topic": "rf2_09/length/wrong",
+      "payload": {
+        "num": 42,
+        "obj": {
+          "a": 1
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/length_wrong",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_sublist2_neg",
+    "covers": [
+      "fn:sublist(len, list)"
+    ],
+    "sql": "SELECT sublist(-1, payload.list) AS neg FROM \"rf2_09/sublist2/neg\"",
+    "input": {
+      "topic": "rf2_09/sublist2/neg",
+      "payload": {
+        "list": [
+          10,
+          20,
+          30
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/sublist2_neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_sublist2_null_missing",
+    "covers": [
+      "fn:sublist(len, list)"
+    ],
+    "sql": "SELECT sublist(2, payload.n) AS null_list, sublist(2, payload.missing) AS missing_list, sublist(payload.n, payload.list) AS null_len FROM \"rf2_09/sublist2/null\"",
+    "input": {
+      "topic": "rf2_09/sublist2/null",
+      "payload": {
+        "list": [
+          10,
+          20
+        ],
+        "n": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/sublist2_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_sublist2_wrong_type",
+    "covers": [
+      "fn:sublist(len, list)"
+    ],
+    "sql": "SELECT sublist(2, payload.not_list) AS bad_list, sublist('x', payload.list) AS bad_len FROM \"rf2_09/sublist2/wrong\"",
+    "input": {
+      "topic": "rf2_09/sublist2/wrong",
+      "payload": {
+        "list": [
+          10,
+          20
+        ],
+        "not_list": "abc"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/sublist2_wrong",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_sublist3_neg_zero",
+    "covers": [
+      "fn:sublist(start, len, list)"
+    ],
+    "sql": "SELECT sublist(0, 2, payload.list) AS zero_start, sublist(-1, 2, payload.list) AS neg_start, sublist(1, -1, payload.list) AS neg_len FROM \"rf2_09/sublist3/neg\"",
+    "input": {
+      "topic": "rf2_09/sublist3/neg",
+      "payload": {
+        "list": [
+          10,
+          20,
+          30
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/sublist3_neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_sublist3_null_missing",
+    "covers": [
+      "fn:sublist(start, len, list)"
+    ],
+    "sql": "SELECT sublist(1, 2, payload.n) AS null_list, sublist(1, 2, payload.missing) AS missing_list FROM \"rf2_09/sublist3/null\"",
+    "input": {
+      "topic": "rf2_09/sublist3/null",
+      "payload": {
+        "n": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/sublist3_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_sublist3_wrong_type",
+    "covers": [
+      "fn:sublist(start, len, list)"
+    ],
+    "sql": "SELECT sublist(1, 2, payload.not_list) AS bad_list, sublist('x', 2, payload.list) AS bad_start FROM \"rf2_09/sublist3/wrong\"",
+    "input": {
+      "topic": "rf2_09/sublist3/wrong",
+      "payload": {
+        "list": [
+          10,
+          20
+        ],
+        "not_list": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/sublist3_wrong",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_first_empty",
+    "covers": [
+      "fn:first(list)"
+    ],
+    "sql": "SELECT first(payload.empty) AS v FROM \"rf2_09/first/empty\"",
+    "input": {
+      "topic": "rf2_09/first/empty",
+      "payload": {
+        "empty": []
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/first_empty",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_first_null_missing",
+    "covers": [
+      "fn:first(list)"
+    ],
+    "sql": "SELECT first(payload.n) AS null_v, first(payload.missing) AS missing_v FROM \"rf2_09/first/null\"",
+    "input": {
+      "topic": "rf2_09/first/null",
+      "payload": {
+        "n": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/first_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_first_wrong_type",
+    "covers": [
+      "fn:first(list)"
+    ],
+    "sql": "SELECT first(payload.not_list) AS bad_v FROM \"rf2_09/first/wrong\"",
+    "input": {
+      "topic": "rf2_09/first/wrong",
+      "payload": {
+        "not_list": "abc"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/first_wrong",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_last_empty",
+    "covers": [
+      "fn:last(list)"
+    ],
+    "sql": "SELECT last(payload.empty) AS v FROM \"rf2_09/last/empty\"",
+    "input": {
+      "topic": "rf2_09/last/empty",
+      "payload": {
+        "empty": []
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/last_empty",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_last_null_missing",
+    "covers": [
+      "fn:last(list)"
+    ],
+    "sql": "SELECT last(payload.n) AS null_v, last(payload.missing) AS missing_v FROM \"rf2_09/last/null\"",
+    "input": {
+      "topic": "rf2_09/last/null",
+      "payload": {
+        "n": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/last_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_last_wrong_type",
+    "covers": [
+      "fn:last(list)"
+    ],
+    "sql": "SELECT last(payload.not_list) AS bad_v FROM \"rf2_09/last/wrong\"",
+    "input": {
+      "topic": "rf2_09/last/wrong",
+      "payload": {
+        "not_list": 42
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/last_wrong",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_contains_null_missing",
+    "covers": [
+      "fn:contains(elm, list)"
+    ],
+    "sql": "SELECT contains(1, payload.n) AS null_list, contains(1, payload.missing) AS missing_list FROM \"rf2_09/contains/null\"",
+    "input": {
+      "topic": "rf2_09/contains/null",
+      "payload": {
+        "n": null
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/contains_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_09_contains_wrong_type",
+    "covers": [
+      "fn:contains(elm, list)"
+    ],
+    "sql": "SELECT contains('a', payload.not_list) AS bad_list FROM \"rf2_09/contains/wrong\"",
+    "input": {
+      "topic": "rf2_09/contains/wrong",
+      "payload": {
+        "not_list": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_09/out/contains_wrong",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_map_new",
+    "covers": [
+      "fn:map_new()"
+    ],
+    "sql": "SELECT map_new() AS empty_map FROM \"rf2_08/in/map_new\"",
+    "input": {
+      "topic": "rf2_08/in/map_new",
+      "payload": {
+        "unused": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_new",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_new",
+        "payload": {
+          "empty_map": {}
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_get_2_hits",
+    "covers": [
+      "fn:map_get(k, m)"
+    ],
+    "sql": "SELECT map_get('a.b', payload.m) AS nested, map_get('z', payload.m) AS zero_v, map_get('neg', payload.m) AS neg_v, map_get('big', payload.m) AS big_v, map_get('键.子', payload.m) AS uni_v, map_get('nil', payload.m) AS nil_v, map_get('', payload.m) AS empty_k FROM \"rf2_08/in/map_get_2_hits\"",
+    "input": {
+      "topic": "rf2_08/in/map_get_2_hits",
+      "payload": {
+        "m": {
+          "a": {
+            "b": 42
+          },
+          "z": 0,
+          "neg": -7,
+          "big": 9007199254740991,
+          "键": {
+            "子": "值🚀"
+          },
+          "nil": null,
+          "": "empty_key_val"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_get_2_hits",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_get_2_hits",
+        "payload": {
+          "nested": 42,
+          "zero_v": 0,
+          "neg_v": -7,
+          "big_v": 9007199254740991,
+          "uni_v": "值🚀",
+          "nil_v": null,
+          "empty_k": "empty_key_val"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_get_3_hits_and_miss",
+    "covers": [
+      "fn:map_get(k, m, dflt)"
+    ],
+    "sql": "SELECT map_get('a.b', payload.m, 'dflt') AS hit, map_get('missing', payload.m, 'dflt') AS miss, map_get('x', payload.empty, 0) AS dflt_zero, map_get('x', payload.empty, -1) AS dflt_neg, map_get('x', payload.empty, '默认') AS dflt_uni, map_get('x', payload.missing, 'dflt_miss') AS miss_map FROM \"rf2_08/in/map_get_3\"",
+    "input": {
+      "topic": "rf2_08/in/map_get_3",
+      "payload": {
+        "m": {
+          "a": {
+            "b": 42
+          }
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_get_3",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_get_3",
+        "payload": {
+          "hit": 42,
+          "miss": "dflt",
+          "dflt_zero": 0,
+          "dflt_neg": -1,
+          "dflt_uni": "默认",
+          "miss_map": "dflt_miss"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_put_nested_and_edge",
+    "covers": [
+      "fn:map_put(k, v, m)"
+    ],
+    "sql": "SELECT map_put('a.b', 99, payload.m) AS nested_put, map_put('z', 0, map_put('neg', -5, map_put('big', 9007199254740991, map_put('键', '值', payload.empty)))) AS multi_put, map_put('', 1, payload.empty) AS empty_k_put FROM \"rf2_08/in/map_put\"",
+    "input": {
+      "topic": "rf2_08/in/map_put",
+      "payload": {
+        "m": {
+          "a": {
+            "b": 1,
+            "c": 2
+          }
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_put",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_put",
+        "payload": {
+          "nested_put": {
+            "a": {
+              "b": 99,
+              "c": 2
+            }
+          },
+          "multi_put": {
+            "z": 0,
+            "neg": -5,
+            "big": 9007199254740991,
+            "键": "值"
+          },
+          "empty_k_put": {
+            "": 1
+          }
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_keys_normal",
+    "covers": [
+      "fn:map_keys(m)"
+    ],
+    "sql": "SELECT map_keys(payload.m) AS keys, map_keys(payload.empty) AS empty_keys, map_keys(payload.uni) AS uni_keys FROM \"rf2_08/in/map_keys\"",
+    "input": {
+      "topic": "rf2_08/in/map_keys",
+      "payload": {
+        "m": {
+          "a": 1,
+          "b": 2
+        },
+        "empty": {},
+        "uni": {
+          "键": 1
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_keys",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_keys",
+        "payload": {
+          "keys": [
+            "a",
+            "b"
+          ],
+          "empty_keys": [],
+          "uni_keys": [
+            "键"
+          ]
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_values_normal",
+    "covers": [
+      "fn:map_values(m)"
+    ],
+    "sql": "SELECT map_values(payload.m) AS vals, map_values(payload.empty) AS empty_vals FROM \"rf2_08/in/map_values\"",
+    "input": {
+      "topic": "rf2_08/in/map_values",
+      "payload": {
+        "m": {
+          "a": 0,
+          "b": -5,
+          "c": 9007199254740991,
+          "d": "值",
+          "e": null
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_values",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_values",
+        "payload": {
+          "vals": [
+            0,
+            -5,
+            9007199254740991,
+            "值",
+            null
+          ],
+          "empty_vals": []
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_to_entries_normal",
+    "covers": [
+      "fn:map_to_entries(m)"
+    ],
+    "sql": "SELECT map_to_entries(payload.m) AS entries, map_to_entries(payload.empty) AS empty_entries FROM \"rf2_08/in/map_to_entries\"",
+    "input": {
+      "topic": "rf2_08/in/map_to_entries",
+      "payload": {
+        "m": {
+          "a": 0,
+          "n": null,
+          "键": "值"
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_to_entries",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_to_entries",
+        "payload": {
+          "entries": [
+            {
+              "key": "a",
+              "value": 0
+            },
+            {
+              "key": "n",
+              "value": null
+            },
+            {
+              "key": "键",
+              "value": "值"
+            }
+          ],
+          "empty_entries": []
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_size_normal",
+    "covers": [
+      "fn:map_size(m)"
+    ],
+    "sql": "SELECT map_size(payload.m) AS sz, map_size(payload.empty) AS empty_sz, map_size(payload.uni) AS uni_sz FROM \"rf2_08/in/map_size\"",
+    "input": {
+      "topic": "rf2_08/in/map_size",
+      "payload": {
+        "m": {
+          "a": 1,
+          "b": 2,
+          "c": 3
+        },
+        "empty": {},
+        "uni": {
+          "键": "值",
+          "🚀": 1
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_size",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_size",
+        "payload": {
+          "sz": 3,
+          "empty_sz": 0,
+          "uni_sz": 2
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_mget_2_hits",
+    "covers": [
+      "fn:mget(k, m)"
+    ],
+    "sql": "SELECT mget('a', payload.m) AS hit, mget('a.b', payload.m) AS flat_dot, mget('键', payload.m) AS uni, mget('', payload.m) AS empty_k, mget('nil', payload.m) AS nil_v FROM \"rf2_08/in/mget_2\"",
+    "input": {
+      "topic": "rf2_08/in/mget_2",
+      "payload": {
+        "m": {
+          "a": 1,
+          "a.b": "flat",
+          "键": "值",
+          "": "ek",
+          "nil": null
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mget_2",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/mget_2",
+        "payload": {
+          "hit": 1,
+          "flat_dot": "flat",
+          "uni": "值",
+          "empty_k": "ek",
+          "nil_v": null
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_mget_3_hits_and_miss",
+    "covers": [
+      "fn:mget(k, m, dflt)"
+    ],
+    "sql": "SELECT mget('a', payload.m, 'dflt') AS hit, mget('missing', payload.m, 'dflt') AS miss, mget('nil', payload.m, 'dflt') AS nil_v, mget('a', payload.empty, 0) AS dflt_zero, mget('a', payload.empty, -9) AS dflt_neg FROM \"rf2_08/in/mget_3\"",
+    "input": {
+      "topic": "rf2_08/in/mget_3",
+      "payload": {
+        "m": {
+          "a": 1,
+          "nil": null
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mget_3",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/mget_3",
+        "payload": {
+          "hit": 1,
+          "miss": "dflt",
+          "nil_v": null,
+          "dflt_zero": 0,
+          "dflt_neg": -9
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_mput_flat_and_edge",
+    "covers": [
+      "fn:mput(k, v, m)"
+    ],
+    "sql": "SELECT mput('a.b', 42, payload.empty) AS flat_dot, mput('z', 0, mput('neg', -7, mput('big', 9007199254740991, mput('键', '值', payload.empty)))) AS multi, mput('', 1, payload.empty) AS empty_k, mput(123, 'v', payload.empty) AS int_k FROM \"rf2_08/in/mput\"",
+    "input": {
+      "topic": "rf2_08/in/mput",
+      "payload": {
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mput",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/mput",
+        "payload": {
+          "flat_dot": {
+            "a.b": 42
+          },
+          "multi": {
+            "z": 0,
+            "neg": -7,
+            "big": 9007199254740991,
+            "键": "值"
+          },
+          "empty_k": {
+            "": 1
+          },
+          "int_k": {
+            "123": "v"
+          }
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_get_2_missing_and_wrong_type",
+    "covers": [
+      "fn:map_get(k, m)"
+    ],
+    "sql": "SELECT map_get('missing', payload.m) AS miss_v, map_get('a', payload.empty) AS from_empty, map_get('a', payload.missing) AS from_missing FROM \"rf2_08/in/map_get_2_miss\"",
+    "input": {
+      "topic": "rf2_08/in/map_get_2_miss",
+      "payload": {
+        "m": {
+          "a": 1
+        },
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_get_2_miss",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_get_2_miss",
+        "payload": {
+          "miss_v": "undefined",
+          "from_empty": "undefined",
+          "from_missing": "undefined"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_get_2_wrong_type",
+    "covers": [
+      "fn:map_get(k, m)"
+    ],
+    "sql": "SELECT map_get(123, payload.m) AS bad_key, map_get('a', payload.not_map) AS bad_map FROM \"rf2_08/in/map_get_2_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_get_2_wt",
+      "payload": {
+        "m": {
+          "123": "str_key"
+        },
+        "not_map": [
+          1,
+          2,
+          3
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_get_2_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_map_get_3_null_and_wrong_type",
+    "covers": [
+      "fn:map_get(k, m, dflt)"
+    ],
+    "sql": "SELECT map_get('nil', payload.m, 'dflt') AS nil_hit FROM \"rf2_08/in/map_get_3_nil\"",
+    "input": {
+      "topic": "rf2_08/in/map_get_3_nil",
+      "payload": {
+        "m": {
+          "nil": null
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_get_3_nil",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_get_3_nil",
+        "payload": {
+          "nil_hit": null
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_get_3_wrong_type",
+    "covers": [
+      "fn:map_get(k, m, dflt)"
+    ],
+    "sql": "SELECT map_get(123, payload.m, 'dflt') AS bad_key, map_get('a', payload.not_map, 'dflt') AS bad_map FROM \"rf2_08/in/map_get_3_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_get_3_wt",
+      "payload": {
+        "m": {
+          "123": "str_key"
+        },
+        "not_map": 42
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_get_3_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_map_put_missing_and_wrong_type",
+    "covers": [
+      "fn:map_put(k, v, m)"
+    ],
+    "sql": "SELECT map_put('a', 1, payload.missing) AS miss_map, map_put('nil', null, payload.empty) AS null_val FROM \"rf2_08/in/map_put_edge\"",
+    "input": {
+      "topic": "rf2_08/in/map_put_edge",
+      "payload": {
+        "empty": {}
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_put_edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/map_put_edge",
+        "payload": {
+          "miss_map": {
+            "a": 1
+          },
+          "null_val": {
+            "nil": "undefined"
+          }
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_map_put_wrong_type",
+    "covers": [
+      "fn:map_put(k, v, m)"
+    ],
+    "sql": "SELECT map_put(123, 'v', payload.m) AS bad_key, map_put('a', 1, payload.not_map) AS bad_map FROM \"rf2_08/in/map_put_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_put_wt",
+      "payload": {
+        "m": {
+          "x": 1
+        },
+        "not_map": "hello"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_put_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_map_keys_wrong_type",
+    "covers": [
+      "fn:map_keys(m)"
+    ],
+    "sql": "SELECT map_keys(payload.not_map) AS bad_keys FROM \"rf2_08/in/map_keys_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_keys_wt",
+      "payload": {
+        "not_map": [
+          1,
+          2
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_keys_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_map_values_wrong_type",
+    "covers": [
+      "fn:map_values(m)"
+    ],
+    "sql": "SELECT map_values(payload.not_map) AS bad_vals FROM \"rf2_08/in/map_values_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_values_wt",
+      "payload": {
+        "not_map": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_values_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_map_to_entries_wrong_type",
+    "covers": [
+      "fn:map_to_entries(m)"
+    ],
+    "sql": "SELECT map_to_entries(payload.not_map) AS bad_entries FROM \"rf2_08/in/map_to_entries_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_to_entries_wt",
+      "payload": {
+        "not_map": "str"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_to_entries_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_map_size_wrong_type",
+    "covers": [
+      "fn:map_size(m)"
+    ],
+    "sql": "SELECT map_size(payload.not_map) AS bad_sz FROM \"rf2_08/in/map_size_wt\"",
+    "input": {
+      "topic": "rf2_08/in/map_size_wt",
+      "payload": {
+        "not_map": [
+          1,
+          2
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/map_size_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_mget_2_miss_and_wrong_type",
+    "covers": [
+      "fn:mget(k, m)"
+    ],
+    "sql": "SELECT mget('missing', payload.m) AS miss, mget(123, payload.m) AS int_k FROM \"rf2_08/in/mget_2_miss\"",
+    "input": {
+      "topic": "rf2_08/in/mget_2_miss",
+      "payload": {
+        "m": {
+          "123": "num_str"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mget_2_miss",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/mget_2_miss",
+        "payload": {
+          "miss": "undefined",
+          "int_k": "undefined"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_mget_2_wrong_type",
+    "covers": [
+      "fn:mget(k, m)"
+    ],
+    "sql": "SELECT mget('a', payload.not_map) AS bad_map FROM \"rf2_08/in/mget_2_wt\"",
+    "input": {
+      "topic": "rf2_08/in/mget_2_wt",
+      "payload": {
+        "not_map": [
+          1
+        ]
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mget_2_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_mget_3_int_and_wrong_type",
+    "covers": [
+      "fn:mget(k, m, dflt)"
+    ],
+    "sql": "SELECT mget(123, payload.m, 'dflt') AS int_k FROM \"rf2_08/in/mget_3_int\"",
+    "input": {
+      "topic": "rf2_08/in/mget_3_int",
+      "payload": {
+        "m": {
+          "123": "num_str"
+        }
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mget_3_int",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_08/out/mget_3_int",
+        "payload": {
+          "int_k": "dflt"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_08_mget_3_wrong_type",
+    "covers": [
+      "fn:mget(k, m, dflt)"
+    ],
+    "sql": "SELECT mget('a', payload.not_map, 'dflt') AS bad_map FROM \"rf2_08/in/mget_3_wt\"",
+    "input": {
+      "topic": "rf2_08/in/mget_3_wt",
+      "payload": {
+        "not_map": 99
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mget_3_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_mput_missing_and_wrong_type",
+    "covers": [
+      "fn:mput(k, v, m)"
+    ],
+    "sql": "SELECT mput('a', 1, payload.missing) AS miss_map FROM \"rf2_08/in/mput_miss\"",
+    "input": {
+      "topic": "rf2_08/in/mput_miss",
+      "payload": {
+        "a": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mput_miss",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_08_mput_wrong_type",
+    "covers": [
+      "fn:mput(k, v, m)"
+    ],
+    "sql": "SELECT mput('a', 1, payload.not_map) AS bad_map FROM \"rf2_08/in/mput_wt\"",
+    "input": {
+      "topic": "rf2_08/in/mput_wt",
+      "payload": {
+        "not_map": "nope"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_08/out/mput_wt",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_md5_normal",
+    "covers": [
+      "fn:md5(s)"
+    ],
+    "sql": "SELECT md5(payload.s) AS v, md5(payload.emp) AS e, md5(payload.uni) AS u FROM \"rf2_10/md5/norm\"",
+    "input": {
+      "topic": "rf2_10/md5/norm",
+      "payload": {
+        "s": "abc",
+        "emp": "",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/md5/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/md5/norm",
+        "payload": {
+          "v": "900150983cd24fb0d6963f7d28e17f72",
+          "u": "c8f2c5914fbc662c60420e00cd12b3bc",
+          "e": "d41d8cd98f00b204e9800998ecf8427e"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_md5_edges",
+    "covers": [
+      "fn:md5(s)"
+    ],
+    "sql": "SELECT md5(payload.nil) AS n, md5(payload.missing) AS m, md5(payload.num) AS w FROM \"rf2_10/md5/edge\"",
+    "input": {
+      "topic": "rf2_10/md5/edge",
+      "payload": {
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/md5/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_sha_normal",
+    "covers": [
+      "fn:sha(s)"
+    ],
+    "sql": "SELECT sha(payload.s) AS v, sha(payload.emp) AS e, sha(payload.uni) AS u FROM \"rf2_10/sha/norm\"",
+    "input": {
+      "topic": "rf2_10/sha/norm",
+      "payload": {
+        "s": "abc",
+        "emp": "",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/sha/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/sha/norm",
+        "payload": {
+          "v": "a9993e364706816aba3e25717850c26c9cd0d89d",
+          "u": "d9443ed30031ae7c326fc1baeb5cdfffa3e429f1",
+          "e": "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_sha_edges",
+    "covers": [
+      "fn:sha(s)"
+    ],
+    "sql": "SELECT sha(payload.nil) AS n, sha(payload.missing) AS m, sha(payload.num) AS w FROM \"rf2_10/sha/edge\"",
+    "input": {
+      "topic": "rf2_10/sha/edge",
+      "payload": {
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/sha/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_sha256_normal",
+    "covers": [
+      "fn:sha256(s)"
+    ],
+    "sql": "SELECT sha256(payload.s) AS v, sha256(payload.emp) AS e, sha256(payload.uni) AS u FROM \"rf2_10/sha256/norm\"",
+    "input": {
+      "topic": "rf2_10/sha256/norm",
+      "payload": {
+        "s": "abc",
+        "emp": "",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/sha256/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/sha256/norm",
+        "payload": {
+          "v": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          "u": "59428d5a67ded45e8756968169255aec9d9ff67358e3e071a8fa4bb324f82c1f",
+          "e": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_sha256_edges",
+    "covers": [
+      "fn:sha256(s)"
+    ],
+    "sql": "SELECT sha256(payload.nil) AS n, sha256(payload.missing) AS m, sha256(payload.num) AS w FROM \"rf2_10/sha256/edge\"",
+    "input": {
+      "topic": "rf2_10/sha256/edge",
+      "payload": {
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/sha256/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_hash_normal",
+    "covers": [
+      "fn:hash(type, data)"
+    ],
+    "sql": "SELECT hash('md5', payload.s) AS h_md5, hash('sha', payload.s) AS h_sha, hash('sha1', payload.s) AS h_sha1, hash('sha224', payload.s) AS h_224, hash('sha256', payload.s) AS h_256, hash('sha384', payload.s) AS h_384, hash('sha512', payload.s) AS h_512, hash('sha256', payload.emp) AS e, hash('sha256', payload.uni) AS u FROM \"rf2_10/hash/norm\"",
+    "input": {
+      "topic": "rf2_10/hash/norm",
+      "payload": {
+        "s": "abc",
+        "emp": "",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/hash/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/hash/norm",
+        "payload": {
+          "u": "59428d5a67ded45e8756968169255aec9d9ff67358e3e071a8fa4bb324f82c1f",
+          "h_sha1": "a9993e364706816aba3e25717850c26c9cd0d89d",
+          "h_sha": "a9993e364706816aba3e25717850c26c9cd0d89d",
+          "h_md5": "900150983cd24fb0d6963f7d28e17f72",
+          "h_512": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+          "h_384": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+          "h_256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          "h_224": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7",
+          "e": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_hash_edges",
+    "covers": [
+      "fn:hash(type, data)"
+    ],
+    "sql": "SELECT hash('sha256', payload.nil) AS n, hash(payload.missing, payload.s) AS m, hash(payload.unk, payload.s) AS unk, hash(payload.bad_algo, payload.s) AS ba, hash('sha256', payload.num) AS wn FROM \"rf2_10/hash/edge\"",
+    "input": {
+      "topic": "rf2_10/hash/edge",
+      "payload": {
+        "s": "abc",
+        "nil": null,
+        "unk": "unknown_algo",
+        "bad_algo": 123,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/hash/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_hash_to_range_normal",
+    "covers": [
+      "fn:hash_to_range(v, min, max)"
+    ],
+    "sql": "SELECT hash_to_range(payload.k, 1, 10) AS r1, hash_to_range(payload.u, 0, 100) AS ru, hash_to_range(payload.k, -10, -1) AS rneg, hash_to_range(payload.k, 0, 0) AS rzero, hash_to_range(payload.k, 0, 1000000000) AS rbig FROM \"rf2_10/htr/norm\"",
+    "input": {
+      "topic": "rf2_10/htr/norm",
+      "payload": {
+        "k": "k",
+        "u": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/htr/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/htr/norm",
+        "payload": {
+          "rzero": 0,
+          "ru": 87,
+          "rneg": -4,
+          "rbig": 533023810,
+          "r1": 7
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_hash_to_range_edges",
+    "covers": [
+      "fn:hash_to_range(v, min, max)"
+    ],
+    "sql": "SELECT hash_to_range(payload.emp, 1, 10) AS e, hash_to_range(payload.k, 10, 1) AS badr, hash_to_range(payload.nil, 1, 10) AS n, hash_to_range(payload.missing, 1, 10) AS m, hash_to_range(payload.num, 1, 10) AS w FROM \"rf2_10/htr/edge\"",
+    "input": {
+      "topic": "rf2_10/htr/edge",
+      "payload": {
+        "k": "k",
+        "emp": "",
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/htr/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_map_to_range_normal",
+    "covers": [
+      "fn:map_to_range(v, min, max)"
+    ],
+    "sql": "SELECT map_to_range(payload.i, 1, 10) AS ri, map_to_range(payload.z, 1, 10) AS rz, map_to_range(payload.big, 1, 100) AS rbig, map_to_range(payload.s, 1, 10) AS rs, map_to_range(payload.u, 1, 100) AS ru FROM \"rf2_10/mtr/norm\"",
+    "input": {
+      "topic": "rf2_10/mtr/norm",
+      "payload": {
+        "i": 5,
+        "z": 0,
+        "big": 9000000000000000000,
+        "s": "A",
+        "u": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/mtr/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/mtr/norm",
+        "payload": {
+          "rz": 1,
+          "ru": 17,
+          "rs": 6,
+          "ri": 6,
+          "rbig": 1
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_map_to_range_neg",
+    "covers": [
+      "fn:map_to_range(v, min, max)"
+    ],
+    "sql": "SELECT map_to_range(payload.neg, 1, 10) AS rneg FROM \"rf2_10/mtr/neg\"",
+    "input": {
+      "topic": "rf2_10/mtr/neg",
+      "payload": {
+        "neg": -5
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/mtr/neg",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/mtr/neg",
+        "payload": {
+          "rneg": -4
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_map_to_range_edges",
+    "covers": [
+      "fn:map_to_range(v, min, max)"
+    ],
+    "sql": "SELECT map_to_range(payload.emp, 1, 10) AS e, map_to_range(payload.i, 10, 1) AS badr, map_to_range(payload.nil, 1, 10) AS n, map_to_range(payload.missing, 1, 10) AS m, map_to_range(payload.b, 1, 10) AS w FROM \"rf2_10/mtr/edge\"",
+    "input": {
+      "topic": "rf2_10/mtr/edge",
+      "payload": {
+        "i": 5,
+        "emp": "",
+        "nil": null,
+        "b": true
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/mtr/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_base64_encode_1_normal",
+    "covers": [
+      "fn:base64_encode(b)"
+    ],
+    "sql": "SELECT base64_encode(payload.s) AS v, base64_encode(payload.emp) AS e, base64_encode(payload.uni) AS u FROM \"rf2_10/b64e1/norm\"",
+    "input": {
+      "topic": "rf2_10/b64e1/norm",
+      "payload": {
+        "s": "hello?world>",
+        "emp": "",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64e1/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/b64e1/norm",
+        "payload": {
+          "v": "aGVsbG8/d29ybGQ+",
+          "u": "aMOpbGxv8J+agA==",
+          "e": ""
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_base64_encode_1_edges",
+    "covers": [
+      "fn:base64_encode(b)"
+    ],
+    "sql": "SELECT base64_encode(payload.nil) AS n, base64_encode(payload.missing) AS m, base64_encode(payload.num) AS w FROM \"rf2_10/b64e1/edge\"",
+    "input": {
+      "topic": "rf2_10/b64e1/edge",
+      "payload": {
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64e1/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_base64_encode_2_normal",
+    "covers": [
+      "fn:base64_encode(b, o1)"
+    ],
+    "sql": "SELECT base64_encode(payload.s, 'urlsafe') AS us, base64_encode(payload.s2, 'no_padding') AS np, base64_encode(payload.uni, 'urlsafe') AS u FROM \"rf2_10/b64e2/norm\"",
+    "input": {
+      "topic": "rf2_10/b64e2/norm",
+      "payload": {
+        "s": "hello?world>",
+        "s2": "hello",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64e2/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/b64e2/norm",
+        "payload": {
+          "us": "aGVsbG8_d29ybGQ-",
+          "u": "aMOpbGxv8J-agA==",
+          "np": "aGVsbG8"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_base64_encode_2_edges",
+    "covers": [
+      "fn:base64_encode(b, o1)"
+    ],
+    "sql": "SELECT base64_encode(payload.s, 'bogus') AS bad, base64_encode(payload.nil, 'urlsafe') AS n, base64_encode(payload.s, payload.num) AS w FROM \"rf2_10/b64e2/edge\"",
+    "input": {
+      "topic": "rf2_10/b64e2/edge",
+      "payload": {
+        "s": "hello?world>",
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64e2/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_base64_encode_3_normal",
+    "covers": [
+      "fn:base64_encode(b, o1, o2)"
+    ],
+    "sql": "SELECT base64_encode(payload.s, 'urlsafe', 'no_padding') AS both1, base64_encode(payload.s, 'no_padding', 'urlsafe') AS both2, base64_encode(payload.uni, 'urlsafe', 'no_padding') AS u FROM \"rf2_10/b64e3/norm\"",
+    "input": {
+      "topic": "rf2_10/b64e3/norm",
+      "payload": {
+        "s": "hello?world>",
+        "uni": "héllo🚀"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64e3/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/b64e3/norm",
+        "payload": {
+          "u": "aMOpbGxv8J-agA",
+          "both2": "aGVsbG8_d29ybGQ-",
+          "both1": "aGVsbG8_d29ybGQ-"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_base64_encode_3_edges",
+    "covers": [
+      "fn:base64_encode(b, o1, o2)"
+    ],
+    "sql": "SELECT base64_encode(payload.s, 'urlsafe', 'bogus') AS bad, base64_encode(payload.missing, 'urlsafe', 'no_padding') AS m FROM \"rf2_10/b64e3/edge\"",
+    "input": {
+      "topic": "rf2_10/b64e3/edge",
+      "payload": {
+        "s": "hello?world>"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64e3/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_base64_decode_1_normal",
+    "covers": [
+      "fn:base64_decode(s)"
+    ],
+    "sql": "SELECT base64_decode(payload.s) AS v, base64_decode(payload.emp) AS e, base64_decode(payload.uni) AS u FROM \"rf2_10/b64d1/norm\"",
+    "input": {
+      "topic": "rf2_10/b64d1/norm",
+      "payload": {
+        "s": "aGVsbG8/d29ybGQ+",
+        "emp": "",
+        "uni": "aMOpbGxv8J+agA=="
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64d1/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/b64d1/norm",
+        "payload": {
+          "v": "hello?world>",
+          "u": "héllo🚀",
+          "e": ""
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_base64_decode_1_edges",
+    "covers": [
+      "fn:base64_decode(s)"
+    ],
+    "sql": "SELECT base64_decode(payload.bad) AS b, base64_decode(payload.nonutf8) AS nu, base64_decode(payload.nil) AS n, base64_decode(payload.missing) AS m, base64_decode(payload.num) AS w FROM \"rf2_10/b64d1/edge\"",
+    "input": {
+      "topic": "rf2_10/b64d1/edge",
+      "payload": {
+        "bad": "!!!",
+        "nonutf8": "//8=",
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64d1/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_base64_decode_2_normal",
+    "covers": [
+      "fn:base64_decode(s, o1)"
+    ],
+    "sql": "SELECT base64_decode(payload.us, 'urlsafe') AS us, base64_decode(payload.np, 'no_padding') AS np, base64_decode(payload.u, 'urlsafe') AS u FROM \"rf2_10/b64d2/norm\"",
+    "input": {
+      "topic": "rf2_10/b64d2/norm",
+      "payload": {
+        "us": "aGVsbG8_d29ybGQ-",
+        "np": "aGVsbG8",
+        "u": "aMOpbGxv8J-agA=="
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64d2/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/b64d2/norm",
+        "payload": {
+          "us": "hello?world>",
+          "u": "héllo🚀",
+          "np": "hello"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_base64_decode_2_edges",
+    "covers": [
+      "fn:base64_decode(s, o1)"
+    ],
+    "sql": "SELECT base64_decode(payload.us, 'bogus') AS bad, base64_decode(payload.nil, 'urlsafe') AS n, base64_decode(payload.num, 'urlsafe') AS w FROM \"rf2_10/b64d2/edge\"",
+    "input": {
+      "topic": "rf2_10/b64d2/edge",
+      "payload": {
+        "us": "aGVsbG8_d29ybGQ-",
+        "nil": null,
+        "num": 123
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64d2/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_10_base64_decode_3_normal",
+    "covers": [
+      "fn:base64_decode(s, o1, o2)"
+    ],
+    "sql": "SELECT base64_decode(payload.s, 'urlsafe', 'no_padding') AS both1, base64_decode(payload.s, 'no_padding', 'urlsafe') AS both2, base64_decode(payload.u, 'urlsafe', 'no_padding') AS u FROM \"rf2_10/b64d3/norm\"",
+    "input": {
+      "topic": "rf2_10/b64d3/norm",
+      "payload": {
+        "s": "aGVsbG8_d29ybGQ-",
+        "u": "aMOpbGxv8J-agA"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64d3/norm",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_10/out/b64d3/norm",
+        "payload": {
+          "u": "héllo🚀",
+          "both2": "hello?world>",
+          "both1": "hello?world>"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_10_defect_base64_decode_3_edges",
+    "covers": [
+      "fn:base64_decode(s, o1, o2)"
+    ],
+    "sql": "SELECT base64_decode(payload.s, 'urlsafe', 'bogus') AS bad, base64_decode(payload.missing, 'urlsafe', 'no_padding') AS m FROM \"rf2_10/b64d3/edge\"",
+    "input": {
+      "topic": "rf2_10/b64d3/edge",
+      "payload": {
+        "s": "aGVsbG8_d29ybGQ-"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_10/out/b64d3/edge",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_14_getenv_present",
+    "covers": [
+      "fn:getenv(name)"
+    ],
+    "sql": "SELECT getenv('PATH') AS v FROM \"rf2_14/getenv/present\"",
+    "input": {
+      "topic": "rf2_14/getenv/present",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/getenv_present",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/getenv_present",
+        "payload": {
+          "v": ""
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_getenv_absent",
+    "covers": [
+      "fn:getenv(name)"
+    ],
+    "sql": "SELECT getenv('RF2_14_NONEXISTENT_VAR_XYZ') AS v FROM \"rf2_14/getenv/absent\"",
+    "input": {
+      "topic": "rf2_14/getenv/absent",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/getenv_absent",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/getenv_absent",
+        "payload": {
+          "v": ""
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_getenv_empty",
+    "covers": [
+      "fn:getenv(name)"
+    ],
+    "sql": "SELECT getenv('') AS v FROM \"rf2_14/getenv/empty\"",
+    "input": {
+      "topic": "rf2_14/getenv/empty",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/getenv_empty",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/getenv_empty",
+        "payload": {
+          "v": ""
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_getenv_unicode",
+    "covers": [
+      "fn:getenv(name)"
+    ],
+    "sql": "SELECT getenv('RF2_14_键') AS v FROM \"rf2_14/getenv/unicode\"",
+    "input": {
+      "topic": "rf2_14/getenv/unicode",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/getenv_unicode",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/getenv_unicode",
+        "payload": {
+          "v": ""
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_getenv_null",
+    "covers": [
+      "fn:getenv(name)"
+    ],
+    "sql": "SELECT getenv(null) AS v FROM \"rf2_14/getenv/null\"",
+    "input": {
+      "topic": "rf2_14/getenv/null",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/getenv_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_14_getenv_missing",
+    "covers": [
+      "fn:getenv(name)"
+    ],
+    "sql": "SELECT getenv(payload.missing) AS v FROM \"rf2_14/getenv/missing\"",
+    "input": {
+      "topic": "rf2_14/getenv/missing",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/getenv_missing",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_14_getenv_large",
+    "covers": [
+      "fn:getenv(name)"
+    ],
+    "sql": "SELECT getenv(payload.k) AS v FROM \"rf2_14/getenv/large\"",
+    "input": {
+      "topic": "rf2_14/getenv/large",
+      "payload": {
+        "k": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/getenv_large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/getenv_large",
+        "payload": {
+          "v": ""
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_getenv_wrong_type",
+    "covers": [
+      "fn:getenv(name)"
+    ],
+    "sql": "SELECT getenv(123) AS v FROM \"rf2_14/getenv/wrong_type\"",
+    "input": {
+      "topic": "rf2_14/getenv/wrong_type",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/getenv_wrong_type",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_14_random_normal",
+    "covers": [
+      "fn:random()"
+    ],
+    "non_deterministic": "float in [0.0, 1.0); verified by form and range",
+    "sql": "SELECT random() AS v FROM \"rf2_14/random/normal\"",
+    "input": {
+      "topic": "rf2_14/random/normal",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/random_normal",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/random_normal",
+        "payload": {
+          "v": 0.26751588870023146
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_random_wrong_arg",
+    "covers": [
+      "fn:random()"
+    ],
+    "sql": "SELECT random(1) AS v FROM \"rf2_14/random/wrong\"",
+    "input": {
+      "topic": "rf2_14/random/wrong",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/random_wrong",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_14_uuid_v4_normal",
+    "covers": [
+      "fn:uuid_v4()"
+    ],
+    "non_deterministic": "lowercase hyphenated UUID v4; verified by form",
+    "sql": "SELECT uuid_v4() AS v FROM \"rf2_14/uuid/v4\"",
+    "input": {
+      "topic": "rf2_14/uuid/v4",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/uuid_v4_normal",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/uuid_v4_normal",
+        "payload": {
+          "v": "36ac12b4-d47d-416a-ae10-183af5aa062b"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_uuid_v4_wrong_arg",
+    "covers": [
+      "fn:uuid_v4()"
+    ],
+    "sql": "SELECT uuid_v4('x') AS v FROM \"rf2_14/uuid/v4_wrong\"",
+    "input": {
+      "topic": "rf2_14/uuid/v4_wrong",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/uuid_v4_wrong",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_14_uuid_v4_no_hyphen_normal",
+    "covers": [
+      "fn:uuid_v4_no_hyphen()"
+    ],
+    "non_deterministic": "lowercase 32-hex UUID v4 without hyphens; verified by form",
+    "sql": "SELECT uuid_v4_no_hyphen() AS v FROM \"rf2_14/uuid/v4_no_hyphen\"",
+    "input": {
+      "topic": "rf2_14/uuid/v4_no_hyphen",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/uuid_v4_no_hyphen_normal",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/uuid_v4_no_hyphen_normal",
+        "payload": {
+          "v": "a7a081fb8c234402a2e2321332d83c52"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_uuid_v4_no_hyphen_wrong_arg",
+    "covers": [
+      "fn:uuid_v4_no_hyphen()"
+    ],
+    "sql": "SELECT uuid_v4_no_hyphen('x') AS v FROM \"rf2_14/uuid/v4nh_wrong\"",
+    "input": {
+      "topic": "rf2_14/uuid/v4nh_wrong",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/uuid_v4nh_wrong",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": []
+  },
+  {
+    "id": "rf2_14_proc_dict_roundtrip",
+    "covers": [
+      "fn:proc_dict_put(k, v)",
+      "fn:proc_dict_get(k)",
+      "fn:proc_dict_del(k)"
+    ],
+    "sql": "SELECT proc_dict_put('k1', payload.v) AS p, proc_dict_get('k1') AS g, proc_dict_del('k1') AS d, proc_dict_get('k1') AS after FROM \"rf2_14/proc/roundtrip\"",
+    "input": {
+      "topic": "rf2_14/proc/roundtrip",
+      "payload": {
+        "v": "hello"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/proc_roundtrip",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/proc_roundtrip",
+        "payload": {
+          "p": "undefined",
+          "g": "hello",
+          "d": "hello",
+          "after": "undefined"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_proc_dict_get_missing",
+    "covers": [
+      "fn:proc_dict_get(k)"
+    ],
+    "sql": "SELECT proc_dict_get('rf2_14_no_such_key') AS v FROM \"rf2_14/proc/get_missing\"",
+    "input": {
+      "topic": "rf2_14/proc/get_missing",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/proc_get_missing",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/proc_get_missing",
+        "payload": {
+          "v": "undefined"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_proc_dict_del_missing",
+    "covers": [
+      "fn:proc_dict_del(k)"
+    ],
+    "sql": "SELECT proc_dict_del('rf2_14_no_such_key') AS v FROM \"rf2_14/proc/del_missing\"",
+    "input": {
+      "topic": "rf2_14/proc/del_missing",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/proc_del_missing",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/proc_del_missing",
+        "payload": {
+          "v": "undefined"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_proc_dict_edges",
+    "covers": [
+      "fn:proc_dict_put(k, v)",
+      "fn:proc_dict_get(k)",
+      "fn:proc_dict_del(k)"
+    ],
+    "sql": "SELECT proc_dict_put('', 0) AS p_empty, proc_dict_put('neg', -42) AS p_neg, proc_dict_put('big', 9007199254740991) AS p_big, proc_dict_put('键🔑', '值') AS p_uni, proc_dict_get('键🔑') AS g_uni, proc_dict_del('') AS d_empty, proc_dict_del('neg') AS d_neg, proc_dict_del('big') AS d_big, proc_dict_del('键🔑') AS d_uni FROM \"rf2_14/proc/edges\"",
+    "input": {
+      "topic": "rf2_14/proc/edges",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/proc_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/proc_edges",
+        "payload": {
+          "p_uni": "undefined",
+          "p_neg": "undefined",
+          "p_empty": "undefined",
+          "p_big": "undefined",
+          "g_uni": "值",
+          "d_uni": "值",
+          "d_neg": -42,
+          "d_empty": 0,
+          "d_big": 9007199254740991
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_proc_dict_null_missing",
+    "covers": [
+      "fn:proc_dict_put(k, v)",
+      "fn:proc_dict_get(k)",
+      "fn:proc_dict_del(k)"
+    ],
+    "sql": "SELECT proc_dict_put(null, 1) AS p_null, proc_dict_get(null) AS g_null, proc_dict_del(null) AS d_null, proc_dict_get(payload.missing) AS g_miss, proc_dict_put('k_null_v', null) AS p_nv, proc_dict_get('k_null_v') AS g_nv, proc_dict_del('k_null_v') AS d_nv FROM \"rf2_14/proc/null\"",
+    "input": {
+      "topic": "rf2_14/proc/null",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/proc_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/proc_null",
+        "payload": {
+          "p_nv": "undefined",
+          "p_null": "undefined",
+          "g_nv": "undefined",
+          "g_null": 1,
+          "g_miss": "undefined",
+          "d_nv": "undefined",
+          "d_null": 1
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_proc_dict_wrong_type",
+    "covers": [
+      "fn:proc_dict_put(k, v)",
+      "fn:proc_dict_get(k)",
+      "fn:proc_dict_del(k)"
+    ],
+    "sql": "SELECT proc_dict_put(123, 'v') AS p, proc_dict_get(123) AS g, proc_dict_del(123) AS d FROM \"rf2_14/proc/wrong\"",
+    "input": {
+      "topic": "rf2_14/proc/wrong",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/proc_wrong",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/proc_wrong",
+        "payload": {
+          "p": "undefined",
+          "g": "v",
+          "d": "v"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_proc_dict_large_key",
+    "covers": [
+      "fn:proc_dict_put(k, v)",
+      "fn:proc_dict_get(k)",
+      "fn:proc_dict_del(k)"
+    ],
+    "sql": "SELECT proc_dict_put(payload.k, 'v') AS p, proc_dict_get(payload.k) AS g, proc_dict_del(payload.k) AS d FROM \"rf2_14/proc/large\"",
+    "input": {
+      "topic": "rf2_14/proc/large",
+      "payload": {
+        "k": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/proc_large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/proc_large",
+        "payload": {
+          "p": "undefined",
+          "g": "v",
+          "d": "v"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_kv_roundtrip",
+    "covers": [
+      "fn:kv_store_put(k, v)",
+      "fn:kv_store_get(k)",
+      "fn:kv_store_get(k, dflt)",
+      "fn:kv_store_del(k)"
+    ],
+    "sql": "SELECT kv_store_put('rf2_14_k1', payload.v) AS p, kv_store_get('rf2_14_k1') AS g1, kv_store_get('rf2_14_k1', 'dflt') AS g2, kv_store_del('rf2_14_k1') AS d, kv_store_get('rf2_14_k1') AS after1, kv_store_get('rf2_14_k1', 'dflt') AS after2 FROM \"rf2_14/kv/roundtrip\"",
+    "input": {
+      "topic": "rf2_14/kv/roundtrip",
+      "payload": {
+        "v": "hello"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/kv_roundtrip",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/kv_roundtrip",
+        "payload": {
+          "p": true,
+          "g2": "hello",
+          "g1": "hello",
+          "d": true,
+          "after2": "dflt",
+          "after1": "undefined"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_kv_get_dflt_edges",
+    "covers": [
+      "fn:kv_store_get(k, dflt)"
+    ],
+    "sql": "SELECT kv_store_get('rf2_14_miss_d1', 'fallback') AS g_str, kv_store_get('rf2_14_miss_d2', '') AS g_empty, kv_store_get('rf2_14_miss_d3', 0) AS g_zero, kv_store_get('rf2_14_miss_d4', -5) AS g_neg, kv_store_get('rf2_14_miss_d5', 9007199254740991) AS g_big, kv_store_get('rf2_14_miss_d6', '默认🔑') AS g_uni FROM \"rf2_14/kv/dflt_edges\"",
+    "input": {
+      "topic": "rf2_14/kv/dflt_edges",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/kv_dflt_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/kv_dflt_edges",
+        "payload": {
+          "g_zero": 0,
+          "g_uni": "默认🔑",
+          "g_str": "fallback",
+          "g_neg": -5,
+          "g_empty": "",
+          "g_big": 9007199254740991
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_kv_get_dflt_null",
+    "covers": [
+      "fn:kv_store_get(k, dflt)"
+    ],
+    "sql": "SELECT kv_store_get('rf2_14_miss_n1', null) AS g_null, kv_store_get('rf2_14_miss_n2', payload.missing) AS g_miss FROM \"rf2_14/kv/dflt_null\"",
+    "input": {
+      "topic": "rf2_14/kv/dflt_null",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/kv_dflt_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/kv_dflt_null",
+        "payload": {
+          "g_null": "undefined",
+          "g_miss": "undefined"
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_kv_get_missing",
+    "covers": [
+      "fn:kv_store_get(k)",
+      "fn:kv_store_get(k, dflt)",
+      "fn:kv_store_del(k)"
+    ],
+    "sql": "SELECT kv_store_get('rf2_14_no_such_key') AS g1, kv_store_get('rf2_14_no_such_key', 'fallback') AS g2, kv_store_get('rf2_14_no_such_key', 0) AS g_zero, kv_store_get('rf2_14_no_such_key', -5) AS g_neg, kv_store_del('rf2_14_no_such_key') AS d FROM \"rf2_14/kv/missing\"",
+    "input": {
+      "topic": "rf2_14/kv/missing",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/kv_missing",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/kv_missing",
+        "payload": {
+          "g_zero": 0,
+          "g_neg": -5,
+          "g2": "fallback",
+          "g1": "undefined",
+          "d": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_kv_edges",
+    "covers": [
+      "fn:kv_store_put(k, v)",
+      "fn:kv_store_get(k)",
+      "fn:kv_store_del(k)"
+    ],
+    "sql": "SELECT kv_store_put('', 0) AS p_empty, kv_store_put('neg', -42) AS p_neg, kv_store_put('big', 9007199254740991) AS p_big, kv_store_put('键🔑', '值') AS p_uni, kv_store_get('键🔑') AS g_uni, kv_store_del('') AS d_empty, kv_store_del('neg') AS d_neg, kv_store_del('big') AS d_big, kv_store_del('键🔑') AS d_uni FROM \"rf2_14/kv/edges\"",
+    "input": {
+      "topic": "rf2_14/kv/edges",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/kv_edges",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/kv_edges",
+        "payload": {
+          "p_uni": true,
+          "p_neg": true,
+          "p_empty": true,
+          "p_big": true,
+          "g_uni": "值",
+          "d_uni": true,
+          "d_neg": true,
+          "d_empty": true,
+          "d_big": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_kv_null_missing",
+    "covers": [
+      "fn:kv_store_put(k, v)",
+      "fn:kv_store_get(k)",
+      "fn:kv_store_get(k, dflt)",
+      "fn:kv_store_del(k)"
+    ],
+    "sql": "SELECT kv_store_put(null, 1) AS p_null, kv_store_get(null) AS g_null, kv_store_get(null, 'd') AS g_null_d, kv_store_del(null) AS d_null, kv_store_get(payload.missing) AS g_miss, kv_store_put('k_null_v', null) AS p_nv, kv_store_get('k_null_v') AS g_nv, kv_store_del('k_null_v') AS d_nv FROM \"rf2_14/kv/null\"",
+    "input": {
+      "topic": "rf2_14/kv/null",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/kv_null",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/kv_null",
+        "payload": {
+          "p_nv": true,
+          "p_null": true,
+          "g_nv": "undefined",
+          "g_null_d": 1,
+          "g_null": 1,
+          "g_miss": "undefined",
+          "d_nv": true,
+          "d_null": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_kv_wrong_type",
+    "covers": [
+      "fn:kv_store_put(k, v)",
+      "fn:kv_store_get(k)",
+      "fn:kv_store_get(k, dflt)",
+      "fn:kv_store_del(k)"
+    ],
+    "sql": "SELECT kv_store_put(123, 'v') AS p, kv_store_get(123) AS g1, kv_store_get(123, 'd') AS g2, kv_store_del(123) AS d FROM \"rf2_14/kv/wrong\"",
+    "input": {
+      "topic": "rf2_14/kv/wrong",
+      "payload": {
+        "x": 1
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/kv_wrong",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/kv_wrong",
+        "payload": {
+          "p": true,
+          "g2": "v",
+          "g1": "v",
+          "d": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  },
+  {
+    "id": "rf2_14_kv_large_key",
+    "covers": [
+      "fn:kv_store_put(k, v)",
+      "fn:kv_store_get(k)",
+      "fn:kv_store_del(k)"
+    ],
+    "sql": "SELECT kv_store_put(payload.k, 'v') AS p, kv_store_get(payload.k) AS g, kv_store_del(payload.k) AS d FROM \"rf2_14/kv/large\"",
+    "input": {
+      "topic": "rf2_14/kv/large",
+      "payload": {
+        "k": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+      },
+      "qos": 0,
+      "retain": false
+    },
+    "republish": {
+      "topic": "rf2_14/out/kv_large",
+      "qos": 0,
+      "retain": false
+    },
+    "expected": [
+      {
+        "topic": "rf2_14/out/kv_large",
+        "payload": {
+          "p": true,
+          "g": "v",
+          "d": true
+        },
+        "qos": 0,
+        "retain": false
+      }
+    ]
+  }
+]

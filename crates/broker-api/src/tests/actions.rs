@@ -1709,12 +1709,12 @@ async fn ap05_http_action_typed_round_trip() {
     // shape. An unknown type is 400. A duplicate is 400.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    // The referenced connector must exist for the owned sink to build
-    // and the action to read `connected`.
+    // The referenced connector must exist for the owned sink to build.
+    // Its dead HTTP port keeps the action health disconnected.
     let (status, _) = server
         .post_auth(
             "/api/v5/connectors",
-            json!({"name": "ap05-up", "type": "webhook", "url": "webhook://127.0.0.1:9"}),
+            json!({"name": "ap05-up", "type": "webhook", "url": "http://127.0.0.1:9"}),
             &token,
         )
         .await;
@@ -1736,7 +1736,7 @@ async fn ap05_http_action_typed_round_trip() {
     assert_eq!(created["connector"], json!("webhook:ap05-up"));
     assert_eq!(created["parameters"]["path"], json!("/hook"));
     assert!(created["resource_opts"].is_object());
-    assert_eq!(created["status"], json!("connected"));
+    assert_eq!(created["status"], json!("disconnected"));
     assert!(created["node_status"].is_array());
     for path in [
         "/api/v5/actions/ap05-web",

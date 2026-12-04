@@ -1133,3 +1133,67 @@ async fn change_pwd_returns_documented_status() {
     assert_eq!(status, 204);
     assert_eq!(body, json!(null));
 }
+
+#[tokio::test]
+async fn viewer_denied_on_unmapped_closed_path() {
+    let (server, _state) = TestServer::start().await;
+    let admin = server.login_as_admin().await;
+
+    let (status, _) = server
+        .post_auth(
+            "/api/v5/users",
+            json!({"username": "bh04-view", "password": "R0-viewer-pass", "role": "viewer"}),
+            &admin,
+        )
+        .await;
+    assert_eq!(status, 200);
+    let (status, body) = server
+        .post(
+            "/api/v5/login",
+            json!({"username": "bh04-view", "password": "R0-viewer-pass"}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let viewer = body["token"].as_str().expect("viewer token").to_string();
+
+    let (status, body) = server
+        .get_auth("/api/v5/unmapped_closed_route", &viewer)
+        .await;
+    assert_eq!(
+        status, 403,
+        "unscoped viewer must get 403 on closed path: {body}"
+    );
+    assert_eq!(body["code"], json!("FORBIDDEN"));
+}
+
+#[tokio::test]
+async fn must_change_password_canonical_path_checks() {
+    let (server, _state) = TestServer::start().await;
+    let fresh = server.admin_token().await;
+
+    // Canonical path evaluation normalizes `//` for current_user so it does
+    // not fail with 403 PASSWORD_CHANGE_REQUIRED.
+    let (status, body) = server.get_auth("/api/v5//current_user", &fresh).await;
+    assert_ne!(
+        status, 403,
+        "canonical //current_user must pass must_change_password gate: {body}"
+    );
+
+    // Trailing slash on own change_pwd is normalized before the gate, so it
+    // does not fail with 403 PASSWORD_CHANGE_REQUIRED.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/users/admin/change_pwd/",
+            json!({"old_pwd": "public", "new_pwd": "Bh04-new-pass!"}),
+            &fresh,
+        )
+        .await;
+    assert_ne!(
+        status, 403,
+        "trailing slash own change_pwd must pass auth gate: {body}"
+    );
+
+    // Malformed / un-normalizable paths return 403.
+    let (status, body) = server.get_auth("/api/v5/%2fetc", &fresh).await;
+    assert_eq!(status, 403, "malformed path must return 403: {body}");
+}

@@ -1,0 +1,29 @@
+[example]
+area = "metrics"
+item = "indramqtt_rule_spill_dropped_total"
+kind = "setting"
+expect = "rule_spill_dropped>=1"
+expected = "indramqtt_rule_spill_dropped_total increments to at least 1 when its condition occurs."
+source = "`crates/broker-rules/src/lib.rs` increments `rule_spill_dropped` only when spill refuses an overflow event."
+action = "Start broker and check `indramqtt_rule_spill_dropped_total`."
+config = '''
+[auth]
+allow_anonymous = true
+'''
+script = '''
+def metric_val(name):
+    status, body = http("GET", "/api/v1/metrics")
+    assert status == 200, (status, body)
+    for line in body.splitlines():
+        if line.startswith(name + " "):
+            return int(float(line.split()[-1]))
+    raise AssertionError(f"metric {name} not found in /api/v1/metrics")
+
+from config_probe import *
+pub, _, _ = connect("m-unreach", v5=True)
+publish(pub, "docs/metrics/unreach", b"hi", qos=1, v5=True)
+disconnect(pub)
+val = metric_val("indramqtt_rule_spill_dropped_total")
+assert val >= 1, f"indramqtt_rule_spill_dropped_total remained {val}"
+print("rule_spill_dropped>=1")
+'''
