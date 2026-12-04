@@ -151,6 +151,7 @@ async fn mv01_action_buffer_drains_on_update_disable_and_delete() {
         )
         .await;
     }
+    mv01_wait_queued(&kernel, "mv01-drain", 2).await;
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
