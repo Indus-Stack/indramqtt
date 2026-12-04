@@ -34,7 +34,7 @@
 use rekuiper_core::plugin::{get_global_udf_registry, UdfFn};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -3232,11 +3232,25 @@ fn func_getenv(args: &[Value]) -> Value {
     let Some(name) = args[0].as_str().map(str::to_string) else {
         return Value::Null;
     };
-    // Reads the process environment directly with no cache. Absent means "".
-    // Must allocate the result String. Reason: names are capped at 4 KiB
-    // (POSIX minimum `ARG_MAX` neighbourhood; env names are short) so a
-    // probe cannot carry an unbounded key on the publish path.
+    // Names are capped at 4 KiB so a probe cannot carry an unbounded key
+    // on the publish path. Allowed values are read at evaluation time.
     if name.len() > 4096 {
+        return Value::Null;
+    }
+    // Rules can be created by tenant administrators. Process environment
+    // values may include credentials for every tenant, so expose only names
+    // the broker operator explicitly opted into at process startup.
+    static ALLOWED_NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+    let allowed = ALLOWED_NAMES.get_or_init(|| {
+        std::env::var("INDRAMQTT_RULE_GETENV_ALLOWLIST")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect()
+    });
+    if !allowed.contains(&name) {
         return Value::Null;
     }
     capped_string(std::env::var(&name).unwrap_or_default())

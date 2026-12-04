@@ -239,6 +239,21 @@ pub fn validate_probe_target(target: &str, ssrf: &SsrfConf) -> Result<(), String
     Ok(())
 }
 
+/// Validate every address a multi-host driver may dial. Checking only the
+/// first bootstrap address would let a later entry bypass the policy.
+pub fn validate_probe_target_list(targets: &str, ssrf: &SsrfConf) -> Result<(), String> {
+    if targets.trim().is_empty() {
+        return Err("probe target list is empty".to_string());
+    }
+    for target in targets.split(',') {
+        if target.trim().is_empty() {
+            return Err("probe target list contains an empty address".to_string());
+        }
+        validate_probe_target(target, ssrf)?;
+    }
+    Ok(())
+}
+
 /// Dial target of one action health probe. A bare host reads port 80.
 /// A bare `https://` host reads port 443, the scheme default port. A
 /// value that already carries a port dials as given.
@@ -307,6 +322,18 @@ mod tests {
         assert!(is_target_allowed("127.0.0.1", &conf));
         assert!(is_target_allowed("metadata.google.internal", &conf));
         assert!(is_target_allowed("10.0.0.1", &conf));
+    }
+
+    #[test]
+    fn probe_list_checks_later_bootstrap_hosts() {
+        let conf = conf(
+            true,
+            Vec::new(),
+            Vec::new(),
+            vec!["127.0.0.0/8".to_string()],
+        );
+        assert!(validate_probe_target_list("192.0.2.1:9092,127.0.0.1:9092", &conf).is_err());
+        assert!(validate_probe_target_list("192.0.2.1:9092,192.0.2.2:9092", &conf).is_ok());
     }
 
     #[test]

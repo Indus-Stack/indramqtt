@@ -26,6 +26,32 @@ pub(crate) fn refused_target(
     Some(host)
 }
 
+/// Reject webhook targets that can change their destination after the
+/// management-plane SSRF check, including topic templates in the host.
+pub(crate) fn validate_webhook_target(
+    body: &serde_json::Value,
+    conn_type: &str,
+) -> Result<(), String> {
+    if !matches!(conn_type, "webhook" | "http") {
+        return Ok(());
+    }
+    for key in ["url", "endpoint", "endpoint_url"] {
+        let Some(raw) = body.get(key).and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let resolved = broker_connectors::resolve_field_secret(raw);
+        if resolved.trim().is_empty() {
+            return Err(format!("field `{key}` resolves to an empty webhook URL"));
+        }
+        broker_connectors::validate_webhook_url_template(resolved.trim())
+            .map_err(|error| format!("field `{key}`: {error}"))?;
+    }
+    Ok(())
+}
+
 /// Extract the target host (without port) from a connector document's
 /// target fields. Returns the first usable host found. HTTP/S URL fields
 /// (`url`, `endpoint`, `endpoint_url`) are parsed as URLs; MQTT and plain
@@ -175,5 +201,13 @@ mod tests {
         let stored = serde_json::json!({"type": "webhook"});
         let body = serde_json::json!({"type": "webhook", "enable": false});
         assert!(!target_changed(&body, &stored));
+    }
+
+    #[test]
+    fn webhook_template_cannot_change_destination_host() {
+        let dynamic_host = doc(Some("http://${topic}:8080/hook"), None);
+        assert!(validate_webhook_target(&dynamic_host, "webhook").is_err());
+        let path_template = doc(Some("https://example.com/ingest/${topic}"), None);
+        assert!(validate_webhook_target(&path_template, "webhook").is_ok());
     }
 }

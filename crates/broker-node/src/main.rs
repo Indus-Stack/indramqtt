@@ -2652,6 +2652,9 @@ async fn apply_bind_request_inner(
                 &req.client_id,
                 frame.header.conn_id,
             );
+            // A queued API-kick Will and this reconnect must observe one
+            // ordering: cancellation and the new binding form one step.
+            let reconnect_gate = shared.will_delay.reconnect_gate.lock().await;
             will_delay::on_connect_bind(shared, &tenant_for_bind, &req.client_id, req.clean_start)
                 .await;
             let (session, present, expired_swept, stale_conn) =
@@ -2676,6 +2679,7 @@ async fn apply_bind_request_inner(
                     }),
                     req.pending_acls.clone(),
                 );
+            drop(reconnect_gate);
             if present {
                 prune_revoked_subscriptions(shared, &session, &tenant_for_bind).await;
             }

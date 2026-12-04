@@ -17,7 +17,7 @@ use crate::ApiState;
 
 use crate::node_scope::local_node_name;
 
-use crate::v5::connector_ssrf::{refused_target, target_changed};
+use crate::v5::connector_ssrf::{refused_target, target_changed, validate_webhook_target};
 
 // ---------------------------------------------------------------------------
 // Streaming Rules (W3-13, C06-18/C06-19/C06-20): paged list, validated
@@ -7854,6 +7854,10 @@ pub async fn create_connector(
             .into_response();
         }
     }
+    if let Err(error) = validate_webhook_target(&body, &conn_type) {
+        return ApiError::BadRequest(format!("connector {name:?} {error} (connector create)"))
+            .into_response();
+    }
     let settings = state.rule_engine_config.get();
     if let Some(host) = refused_target(&body, &conn_type, &settings.ssrf) {
         return ApiError::BadRequest(format!(
@@ -8293,6 +8297,10 @@ pub async fn update_connector(
     // owned sink go into one staged map. A failure answers 400 naming
     // the action and the field, keeps every old sink (the old
     // generation keeps delivering) and leaves the stored row untouched.
+    if let Err(error) = validate_webhook_target(&body, &conn_type) {
+        return ApiError::BadRequest(format!("connector {bare:?} {error} (connector update)"))
+            .into_response();
+    }
     let settings = state.rule_engine_config.get();
     if target_changed(&body, &stored) {
         if let Some(host) = refused_target(&body, &conn_type, &settings.ssrf) {
@@ -9746,6 +9754,21 @@ pub async fn probe_connector(
             None
         }
     });
+    if kind == "kafka_consumer" {
+        if let Some(bootstrap) = body
+            .get("bootstrap_hosts")
+            .or_else(|| body.get("bootstrap_servers"))
+            .or_else(|| body.get("servers"))
+            .and_then(|value| value.as_str())
+        {
+            let ssrf = state.rule_engine_config.get().ssrf;
+            if let Err(error) =
+                broker_rules::ssrf_guard::validate_probe_target_list(bootstrap, &ssrf)
+            {
+                return probe_failed(error);
+            }
+        }
+    }
     if let Some(target) = target {
         if let Some(r) = check_probe_ssrf(&state, &target) {
             return r;

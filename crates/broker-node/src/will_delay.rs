@@ -14,7 +14,7 @@ use broker_session::{Session, StoredWill};
 use brokerlink::BrokerFrame;
 use parking_lot::Mutex;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use tokio::sync::Notify;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::time::Instant;
 
 use super::{publish_session_last_will, Shared};
@@ -48,6 +48,8 @@ pub struct WillDelayStore {
     notify: Notify,
     api_tx: UnboundedSender<ApiDelayedWillMsg>,
     api_rx: Mutex<Option<UnboundedReceiver<ApiDelayedWillMsg>>>,
+    /// Orders queued API Wills against reconnect cancellation and binding.
+    pub(crate) reconnect_gate: AsyncMutex<()>,
 }
 
 impl Default for WillDelayStore {
@@ -73,6 +75,7 @@ impl WillDelayStore {
             notify: Notify::new(),
             api_tx,
             api_rx: Mutex::new(Some(api_rx)),
+            reconnect_gate: AsyncMutex::new(()),
         }
     }
 
@@ -386,16 +389,38 @@ pub(crate) fn spawn(shared: Shared) {
                     let verified_username = session.verified_username.read().clone();
                     let peerhost = session.peerhost.read().clone();
                     let tenant = will.tenant.clone();
-                    if let Some(evicted) = shared.will_delay.schedule(
-                        session,
-                        tenant,
-                        username,
-                        verified_username,
-                        peerhost,
-                        will,
-                        delay_secs,
-                    ) {
-                        publish_pending(&shared, evicted).await;
+                    let to_publish = {
+                        let _gate = shared.will_delay.reconnect_gate.lock().await;
+                        let current = shared.sessions.get_in_tenant(&tenant, &session.client_id);
+                        match current {
+                            // The same session resumed before the API message was
+                            // processed: MQTT suppresses its pending Will.
+                            Some(ref active) if active.id == session.id && *active.connected.read() => None,
+                            // A Clean Start replaced the kicked session: its
+                            // old Will is due immediately.
+                            Some(ref replacement) if replacement.id != session.id => Some(PendingWill {
+                                seq: 0,
+                                deadline: Instant::now(),
+                                session,
+                                tenant,
+                                username,
+                                verified_username,
+                                peerhost,
+                                will,
+                            }),
+                            _ => shared.will_delay.schedule(
+                                session,
+                                tenant,
+                                username,
+                                verified_username,
+                                peerhost,
+                                will,
+                                delay_secs,
+                            ),
+                        }
+                    };
+                    if let Some(entry) = to_publish {
+                        publish_pending(&shared, entry).await;
                     }
                 }
             }

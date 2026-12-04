@@ -12,7 +12,9 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+#[cfg(feature = "kafka")]
+use tokio::sync::mpsc;
+use tokio::sync::watch;
 
 /// Maximum number of in-flight records buffered between the Kafka poll
 /// loop and local MQTT delivery.
@@ -585,29 +587,45 @@ async fn run_once(
             let kafka_topic = msg.kafka_topic.clone();
             let partition = msg.partition;
             let offset = msg.offset;
-            if handler.on_message(msg).await {
-                if delivery_consumer
-                    .store_offset(&kafka_topic, partition, offset)
-                    .is_ok()
-                {
-                    uncommitted = true;
-                }
-                if last_commit.elapsed() >= commit_interval {
-                    let _ = delivery_consumer.commit_consumer_state(CommitMode::Async);
-                    last_commit = tokio::time::Instant::now();
-                    uncommitted = false;
-                }
+            if !handler.on_message(msg).await {
+                // A later offset on this partition must never pass a failed
+                // record. Recreate the consumer from its last committed
+                // offset instead of continuing the delivery queue.
+                return Err(format!(
+                    "kafka delivery failed at {kafka_topic}[{partition}] offset {offset}"
+                ));
+            }
+            delivery_consumer
+                .store_offset(&kafka_topic, partition, offset)
+                .map_err(|error| format!(
+                    "kafka offset store failed at {kafka_topic}[{partition}] offset {offset}: {error}"
+                ))?;
+            uncommitted = true;
+            if last_commit.elapsed() >= commit_interval {
+                delivery_consumer
+                    .commit_consumer_state(CommitMode::Async)
+                    .map_err(|error| format!("kafka offset commit failed: {error}"))?;
+                last_commit = tokio::time::Instant::now();
+                uncommitted = false;
             }
         }
         if uncommitted {
             let c = Arc::clone(&delivery_consumer);
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = c.commit_consumer_state(CommitMode::Sync);
-            })
-            .await;
+            tokio::task::spawn_blocking(move || c.commit_consumer_state(CommitMode::Sync))
+                .await
+                .map_err(|error| format!("kafka final commit task failed: {error}"))?
+                .map_err(|error| format!("kafka final commit failed: {error}"))?;
         }
+        Ok::<(), String>(())
     };
 
-    let (poll_res, ()) = tokio::join!(poll_fut, deliver_fut);
-    poll_res
+    tokio::pin!(poll_fut);
+    tokio::pin!(deliver_fut);
+    tokio::select! {
+        poll_res = &mut poll_fut => {
+            deliver_fut.await?;
+            poll_res
+        }
+        delivery_res = &mut deliver_fut => delivery_res,
+    }
 }

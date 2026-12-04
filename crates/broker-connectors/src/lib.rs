@@ -371,6 +371,7 @@ pub const DEFAULT_WEBHOOK_TIMEOUT: Duration = Duration::from_secs(5);
 /// dispatch failures; transport errors are connection failures.
 pub struct HttpWebhookSink {
     url: String,
+    url_template_error: Option<String>,
     headers: HeaderMap,
     client: reqwest::Client,
     timeout: Duration,
@@ -401,14 +402,34 @@ pub fn resolve_field_secret(value: &str) -> String {
     }
 }
 
+/// A webhook may substitute the MQTT topic in its path or query, but the
+/// destination scheme and authority must be fixed before SSRF admission.
+pub fn validate_webhook_url_template(value: &str) -> std::result::Result<(), String> {
+    let Some((_, remainder)) = value.split_once("://") else {
+        return Err("webhook URL must be an absolute HTTP(S) URL".to_string());
+    };
+    let authority = remainder.split(['/', '?', '#']).next().unwrap_or(remainder);
+    if authority.contains("${topic}") {
+        return Err("webhook URL cannot use ${topic} in its authority".to_string());
+    }
+    let parsed = reqwest::Url::parse(value)
+        .map_err(|_| "webhook URL must be an absolute HTTP(S) URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("webhook URL must have an HTTP(S) host".to_string());
+    }
+    Ok(())
+}
+
 impl HttpWebhookSink {
     pub fn new(url: String, headers: HeaderMap, client: reqwest::Client) -> Self {
         // Connector URLs may be secret references; resolve at construction
         // (use time) so the snapshot keeps the reference while the live
         // sink dials the real target.
         let url = resolve_field_secret(&url);
+        let url_template_error = validate_webhook_url_template(&url).err();
         Self {
             url,
+            url_template_error,
             headers,
             client,
             timeout: DEFAULT_WEBHOOK_TIMEOUT,
@@ -455,6 +476,9 @@ fn encode_topic_path(value: &str) -> String {
 #[async_trait]
 impl Sink for HttpWebhookSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
+        if let Some(error) = &self.url_template_error {
+            return Err(ConnectorError::Dispatch(error.clone()));
+        }
         // Render the `${topic}` template per event. The action path
         // joins the event topic (for example `/ingest/${topic}` with
         // topic `a/b` dials `/ingest/a/b`). The stored target keeps the
@@ -485,6 +509,9 @@ impl Sink for HttpWebhookSink {
     }
 
     async fn probe(&self) -> std::result::Result<(), String> {
+        if let Some(error) = &self.url_template_error {
+            return Err(error.clone());
+        }
         let result = probe_webhook_target(&self.url, self.timeout).await;
         let mut health = self
             .health
@@ -1650,6 +1677,21 @@ mod tests {
         }
         state.bodies.lock().unwrap().push(body.to_vec());
         StatusCode::OK
+    }
+
+    /// A topic must never be able to select the webhook destination host.
+    #[tokio::test]
+    async fn webhook_rejects_topic_template_in_authority_before_dial() {
+        let sink = HttpWebhookSink::new(
+            "http://${topic}:8080/hook".to_string(),
+            HeaderMap::new(),
+            reqwest::Client::new(),
+        );
+        let topic = Topic::new("127.0.0.1").expect("valid topic");
+        assert!(sink
+            .send(&topic, &Bytes::from_static(b"{}"), QoS::AtMostOnce)
+            .await
+            .is_err());
     }
 
     /// In-process HTTP test: an ephemeral Axum server receives exactly

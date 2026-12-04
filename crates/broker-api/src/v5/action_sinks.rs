@@ -3233,6 +3233,12 @@ pub(crate) fn build_webhook_sink(
         }
         target.push_str(&path);
     }
+    broker_connectors::validate_webhook_url_template(&target).map_err(|error| {
+        format!(
+            "action {:?} has an invalid webhook target: {error}",
+            record.id
+        )
+    })?;
     let mut headers = reqwest::header::HeaderMap::new();
     if let Some(value) = param_value(record, "headers") {
         let Some(map) = value.as_object() else {

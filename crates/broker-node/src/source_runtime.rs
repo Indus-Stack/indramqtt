@@ -750,7 +750,8 @@ async fn build_config(entry: &SourceEntry, shared: &Shared) -> Result<RunningSou
                 entry.connector
             ));
         }
-        return build_kafka_config(entry, &connector, &topic, qos, health);
+        let ssrf = shared.rule_engine_config.get().ssrf;
+        return build_kafka_config(entry, &connector, &topic, qos, health, &ssrf);
     }
     if kind != "mqtt" && kind != "mqtt_bridge" {
         return Err(format!(
@@ -830,6 +831,7 @@ fn build_kafka_config(
     topic: &str,
     qos: u8,
     health: SourceHealthOpts,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<RunningSourceConfig, String> {
     let bootstrap_servers = connector
         .get("bootstrap_hosts")
@@ -845,6 +847,7 @@ fn build_kafka_config(
             )
         })?
         .to_string();
+    broker_rules::ssrf_guard::validate_probe_target_list(&bootstrap_servers, ssrf)?;
 
     let mqtt_topic = entry
         .parameters

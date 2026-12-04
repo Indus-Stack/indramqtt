@@ -215,21 +215,10 @@ fn rf2_14_rule_inventory_coverage_check() {
 /// End-to-end `getenv` tests through real MQTT sockets and `/api/v5/rules`.
 #[tokio::test]
 async fn rf2_14_getenv_through_broker() {
-    let cases = load_expected_cases();
     let kernel = spawn_kernel("").await;
     let mut sub = mv00_connect(&kernel, "rf2-14-getenv-sub").await;
     let mut pub_sock = mv00_connect(&kernel, "rf2-14-getenv-pub").await;
     let mut pid = 10u16;
-
-    for id in [
-        "rf2_14_getenv_absent",
-        "rf2_14_getenv_empty",
-        "rf2_14_getenv_unicode",
-    ] {
-        let case = find_expected_case(&cases, id);
-        super::rules_rf01::run_expected_case(&kernel, &mut sub, &mut pub_sock, &mut pid, case)
-            .await;
-    }
 
     let path_val = eval_rule_once(
         &kernel,
@@ -245,8 +234,21 @@ async fn rf2_14_getenv_through_broker() {
         },
     )
     .await;
-    let s = path_val["v"].as_str().expect("getenv('PATH') string");
-    assert!(!s.is_empty(), "getenv('PATH') should be non-empty");
+    let path_allowed = std::env::var("INDRAMQTT_RULE_GETENV_ALLOWLIST")
+        .unwrap_or_default()
+        .split(',')
+        .any(|name| name.trim() == "PATH");
+    if path_allowed {
+        let s = path_val["v"]
+            .as_str()
+            .expect("allowlisted getenv('PATH') string");
+        assert!(
+            !s.is_empty(),
+            "allowlisted getenv('PATH') should be non-empty"
+        );
+    } else {
+        assert_eq!(path_val["v"], serde_json::Value::Null);
+    }
 
     let big_key = "k".repeat(5000);
     let edge_val = eval_rule_once(

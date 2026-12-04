@@ -501,6 +501,8 @@ pub struct SourceStore {
     /// Serialises export-commit-save so concurrent mutations cannot
     /// interleave into a lost update on disk.
     save_lock: Mutex<()>,
+    /// Serializes Kafka topic admission with insert/replace.
+    topic_guard: Mutex<()>,
 }
 
 impl SourceStore {
@@ -511,6 +513,7 @@ impl SourceStore {
             runtime: RwLock::new(HashMap::new()),
             registry: RwLock::new(None),
             save_lock: Mutex::new(()),
+            topic_guard: Mutex::new(()),
         }
     }
 
@@ -1018,12 +1021,20 @@ pub async fn create_source(
         Ok(entry) => entry,
         Err(reason) => return ApiError::AlreadyExists(reason).into_response(),
     };
-    if let Err(reason) = ensure_kafka_topic_unique(&state.sources, &entry, None) {
-        return ApiError::BadRequest(reason).into_response();
-    }
     let id = entry.id.clone();
     let enable = entry.enable;
-    match state.sources.insert(entry.clone()) {
+    let inserted = {
+        let _guard = state
+            .sources
+            .topic_guard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Err(reason) = ensure_kafka_topic_unique(&state.sources, &entry, None) {
+            return ApiError::BadRequest(reason).into_response();
+        }
+        state.sources.insert(entry.clone())
+    };
+    match inserted {
         Ok(entry) => {
             // W3-29: register a zeroed per-source metric record and mirror
             // the flag into the engine's lock-free ingress snapshot so the
@@ -1171,10 +1182,18 @@ pub async fn update_source(
         Ok(entry) => entry,
         Err(reason) => return ApiError::BadRequest(reason).into_response(),
     };
-    if let Err(reason) = ensure_kafka_topic_unique(&state.sources, &entry, Some(&bare)) {
-        return ApiError::BadRequest(reason).into_response();
-    }
-    if !state.sources.replace(&bare, entry.clone()) {
+    let replaced = {
+        let _guard = state
+            .sources
+            .topic_guard
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Err(reason) = ensure_kafka_topic_unique(&state.sources, &entry, Some(&bare)) {
+            return ApiError::BadRequest(reason).into_response();
+        }
+        state.sources.replace(&bare, entry.clone())
+    };
+    if !replaced {
         return ApiError::NotFound(format!("source {id:?} not found")).into_response();
     }
     // W3-29: keep the metric record registered across replaces (counters
@@ -1533,7 +1552,15 @@ fn ensure_kafka_topic_unique(
         if exclude_id.is_some_and(|ex| ex == existing.id) {
             continue;
         }
-        if existing.source_type != "kafka_consumer" || existing.connector != candidate.connector {
+        let existing_connector = existing
+            .connector
+            .rsplit_once(':')
+            .map_or(existing.connector.as_str(), |(_, name)| name);
+        let candidate_connector = candidate
+            .connector
+            .rsplit_once(':')
+            .map_or(candidate.connector.as_str(), |(_, name)| name);
+        if existing.source_type != "kafka_consumer" || existing_connector != candidate_connector {
             continue;
         }
         let existing_topic = existing
@@ -1644,6 +1671,15 @@ pub(crate) async fn probe_kafka_source(state: &ApiState, body: &serde_json::Valu
             .into_response();
     };
 
+    let ssrf = state.rule_engine_config.get().ssrf;
+    if let Err(error) = broker_rules::ssrf_guard::validate_probe_target_list(bootstrap, &ssrf) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"code": "TEST_FAILED", "message": error})),
+        )
+            .into_response();
+    }
+
     let (auth, tls_enable) = connector_doc
         .as_ref()
         .map(parse_kafka_auth_and_tls)
@@ -1718,6 +1754,22 @@ mod tests {
         assert_eq!(found.id, "a");
         assert!(found.enable);
         assert!(store.get("nope").is_none());
+    }
+
+    #[test]
+    fn kafka_topic_uniqueness_normalizes_connector_reference() {
+        let store = SourceStore::new();
+        let mut first = entry("first", true);
+        first.source_type = "kafka_consumer".to_string();
+        first.connector = "kafka:upstream".to_string();
+        first.parameters = serde_json::json!({"topic": "events"});
+        store.insert(first).expect("first source inserted");
+
+        let mut second = entry("second", true);
+        second.source_type = "kafka_consumer".to_string();
+        second.connector = "upstream".to_string();
+        second.parameters = serde_json::json!({"topic": "events"});
+        assert!(ensure_kafka_topic_unique(&store, &second, None).is_err());
     }
 
     #[test]
