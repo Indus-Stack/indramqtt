@@ -2255,7 +2255,7 @@
       "served": "new",
       "registered_in_stdlib": true,
       "category": "10. Hash, compression, encoding, dates, UUID/system, state",
-      "notes": "Process environment lookup; absent means `\"\"`. Reads `std::env` directly (no cache)."
+      "notes": "Process environment lookup restricted to names in `INDRAMQTT_RULE_GETENV_ALLOWLIST` (read once); unlisted names return `Null`, and allowed absent names return `\"\"`."
     },
     {
       "name": "random",

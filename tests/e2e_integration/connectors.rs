@@ -1163,8 +1163,8 @@ async fn mv01_connector_update_dependent_build_failure_refuses_and_keeps_deliver
         .expect("HTTP receiver task");
     assert_eq!(received[0].1.as_slice(), &br#"{"f":1}"#[..]);
     // The URL only resolves through a file reference the environment
-    // cannot load: the dependent build fails closed and the update is
-    // refused with the action and field named.
+    // cannot load: connector validation fails closed and the update is
+    // refused with the connector and field named.
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
@@ -1176,12 +1176,12 @@ async fn mv01_connector_update_dependent_build_failure_refuses_and_keeps_deliver
         }),
     )
     .await;
-    assert_eq!(status, 400, "dependent build failure refuses: {body}");
+    assert_eq!(status, 400, "unresolvable webhook URL refuses: {body}");
     assert!(body["message"].is_string(), "{body}");
     let message = body["message"].as_str().expect("error message");
     assert!(
-        message.contains("mv01-break-action") && message.contains("url"),
-        "the refusal names the action and the field: {message}"
+        message.contains("mv01-break") && message.contains("url"),
+        "the refusal names the connector and the field: {message}"
     );
     // The old generation kept delivering.
     let receiver = mv01_spawn_http_receiver(Arc::clone(&listener), 1);
