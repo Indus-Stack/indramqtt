@@ -264,19 +264,20 @@ impl broker_api::v5::listeners::ListenerController for NativeListenerController 
         Ok(())
     }
 
-    fn stop_listener(&self, id: &str) {
-        if let Some(handle) = self
+    fn stop_listener(&self, id: &str) -> Option<tokio::task::JoinHandle<()>> {
+        let stopped = self
             .handles
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(id)
-        {
+            .remove(id);
+        if let Some(handle) = stopped.as_ref() {
             handle.abort();
         }
         self.counts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(id);
+        stopped
     }
 
     fn connection_count(&self, id: &str) -> u64 {
@@ -1069,7 +1070,8 @@ impl Default for WsHandshakeOptions {
             allow_origin_absence: true,
             check_origins: "http://localhost:18083, http://127.0.0.1:18083".to_string(),
             proxy_address_header: String::new(),
-            proxy_address_allow: vec!["0.0.0.0/0".to_string(), "::/0".to_string()],
+            // PR #124 review, finding 7: no trusted proxy until listed.
+            proxy_address_allow: Vec::new(),
         }
     }
 }

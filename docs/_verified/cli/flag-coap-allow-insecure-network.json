@@ -1,0 +1,12 @@
+{
+  "command": [
+    "/work/target-ci/debug/indramqtt",
+    "--help"
+  ],
+  "item": "flag-coap-allow-insecure-network",
+  "match": "--coap-allow-insecure-network",
+  "output": "      --coap-allow-insecure-network <COAP_ALLOW_INSECURE_NETWORK>",
+  "output_bytes": 19167,
+  "returncode": 0,
+  "verified": true
+}

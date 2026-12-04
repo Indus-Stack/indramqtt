@@ -122,8 +122,9 @@ pub trait ListenerController: Send + Sync {
     /// Bind the socket of `record` and accept on it. Success is
     /// idempotent: an already-open listener answers `Ok`.
     fn start_listener(&self, record: &ListenerRecord) -> Result<(), String>;
-    /// Close the socket of `id`. An already-closed listener is a no-op.
-    fn stop_listener(&self, id: &str);
+    /// Abort the accept task of `id` and return it so lifecycle callers
+    /// can wait until the socket has actually closed.
+    fn stop_listener(&self, id: &str) -> Option<tokio::task::JoinHandle<()>>;
     /// Live connection count of one open listener. Rows the control
     /// does not serve report zero.
     fn connection_count(&self, id: &str) -> u64;
@@ -293,7 +294,7 @@ impl ListenerStore {
         let ids: Vec<String> = self.list().iter().map(|row| row.id.clone()).collect();
         for id in &ids {
             if let Some(control) = control.as_ref() {
-                control.stop_listener(id);
+                let _ = control.stop_listener(id);
             }
             if let Some(mut row) = self.get(id) {
                 row.running = false;
@@ -1217,7 +1218,7 @@ pub async fn update_listener(
         if record.kernel_owned && record.running && bind != record.bind {
             match state.listener_store.controller() {
                 Some(control) => {
-                    control.stop_listener(&record.id);
+                    stop_accepting(control.as_ref(), &record.id).await;
                     let mut probe = record.clone();
                     probe.bind = bind.clone();
                     match control.start_listener(&probe) {
@@ -1247,7 +1248,7 @@ pub async fn update_listener(
         if record.kernel_owned {
             if !enable && record.running {
                 if let Some(control) = state.listener_store.controller() {
-                    control.stop_listener(&record.id);
+                    stop_accepting(control.as_ref(), &record.id).await;
                 }
                 record.running = false;
             }
@@ -1372,7 +1373,7 @@ pub async fn delete_listener(State(state): State<ApiState>, Path(id): Path<Strin
     };
     if record.kernel_owned && record.running {
         if let Some(control) = state.listener_store.controller() {
-            control.stop_listener(&record.id);
+            stop_accepting(control.as_ref(), &record.id).await;
         }
     }
     state.listener_store.remove(&id);
@@ -1397,6 +1398,14 @@ fn lifecycle_record(store: &ListenerStore, id: &str) -> Result<ListenerRecord, B
         ));
     }
     Ok(record)
+}
+
+/// Wait for the accept task to release its socket before reporting a
+/// lifecycle change or attempting to bind the same port again.
+async fn stop_accepting(control: &dyn ListenerController, id: &str) {
+    if let Some(handle) = control.stop_listener(id) {
+        let _ = handle.await;
+    }
 }
 
 /// `POST /listeners/{id}/start`: open the socket of one listener.
@@ -1435,7 +1444,7 @@ pub async fn stop_listener(State(state): State<ApiState>, Path(id): Path<String>
         return StatusCode::OK.into_response();
     }
     if let Some(control) = state.listener_store.controller() {
-        control.stop_listener(&record.id);
+        stop_accepting(control.as_ref(), &record.id).await;
     }
     record.running = false;
     state.listener_store.update(record);
@@ -1455,7 +1464,7 @@ pub async fn restart_listener(State(state): State<ApiState>, Path(id): Path<Stri
         ))
         .into_response();
     };
-    control.stop_listener(&record.id);
+    stop_accepting(control.as_ref(), &record.id).await;
     if let Err(detail) = control.start_listener(&record) {
         record.running = false;
         state.listener_store.update(record);
@@ -1604,19 +1613,20 @@ pub(crate) mod test_support {
             Ok(())
         }
 
-        fn stop_listener(&self, id: &str) {
-            if let Some(handle) = self
+        fn stop_listener(&self, id: &str) -> Option<tokio::task::JoinHandle<()>> {
+            let stopped = self
                 .handles
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .remove(id)
-            {
+                .remove(id);
+            if let Some(handle) = stopped.as_ref() {
                 handle.abort();
             }
             self.counts
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(id);
+            stopped
         }
 
         fn connection_count(&self, id: &str) -> u64 {

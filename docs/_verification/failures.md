@@ -1285,3 +1285,9 @@ AssertionError: (32, '0005')`.
   File "<stdin>", line 23, in <module>
 AssertionError: (32, '0005')`.
 - Date: 2026-12-02.
+## DX2-056 item `gateway.coap_allow_insecure_network`
+
+- Input: the configuration in `docs/_examples/config/gateway.coap_allow_insecure_network.toml` and this action: Send a CoAP POST to `/ps/docs/coap` and read the MQTT subscriber.
+- Expected: With the value true, the gateway binds a non-loopback address, and a CoAP POST still reaches an MQTT subscriber. With false, the kernel refuses that bind. Source: `crates/broker-node/src/coap_auth.rs` check_coap_bind refuses a non-loopback bind unless the value is true.
+- Broker gave: the broker started and the gateway listened on the non-loopback address, but the probe MQTT connect was refused with reason code 0x87 (not authorized). The `gateway.coap_bind` example gives the same refusal on the base commit, so the cause is the probe login, not this setting. A direct boot check passes: with `true` the log shows `CoAP gateway listening on 0.0.0.0`; with `false` the kernel exits 1 with the loopback error.
+- Date: 2026-12-01.

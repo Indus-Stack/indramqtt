@@ -1569,6 +1569,24 @@
       "credential": "n/a"
     },
     {
+      "field": "file.gateway.coap_allow_insecure_network",
+      "definition": "crates/broker-config/src/schema.rs:2500",
+      "type": "bool",
+      "store": "startup layers",
+      "reader": "broker-node/src/main.rs passes it to coap_auth::check_coap_bind before the UDP bind.",
+      "condition": "default and full builds",
+      "restart": "yes",
+      "expectation": "Refuse a non-loopback CoAP bind unless the operator sets it; CoAP is plain UDP (PR #124 review, finding 4).",
+      "current": "Applied at boot: a non-loopback gateway.coap_bind without this value stops the kernel with a clear error.",
+      "evidence": "crates/broker-node/src/coap_auth.rs::a_non_loopback_coap_bind_needs_the_insecure_network_flag",
+      "credential": "n/a",
+      "risk": "security",
+      "proposal": "apply",
+      "owner": "new: PM-02 CoAP over DTLS",
+      "legacy": "Absent means false.",
+      "status": "evidence pending"
+    },
+    {
       "field": "file.persistence.stream_dir",
       "definition": "crates/broker-config/src/schema.rs:2287",
       "type": "String",

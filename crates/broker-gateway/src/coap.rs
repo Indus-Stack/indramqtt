@@ -385,6 +385,12 @@ pub struct CoapGatewayHandler {
 pub struct CoapObserver {
     pub peer: SocketAddr,
     pub token: Bytes,
+    /// Connection-mode session (`clientid`, `token`) of the registration,
+    /// when it had one. The kernel rechecks it before each notification
+    /// (PR #124 review, finding 6).
+    pub session: Option<(String, String)>,
+    /// Gateway authentication policy generation at registration.
+    pub generation: u64,
 }
 
 /// Maximum observers kept per observed topic.
@@ -472,13 +478,22 @@ impl CoapGatewayHandler {
     /// is hit, or when `topic` is empty. Duplicate `(peer, token)` pairs
     /// refresh in place instead of growing the list. Short write lock
     /// only on the registration path, never on fan-out.
-    pub fn register_observer(&self, topic: &str, peer: SocketAddr, token: Bytes) -> bool {
+    pub fn register_observer(
+        &self,
+        topic: &str,
+        peer: SocketAddr,
+        token: Bytes,
+        session: Option<(String, String)>,
+        generation: u64,
+    ) -> bool {
         if topic.is_empty() || token.len() > 8 {
             return false;
         }
         let mut table = self.observers.write();
-        if let Some(list) = table.get(topic) {
-            if list.iter().any(|o| o.peer == peer && o.token == token) {
+        if let Some(list) = table.get_mut(topic) {
+            if let Some(existing) = list.iter_mut().find(|o| o.peer == peer && o.token == token) {
+                existing.session = session;
+                existing.generation = generation;
                 return true;
             }
             if list.len() >= MAX_OBSERVERS_PER_TOPIC {
@@ -491,12 +506,47 @@ impl CoapGatewayHandler {
         if total >= MAX_COAP_OBSERVERS {
             return false;
         }
+        let observer = CoapObserver {
+            peer,
+            token,
+            session,
+            generation,
+        };
         if let Some(list) = table.get_mut(topic) {
-            list.push(CoapObserver { peer, token });
+            list.push(observer);
         } else {
-            table.insert(topic.to_string(), vec![CoapObserver { peer, token }]);
+            table.insert(topic.to_string(), vec![observer]);
         }
         true
+    }
+
+    /// Remove one observer of `topic`; drop the topic when it has none left.
+    pub fn remove_observer(&self, topic: &str, peer: SocketAddr, token: &Bytes) -> bool {
+        let mut table = self.observers.write();
+        let Some(list) = table.get_mut(topic) else {
+            return false;
+        };
+        let before = list.len();
+        list.retain(|o| !(o.peer == peer && o.token == *token));
+        let removed = list.len() != before;
+        if list.is_empty() {
+            table.remove(topic);
+        }
+        removed
+    }
+
+    /// Remove every observer that registered with the session
+    /// (`client_id`, `token`). Returns the count removed.
+    pub fn remove_session_observers(&self, client_id: &str, token: &str) -> usize {
+        let mut table = self.observers.write();
+        let mut removed = 0;
+        table.retain(|_, list| {
+            let before = list.len();
+            list.retain(|o| !matches!(&o.session, Some((c, t)) if c == client_id && t == token));
+            removed += before - list.len();
+            !list.is_empty()
+        });
+        removed
     }
 
     /// Snapshot the observers of one topic for a notify round.
@@ -642,7 +692,7 @@ impl CoapListener {
         if msg.code == CoapCode::GET && CoapGatewayHandler::is_observe_register(&msg) {
             if let Some(topic) = CoapGatewayHandler::coap_topic(&msg) {
                 self.handler
-                    .register_observer(&topic, peer, msg.token.clone());
+                    .register_observer(&topic, peer, msg.token.clone(), None, 0);
             }
         }
         let response = self.handler.handle_message(&msg)?;
@@ -809,12 +859,24 @@ mod tests {
             CoapGatewayHandler::coap_topic(&observe_req).as_deref(),
             Some("sensors/temp")
         );
-        assert!(handler.register_observer("sensors/temp", peer, Bytes::from_static(b"obs1")));
+        assert!(handler.register_observer(
+            "sensors/temp",
+            peer,
+            Bytes::from_static(b"obs1"),
+            None,
+            0
+        ));
         assert!(handler.has_observers());
         assert_eq!(handler.observer_count(), 1);
 
         // Duplicate registration refreshes instead of growing.
-        assert!(handler.register_observer("sensors/temp", peer, Bytes::from_static(b"obs1")));
+        assert!(handler.register_observer(
+            "sensors/temp",
+            peer,
+            Bytes::from_static(b"obs1"),
+            None,
+            0
+        ));
         assert_eq!(handler.observer_count(), 1);
 
         let payload = Bytes::from_static(b"21.5");
@@ -848,7 +910,7 @@ mod tests {
         for i in 0..(MAX_OBSERVERS_PER_TOPIC + 8) {
             let peer = SocketAddr::new(base.ip(), base.port().wrapping_add(i as u16).max(1024));
             let token = Bytes::copy_from_slice(format!("t{i:04}").as_bytes());
-            let ok = handler.register_observer("bounded/topic", peer, token);
+            let ok = handler.register_observer("bounded/topic", peer, token, None, 0);
             if i < MAX_OBSERVERS_PER_TOPIC {
                 assert!(ok, "first {MAX_OBSERVERS_PER_TOPIC} registrations fit");
             } else {
@@ -868,6 +930,8 @@ mod tests {
                 let topic = format!("t/{t}");
                 let list = (0..MAX_OBSERVERS_PER_TOPIC)
                     .map(|i| CoapObserver {
+                        session: None,
+                        generation: 0,
                         peer: SocketAddr::new(
                             base.ip(),
                             base.port().wrapping_add(i as u16).max(1024),
@@ -880,8 +944,110 @@ mod tests {
         }
         assert_eq!(handler.observer_count(), MAX_COAP_OBSERVERS);
         let next_peer = SocketAddr::from(([127, 0, 0, 1], 9999));
-        assert!(!handler.register_observer("t/0", next_peer, Bytes::from_static(b"extra")));
-        assert!(!handler.register_observer("t/new", next_peer, Bytes::from_static(b"extra")));
+        assert!(!handler.register_observer(
+            "t/0",
+            next_peer,
+            Bytes::from_static(b"extra"),
+            None,
+            0
+        ));
+        assert!(!handler.register_observer(
+            "t/new",
+            next_peer,
+            Bytes::from_static(b"extra"),
+            None,
+            0
+        ));
+    }
+
+    #[test]
+    fn test_coap_query_params_and_connection_path() {
+        let msg = CoapMessage {
+            message_type: CoapType::Confirmable,
+            code: CoapCode::POST,
+            message_id: 1,
+            token: Bytes::from_static(b"tok"),
+            options: vec![
+                CoapOption {
+                    number: option_number::URI_PATH,
+                    value: Bytes::from_static(b"mqtt"),
+                },
+                CoapOption {
+                    number: option_number::URI_PATH,
+                    value: Bytes::from_static(b"connection"),
+                },
+                CoapOption {
+                    number: option_number::URI_QUERY,
+                    value: Bytes::from_static(b"clientid=client1"),
+                },
+                CoapOption {
+                    number: option_number::URI_QUERY,
+                    value: Bytes::from_static(b"username=admin&password=public"),
+                },
+            ],
+            payload: Bytes::new(),
+        };
+
+        assert!(msg.is_connection_path());
+
+        let params = msg.query_params();
+        assert_eq!(params.get("clientid").map(String::as_str), Some("client1"));
+        assert_eq!(params.get("username").map(String::as_str), Some("admin"));
+        assert_eq!(params.get("password").map(String::as_str), Some("public"));
+        assert_eq!(msg.query_param("clientid"), Some("client1"));
+
+        assert_eq!(CoapCode::SERVICE_UNAVAILABLE.0, 163);
+
+        let encoded = msg.encode();
+        let decoded = CoapMessage::decode(&encoded).expect("decode message");
+        assert!(decoded.is_connection_path());
+        let dec_params = decoded.query_params();
+        assert_eq!(
+            dec_params.get("clientid").map(String::as_str),
+            Some("client1")
+        );
+        assert_eq!(
+            dec_params.get("username").map(String::as_str),
+            Some("admin")
+        );
+        assert_eq!(
+            dec_params.get("password").map(String::as_str),
+            Some("public")
+        );
+    }
+}
+
+#[cfg(test)]
+mod observer_session_tests {
+    use super::*;
+
+    #[test]
+    fn logout_removes_the_observers_of_that_session_only() {
+        // PR #124 review, finding 6.
+        let handler = CoapGatewayHandler::new();
+        let peer: SocketAddr = "127.0.0.1:40001".parse().expect("addr");
+        let other: SocketAddr = "127.0.0.1:40002".parse().expect("addr");
+        let session = Some(("dev1".to_string(), "tok1".to_string()));
+        assert!(handler.register_observer(
+            "a/b",
+            peer,
+            Bytes::from_static(b"o1"),
+            session.clone(),
+            3
+        ));
+        assert!(handler.register_observer("c/d", peer, Bytes::from_static(b"o2"), session, 3));
+        assert!(handler.register_observer(
+            "a/b",
+            other,
+            Bytes::from_static(b"o3"),
+            Some(("dev2".to_string(), "tok2".to_string())),
+            3
+        ));
+        assert_eq!(handler.remove_session_observers("dev1", "tok1"), 2);
+        assert_eq!(handler.observer_count(), 1);
+        assert!(handler.observers_for("c/d").is_empty());
+        assert!(handler.remove_observer("a/b", other, &Bytes::from_static(b"o3")));
+        assert!(!handler.has_observers());
     }
 
     #[test]

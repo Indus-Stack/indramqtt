@@ -138,7 +138,7 @@ flowchart LR
 | `allow_origin_absence` | `true` | Allows upgrade requests that omit the `Origin` header when origin checks are enabled. |
 | `check_origins` | `"http://localhost:18083, http://127.0.0.1:18083"` | Comma-separated list of allowed `Origin` values. |
 | `proxy_address_header` | `""` | HTTP header name (for example `"x-forwarded-for"`) carrying forwarded client IP addresses. |
-| `proxy_address_allow` | `["0.0.0.0/0", "::/0"]` | Trusted proxy IP addresses or CIDR ranges. |
+| `proxy_address_allow` | `[]` | Trusted proxy IP addresses or CIDR ranges. Empty: no peer is trusted, and the broker ignores the header. Set it to the addresses of your proxies. |
 
 Configure these fields under `[listeners.ws]` or `[listeners.wss]` in `indra.toml`, or update them at runtime with `PUT /api/v5/listeners/{id}` (`ws:default` or `wss:default`).
 

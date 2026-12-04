@@ -51,6 +51,7 @@ pub mod schemas;
 pub mod slow_subscriptions;
 pub mod sources;
 pub mod sso;
+pub(crate) mod state_file;
 pub mod status;
 pub mod topic_metrics;
 pub mod trace;

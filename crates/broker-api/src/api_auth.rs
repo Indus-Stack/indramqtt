@@ -287,6 +287,42 @@ fn login_scope_for_path(segments: &[&str]) -> Option<&'static str> {
     }
 }
 
+/// Tenant roles may reach only routes whose handlers enforce the tenant boundary.
+/// All other management routes operate on global broker state. Keep this
+/// allowlist aligned with the handlers when adding a tenant-facing route.
+fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> bool {
+    let relative = path.strip_prefix("/api/v5").unwrap_or(path);
+    let segments: Vec<&str> = relative
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    let get = *method == axum::http::Method::GET;
+    match segments.as_slice() {
+        ["mt", "ns", ns, "client_count" | "client_list" | "metrics" | "config"] => {
+            *ns == tenant && get
+        }
+        ["mt", "ns", ns, "kick_all_clients"] => {
+            *ns == tenant && *method == axum::http::Method::POST
+        }
+        // These identities and resources are filtered by caller tenant in
+        // their handlers. The scope and viewer checks still apply below.
+        ["logout" | "current_user" | "user_scopes" | "api_key_scopes"] => true,
+        ["sso", "mfa", "setup" | "setup_info" | "verify"] => true,
+        ["users"] | ["users", _] | ["users", _, "change_pwd"] => true,
+        ["api_key"] | ["api_key", _] => true,
+        ["rules"] | ["rules", _] => true,
+        ["connectors"]
+        | ["connectors", _]
+        | ["connectors", _, "enable", _]
+        | ["connectors", _, _] => true,
+        ["nodes", _, "connectors", _, _] => true,
+        ["actions"] | ["actions", _] | ["actions_summary"] => true,
+        ["certs", "ns", ns, "list"] => *ns == tenant && get,
+        ["certs", "ns", ns, "name", _] => *ns == tenant,
+        _ => false,
+    }
+}
+
 /// True when the effective scopes of a dashboard user allow the path.
 /// The function mirrors the API key access table. The login-only scopes
 /// replace the role-only rule of that table.
@@ -495,6 +531,11 @@ pub async fn require_api_auth(
             || is_publisher_publish)
     {
         return forbidden();
+    }
+    if let Some(tenant) = info.role.tenant() {
+        if !tenant_may_call(tenant, &method, &path) {
+            return forbidden();
+        }
     }
 
     let audited = matches!(method.as_str(), "POST" | "PUT" | "DELETE");

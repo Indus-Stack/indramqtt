@@ -41,6 +41,9 @@ pub struct CoapSession {
     pub client_id: String,
     pub created_at: Instant,
     pub ttl: Duration,
+    /// Gateway authentication policy generation that issued the session.
+    /// A policy change invalidates it (PR #124 review, finding 5).
+    pub generation: u64,
 }
 
 impl CoapSession {
@@ -70,7 +73,12 @@ impl CoapSessionTable {
     }
 
     /// Insert a new session for a client.
-    pub fn insert_session(&self, client_id: String, ttl: Duration) -> Result<String, SessionError> {
+    pub fn insert_session(
+        &self,
+        client_id: String,
+        ttl: Duration,
+        generation: u64,
+    ) -> Result<String, SessionError> {
         let mut table = self.sessions.write();
         let now = Instant::now();
 
@@ -92,16 +100,20 @@ impl CoapSessionTable {
             client_id,
             created_at: now,
             ttl,
+            generation,
         };
         table.insert(token.clone(), session);
         Ok(token)
     }
 
-    /// Verify whether a client session token is active and valid.
-    pub fn validate_session(&self, client_id: &str, token: &str) -> bool {
+    /// Verify whether a client session token is active and valid in the
+    /// current policy `generation`.
+    pub fn validate_session(&self, client_id: &str, token: &str, generation: u64) -> bool {
         let table = self.sessions.read();
         if let Some(session) = table.get(token) {
-            session.client_id == client_id && !session.is_expired(Instant::now())
+            session.client_id == client_id
+                && session.generation == generation
+                && !session.is_expired(Instant::now())
         } else {
             false
         }
@@ -157,6 +169,10 @@ pub async fn handle_connection(
     match req.code {
         CoapCode::POST => {
             let auth_store = GatewayAuthStore::global();
+            // Capture the generation before deciding whether credentials are
+            // needed. A concurrent policy change must not mint an anonymous
+            // token in the new authenticated generation.
+            let auth_generation = auth_store.generation();
             let authn_enabled = auth_store.is_authn_enabled("coap");
 
             let client_id = req.query_param("clientid").unwrap_or("client1");
@@ -179,6 +195,7 @@ pub async fn handle_connection(
             match session_table.insert_session(
                 client_id.to_string(),
                 Duration::from_secs(COAP_SESSION_TTL_SECS),
+                auth_generation,
             ) {
                 Ok(token) => {
                     let resp =
@@ -221,6 +238,8 @@ pub async fn handle_connection(
                 return;
             }
             CoapSessionTable::global().remove_session(cid, tok);
+            // PR #124 review, finding 6: logout ends the observations too.
+            shared.coap.remove_session_observers(cid, tok);
             let resp = req.make_ack(CoapCode::DELETED, Bytes::new());
             let _ = socket.send_to(&resp.encode(), peer).await;
         }
@@ -231,6 +250,34 @@ pub async fn handle_connection(
             );
             let _ = socket.send_to(&resp.encode(), peer).await;
         }
+    }
+}
+
+/// Check a CoAP gateway bind address (PR #124 review, finding 4). CoAP
+/// uses plain UDP, so login passwords and session tokens are readable on
+/// the network. A loopback address is always allowed; any other address
+/// needs `gateway.coap_allow_insecure_network = true`.
+pub fn check_coap_bind(bind: &str, allow_insecure_network: bool) -> Result<(), String> {
+    let loopback = bind
+        .parse::<SocketAddr>()
+        .map(|addr| addr.ip().is_loopback())
+        .unwrap_or_else(|_| bind.starts_with("localhost:"));
+    if loopback || allow_insecure_network {
+        return Ok(());
+    }
+    Err(format!(
+        "CoAP gateway bind {bind} is not a loopback address. CoAP uses plain UDP, so passwords and session tokens are readable on the network. Bind 127.0.0.1, or set gateway.coap_allow_insecure_network = true on a trusted network."
+    ))
+}
+
+/// The connection-mode session of a request: `clientid` and `token`,
+/// when both are present and not empty.
+pub fn request_session(req: &CoapMessage) -> Option<(String, String)> {
+    match (req.query_param("clientid"), req.query_param("token")) {
+        (Some(cid), Some(tok)) if !cid.is_empty() && !tok.is_empty() => {
+            Some((cid.to_string(), tok.to_string()))
+        }
+        _ => None,
     }
 }
 
@@ -254,7 +301,7 @@ pub async fn check_request_auth(shared: &Shared, req: &CoapMessage) -> Option<Co
                 Bytes::from_static(b"Bad Request: missing session parameters"),
             ));
         }
-        if CoapSessionTable::global().validate_session(cid, tok) {
+        if CoapSessionTable::global().validate_session(cid, tok, auth_store.generation()) {
             return None;
         }
         return Some(req.make_ack(
@@ -305,12 +352,14 @@ mod tests {
             let res = table.insert_session(
                 format!("client_{i}"),
                 Duration::from_secs(COAP_SESSION_TTL_SECS),
+                0,
             );
             assert!(res.is_ok(), "session {i} must fit in table");
         }
         let overflow = table.insert_session(
             "overflow_client".to_string(),
             Duration::from_secs(COAP_SESSION_TTL_SECS),
+            0,
         );
         assert_eq!(overflow, Err(SessionError::TableFull));
     }
@@ -322,15 +371,16 @@ mod tests {
             .insert_session(
                 "exp_client".to_string(),
                 Duration::from_secs(COAP_SESSION_TTL_SECS),
+                0,
             )
             .expect("session created");
-        assert!(table.validate_session("exp_client", &token));
+        assert!(table.validate_session("exp_client", &token, 0));
 
         // Session with 0 TTL expires immediately
         let expired_token = table
-            .insert_session("zero_ttl_client".to_string(), Duration::ZERO)
+            .insert_session("zero_ttl_client".to_string(), Duration::ZERO, 0)
             .expect("session created");
-        assert!(!table.validate_session("zero_ttl_client", &expired_token));
+        assert!(!table.validate_session("zero_ttl_client", &expired_token, 0));
     }
 
     #[test]
@@ -340,10 +390,38 @@ mod tests {
             .insert_session(
                 "logout_client".to_string(),
                 Duration::from_secs(COAP_SESSION_TTL_SECS),
+                0,
             )
             .expect("session created");
-        assert!(table.validate_session("logout_client", &token));
+        assert!(table.validate_session("logout_client", &token, 0));
         assert!(table.remove_session("logout_client", &token));
-        assert!(!table.validate_session("logout_client", &token));
+        assert!(!table.validate_session("logout_client", &token, 0));
+    }
+
+    #[test]
+    fn a_non_loopback_coap_bind_needs_the_insecure_network_flag() {
+        assert!(check_coap_bind("127.0.0.1:5683", false).is_ok());
+        assert!(check_coap_bind("[::1]:5683", false).is_ok());
+        assert!(check_coap_bind("localhost:5683", false).is_ok());
+        let err = check_coap_bind("0.0.0.0:5683", false).expect_err("refused");
+        assert!(err.contains("coap_allow_insecure_network"), "{err}");
+        assert!(check_coap_bind("192.168.1.10:5683", false).is_err());
+        assert!(check_coap_bind("0.0.0.0:5683", true).is_ok());
+    }
+
+    #[test]
+    fn a_policy_change_invalidates_older_sessions() {
+        // PR #124 review, finding 5: a token issued while authentication
+        // was off must not survive turning authentication on.
+        let table = CoapSessionTable::new();
+        let token = table
+            .insert_session(
+                "early_client".to_string(),
+                Duration::from_secs(COAP_SESSION_TTL_SECS),
+                7,
+            )
+            .expect("session created");
+        assert!(table.validate_session("early_client", &token, 7));
+        assert!(!table.validate_session("early_client", &token, 8));
     }
 }

@@ -12,7 +12,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::errors::ApiError;
 
@@ -148,6 +148,12 @@ pub struct ReorderPayload {
 pub struct SchemaValidationStore {
     validations: RwLock<Vec<Arc<ValidationRecord>>>,
     rejections: AtomicU64,
+    /// File in the data directory that holds the validations, so that
+    /// drop and disconnect rules survive a restart (PR #124 review,
+    /// finding 3). `None` keeps the store in memory only (tests).
+    file: RwLock<Option<std::path::PathBuf>>,
+    /// Serialize each API mutation with its disk snapshot.
+    write_gate: Mutex<()>,
 }
 
 impl Default for SchemaValidationStore {
@@ -162,7 +168,61 @@ impl SchemaValidationStore {
         Self {
             validations: RwLock::new(Vec::new()),
             rejections: AtomicU64::new(0),
+            file: RwLock::new(None),
+            write_gate: Mutex::new(()),
         }
+    }
+
+    /// Load the validations from `path`, in their stored order, and save
+    /// every later change there. A missing file means no validations. A
+    /// file that cannot be read or holds an invalid entry is an error: the
+    /// kernel then refuses to start, so a lost drop rule never fails open.
+    pub fn attach_file(&self, path: std::path::PathBuf) -> Result<usize, String> {
+        let items: Vec<ValidationPayload> = match crate::v5::state_file::read_json(&path)? {
+            None => Vec::new(),
+            Some(value) => serde_json::from_value(value)
+                .map_err(|e| format!("cannot parse {}: {e}", path.display()))?,
+        };
+        self.clear();
+        let count = items.len();
+        for item in items {
+            let name = item.name.clone();
+            self.create(item)
+                .map_err(|e| format!("{}: validation {name:?}: {e:?}", path.display()))?;
+        }
+        *self.file.write().unwrap_or_else(|p| p.into_inner()) = Some(path);
+        Ok(count)
+    }
+
+    /// Save the validations to the attached file, in evaluation order.
+    pub fn save(&self) -> Result<(), ApiError> {
+        let path = self.file.read().unwrap_or_else(|p| p.into_inner()).clone();
+        let Some(path) = path else {
+            return Ok(());
+        };
+        let value = serde_json::Value::Array(self.list());
+        crate::v5::state_file::write_json_atomic(&path, &value)
+            .map_err(|e| ApiError::InternalError(format!("the change was not saved: {e}")))
+    }
+
+    /// Apply an API mutation and persist the resulting snapshot as one
+    /// serialized operation. A later writer cannot save an older snapshot.
+    pub fn mutate_and_save<T>(
+        &self,
+        change: impl FnOnce(&Self) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        let _gate = self.write_gate.lock().unwrap_or_else(|p| p.into_inner());
+        let before = self
+            .validations
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let result = change(self)?;
+        if let Err(err) = self.save() {
+            *self.validations.write().unwrap_or_else(|p| p.into_inner()) = before;
+            return Err(err);
+        }
+        Ok(result)
     }
 
     /// Accesses the global singleton store.
@@ -701,7 +761,8 @@ pub async fn list_schema_validations() -> Response {
 
 /// `POST /api/v5/schema_validations`
 pub async fn create_schema_validation(Json(payload): Json<ValidationPayload>) -> Response {
-    match SchemaValidationStore::global().create(payload) {
+    let store = SchemaValidationStore::global();
+    match store.mutate_and_save(|store| store.create(payload)) {
         Ok(created) => (StatusCode::CREATED, Json(created)).into_response(),
         Err(err) => err.into_response(),
     }
@@ -709,7 +770,8 @@ pub async fn create_schema_validation(Json(payload): Json<ValidationPayload>) ->
 
 /// `PUT /api/v5/schema_validations`
 pub async fn update_schema_validation(Json(payload): Json<ValidationPayload>) -> Response {
-    match SchemaValidationStore::global().update(payload) {
+    let store = SchemaValidationStore::global();
+    match store.mutate_and_save(|store| store.update(payload)) {
         Ok(updated) => (StatusCode::OK, Json(updated)).into_response(),
         Err(err) => err.into_response(),
     }
@@ -717,7 +779,8 @@ pub async fn update_schema_validation(Json(payload): Json<ValidationPayload>) ->
 
 /// `POST /api/v5/schema_validations/reorder`
 pub async fn reorder_schema_validations(Json(payload): Json<ReorderPayload>) -> Response {
-    match SchemaValidationStore::global().reorder(&payload.order) {
+    let store = SchemaValidationStore::global();
+    match store.mutate_and_save(|store| store.reorder(&payload.order)) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => err.into_response(),
     }
@@ -733,7 +796,8 @@ pub async fn get_schema_validation(Path(name): Path<String>) -> Response {
 
 /// `DELETE /api/v5/schema_validations/validation/{name}`
 pub async fn delete_schema_validation(Path(name): Path<String>) -> Response {
-    match SchemaValidationStore::global().delete(&name) {
+    let store = SchemaValidationStore::global();
+    match store.mutate_and_save(|store| store.delete(&name)) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => err.into_response(),
     }
@@ -753,7 +817,8 @@ pub async fn set_schema_validation_enabled(
             .into_response();
         }
     };
-    match SchemaValidationStore::global().set_enabled(&name, enable) {
+    let store = SchemaValidationStore::global();
+    match store.mutate_and_save(|store| store.set_enabled(&name, enable)) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => err.into_response(),
     }

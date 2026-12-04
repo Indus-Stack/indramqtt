@@ -161,7 +161,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 setting_type: "bool",
                 default: "false",
                 range: "true | false",
-                doc: "Switches the kernel TLS listener to pre-shared-key mode. Off keeps certificate handshakes unchanged. On boots with no certificate.",
+                doc: "Whether the kernel TLS listener accepts pre-shared-key handshakes. Off keeps certificate handshakes unchanged. On serves PSK suites from the identity store with no certificate.",
             requires_restart: None,
             },
             FieldDoc {
@@ -169,7 +169,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 setting_type: "path string",
                 default: "\"\"",
                 range: "file path; empty means no identities",
-                doc: "Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty boots with an empty path.",
+                doc: "Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty keeps the store empty, so every handshake fails closed.",
             requires_restart: None,
             },
             FieldDoc {
@@ -287,9 +287,9 @@ pub fn field_docs() -> Vec<FieldDoc> {
             FieldDoc {
                 path: "listeners.ws.proxy_address_allow",
                 setting_type: "string list",
-                default: "[\"0.0.0.0/0\", \"::/0\"]",
+                default: "[]",
                 range: "0..=64 IP or CIDR entries",
-                doc: "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.",
+                doc: "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.",
             requires_restart: None,
             },
             FieldDoc {
@@ -423,9 +423,9 @@ pub fn field_docs() -> Vec<FieldDoc> {
             FieldDoc {
                 path: "listeners.wss.proxy_address_allow",
                 setting_type: "string list",
-                default: "[\"0.0.0.0/0\", \"::/0\"]",
+                default: "[]",
                 range: "0..=64 IP or CIDR entries",
-                doc: "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.",
+                doc: "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.",
             requires_restart: None,
             },
             FieldDoc {
@@ -698,6 +698,14 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 default: "\"\"",
                 range: "empty disables the gateway, else valid host:port",
                 doc: "CoAP gateway UDP listen address. Empty disables the gateway.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "gateway.coap_allow_insecure_network",
+                setting_type: "bool",
+                default: "false",
+                range: "true | false",
+                doc: "Allow the CoAP gateway to bind a non-loopback address. CoAP uses plain UDP, so passwords and session tokens are readable on the network. Set it only on a trusted network.",
             requires_restart: None,
             },
             FieldDoc {
@@ -1498,10 +1506,11 @@ fn default_ws_check_origins() -> String {
     "http://localhost:18083, http://127.0.0.1:18083".to_string()
 }
 
-// Reason: default matches standard reverse-proxy deployments for both IPv4
-// and IPv6 peers; operators narrow it to trusted proxy CIDRs.
+// Reason: no peer is a trusted proxy until the operator lists its CIDRs.
+// A default that trusted every address let a direct client set its own
+// apparent IP through the proxy header (PR #124 review, finding 7).
 fn default_proxy_address_allow() -> Vec<String> {
-    vec!["0.0.0.0/0".to_string(), "::/0".to_string()]
+    Vec::new()
 }
 
 fn validate_ws_proxy_and_origins(
@@ -2483,6 +2492,12 @@ pub struct GatewayConf {
     /// CoAP gateway UDP listen address. Empty disables the gateway.
     #[serde(default)]
     pub coap_bind: String,
+    /// Allow the CoAP gateway to bind a non-loopback address. CoAP runs
+    /// over plain UDP, so login passwords and session tokens are readable
+    /// on the network: off keeps the gateway on loopback (PR #124 review,
+    /// finding 4). Set it only on a trusted network.
+    #[serde(default)]
+    pub coap_allow_insecure_network: bool,
 }
 
 impl GatewayConf {
@@ -3474,12 +3489,12 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                 bool_field(
                     "tls.psk_enabled",
                     false,
-                    "Switches the kernel TLS listener to pre-shared-key mode. Off keeps certificate handshakes unchanged. On boots with no certificate.",
+                    "Whether the kernel TLS listener accepts pre-shared-key handshakes. Off keeps certificate handshakes unchanged. On serves PSK suites from the identity store with no certificate.",
                 ),
                 str_field(
                     "tls.psk_keys_file",
                     "",
-                    "Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty boots with an empty path.",
+                    "Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty keeps the store empty, so every handshake fails closed.",
                 ),
                 bool_field(
                     "tls.verify_client_cert",
@@ -3552,8 +3567,8 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                 ),
                 str_list_field(
                     "ws.proxy_address_allow",
-                    &["0.0.0.0/0", "::/0"],
-                    "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.",
+                    &[],
+                    "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.",
                 ),
                 bool_field(
                     "wss.enabled",
@@ -3636,8 +3651,8 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                 ),
                 str_list_field(
                     "wss.proxy_address_allow",
-                    &["0.0.0.0/0", "::/0"],
-                    "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.",
+                    &[],
+                    "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.",
                 ),
                 bool_field(
                     "api.enabled",
@@ -3888,11 +3903,18 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
         ),
         (
             "gateway",
-            vec![str_field(
-                "coap_bind",
-                "",
-                "CoAP gateway UDP listen address. Empty disables the gateway.",
-            )],
+            vec![
+                str_field(
+                    "coap_bind",
+                    "",
+                    "CoAP gateway UDP listen address. Empty disables the gateway.",
+                ),
+                bool_field(
+                    "coap_allow_insecure_network",
+                    false,
+                    "Allow the CoAP gateway to bind a non-loopback address. CoAP uses plain UDP, so passwords and session tokens are readable on the network. Set it only on a trusted network.",
+                ),
+            ],
         ),
         (
             "persistence",

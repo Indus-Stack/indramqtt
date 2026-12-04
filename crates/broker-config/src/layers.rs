@@ -250,6 +250,8 @@ pub struct CliOverrides {
     pub cluster_bind: Option<String>,
     /// `--coap-bind` -> `gateway.coap_bind`.
     pub coap_bind: Option<String>,
+    /// `--coap-allow-insecure-network` -> `gateway.coap_allow_insecure_network`.
+    pub coap_allow_insecure_network: Option<bool>,
     /// `--stream-dir` -> `persistence.stream_dir`.
     pub stream_dir: Option<String>,
     /// `--ldap-url` -> `ldap.server_url`.
@@ -854,6 +856,15 @@ impl CliOverrides {
                 "observability.monitor_sample_secs",
                 toml::Value::Integer(value as i64),
                 "--monitor-sample-secs",
+            )?;
+        }
+        if let Some(value) = self.coap_allow_insecure_network {
+            insert_path(
+                table,
+                provenance,
+                "gateway.coap_allow_insecure_network",
+                toml::Value::Boolean(value),
+                "--coap-allow-insecure-network",
             )?;
         }
         if let Some(value) = self.tls_verify_client_cert {
@@ -2087,6 +2098,7 @@ mod tests {
             cluster_seeds: Some("a:1".into()),
             cluster_bind: Some("127.0.0.1:1".into()),
             coap_bind: Some("127.0.0.1:1".into()),
+            coap_allow_insecure_network: None,
             stream_dir: Some("d".into()),
             ldap_url: Some("u".into()),
             ldap_base_dn: Some("b".into()),

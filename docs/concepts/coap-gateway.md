@@ -42,6 +42,7 @@ sequenceDiagram
 
 - Install the binaries from [Install](../getting-started/install.md).
 - Keep UDP port 5683 free for CoAP traffic.
+- Run the gateway on loopback or on a trusted network only (see [Network security](#network-security)).
 - Keep ports 1883 and 18083 free for MQTT and API.
 - Pick an API key with 16 characters or more.
 
@@ -77,7 +78,7 @@ In connectionless mode, clients send credentials on each request without logging
 2. The gateway verifies credentials for that single request.
 3. Credentials do not persist across requests.
 
-When gateway authentication is disabled, clients publish and observe without credentials.
+With gateway authentication enabled, connectionless credentials permit single requests but cannot register an Observe subscription. Log in and use a session token for Observe. When gateway authentication is disabled, clients publish and observe without credentials.
 
 ## Method mapping
 
@@ -119,8 +120,25 @@ The gateway listener binds a dedicated UDP socket. Add `[gateway]` to your confi
 ```toml no-test
 # CoAP gateway requires a dedicated UDP bind address.
 [gateway]
-coap_bind = "0.0.0.0:5683"
+coap_bind = "127.0.0.1:5683"
 ```
+
+## Network security
+
+CoAP uses plain UDP. Login passwords, connectionless credentials and session tokens travel in clear text, and any host that can see the traffic can read them.
+
+- By default the gateway binds only a loopback address. When `coap_bind` names any other address, the kernel refuses to start.
+- To serve devices on a trusted network, set `coap_allow_insecure_network = true`. Use it only on a network that no untrusted host can observe, for example a private device network behind a firewall.
+- A protected transport (CoAP over DTLS) is planned after the MVP.
+
+```toml no-test
+# Only on a trusted network: CoAP traffic is not encrypted.
+[gateway]
+coap_bind = "0.0.0.0:5683"
+coap_allow_insecure_network = true
+```
+
+A change of the gateway authentication policy ends every CoAP session and every observation that was made before the change. Logout and token expiry also end the observations of that session.
 
 ## Check that it works
 

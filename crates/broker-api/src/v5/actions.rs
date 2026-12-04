@@ -978,7 +978,8 @@ pub async fn delete_action(
     // dropped while the reference stands. Rules name their forward
     // target by the action dispatch key, so both the key form and the
     // older bare/typed forms count as a reference. The answer carries
-    // the documented `rules` array with every referencing rule id.
+    // the documented `rules` array with visible referencing rule ids.
+    let mut hidden_reference = false;
     let referencing: Vec<String> = state
         .engine
         .list_rules()
@@ -995,15 +996,25 @@ pub async fn delete_action(
                 )
             })
         })
-        .map(|rule| rule.id.clone())
+        .filter_map(|rule| {
+            if super::connectors::tenant_visible(&rule.tenant, ct, ns_param) {
+                Some(rule.id.clone())
+            } else {
+                hidden_reference = true;
+                None
+            }
+        })
         .collect();
-    if !referencing.is_empty() {
-        let first = referencing.first().cloned().unwrap_or_default();
+    if hidden_reference || !referencing.is_empty() {
+        let message = referencing.first().map_or_else(
+            || format!("action {id:?} is referenced by a rule"),
+            |first| format!("action {id:?} is referenced by rule {first:?}"),
+        );
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
                 "code": "BAD_REQUEST",
-                "message": format!("action {id:?} is referenced by rule {first:?}"),
+                "message": message,
                 "rules": referencing,
             })),
         )
@@ -1674,15 +1685,16 @@ pub async fn get_actions_summary(
             let linked: Vec<serde_json::Value> = rules_snapshot
                 .iter()
                 .filter(|rule| {
-                    rule.actions.iter().any(|action| {
-                        matches!(
-                            action,
-                            broker_rules::RuleAction::ForwardConnector { connector_id }
-                            if connector_id == &record.id
-                            || connector_id == &key
-                            || connector_id == &format!("{}:{}", record.action_type, record.id)
-                        )
-                    })
+                    super::connectors::tenant_visible(&rule.tenant, ct, ns_param)
+                        && rule.actions.iter().any(|action| {
+                            matches!(
+                                action,
+                                broker_rules::RuleAction::ForwardConnector { connector_id }
+                                if connector_id == &record.id
+                                || connector_id == &key
+                                || connector_id == &format!("{}:{}", record.action_type, record.id)
+                            )
+                        })
                 })
                 .map(|rule| serde_json::Value::String(rule.id.clone()))
                 .collect();

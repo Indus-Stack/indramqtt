@@ -1496,6 +1496,7 @@ INDRA_MQTT_FLAGS = [
     ("--cluster-seeds", "optional string", "unset", "cluster.seed_nodes", "Join a cluster through seed nodes."),
     ("--cluster-bind", "string", "127.0.0.1:19883", "cluster.bind", "Bind cluster discovery."),
     ("--coap-bind", "string", "empty (disabled)", "gateway.coap_bind", "Listen for the CoAP gateway."),
+    ("--coap-allow-insecure-network", "optional flag", "false", "gateway.coap_allow_insecure_network", "Allow a non-loopback CoAP bind on a trusted network."),
     ("--stream-dir", "string", "empty (disabled)", "persistence.stream_dir", "Journal publishes to this directory."),
     ("--rule-spill-dir", "optional string", "unset", "rules_engine.spill_dir", "Spill rule ingress to this directory."),
     ("--delayed-max-secs", "integer", "86400", "delayed.max_secs", "Bound delayed deferrals in seconds."),
