@@ -267,7 +267,7 @@ struct CachedKey {
 /// attribution (username/quota slot) uses the verified `subject` when the
 /// token carries one, falling back to the MQTT username (the username
 /// string is unverified protocol metadata).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct VerifiedJwt {
     pub subject: String,
     pub issuer: String,

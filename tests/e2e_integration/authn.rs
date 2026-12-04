@@ -259,3 +259,66 @@ async fn sr01_auto_subscribe_uses_verified_identity() {
     let _ = std::fs::remove_file(&cert_path);
     kernel.finish().await;
 }
+
+/// MN-19: ordered ACL rules install through the HTTP API, list back, and
+/// enforce publish and subscribe decisions on real MQTT sockets.
+#[tokio::test]
+async fn mn19_acl_rules_apply_and_round_trip_through_api_and_mqtt_sockets() {
+    let kernel = spawn_kernel("").await;
+    let base = format!("http://127.0.0.1:{}", kernel.api_port);
+    let http = reqwest::Client::new();
+
+    let write_res = http
+        .post(format!(
+            "{base}/api/v5/authorization/sources/built_in_database/rules/all"
+        ))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({"rules": [
+            {"topic": "mn19/allowed/#", "permission": "allow", "action": "all"},
+            {"topic": "mn19/#", "permission": "deny", "action": "all"}
+        ]}))
+        .send()
+        .await
+        .expect("ACL write sends");
+    assert_eq!(write_res.status(), 204, "ACL write applies");
+
+    let list_res = http
+        .get(format!(
+            "{base}/api/v5/authorization/sources/built_in_database/rules/all"
+        ))
+        .bearer_auth(API_KEY)
+        .send()
+        .await
+        .expect("ACL list sends");
+    assert_eq!(list_res.status(), 200, "ACL list returns 200");
+    let listed: serde_json::Value = list_res.json().await.expect("ACL list parses");
+    let rules = listed["rules"].as_array().expect("rules array present");
+    assert_eq!(rules.len(), 2, "both ordered ACL rules list back");
+    assert_eq!(rules[0]["topic"], "mn19/allowed/#");
+    assert_eq!(rules[0]["permission"], "allow");
+    assert_eq!(rules[1]["topic"], "mn19/#");
+    assert_eq!(rules[1]["permission"], "deny");
+
+    let mut sub_sock = sr01_connect5(kernel.mqtt_port, "mn19-sub", None).await;
+    let sub_ok = sr01_subscribe_code(&mut sub_sock, 1, "mn19/allowed/#").await;
+    assert_eq!(sub_ok, 0, "allowed subscribe succeeds");
+    let sub_denied = sr01_subscribe_code(&mut sub_sock, 2, "mn19/blocked/#").await;
+    assert_eq!(sub_denied, 0x87, "denied subscribe returns 0x87");
+
+    let mut pub_sock = sr01_connect5(kernel.mqtt_port, "mn19-pub", None).await;
+    let pub_ok = sr01_publish_reason(&mut pub_sock, 1, "mn19/allowed/data").await;
+    assert_eq!(pub_ok, 0, "allowed publish succeeds");
+
+    let (head, body) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), recv_mqtt(&mut sub_sock))
+            .await
+            .expect("subscriber receives allowed publish in time");
+    assert_eq!(head & 0xF0, 0x30, "subscriber receives a PUBLISH");
+    let got = sy02_parse_publish_v5(head, &body);
+    assert_eq!(got.topic, "mn19/allowed/data");
+
+    let pub_denied = sr01_publish_reason(&mut pub_sock, 2, "mn19/blocked/data").await;
+    assert_eq!(pub_denied, 0x87, "denied publish returns 0x87");
+
+    kernel.finish().await;
+}
