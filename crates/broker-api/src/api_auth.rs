@@ -319,6 +319,7 @@ fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> boo
         ["actions"] | ["actions", _] | ["actions_summary"] => true,
         ["certs", "ns", ns, "list"] => *ns == tenant && get,
         ["certs", "ns", ns, "name", _] => *ns == tenant,
+        ["prometheus", "namespaced_stats" | "data_integration"] => get,
         _ => false,
     }
 }
