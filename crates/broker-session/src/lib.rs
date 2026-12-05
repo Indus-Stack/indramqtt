@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use broker_protocol::v5 as protocol_v5;
 use broker_protocol::{QoS, Topic, TopicFilter};
 use broker_storage::{OfflineQueueStore, OfflineRecord};
@@ -1372,6 +1374,7 @@ impl Session {
         let mut inflight = self.inflight.write();
         if let Some(pos) = inflight.iter().position(|m| m.packet_id == packet_id) {
             // INVARIANT: position was found within inflight queue bounds immediately before removal.
+            #[allow(clippy::expect_used)]
             let entry = inflight.remove(pos).expect("position checked");
             // Promote the oldest spill so the window stays the oldest
             // entries. Nested `inflight` -> `inflight_spill` order matches
@@ -1398,6 +1401,7 @@ impl Session {
         let mut spill = self.inflight_spill.write();
         if let Some(pos) = spill.iter().position(|m| m.packet_id == packet_id) {
             // INVARIANT: position was found within spill queue bounds immediately before removal.
+            #[allow(clippy::expect_used)]
             let entry = spill.remove(pos).expect("position checked");
             self.spill_count.fetch_sub(1, Ordering::Relaxed);
             return Some(entry);

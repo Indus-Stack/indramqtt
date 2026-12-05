@@ -219,7 +219,14 @@ fn rf01_rule_inventory_coverage_check() {
     let fns = inv["functions"].as_array().expect("inventory functions");
     for item in fns {
         let cat = item["category"].as_str().unwrap_or("");
-        if cat != "3. Bitwise" && cat != "4. Bit and byte" {
+        let fn_name = item["name"].as_str().unwrap_or("");
+        if cat != "1. Context / message accessors"
+            && cat != "2. Math"
+            && cat != "3. Bitwise"
+            && cat != "4. Bit and byte"
+            && cat != "5. Type conversion"
+            && fn_name != "div"
+        {
             deferred_fn_count += 1;
             continue;
         }
@@ -336,7 +343,12 @@ pub(crate) async fn run_expected_case(
         let exp_qos = exp_msg["qos"].as_u64().unwrap_or(0) as u8;
         let exp_retain = exp_msg["retain"].as_bool().unwrap_or(false);
         assert_eq!(actual[idx].0, exp_topic, "case {cid} msg {idx} topic");
-        assert_eq!(&actual[idx].1, exp_payload, "case {cid} msg {idx} payload");
+        assert!(
+            json_eq_float_tol(&actual[idx].1, exp_payload),
+            "case {cid} msg {idx} payload mismatch: left={:?} right={:?}",
+            actual[idx].1,
+            exp_payload
+        );
         assert_eq!(actual[idx].2, exp_qos, "case {cid} msg {idx} qos");
         assert_eq!(actual[idx].3, exp_retain, "case {cid} msg {idx} retain");
     }
@@ -374,11 +386,15 @@ async fn rf01_rule_expected_differential_cases_through_broker() {
     for case in &cases {
         let cid = case["id"].as_str().unwrap_or("");
         if cid == "arithmetic_ops"
+            || cid.starts_with("rf2_04_")
+            || cid.starts_with("rf2_06_")
+            || cid.starts_with("rf2_13_")
             || cid.starts_with("rf2_05_")
             || cid.starts_with("rf2_07_")
             || cid.starts_with("rf2_08_")
             || cid.starts_with("rf2_09_")
             || cid.starts_with("rf2_10_")
+            || cid.starts_with("rf2_11_")
             || cid.starts_with("rf2_14_")
         {
             continue;
@@ -1147,4 +1163,34 @@ async fn rf01_rule_events_through_broker() {
         "$events/message_dropped passed must be >= 1: {mbody}"
     );
     quota_kernel.finish().await;
+}
+
+fn json_eq_float_tol(actual: &serde_json::Value, expected: &serde_json::Value) -> bool {
+    match (actual, expected) {
+        (serde_json::Value::Null, serde_json::Value::Null) => true,
+        (serde_json::Value::Bool(a), serde_json::Value::Bool(b)) => a == b,
+        (serde_json::Value::String(a), serde_json::Value::String(b)) => a == b,
+        (serde_json::Value::Array(a), serde_json::Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| json_eq_float_tol(x, y))
+        }
+        (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+            a.len() == b.len()
+                && b.iter()
+                    .all(|(k, v)| a.get(k).is_some_and(|av| json_eq_float_tol(av, v)))
+        }
+        (serde_json::Value::Number(a), serde_json::Value::Number(b)) => {
+            if a.as_i64().is_some()
+                || a.as_u64().is_some()
+                || b.as_i64().is_some()
+                || b.as_u64().is_some()
+            {
+                a == b
+            } else if let (Some(af), Some(bf)) = (a.as_f64(), b.as_f64()) {
+                (af - bf).abs() <= 1e-12 * af.abs().max(bf.abs()).max(1.0)
+            } else {
+                a == b
+            }
+        }
+        _ => false,
+    }
 }

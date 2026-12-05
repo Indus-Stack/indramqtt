@@ -48,6 +48,8 @@
 //! scans and the file rewrite on fire all run in the driver task, never
 //! on the publish or deliver path.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};

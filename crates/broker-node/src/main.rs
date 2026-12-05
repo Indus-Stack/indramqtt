@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use async_trait::async_trait;
 use broker_auth::{
     AuthnChain, AuthnEntry, AuthnSettingsStore, AuthzNodeCache, AuthzSettingsStore,
@@ -189,10 +191,7 @@ struct Args {
     #[arg(long, default_value = "")]
     coap_bind: String,
 
-    /// Allow `--coap-bind` to name a non-loopback address. CoAP uses
-    /// plain UDP, so login passwords and session tokens are readable on
-    /// the network. Off: the kernel refuses a non-loopback CoAP bind.
-    /// Schema home: `gateway.coap_allow_insecure_network`.
+    /// Allow non-loopback `--coap-bind` (`gateway.coap_allow_insecure_network`).
     #[arg(long)]
     coap_allow_insecure_network: Option<bool>,
 
@@ -980,6 +979,8 @@ fn session_binding_reply(
     meta.push(return_code);
     meta.extend_from_slice(&protocol_v5::encode_alias_maximum(alias_max));
 
+    // INVARIANT: SessionBinding reply frame size is within frame size limits.
+    #[allow(clippy::expect_used)]
     BrokerFrame::new(
         OpCode::SessionBinding,
         frame.header.conn_id,
@@ -987,7 +988,6 @@ fn session_binding_reply(
         Bytes::from(meta),
         Bytes::new(),
     )
-    // INVARIANT: SessionBinding reply frame size is within frame size limits.
     .expect("SessionBinding reply within size bounds")
 }
 
@@ -1025,6 +1025,8 @@ fn session_binding_reply_with_v5(
         meta.extend_from_slice(&payload);
         meta.extend_from_slice(&(payload.len() as u16).to_be_bytes());
     }
+    // INVARIANT: SessionBinding reply frame size is within frame size limits.
+    #[allow(clippy::expect_used)]
     BrokerFrame::new(
         OpCode::SessionBinding,
         frame.header.conn_id,
@@ -1032,7 +1034,6 @@ fn session_binding_reply_with_v5(
         Bytes::from(meta),
         Bytes::new(),
     )
-    // INVARIANT: SessionBinding reply frame size is within frame size limits.
     .expect("SessionBinding reply within size bounds")
 }
 
@@ -4834,6 +4835,44 @@ pub(crate) struct Shared {
     mcp: Arc<broker_api::mcp::McpStore>,
 }
 
+/// Seed the default factory rules on `engine`.
+fn seed_factory_rules(engine: &RuleEngine) {
+    let preseeds = [
+        (
+            "factory-telemetry-to-kafka",
+            "sensors/+/telemetry",
+            "SELECT payload.temperature as temp, payload.pressure as pressure, clientid FROM \"sensors/+/telemetry\" WHERE payload.temperature > 25",
+            "kafka:kafka-prod",
+        ),
+        (
+            "critical-alerts-to-webhook",
+            "sensors/+/alerts",
+            "SELECT payload.level as alert_level, payload.msg as message, clientid FROM \"sensors/+/alerts\" WHERE payload.level = 'CRITICAL'",
+            "http:webhook-alerts",
+        ),
+        (
+            "telemetry-to-postgres",
+            "sensors/+/telemetry",
+            "SELECT payload.temperature as temp, clientid FROM \"sensors/+/telemetry\"",
+            "pgsql:postgres-analytics",
+        ),
+    ];
+    for (name, filter, sql, connector_id) in preseeds {
+        #[allow(clippy::unwrap_used)]
+        // INVARIANT: Static factory topic filter literals are valid syntax.
+        let topic_filter = TopicFilter::new(filter).unwrap();
+        let _ = engine.create_rule(
+            name.to_string(),
+            topic_filter,
+            Some(sql.to_string()),
+            true,
+            vec![broker_rules::RuleAction::ForwardConnector {
+                connector_id: connector_id.to_string(),
+            }],
+        );
+    }
+}
+
 impl Shared {
     pub(crate) fn new() -> Self {
         let sessions = Arc::new(SessionManager::new());
@@ -4893,39 +4932,7 @@ impl Shared {
         engine.set_broker_sink(sink.clone());
 
         // Pre-seed end-to-end streaming pipelines connecting Ingress Source -> Rule SQL -> Connector Sink
-        let _ = engine.create_rule(
-            "factory-telemetry-to-kafka".to_string(),
-            // INVARIANT: Static topic filter "sensors/+/telemetry" is valid syntax.
-            TopicFilter::new("sensors/+/telemetry").unwrap(),
-            Some("SELECT payload.temperature as temp, payload.pressure as pressure, clientid FROM \"sensors/+/telemetry\" WHERE payload.temperature > 25".to_string()),
-            true,
-            vec![broker_rules::RuleAction::ForwardConnector {
-                connector_id: "kafka:kafka-prod".to_string(),
-            }],
-        );
-        let _ = engine.create_rule(
-            "critical-alerts-to-webhook".to_string(),
-            // INVARIANT: Static topic filter "sensors/+/alerts" is valid syntax.
-            TopicFilter::new("sensors/+/alerts").unwrap(),
-            Some("SELECT payload.level as alert_level, payload.msg as message, clientid FROM \"sensors/+/alerts\" WHERE payload.level = 'CRITICAL'".to_string()),
-            true,
-            vec![broker_rules::RuleAction::ForwardConnector {
-                connector_id: "http:webhook-alerts".to_string(),
-            }],
-        );
-        let _ = engine.create_rule(
-            "telemetry-to-postgres".to_string(),
-            // INVARIANT: Static topic filter "sensors/+/telemetry" is valid syntax.
-            TopicFilter::new("sensors/+/telemetry").unwrap(),
-            Some(
-                "SELECT payload.temperature as temp, clientid FROM \"sensors/+/telemetry\""
-                    .to_string(),
-            ),
-            true,
-            vec![broker_rules::RuleAction::ForwardConnector {
-                connector_id: "pgsql:postgres-analytics".to_string(),
-            }],
-        );
+        seed_factory_rules(&engine);
         let (slow_tx, slow_rx) =
             tokio::sync::mpsc::channel::<SlowRecord>(SLOW_RECORD_CHANNEL_BOUND);
         // W2-05: settings store shares its subscriber with the very node
@@ -9491,27 +9498,7 @@ fn maybe_notify_coap_observers(shared: &Shared, topic_str: &str, payload: &Bytes
     if !shared.coap.has_observers() {
         return;
     }
-    let observers = shared.coap.observers_for(topic_str);
-    if observers.is_empty() {
-        return;
-    }
-    // PR #124 review, finding 6: an observer gets a notification only
-    // while the session it registered with is valid. Logout, expiry or a
-    // change of the authentication policy removes it.
-    let generation = broker_api::v5::gateways::GatewayAuthStore::global().generation();
-    let sessions = coap_auth::CoapSessionTable::global();
-    let (observers, ended): (Vec<_>, Vec<_>) =
-        observers
-            .into_iter()
-            .partition(|observer| match &observer.session {
-                Some((client_id, token)) => sessions.validate_session(client_id, token, generation),
-                None => observer.generation == generation,
-            });
-    for observer in &ended {
-        shared
-            .coap
-            .remove_observer(topic_str, observer.peer, &observer.token);
-    }
+    let observers = coap_auth::active_observers(shared, topic_str);
     if observers.is_empty() {
         return;
     }
@@ -9612,8 +9599,6 @@ async fn run_coap_gateway(shared: Shared, socket: Arc<tokio::net::UdpSocket>) {
             coap_auth::handle_connection(&shared, &req, peer, &socket).await;
             continue;
         }
-        let coap_auth_store = broker_api::v5::gateways::GatewayAuthStore::global();
-        let auth_generation = coap_auth_store.generation();
         if let Some(err_resp) = coap_auth::check_request_auth(&shared, &req).await {
             let _ = socket.send_to(&err_resp.encode(), peer).await;
             continue;
@@ -9679,24 +9664,12 @@ async fn run_coap_gateway(shared: Shared, socket: Arc<tokio::net::UdpSocket>) {
                     let _ = socket.send_to(&resp.encode(), peer).await;
                     continue;
                 }
-                let observing = CoapGatewayHandler::is_observe_register(&req);
-                let session = coap_auth::request_session(&req);
-                // Connectionless credentials authorize one request only.
-                // An Observe registration outlives that request, so require
-                // a revocable session while gateway auth is enabled.
-                if observing && coap_auth_store.is_authn_enabled("coap") && session.is_none() {
-                    let resp = req.make_ack(CoapCode::UNAUTHORIZED, Bytes::new());
-                    let _ = socket.send_to(&resp.encode(), peer).await;
+                let Some(registered) =
+                    coap_auth::try_register_observer(&shared, &req, &topic_str, peer, &socket)
+                        .await
+                else {
                     continue;
-                }
-                let registered = observing
-                    && shared.coap.register_observer(
-                        &topic_str,
-                        peer,
-                        req.token.clone(),
-                        session,
-                        auth_generation,
-                    );
+                };
                 let retained = shared
                     .retained
                     .get_retained_in_tenant(&topic, broker_session::tenant::DEFAULT_TENANT_ID)
@@ -12317,25 +12290,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // file append and one short wheel-lock insert afterwards.
     shared.delayed.set_max_secs(args.delayed_max_secs);
     shared.delayed.set_persist_dir(args.data_dir.clone());
-    // PR #124 review, finding 3: the gateway authentication and schema
-    // validation policies load from the data directory before any
-    // listener opens. An unreadable authentication file makes every
-    // gateway require authentication; an unreadable validation file stops
-    // the kernel, so a lost drop rule never fails open.
-    {
-        let dir = std::path::Path::new(&args.data_dir);
-        if let Err(e) = broker_api::v5::gateways::GatewayAuthStore::global()
-            .attach_file(dir.join("gateway_authn.json"))
-        {
-            warn!("Gateway authentication policy not loaded; every gateway requires authentication: {e}");
-        }
-        let loaded = broker_api::v5::schema_validation::SchemaValidationStore::global()
-            .attach_file(dir.join("schema_validations.json"))
-            .map_err(|e| format!("schema validation policy not loaded: {e}"))?;
-        if loaded > 0 {
-            info!("Loaded {loaded} schema validations");
-        }
-    }
+    coap_auth::attach_gateway_policy(&args.data_dir);
+    schema_validation::attach_policy(&args.data_dir)?;
     let (delayed_loaded, delayed_torn, delayed_expired) = shared.delayed.load();
     if delayed_loaded > 0 || delayed_torn > 0 || delayed_expired > 0 {
         info!(
@@ -12669,39 +12625,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // engine needs the window executor too, before its
                 // preseeds and the registry seed below.
                 broker_rules_enterprise::attach(&engine);
-                let _ = engine.create_rule(
-                    "factory-telemetry-to-kafka".to_string(),
-                    // INVARIANT: Static topic filter "sensors/+/telemetry" is valid syntax.
-                    TopicFilter::new("sensors/+/telemetry").unwrap(),
-                    Some("SELECT payload.temperature as temp, payload.pressure as pressure, clientid FROM \"sensors/+/telemetry\" WHERE payload.temperature > 25".to_string()),
-                    true,
-                    vec![broker_rules::RuleAction::ForwardConnector {
-                        connector_id: "kafka:kafka-prod".to_string(),
-                    }],
-                );
-                let _ = engine.create_rule(
-                    "critical-alerts-to-webhook".to_string(),
-                    // INVARIANT: Static topic filter "sensors/+/alerts" is valid syntax.
-                    TopicFilter::new("sensors/+/alerts").unwrap(),
-                    Some("SELECT payload.level as alert_level, payload.msg as message, clientid FROM \"sensors/+/alerts\" WHERE payload.level = 'CRITICAL'".to_string()),
-                    true,
-                    vec![broker_rules::RuleAction::ForwardConnector {
-                        connector_id: "http:webhook-alerts".to_string(),
-                    }],
-                );
-                let _ = engine.create_rule(
-                    "telemetry-to-postgres".to_string(),
-                    // INVARIANT: Static topic filter "sensors/+/telemetry" is valid syntax.
-                    TopicFilter::new("sensors/+/telemetry").unwrap(),
-                    Some(
-                        "SELECT payload.temperature as temp, clientid FROM \"sensors/+/telemetry\""
-                            .to_string(),
-                    ),
-                    true,
-                    vec![broker_rules::RuleAction::ForwardConnector {
-                        connector_id: "pgsql:postgres-analytics".to_string(),
-                    }],
-                );
+                seed_factory_rules(&engine);
                 info!(
                     "Rule spill buffer enabled in {}",
                     cfg.rules_engine.spill_dir
@@ -13091,12 +13015,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Bound once here so `Shared.coap_socket` is read-only afterwards;
     // the listener task owns a clone and publishes through the router.
     if !args.coap_bind.is_empty() {
-        // PR #124 review, finding 4: CoAP is plain UDP. A non-loopback
-        // bind needs `gateway.coap_allow_insecure_network = true`.
-        coap_auth::check_coap_bind(
-            &args.coap_bind,
-            args.coap_allow_insecure_network.unwrap_or(false),
-        )?;
+        coap_auth::check_coap_bind_opt(&args.coap_bind, args.coap_allow_insecure_network)?;
         match tokio::net::UdpSocket::bind(&args.coap_bind).await {
             Ok(socket) => {
                 let socket = Arc::new(socket);

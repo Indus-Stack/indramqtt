@@ -116,14 +116,12 @@ pub async fn monitor_current_node(
     State(state): State<ApiState>,
     Path(node): Path<String>,
 ) -> Response {
-    if resolve_node(&state.node_id, &node).is_err()
-        && resolve_node(local_node_name(), &node).is_err()
-    {
-        // Reuse the helper's error so the unknown-node shape stays exactly
-        // the documented `{code: NOT_FOUND, message}` body.
-        return resolve_node(&state.node_id, &node)
-            .expect_err("node already checked as unknown")
-            .into_response();
+    if let Err(err) = resolve_node(&state.node_id, &node) {
+        if resolve_node(local_node_name(), &node).is_err() {
+            // Reuse the helper's error so the unknown-node shape stays exactly
+            // the documented `{code: NOT_FOUND, message}` body.
+            return err.into_response();
+        }
     }
     let mut body = current_snapshot_value(&state);
     if let Some(map) = body.as_object_mut() {
@@ -282,14 +280,12 @@ fn stats_snapshot_value(state: &ApiState) -> serde_json::Value {
 /// lifecycle points), with every value numeric and no work on the
 /// per-message path.
 pub async fn get_stats_node(State(state): State<ApiState>, Path(node): Path<String>) -> Response {
-    if resolve_node(&state.node_id, &node).is_err()
-        && resolve_node(local_node_name(), &node).is_err()
-    {
-        // Reuse the helper's error so the unknown-node shape stays exactly
-        // the documented `{code: NOT_FOUND, message}` body.
-        return resolve_node(&state.node_id, &node)
-            .expect_err("node already checked as unknown")
-            .into_response();
+    if let Err(err) = resolve_node(&state.node_id, &node) {
+        if resolve_node(local_node_name(), &node).is_err() {
+            // Reuse the helper's error so the unknown-node shape stays exactly
+            // the documented `{code: NOT_FOUND, message}` body.
+            return err.into_response();
+        }
     }
     (StatusCode::OK, Json(stats_snapshot_value(&state))).into_response()
 }
@@ -570,14 +566,12 @@ pub(crate) fn stats_snapshot_for_exposition(
 /// monotonic counters), with one bounded counter-block copy per request
 /// and no work on the per-message path.
 pub async fn get_metrics_node(State(state): State<ApiState>, Path(node): Path<String>) -> Response {
-    if resolve_node(&state.node_id, &node).is_err()
-        && resolve_node(local_node_name(), &node).is_err()
-    {
-        // Reuse the helper's error so the unknown-node shape stays exactly
-        // the documented `{code: NOT_FOUND, message}` body.
-        return resolve_node(&state.node_id, &node)
-            .expect_err("node already checked as unknown")
-            .into_response();
+    if let Err(err) = resolve_node(&state.node_id, &node) {
+        if resolve_node(local_node_name(), &node).is_err() {
+            // Reuse the helper's error so the unknown-node shape stays exactly
+            // the documented `{code: NOT_FOUND, message}` body.
+            return err.into_response();
+        }
     }
     (StatusCode::OK, Json(metrics_snapshot_value(&state))).into_response()
 }

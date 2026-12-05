@@ -264,7 +264,8 @@ burst_multiplier=1.0
             headers=headers, method=method,
         )
         try:
-            response = urllib.request.urlopen(request, timeout=10)
+            # Reason: allow local broker HTTP responses under parallel nextest load.
+            response = urllib.request.urlopen(request, timeout=30)
         except urllib.error.HTTPError as error:
             response = error
         with response:

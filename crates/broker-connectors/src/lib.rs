@@ -1,5 +1,6 @@
 #![allow(unknown_lints)]
 #![allow(clippy::chunks_exact_to_as_chunks)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 //! Community connectors: light sinks with no vendor SDK.
 //!
@@ -1214,6 +1215,7 @@ pub fn rfc3339_millis(millis: i64) -> String {
 pub fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
     use hmac::Mac;
     // INVARIANT: HMAC-SHA256 accepts any key length without error.
+    #[allow(clippy::expect_used)]
     let mut mac =
         hmac::Hmac::<sha2::Sha256>::new_from_slice(key).expect("hmac accepts any key length");
     mac.update(message);
@@ -1234,6 +1236,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 pub fn hmac_sha1(key: &[u8], message: &[u8]) -> Vec<u8> {
     use hmac::Mac;
     // INVARIANT: HMAC-SHA1 accepts any key length without error.
+    #[allow(clippy::expect_used)]
     let mut mac =
         hmac::Hmac::<sha1::Sha1>::new_from_slice(key).expect("hmac accepts any key length");
     mac.update(message);

@@ -731,6 +731,7 @@ impl TcpRocketMqTransport {
                 *guard = Some(stream);
             }
             // INVARIANT: stream is initialized to Some immediately above when None.
+            #[allow(clippy::expect_used)]
             let stream = guard.as_mut().expect("connected");
             let exchange = async {
                 stream.write_all(&frame).await?;

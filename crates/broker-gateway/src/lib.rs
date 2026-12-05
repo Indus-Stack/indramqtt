@@ -5,6 +5,8 @@
 //! - **LwM2M (OMA Spec)**: Device lifecycle registration (`/rd`), OMA TLV / SenML JSON telemetry, and downlink commands.
 //! - **OCPP (1.6-J & 2.0.1-J)**: Electric Vehicle Charge Point JSON-over-WebSocket protocol with automated CallResult dispatch.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 pub mod coap;
 pub mod lwm2m;
 pub mod ocpp;

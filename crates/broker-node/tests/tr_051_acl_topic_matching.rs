@@ -1,0 +1,408 @@
+//! Integration tests for ACL publish topic pattern matching over MQTT 5.0 TCP sockets.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+// Bound per-packet and CLI waits so hung brokers fail fast.
+const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+// Bound kernel startup so failed boots do not stall the suite.
+const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
+// Loopback operator API key for `indra ctl` requests.
+const API_KEY: &str = "tr051-acl-topic-matching-key-0001";
+
+struct Kernel {
+    child: tokio::process::Child,
+    mqtt_port: u16,
+    api_port: u16,
+    scratch: PathBuf,
+    config_dir: PathBuf,
+}
+
+impl Drop for Kernel {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+        let _ = std::fs::remove_dir_all(&self.scratch);
+        let _ = std::fs::remove_dir_all(&self.config_dir);
+    }
+}
+
+fn find_binary(built_env: Option<&'static str>, name: &str) -> PathBuf {
+    if let Some(built) = built_env {
+        return PathBuf::from(built);
+    }
+    let exe = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    if let Ok(target) = std::env::var("CARGO_TARGET_DIR") {
+        let candidate = PathBuf::from(target).join("debug").join(&exe);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for candidate in [
+        manifest.join(format!("../../target/debug/{exe}")),
+        manifest.join(format!("../../target/ci-check/debug/{exe}")),
+        manifest.join(format!("../../../target/debug/{exe}")),
+    ] {
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    panic!("binary {name} not found: build the workspace first");
+}
+
+fn kernel_binary() -> PathBuf {
+    find_binary(option_env!("CARGO_BIN_EXE_indramqtt"), "indramqtt")
+}
+
+fn ctl_binary() -> PathBuf {
+    find_binary(option_env!("CARGO_BIN_EXE_indra"), "indra")
+}
+
+fn ephemeral_tcp_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("tcp probe binds")
+        .local_addr()
+        .expect("tcp addr")
+        .port()
+}
+
+fn unique_tag(name: &str) -> String {
+    format!(
+        "tr051-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    )
+}
+
+async fn boot_kernel(name: &str) -> Kernel {
+    for attempt in 1..=3 {
+        let tag = format!("{}-{attempt}", unique_tag(name));
+        let scratch = std::env::temp_dir().join(format!("indramqtt-{tag}-data"));
+        let config_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
+        std::fs::create_dir_all(&config_dir).expect("create temp config dir");
+
+        let bl_port = ephemeral_tcp_port();
+        let mqtt_port = ephemeral_tcp_port();
+        let api_port = ephemeral_tcp_port();
+
+        std::fs::write(
+            config_dir.join("indra.toml"),
+            format!(
+                "[node]\n\
+                 id = \"{tag}\"\n\
+                 data_dir = \"{}\"\n\
+                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
+                 \n\
+                 [listeners.tcp]\n\
+                 bind = \"127.0.0.1:{mqtt_port}\"\n\
+                 native = true\n\
+                 max_connections = 100\n\
+                 \n\
+                 [listeners.tls]\n\
+                 enabled = false\n\
+                 \n\
+                 [listeners.ws]\n\
+                 enabled = false\n\
+                 \n\
+                 [listeners.wss]\n\
+                 enabled = false\n\
+                 \n\
+                 [listeners.api]\n\
+                 bind = \"127.0.0.1:{api_port}\"\n\
+                 \n\
+                 [logging]\n\
+                 level = \"warn\"\n\
+                 \n\
+                 [auth]\n\
+                 allow_anonymous = true\n",
+                scratch.display()
+            ),
+        )
+        .expect("write indra.toml");
+
+        let mut cmd = tokio::process::Command::new(kernel_binary());
+        cmd.arg("--config-dir")
+            .arg(&config_dir)
+            .arg("--allow-anonymous")
+            .env("INDRA_API_KEYS", API_KEY)
+            .kill_on_drop(true)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+
+        let child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&config_dir);
+                let _ = std::fs::remove_dir_all(&scratch);
+                panic!("failed to spawn kernel: {e}");
+            }
+        };
+
+        let mut kernel = Kernel {
+            child,
+            mqtt_port,
+            api_port,
+            scratch,
+            config_dir,
+        };
+
+        let http = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{api_port}");
+        let deadline = tokio::time::Instant::now() + BOOT_TIMEOUT;
+        let mut ready = false;
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(_)) = kernel.child.try_wait() {
+                break;
+            }
+            let up = tokio::time::timeout(
+                Duration::from_millis(500),
+                http.get(format!("{base}/healthz")).send(),
+            )
+            .await;
+            if let Ok(Ok(res)) = up {
+                if let Ok(text) = res.text().await {
+                    if text.trim() == "OK"
+                        && tokio::net::TcpStream::connect(SocketAddr::from((
+                            [127, 0, 0, 1],
+                            mqtt_port,
+                        )))
+                        .await
+                        .is_ok()
+                    {
+                        ready = true;
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        if ready {
+            return kernel;
+        }
+    }
+    panic!("kernel failed to boot within timeout after 3 attempts");
+}
+
+async fn create_acl_rule(
+    api_port: u16,
+    client_pattern: &str,
+    action: &str,
+    topic_pattern: &str,
+    allow: bool,
+) {
+    let mut cmd = tokio::process::Command::new(ctl_binary());
+    cmd.arg("ctl")
+        .arg("--endpoint")
+        .arg(format!("http://127.0.0.1:{api_port}"))
+        .arg("--api-key")
+        .arg(API_KEY)
+        .arg("acls")
+        .arg("create")
+        .arg("--client-pattern")
+        .arg(client_pattern)
+        .arg("--action")
+        .arg(action)
+        .arg("--topic-pattern")
+        .arg(topic_pattern);
+    if allow {
+        cmd.arg("--allow");
+    }
+
+    let output = tokio::time::timeout(STEP_TIMEOUT, cmd.output())
+        .await
+        .expect("indra ctl acls create finishes within timeout")
+        .expect("indra ctl acls create executes");
+    assert!(
+        output.status.success(),
+        "indra ctl acls create failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn encode_remaining_len(mut len: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let mut byte = (len % 128) as u8;
+        len /= 128;
+        if len > 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if len == 0 {
+            return out;
+        }
+    }
+}
+
+fn encode_connect_v5(client_id: &str) -> Vec<u8> {
+    let mut body = vec![
+        0x00, 0x04, b'M', b'Q', b'T', b'T', 0x05, // MQTT 5.0
+        0x02, // Clean Start
+        0x00, 0x3C, // Keep Alive = 60s
+        0x00, // Properties length = 0
+    ];
+    body.extend_from_slice(&(client_id.len() as u16).to_be_bytes());
+    body.extend_from_slice(client_id.as_bytes());
+    let mut packet = vec![0x10];
+    packet.extend_from_slice(&encode_remaining_len(body.len()));
+    packet.extend_from_slice(&body);
+    packet
+}
+
+fn encode_publish_qos1_v5(topic: &str, packet_id: u16, payload: &[u8]) -> Vec<u8> {
+    let mut body = (topic.len() as u16).to_be_bytes().to_vec();
+    body.extend_from_slice(topic.as_bytes());
+    body.extend_from_slice(&packet_id.to_be_bytes());
+    body.push(0x00); // Properties length = 0
+    body.extend_from_slice(payload);
+    let mut packet = vec![0x32]; // PUBLISH, QoS 1
+    packet.extend_from_slice(&encode_remaining_len(body.len()));
+    packet.extend_from_slice(&body);
+    packet
+}
+
+async fn read_packet(sock: &mut tokio::net::TcpStream) -> (u8, Vec<u8>) {
+    let mut head = [0u8; 1];
+    sock.read_exact(&mut head)
+        .await
+        .expect("read packet header");
+    let mut multiplier = 1usize;
+    let mut remaining = 0usize;
+    loop {
+        let mut byte = [0u8; 1];
+        sock.read_exact(&mut byte)
+            .await
+            .expect("read remaining len");
+        remaining += ((byte[0] & 0x7F) as usize) * multiplier;
+        if byte[0] & 0x80 == 0 {
+            break;
+        }
+        multiplier *= 128;
+    }
+    let mut body = vec![0u8; remaining];
+    sock.read_exact(&mut body).await.expect("read packet body");
+    (head[0], body)
+}
+
+async fn connect_v5_client(mqtt_port: u16, client_id: &str) -> tokio::net::TcpStream {
+    let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", mqtt_port))
+        .await
+        .expect("mqtt client connects");
+    sock.write_all(&encode_connect_v5(client_id))
+        .await
+        .expect("mqtt client sends CONNECT");
+    let (head, body) = tokio::time::timeout(STEP_TIMEOUT, read_packet(&mut sock))
+        .await
+        .expect("CONNACK arrives within timeout");
+    assert_eq!(head, 0x20, "expected CONNACK");
+    assert!(body.len() >= 2, "CONNACK body must carry reason code");
+    assert_eq!(body[1], 0x00, "CONNACK must succeed with reason code 0x00");
+    sock
+}
+
+async fn assert_publish_puback(
+    sock: &mut tokio::net::TcpStream,
+    packet_id: u16,
+    topic: &str,
+    expected_reason: u8,
+) {
+    sock.write_all(&encode_publish_qos1_v5(topic, packet_id, b"payload"))
+        .await
+        .expect("mqtt client sends PUBLISH");
+    let (puback_head, puback_body) = tokio::time::timeout(STEP_TIMEOUT, read_packet(sock))
+        .await
+        .expect("PUBACK arrives within timeout");
+    assert_eq!(puback_head, 0x40, "expected PUBACK for topic {topic}");
+    assert!(
+        puback_body.len() >= 2,
+        "PUBACK must include packet id for topic {topic}"
+    );
+    assert_eq!(
+        &puback_body[..2],
+        &packet_id.to_be_bytes(),
+        "PUBACK packet id mismatch for topic {topic}"
+    );
+    let reason = puback_body.get(2).copied().unwrap_or(0x00);
+    assert_eq!(
+        reason, expected_reason,
+        "PUBACK reason code mismatch for topic {topic}"
+    );
+}
+
+#[tokio::test]
+async fn tr_051_level_wildcards_publish() {
+    let kernel = boot_kernel("level-wildcards").await;
+    create_acl_rule(kernel.api_port, "*", "publish", "sensors/+/temp", true).await;
+    create_acl_rule(kernel.api_port, "*", "publish", "devices/+/+/state", true).await;
+    create_acl_rule(kernel.api_port, "*", "all", "#", false).await;
+
+    let mut sock = connect_v5_client(kernel.mqtt_port, "tr051-plus-pub").await;
+    let cases = [
+        ("sensors/room1/temp", 0x00u8),
+        ("sensors/kitchen/temp", 0x00u8),
+        ("devices/dev1/slot2/state", 0x00u8),
+        ("sensors/room1/humidity", 0x87u8),
+        ("sensors/temp", 0x87u8),
+        ("sensors/room1/sub/temp", 0x87u8),
+        ("devices/dev1/state", 0x87u8),
+    ];
+    for (idx, (topic, expected)) in cases.iter().enumerate() {
+        assert_publish_puback(&mut sock, (idx + 1) as u16, topic, *expected).await;
+    }
+}
+
+#[tokio::test]
+async fn tr_051_multi_level_wildcard_publish() {
+    let kernel = boot_kernel("multi-wildcard").await;
+    create_acl_rule(kernel.api_port, "*", "publish", "telemetry/floor1/#", true).await;
+    create_acl_rule(kernel.api_port, "*", "all", "#", false).await;
+
+    let mut sock = connect_v5_client(kernel.mqtt_port, "tr051-hash-pub").await;
+    let cases = [
+        ("telemetry/floor1", 0x00u8),
+        ("telemetry/floor1/temp", 0x00u8),
+        ("telemetry/floor1/room2/humidity", 0x00u8),
+        ("telemetry/floor2/temp", 0x87u8),
+        ("telemetry", 0x87u8),
+        ("other/floor1/temp", 0x87u8),
+    ];
+    for (idx, (topic, expected)) in cases.iter().enumerate() {
+        assert_publish_puback(&mut sock, (idx + 1) as u16, topic, *expected).await;
+    }
+}
+
+#[tokio::test]
+async fn tr_051_exact_topic_publish() {
+    let kernel = boot_kernel("exact-topic").await;
+    create_acl_rule(
+        kernel.api_port,
+        "*",
+        "publish",
+        "alerts/critical/fire",
+        true,
+    )
+    .await;
+    create_acl_rule(kernel.api_port, "*", "all", "#", false).await;
+
+    let mut sock = connect_v5_client(kernel.mqtt_port, "tr051-exact-pub").await;
+    let cases = [
+        ("alerts/critical/fire", 0x00u8),
+        ("alerts/critical/smoke", 0x87u8),
+        ("alerts/critical", 0x87u8),
+        ("alerts/critical/fire/ext", 0x87u8),
+    ];
+    for (idx, (topic, expected)) in cases.iter().enumerate() {
+        assert_publish_puback(&mut sock, (idx + 1) as u16, topic, *expected).await;
+    }
+}

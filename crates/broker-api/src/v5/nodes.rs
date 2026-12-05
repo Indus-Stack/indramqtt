@@ -254,14 +254,12 @@ pub async fn list_nodes(State(state): State<ApiState>) -> Response {
 /// naming the node. A known name returns the same record shape as one
 /// [`list_nodes`] entry, with no work on the per-message path.
 pub async fn get_node(State(state): State<ApiState>, Path(node_name): Path<String>) -> Response {
-    if resolve_node(&state.node_id, &node_name).is_err()
-        && resolve_node(local_node_name(), &node_name).is_err()
-    {
-        // Reuse the helper's error so the unknown-node shape stays exactly
-        // the documented `{code: NOT_FOUND, message}` body.
-        return resolve_node(&state.node_id, &node_name)
-            .expect_err("node already checked as unknown")
-            .into_response();
+    if let Err(err) = resolve_node(&state.node_id, &node_name) {
+        if resolve_node(local_node_name(), &node_name).is_err() {
+            // Reuse the helper's error so the unknown-node shape stays exactly
+            // the documented `{code: NOT_FOUND, message}` body.
+            return err.into_response();
+        }
     }
     (StatusCode::OK, Json(node_record(&state, local_node_name()))).into_response()
 }

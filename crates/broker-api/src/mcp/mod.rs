@@ -694,6 +694,7 @@ async fn call_tool(
     }
     if name == catalog::BROKER_STATUS_TOOL {
         // INVARIANT: the static catalog always contains the broker status tool.
+        #[allow(clippy::expect_used)]
         let status_tool = tool_by_name(catalog(), catalog::BROKER_STATUS_TOOL)
             .cloned()
             .expect("status tool");

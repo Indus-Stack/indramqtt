@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 pub mod authz_node_cache;
 pub mod authz_settings;
 pub mod authz_sources;
@@ -1598,6 +1600,7 @@ impl MemoryAuth {
                 )));
             }
             // INVARIANT: tenant map contains the target tenant key after insertion check.
+            #[allow(clippy::expect_used)]
             let state = tenants.get_mut(key).expect("tenant just inserted");
             let quotas = state
                 .users
@@ -2035,6 +2038,7 @@ impl MemoryAuth {
                 tenants.insert(key.to_string(), TenantState::default());
             }
             // INVARIANT: tenant map contains the target tenant key after insertion check.
+            #[allow(clippy::expect_used)]
             let state = tenants.get_mut(key).expect("tenant just inserted");
             if state.rules.len() >= MAX_ACL_RULES_PER_TENANT {
                 return Err(broker_config::ConfigError::Invalid(format!(
@@ -2525,6 +2529,7 @@ impl MemoryAuth {
                 tenants.insert(key.to_string(), TenantState::default());
             }
             // INVARIANT: tenant map contains the target tenant key after insertion check.
+            #[allow(clippy::expect_used)]
             let state = tenants.get_mut(key).expect("tenant just inserted");
             let others = state
                 .rules
@@ -3157,6 +3162,7 @@ impl MemoryAuth {
         leader.notify.notify_waiters();
         {
             // INVARIANT: leader guard retains the deduplication key until completion cleanup.
+            #[allow(clippy::expect_used)]
             let key = guard.key.take().expect("leader holds dedup key");
             let mut table = self.verify_inflight.lock().await;
             let same = table

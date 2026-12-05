@@ -1,0 +1,191 @@
+//! Rust equivalent tests for TR-083 (IoTDB mixed-case data type handling).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::{extract::State, http::StatusCode as AxumStatusCode, routing::post, Router};
+use broker_api::v5::api_keys::{KeyRole, NewApiKey};
+use broker_api::ApiState;
+use parking_lot::Mutex;
+use reqwest::StatusCode;
+use serde_json::json;
+
+/// Start the management API on a loopback socket.
+async fn start_server() -> (String, ApiState) {
+    let engine = Arc::new(broker_rules::RuleEngine::new(
+        16,
+        broker_rules::BackpressurePolicy::DropOldest,
+    ));
+    let state = ApiState::standalone(engine);
+    let app = broker_api::router(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let port = listener.local_addr().expect("local addr").port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve test app");
+    });
+    (format!("http://127.0.0.1:{port}"), state)
+}
+
+/// Start a loopback IoTDB tablet receiver and return its base URL and captured JSON bodies.
+async fn start_iotdb_receiver() -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
+    let bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    async fn handle_insert_tablet(
+        State(state): State<Arc<Mutex<Vec<serde_json::Value>>>>,
+        body: String,
+    ) -> (AxumStatusCode, &'static str) {
+        let parsed: serde_json::Value =
+            serde_json::from_str(&body).expect("parse tablet request json");
+        state.lock().push(parsed);
+        (AxumStatusCode::OK, "{\"code\":200}")
+    }
+    let app = Router::new()
+        .route("/rest/v2/insertTablet", post(handle_insert_tablet))
+        .with_state(Arc::clone(&bodies));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind receiver");
+    let port = listener.local_addr().expect("receiver addr").port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve receiver");
+    });
+    (format!("http://127.0.0.1:{port}"), bodies)
+}
+
+/// Mint an administrator API key for test requests.
+fn mint_admin_key(state: &ApiState) -> String {
+    let mut admin_new = NewApiKey::new("test-admin-key");
+    admin_new.role = KeyRole::Administrator;
+    let (_, admin_secret) = state.api_keys.create(admin_new).expect("mint admin key");
+    admin_secret
+}
+
+/// Build an HTTP client with a 10-second request timeout.
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("build client")
+}
+
+/// Poll action metrics until `field` reaches `want` within a 5-second bound.
+async fn wait_for_action_metric(
+    client: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    action_id: &str,
+    field: &str,
+    want: u64,
+) -> serde_json::Value {
+    for _ in 0..100 {
+        let res = client
+            .get(format!("{base_url}/api/v5/actions/{action_id}/metrics"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("get action metrics");
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: serde_json::Value = res.json().await.expect("parse metrics json");
+        if body["metrics"][field].as_u64().unwrap_or(0) >= want {
+            return body;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("action {action_id} metric {field} did not reach {want} within 5s");
+}
+
+/// Poll captured tablet bodies until `want` requests arrive within a 5-second bound.
+async fn wait_for_tablets(
+    bodies: &Arc<Mutex<Vec<serde_json::Value>>>,
+    want: usize,
+) -> Vec<serde_json::Value> {
+    for _ in 0..100 {
+        {
+            let guard = bodies.lock();
+            if guard.len() >= want {
+                return guard.clone();
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("iotdb receiver did not capture {want} tablets within 5s");
+}
+
+#[tokio::test]
+async fn tr_083_iotdb_mixed_case_data_type() {
+    let (iotdb_url, bodies) = start_iotdb_receiver().await;
+    let (base_url, state) = start_server().await;
+    let token = mint_admin_key(&state);
+    let client = http_client();
+
+    let conn_res = client
+        .post(format!("{base_url}/api/v5/connectors"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "type": "iotdb",
+            "name": "tr083-case-conn",
+            "endpoint": iotdb_url,
+            "username": "root",
+            "password": "root",
+            "device": "root.factory.d1",
+            "measurements": ["temp"],
+            "types": ["InT32"]
+        }))
+        .send()
+        .await
+        .expect("create iotdb connector");
+    assert_eq!(conn_res.status(), StatusCode::CREATED);
+
+    let act_res = client
+        .post(format!("{base_url}/api/v5/actions"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "type": "iotdb",
+            "name": "tr083-case-act",
+            "connector": "tr083-case-conn",
+            "parameters": {
+                "measurements": ["temp"],
+                "types": ["InT32"]
+            }
+        }))
+        .send()
+        .await
+        .expect("create iotdb action");
+    assert_eq!(act_res.status(), StatusCode::CREATED);
+
+    let rule_res = client
+        .post(format!("{base_url}/api/v5/rules"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "id": "tr083-case-rule",
+            "name": "tr083-case-rule",
+            "sql": "SELECT * FROM \"tr083/case\"",
+            "actions": ["tr083-case-act"]
+        }))
+        .send()
+        .await
+        .expect("create rule");
+    assert_eq!(rule_res.status(), StatusCode::CREATED);
+
+    let pub_res = client
+        .post(format!("{base_url}/api/v5/publish"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "topic": "tr083/case",
+            "payload": "{\"temp\":36}",
+            "qos": 1
+        }))
+        .send()
+        .await
+        .expect("publish message");
+    assert_eq!(pub_res.status(), StatusCode::ACCEPTED);
+
+    let metrics =
+        wait_for_action_metric(&client, &base_url, &token, "tr083-case-act", "success", 1).await;
+    assert_eq!(metrics["metrics"]["success"], json!(1));
+
+    let tablets = wait_for_tablets(&bodies, 1).await;
+    assert_eq!(tablets[0]["data_types"], json!(["INT32"]));
+    assert_eq!(tablets[0]["values"], json!([[36]]));
+}

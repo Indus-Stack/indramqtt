@@ -163,6 +163,7 @@ fn parse_backup(bytes: &[u8]) -> Result<ParsedBackup, String> {
         by_path.insert(path.clone(), bytes);
     }
     // INVARIANT: The first pass sets base only when base/META.json exists, and by_path contains every entry.
+    #[allow(clippy::expect_used)]
     let meta_bytes = by_path
         .get(&format!("{base}/META.json"))
         .expect("base META.json exists");

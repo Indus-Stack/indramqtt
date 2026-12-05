@@ -378,6 +378,7 @@ impl TransformChainStore {
             let mut next = Vec::with_capacity(current.len());
             for name in &names {
                 // INVARIANT: every name in order exists in current chain after validation.
+                #[allow(clippy::expect_used)]
                 let record = current
                     .iter()
                     .find(|record| &record.name == name)

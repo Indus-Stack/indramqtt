@@ -1,4 +1,5 @@
 #![allow(future_incompatible)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 //! Enterprise windowed stream processing for IndraMQTT rules.
 //!

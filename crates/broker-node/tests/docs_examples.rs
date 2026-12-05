@@ -353,8 +353,9 @@ fn run_shell(
     let result = command.output().expect("run shell");
     if !result.status.success() {
         let stderr = String::from_utf8_lossy(&result.stderr);
-        let transient =
-            stderr.contains("TimeoutError: timed out") || stderr.contains("Read timed out");
+        let transient = stderr.contains("TimeoutError: timed out")
+            || stderr.contains("Read timed out")
+            || stderr.contains("urlopen error timed out");
         return Err((
             format!(
                 "{}:{}: command failed ({}):\n{stderr}",
@@ -493,13 +494,13 @@ fn try_run_page(blocks: &[Block]) -> Result<PageCaptures, (String, bool)> {
     Ok(captures)
 }
 
-/// Run each tested block of one page, retrying up to three times on transient HTTP timeouts.
+/// Run each tested block of one page, retrying up to five times on transient HTTP timeouts.
 fn run_page(blocks: &[Block]) -> Vec<(String, usize, String)> {
-    for attempt in 1..=3 {
+    for attempt in 1..=5 {
         match try_run_page(blocks) {
             Ok(captures) => return captures,
-            Err((_msg, true)) if attempt < 3 => {
-                std::thread::sleep(Duration::from_millis(300));
+            Err((_msg, true)) if attempt < 5 => {
+                std::thread::sleep(Duration::from_millis(500));
             }
             Err((msg, _)) => panic!("{msg}"),
         }

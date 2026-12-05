@@ -9,6 +9,8 @@
 //! (`state.toml`) written atomically (write-temp-then-rename with an
 //! fsync before the rename).
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

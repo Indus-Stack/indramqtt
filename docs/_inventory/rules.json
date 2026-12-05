@@ -454,6 +454,9 @@
       "name": "std_concat"
     },
     {
+      "name": "std_format_date"
+    },
+    {
       "name": "std_length"
     },
     {

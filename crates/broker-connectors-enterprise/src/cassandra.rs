@@ -417,16 +417,18 @@ pub fn murmur3_token(data: &[u8]) -> i64 {
     let mut h2 = 0u64;
     let blocks = data.len() / 16;
     for block in 0..blocks {
+        // INVARIANT: slice range (block * 16 .. block * 16 + 8) has constant length 8.
+        #[allow(clippy::expect_used)]
         let mut k1 = u64::from_le_bytes(
             data[block * 16..block * 16 + 8]
                 .try_into()
-                // INVARIANT: slice range (block * 16 .. block * 16 + 8) has constant length 8.
                 .expect("8 bytes"),
         );
+        // INVARIANT: slice range (block * 16 + 8 .. block * 16 + 16) has constant length 8.
+        #[allow(clippy::expect_used)]
         let mut k2 = u64::from_le_bytes(
             data[block * 16 + 8..block * 16 + 16]
                 .try_into()
-                // INVARIANT: slice range (block * 16 + 8 .. block * 16 + 16) has constant length 8.
                 .expect("8 bytes"),
         );
         k1 = k1.wrapping_mul(C1);

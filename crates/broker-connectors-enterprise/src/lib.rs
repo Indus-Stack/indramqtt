@@ -1,5 +1,6 @@
 #![allow(unknown_lints)]
 #![allow(clippy::chunks_exact_to_as_chunks)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 //! Enterprise connectors for IndraMQTT: multi-cloud streaming bridges,
 //! Sparkplug B, enterprise databases, industrial time-series stores,

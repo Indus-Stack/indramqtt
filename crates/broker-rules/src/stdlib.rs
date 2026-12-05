@@ -497,6 +497,9 @@ fn func_payload(args: &[Value]) -> Value {
             let Some(path) = args[0].as_str().map(str::to_string) else {
                 return Value::Null;
             };
+            if path.is_empty() {
+                return Value::Null;
+            }
             with_ctx(|c| {
                 let decoded: Option<Value> = c
                     .record
@@ -3048,6 +3051,43 @@ fn parse_formatted(fmt: &str, input: &str) -> Option<chrono::DateTime<chrono::Ut
 }
 
 fn func_format_date(args: &[Value]) -> Value {
+    if args.len() == 2 {
+        let (Some(secs), Some(fmt)) = (
+            args[0].as_i64().or_else(|| {
+                args[0]
+                    .as_f64()
+                    .filter(|f| f.is_finite())
+                    .map(|f| f.trunc() as i64)
+            }),
+            args[1].as_str(),
+        ) else {
+            return Value::Null;
+        };
+        let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0) else {
+            return Value::Null;
+        };
+        struct BoundedString {
+            buf: String,
+            limit: usize,
+        }
+        impl std::fmt::Write for BoundedString {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                if self.buf.len().saturating_add(s.len()) > self.limit {
+                    return Err(std::fmt::Error);
+                }
+                self.buf.push_str(s);
+                Ok(())
+            }
+        }
+        let mut out = BoundedString {
+            buf: String::new(),
+            limit: MAX_STDLIB_STRING_BYTES,
+        };
+        if std::fmt::write(&mut out, format_args!("{}", dt.format(fmt))).is_err() {
+            return Value::Null;
+        }
+        return Value::String(out.buf);
+    }
     if args.len() != 3 && args.len() != 4 {
         return Value::Null;
     }
@@ -3498,10 +3538,29 @@ pub fn ensure_stdlib_registered() {
         add("std_substr", func_substr);
         add("std_split", func_split);
         add("std_concat", func_concat);
+        add("std_format_date", func_format_date);
         add("std_length", func_length);
         add("std_base64_encode", func_base64_encode_full);
         add("std_base64_decode", func_base64_decode_full);
         add("std_rtrim", func_rtrim_full);
         add("std_replace", func_replace);
     });
+}
+
+#[cfg(test)]
+mod format_date_tests {
+    use super::*;
+
+    #[test]
+    fn format_date_bounds_output_while_writing() {
+        assert_eq!(
+            func_format_date(&[Value::from(0), Value::from("%Y-%m-%d")]),
+            Value::from("1970-01-01")
+        );
+        let huge_fmt = "%+".repeat(60_000);
+        assert_eq!(
+            func_format_date(&[Value::from(0), Value::from(huge_fmt)]),
+            Value::Null
+        );
+    }
 }

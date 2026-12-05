@@ -729,8 +729,10 @@ impl Parser {
 
     fn expect_word(&mut self, kw: &str) -> Result<Spanned, StdParseError> {
         if self.peek_word_is(kw) {
+            #[allow(clippy::expect_used)]
             // INVARIANT: word token was verified present by peek_word_is immediately before calling next.
-            Ok(self.next().expect("peeked word"))
+            let tok = self.next().expect("peeked word");
+            Ok(tok)
         } else {
             Err(self.err_here(format!("expected keyword {kw}")))
         }
@@ -749,8 +751,10 @@ impl Parser {
                 | (Some(Tok::Star), Tok::Star)
         );
         if matches {
+            #[allow(clippy::expect_used)]
             // INVARIANT: matching punctuation token was verified present immediately before calling next.
-            Ok(self.next().expect("peeked token"))
+            let tok = self.next().expect("peeked token");
+            Ok(tok)
         } else {
             Err(self.err_here(format!("expected {what}")))
         }
@@ -1157,6 +1161,7 @@ fn parse_not(p: &mut Parser) -> Result<Expr, StdParseError> {
 fn parse_not_inner(p: &mut Parser) -> Result<Expr, StdParseError> {
     if p.peek_word_is("NOT") {
         // INVARIANT: NOT keyword was verified present by peek_word_is immediately before calling next.
+        #[allow(clippy::expect_used)]
         let t = p.next().expect("peeked NOT");
         // `NOT BETWEEN` / `NOT IN` / `NOT LIKE` bind at the range level.
         let saved = p.pos;
@@ -1332,6 +1337,7 @@ fn parse_comparison(p: &mut Parser) -> Result<Expr, StdParseError> {
         Some(Tok::Gte) => BinaryOperator::Gte,
         Some(Tok::Match) => {
             // INVARIANT: Tok::Match token was verified present in lookahead immediately before cloning.
+            #[allow(clippy::expect_used)]
             let at = p.peek().cloned().expect("peeked =~");
             p.next();
             return lower_topic_match(left, p, at);
@@ -1559,7 +1565,9 @@ fn parse_primary_inner(p: &mut Parser) -> Result<Expr, StdParseError> {
             if w.eq_ignore_ascii_case("false") {
                 return Ok(Expr::Literal(serde_json::Value::Bool(false)));
             }
-            if w.eq_ignore_ascii_case("null") {
+            if w.eq_ignore_ascii_case("null")
+                && !matches!(p.peek().map(|t| &t.tok), Some(Tok::LParen))
+            {
                 return Ok(Expr::Literal(serde_json::Value::Null));
             }
             if w.eq_ignore_ascii_case("case") {
@@ -1590,7 +1598,15 @@ fn parse_primary_inner(p: &mut Parser) -> Result<Expr, StdParseError> {
                 if p.peek_word_is("OVER") {
                     return Err(p.err_here("analytic OVER clauses use the streaming dialect"));
                 }
-                return Ok(Expr::Call { name: w, args });
+                let lowered = if w.eq_ignore_ascii_case("log") && args.len() == 1 {
+                    "ln".to_string()
+                } else {
+                    w
+                };
+                return Ok(Expr::Call {
+                    name: lowered,
+                    args,
+                });
             }
             Ok(Expr::Identifier(w))
         }

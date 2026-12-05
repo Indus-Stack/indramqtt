@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 pub mod license;
 pub mod swim;
 pub use license::{
@@ -133,8 +135,11 @@ impl ClusterRouteTable {
                 if curr.single_wildcard.is_none() {
                     curr.single_wildcard = Some(Box::new(RouteTrieNode::default()));
                 }
-                // INVARIANT: single_wildcard is initialized immediately above when None.
-                curr = curr.single_wildcard.as_mut().unwrap();
+                #[allow(clippy::unwrap_used)]
+                {
+                    // INVARIANT: single_wildcard is initialized immediately above when None.
+                    curr = curr.single_wildcard.as_mut().unwrap();
+                }
             } else {
                 curr = curr.children.entry(level.to_string()).or_default();
             }

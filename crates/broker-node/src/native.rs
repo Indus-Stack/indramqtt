@@ -1222,11 +1222,13 @@ fn ws_error_response(status: u16, message: &str) -> http::Response<Option<String
         .status(status)
         .body(Some(message.to_string()))
         .unwrap_or_else(|_| {
-            http::Response::builder()
+            #[allow(clippy::expect_used)]
+            let resp = http::Response::builder()
                 .status(status)
                 .body(None)
                 // INVARIANT: Static HTTP error response with empty body is always valid HTTP.
-                .expect("empty error response builds")
+                .expect("empty error response builds");
+            resp
         })
 }
 
@@ -1267,6 +1269,7 @@ fn ws_upgrade_answer(
         return Err(ws_error_response(400, "mqtt subprotocol required"));
     }
     *resolved_ip = resolve_ws_client_ip(req.headers(), peer_ip, opts);
+    #[allow(clippy::expect_used)]
     resp.headers_mut().insert(
         "Sec-WebSocket-Protocol",
         // INVARIANT: Static header value "mqtt" is valid ASCII and never fails to parse.
@@ -2838,6 +2841,7 @@ async fn drain_inbound(
                 ));
             }
             let auth = wire::decode_auth(&body, conn.level)?;
+            #[allow(clippy::expect_used)]
             let (_connect, mut request) =
                 // INVARIANT: pending_connect was checked is_some above.
                 conn.pending_connect.take().expect("pending connect");
