@@ -550,6 +550,7 @@ fn created_at_rfc3339(secs: u64) -> String {
     match chrono::DateTime::from_timestamp(secs as i64, 0) {
         Some(time) => time.with_timezone(&chrono::Utc).to_rfc3339(),
         // INVARIANT: Timestamp 0 is the Unix epoch and is always valid in chrono.
+        #[allow(clippy::expect_used)]
         None => chrono::DateTime::from_timestamp(0, 0)
             .expect("epoch exists")
             .with_timezone(&chrono::Utc)
@@ -708,12 +709,10 @@ pub async fn download_backup_file(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     if let Some(node) = query.get("node") {
-        if resolve_node(&state.node_id, node).is_err()
-            && resolve_node(local_node_name(), node).is_err()
-        {
-            return resolve_node(&state.node_id, node)
-                .expect_err("node already checked as unknown")
-                .into_response();
+        if let Err(err) = resolve_node(&state.node_id, node) {
+            if resolve_node(local_node_name(), node).is_err() {
+                return err.into_response();
+            }
         }
     }
     if !valid_backup_filename(&filename) {

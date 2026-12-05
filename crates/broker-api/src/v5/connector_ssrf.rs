@@ -154,6 +154,26 @@ pub(crate) fn target_changed(body: &serde_json::Value, stored: &serde_json::Valu
     extract_target_host(body) != extract_target_host(stored)
 }
 
+/// Validate bootstrap host lists on `kafka_consumer` probes against the SSRF guard.
+pub(crate) fn check_kafka_probe_ssrf(
+    kind: &str,
+    body: &serde_json::Value,
+    ssrf: &SsrfConf,
+) -> Result<(), String> {
+    if kind != "kafka_consumer" {
+        return Ok(());
+    }
+    let Some(bootstrap) = body
+        .get("bootstrap_hosts")
+        .or_else(|| body.get("bootstrap_servers"))
+        .or_else(|| body.get("servers"))
+        .and_then(|value| value.as_str())
+    else {
+        return Ok(());
+    };
+    broker_rules::ssrf_guard::validate_probe_target_list(bootstrap, ssrf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

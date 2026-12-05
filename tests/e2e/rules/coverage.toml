@@ -530,3 +530,350 @@ case = "rf2_14_kv_roundtrip"
 [items."fn:kv_store_del(k)"]
 test = "rf2_14_kv_store_through_broker"
 case = "rf2_14_kv_roundtrip"
+
+# RF2-04: Section 5 (Type conversion)
+[items."fn:str(v)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_str"
+
+[items."fn:str_utf8(v)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_str_utf8"
+
+[items."fn:str_utf16_le(v)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_str_utf16_le_empty"
+
+[items."fn:bool(v)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_bool"
+
+[items."fn:int(v)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_int"
+
+[items."fn:float(v)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_float_1"
+
+[items."fn:float(v, decimals)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_float_2"
+
+[items."fn:float2str(f, precision)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_float2str"
+
+[items."fn:map(v)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_map"
+
+[items."fn:bin2hexstr(b)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_bin2hexstr_1"
+
+[items."fn:bin2hexstr(b, prefix)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_bin2hexstr_2"
+
+[items."fn:hexstr2bin(s)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_hexstr2bin_1"
+
+[items."fn:hexstr2bin(s, prefix)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_hexstr2bin_2"
+
+[items."fn:sqlserver_bin2hexstr(b)"]
+test = "rf2_04_type_conversion_expected_cases_through_broker"
+case = "rf2_04_sqlserver_bin2hexstr"
+
+# RF2-06 string basic functions
+[items."fn:lower"]
+test = "rf2_06_rule_strings_through_broker"
+case = "rf2_06_lower"
+
+[items."fn:ltrim"]
+test = "rf2_06_rule_strings_through_broker"
+case = "rf2_06_ltrim"
+
+[items."fn:reverse"]
+test = "rf2_06_rule_strings_through_broker"
+case = "rf2_06_reverse"
+
+[items."fn:rtrim"]
+test = "rf2_06_rule_strings_through_broker"
+case = "rf2_06_rtrim_1"
+
+[items."fn:rm_prefix"]
+test = "rf2_06_rule_strings_through_broker"
+case = "rf2_06_rm_prefix"
+
+[items."fn:strlen"]
+test = "rf2_06_rule_strings_through_broker"
+case = "rf2_06_strlen"
+
+[items."fn:substr"]
+test = "rf2_06_rule_strings_through_broker"
+case = "rf2_06_substr_2"
+
+[items."fn:trim"]
+test = "rf2_06_rule_strings_through_broker"
+case = "rf2_06_trim"
+
+[items."fn:upper"]
+test = "rf2_06_rule_strings_through_broker"
+case = "rf2_06_upper"
+
+[items."fn:split"]
+test = "rf2_06_rule_strings_through_broker"
+case = "rf2_06_split_2"
+
+[items."fn:concat"]
+test = "rf2_06_rule_strings_through_broker"
+case = "rf2_06_concat_2"
+
+[items."fn:tokens"]
+test = "rf2_06_rule_strings_through_broker"
+case = "rf2_06_tokens_2"
+
+# RF2-02: Section 2 (Math)
+[items."fn:abs(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_abs_norm"
+
+[items."fn:acos(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_acos_norm"
+
+[items."fn:acosh(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_acosh_norm"
+
+[items."fn:asin(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_asin_norm"
+
+[items."fn:asinh(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_asinh_norm"
+
+[items."fn:atan(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_atan_norm"
+
+[items."fn:atanh(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_atanh_half"
+
+[items."fn:ceil(n)"]
+test = "rf2_02_ceil_floor_round_integer_parity_through_broker"
+
+[items."fn:cos(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_cos_norm"
+
+[items."fn:cosh(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_cosh_norm"
+
+[items."fn:exp(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_exp_norm"
+
+[items."fn:floor(n)"]
+test = "rf2_02_ceil_floor_round_integer_parity_through_broker"
+
+[items."fn:fmod(x, y)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_fmod_norm"
+
+[items."fn:div(...)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_div_norm"
+
+[items."fn:log(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_log_norm"
+
+[items."fn:log10(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_log10_norm"
+
+[items."fn:log2(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_log2_norm"
+
+[items."fn:power(x, y)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_power_float"
+
+[items."fn:round(n)"]
+test = "rf2_02_ceil_floor_round_integer_parity_through_broker"
+
+[items."fn:sin(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_sin_norm"
+
+[items."fn:sinh(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_sinh_norm"
+
+[items."fn:sqrt(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_sqrt_norm"
+
+[items."fn:tan(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_tan_norm"
+
+[items."fn:tanh(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "rf2_02_tanh_norm"
+
+[items."fn:now_rfc3339()"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_now_rfc3339_normal"
+
+[items."fn:now_rfc3339(unit)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_now_rfc3339_unit_normal"
+
+[items."fn:unix_ts_to_rfc3339(epoch)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_unix_ts_to_rfc3339_normal"
+
+[items."fn:unix_ts_to_rfc3339(epoch, unit)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_unix_ts_to_rfc3339_unit_normal"
+
+[items."fn:rfc3339_to_unix_ts(s)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_rfc3339_to_unix_ts_normal"
+
+[items."fn:rfc3339_to_unix_ts(s, unit)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_rfc3339_to_unix_ts_unit_normal"
+
+[items."fn:now_timestamp()"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_now_timestamp_normal"
+
+[items."fn:now_timestamp(unit)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_now_timestamp_unit_normal"
+
+[items."fn:format_date(unit, offset, fmt)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_format_date_3_normal"
+
+[items."fn:format_date(unit, offset, fmt, epoch)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_format_date_4_normal"
+
+[items."fn:date_to_unix_ts(unit, fmt, s)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_date_to_unix_ts_3_normal"
+
+[items."fn:date_to_unix_ts(unit, offset, fmt, s)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_date_to_unix_ts_4_normal"
+
+[items."fn:timezone_to_second(tz)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_timezone_to_second_normal"
+
+[items."fn:timezone_to_offset_seconds(tz)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_timezone_to_offset_seconds_normal"
+
+[items."fn:mongo_date()"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_mongo_date_0_normal"
+
+[items."fn:mongo_date(ts)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_mongo_date_1_normal"
+
+[items."fn:mongo_date(ts, unit)"]
+test = "rf2_13_date_time_through_broker"
+case = "rf2_13_mongo_date_2_normal"
+# Section 1 functions (RF2-01: Context / message accessors)
+[items."fn:msgid()"]
+test = "rf2_01_msgid_through_broker"
+
+[items."fn:qos()"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "fn_qos_1"
+
+[items."fn:flags()"]
+test = "rf2_01_flags_through_broker"
+
+[items."fn:flag(name)"]
+test = "rf2_01_flag_through_broker"
+
+[items."fn:topic()"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "fn_topic_norm"
+
+[items."fn:topic(n)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "fn_topic_n_1"
+
+[items."fn:clientid()"]
+test = "rf2_01_clientid_through_broker"
+
+[items."fn:clientip()"]
+test = "rf2_01_clientip_through_broker"
+
+[items."fn:peerhost()"]
+test = "rf2_01_peerhost_through_broker"
+
+[items."fn:username()"]
+test = "rf2_01_username_through_broker"
+
+[items."fn:payload()"]
+test = "rf2_01_payload_and_null_functions_through_broker"
+
+[items."fn:payload(path)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "fn_payload_path_norm"
+
+[items."fn:contains_topic(filters, topic)"]
+test = "rf2_01_contains_topic_functions_through_broker"
+
+[items."fn:contains_topic(filters, topic, qos)"]
+test = "rf2_01_contains_topic_functions_through_broker"
+
+[items."fn:contains_topic_match(filters, topic)"]
+test = "rf2_01_contains_topic_functions_through_broker"
+
+[items."fn:contains_topic_match(filters, topic, qos)"]
+test = "rf2_01_contains_topic_functions_through_broker"
+
+[items."fn:null()"]
+test = "rf2_01_payload_and_null_functions_through_broker"
+
+[items."fn:coalesce(...)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "fn_coalesce_norm"
+
+[items."fn:coalesce_ne(...)"]
+test = "rf01_rule_expected_differential_cases_through_broker"
+case = "fn_coalesce_ne_uni"
+
+[items."fn:json_encode(v)"]
+test = "rf2_11_json_through_broker"
+case = "rf2_11_json_encode_normal"
+
+[items."fn:json_decode(s)"]
+test = "rf2_11_json_through_broker"
+case = "rf2_11_json_decode_normal"
+
+[items."fn:term_encode(t)"]
+test = "rf2_11_json_through_broker"
+case = "rf2_11_term_roundtrip_normal"
+
+[items."fn:term_decode(b)"]
+test = "rf2_11_json_through_broker"
+case = "rf2_11_term_roundtrip_normal"

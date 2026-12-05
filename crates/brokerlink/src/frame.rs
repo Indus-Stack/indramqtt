@@ -52,7 +52,8 @@ impl BrokerFrame {
     }
 
     pub fn ping(conn_id: u64, sequence_no: u64) -> Self {
-        Self::new(
+        #[allow(clippy::expect_used)]
+        let frame = Self::new(
             OpCode::Ping,
             conn_id,
             sequence_no,
@@ -60,11 +61,13 @@ impl BrokerFrame {
             Bytes::new(),
         )
         // INVARIANT: Ping frame has zero-length metadata and payload, always within frame size limits.
-        .expect("Ping frame within size bounds")
+        .expect("Ping frame within size bounds");
+        frame
     }
 
     pub fn pong(conn_id: u64, sequence_no: u64) -> Self {
-        Self::new(
+        #[allow(clippy::expect_used)]
+        let frame = Self::new(
             OpCode::Pong,
             conn_id,
             sequence_no,
@@ -72,7 +75,8 @@ impl BrokerFrame {
             Bytes::new(),
         )
         // INVARIANT: Pong frame has zero-length metadata and payload, always within frame size limits.
-        .expect("Pong frame within size bounds")
+        .expect("Pong frame within size bounds");
+        frame
     }
 
     pub fn total_frame_len(&self) -> usize {

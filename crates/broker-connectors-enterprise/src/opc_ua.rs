@@ -423,6 +423,7 @@ fn decode_exact<'a>(cursor: &mut &'a [u8], n: usize, what: &str) -> Result<&'a [
     Ok(head)
 }
 
+#[allow(clippy::expect_used)]
 fn decode_u16(cursor: &mut &[u8]) -> Result<u16> {
     Ok(u16::from_le_bytes(
         // INVARIANT: decode_exact with length 2 guarantees a 2-byte slice.
@@ -430,6 +431,7 @@ fn decode_u16(cursor: &mut &[u8]) -> Result<u16> {
     ))
 }
 
+#[allow(clippy::expect_used)]
 fn decode_u32(cursor: &mut &[u8]) -> Result<u32> {
     Ok(u32::from_le_bytes(
         // INVARIANT: decode_exact with length 4 guarantees a 4-byte slice.
@@ -437,6 +439,7 @@ fn decode_u32(cursor: &mut &[u8]) -> Result<u32> {
     ))
 }
 
+#[allow(clippy::expect_used)]
 fn decode_i32(cursor: &mut &[u8]) -> Result<i32> {
     Ok(i32::from_le_bytes(
         // INVARIANT: decode_exact with length 4 guarantees a 4-byte slice.
@@ -444,6 +447,7 @@ fn decode_i32(cursor: &mut &[u8]) -> Result<i32> {
     ))
 }
 
+#[allow(clippy::expect_used)]
 fn decode_u64(cursor: &mut &[u8]) -> Result<u64> {
     Ok(u64::from_le_bytes(
         // INVARIANT: decode_exact with length 8 guarantees an 8-byte slice.
@@ -451,6 +455,7 @@ fn decode_u64(cursor: &mut &[u8]) -> Result<u64> {
     ))
 }
 
+#[allow(clippy::expect_used)]
 fn decode_i64(cursor: &mut &[u8]) -> Result<i64> {
     Ok(i64::from_le_bytes(
         // INVARIANT: decode_exact with length 8 guarantees an 8-byte slice.
@@ -504,10 +509,11 @@ pub fn decode_variant(cursor: &mut &[u8]) -> Result<OpcUaVariant> {
             decode_exact(cursor, 1, "sbyte")?[0] as i8,
         )),
         3 => Ok(OpcUaVariant::Byte(decode_exact(cursor, 1, "byte")?[0])),
+        // INVARIANT: decode_exact with length 2 guarantees a 2-byte slice.
+        #[allow(clippy::expect_used)]
         4 => Ok(OpcUaVariant::Int16(i16::from_le_bytes(
             decode_exact(cursor, 2, "int16")?
                 .try_into()
-                // INVARIANT: decode_exact with length 2 guarantees a 2-byte slice.
                 .expect("2 bytes"),
         ))),
         5 => Ok(OpcUaVariant::UInt16(decode_u16(cursor)?)),
@@ -515,16 +521,18 @@ pub fn decode_variant(cursor: &mut &[u8]) -> Result<OpcUaVariant> {
         7 => Ok(OpcUaVariant::UInt32(decode_u32(cursor)?)),
         8 => Ok(OpcUaVariant::Int64(decode_i64(cursor)?)),
         9 => Ok(OpcUaVariant::UInt64(decode_u64(cursor)?)),
+        // INVARIANT: decode_exact with length 4 guarantees a 4-byte slice.
+        #[allow(clippy::expect_used)]
         10 => Ok(OpcUaVariant::Float(f32::from_le_bytes(
             decode_exact(cursor, 4, "float")?
                 .try_into()
-                // INVARIANT: decode_exact with length 4 guarantees a 4-byte slice.
                 .expect("4 bytes"),
         ))),
+        // INVARIANT: decode_exact with length 8 guarantees an 8-byte slice.
+        #[allow(clippy::expect_used)]
         11 => Ok(OpcUaVariant::Double(f64::from_le_bytes(
             decode_exact(cursor, 8, "double")?
                 .try_into()
-                // INVARIANT: decode_exact with length 8 guarantees an 8-byte slice.
                 .expect("8 bytes"),
         ))),
         12 => Ok(OpcUaVariant::Text(decode_string(cursor)?)),
@@ -1445,8 +1453,10 @@ impl OpcUaSink {
                 if let Some(v) = map.get("value") {
                     v
                 } else if map.len() == 1 {
+                    #[allow(clippy::unwrap_used)]
                     // INVARIANT: map length check guarantees at least one value exists.
-                    map.values().next().unwrap()
+                    let first = map.values().next().unwrap();
+                    first
                 } else {
                     &value
                 }

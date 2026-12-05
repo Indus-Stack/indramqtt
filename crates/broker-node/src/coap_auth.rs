@@ -257,6 +257,10 @@ pub async fn handle_connection(
 /// uses plain UDP, so login passwords and session tokens are readable on
 /// the network. A loopback address is always allowed; any other address
 /// needs `gateway.coap_allow_insecure_network = true`.
+pub fn check_coap_bind_opt(bind: &str, allow: Option<bool>) -> Result<(), String> {
+    check_coap_bind(bind, allow.unwrap_or(false))
+}
+
 pub fn check_coap_bind(bind: &str, allow_insecure_network: bool) -> Result<(), String> {
     let loopback = bind
         .parse::<SocketAddr>()
@@ -279,6 +283,72 @@ pub fn request_session(req: &CoapMessage) -> Option<(String, String)> {
         }
         _ => None,
     }
+}
+
+/// Attach the gateway authentication policy file from the data directory.
+pub fn attach_gateway_policy(data_dir: impl AsRef<std::path::Path>) {
+    let path = data_dir.as_ref().join("gateway_authn.json");
+    if let Err(e) = GatewayAuthStore::global().attach_file(path) {
+        tracing::warn!(
+            "Gateway authentication policy not loaded; every gateway requires authentication: {e}"
+        );
+    }
+}
+
+/// Return active CoAP observers for `topic_str`, removing any whose session or policy generation has ended.
+pub fn active_observers(
+    shared: &Shared,
+    topic_str: &str,
+) -> Vec<broker_gateway::coap::CoapObserver> {
+    let observers = shared.coap.observers_for(topic_str);
+    if observers.is_empty() {
+        return observers;
+    }
+    let generation = GatewayAuthStore::global().generation();
+    let sessions = CoapSessionTable::global();
+    let (active, ended): (Vec<_>, Vec<_>) =
+        observers
+            .into_iter()
+            .partition(|observer| match &observer.session {
+                Some((client_id, token)) => sessions.validate_session(client_id, token, generation),
+                None => observer.generation == generation,
+            });
+    for observer in &ended {
+        shared
+            .coap
+            .remove_observer(topic_str, observer.peer, &observer.token);
+    }
+    active
+}
+
+/// Register a CoAP Observe subscription when requested and authorized.
+/// Returns `None` after sending `4.01 Unauthorized` when auth requires a session.
+pub async fn try_register_observer(
+    shared: &Shared,
+    req: &CoapMessage,
+    topic_str: &str,
+    peer: SocketAddr,
+    socket: &tokio::net::UdpSocket,
+) -> Option<bool> {
+    let store = GatewayAuthStore::global();
+    let auth_generation = store.generation();
+    let observing = broker_gateway::coap::CoapGatewayHandler::is_observe_register(req);
+    let session = request_session(req);
+    if observing && store.is_authn_enabled("coap") && session.is_none() {
+        let resp = req.make_ack(CoapCode::UNAUTHORIZED, Bytes::new());
+        let _ = socket.send_to(&resp.encode(), peer).await;
+        return None;
+    }
+    Some(
+        observing
+            && shared.coap.register_observer(
+                topic_str,
+                peer,
+                req.token.clone(),
+                session,
+                auth_generation,
+            ),
+    )
 }
 
 /// Validate client authentication on `/ps/<topic>` requests.

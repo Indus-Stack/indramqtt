@@ -858,6 +858,7 @@ impl PgTransport for DriverPgTransport {
                 *guard = Some(self.dial().await?);
             }
             // INVARIANT: the guard always holds an active connection after initialization.
+            #[allow(clippy::expect_used)]
             let client = guard.as_ref().expect("connected");
             match Self::execute_rows(client, &batch.sql, &batch.rows).await {
                 Ok(()) => return Ok(()),
@@ -1011,9 +1012,12 @@ impl PostgreSqlSink {
     pub fn with_kind(mut self, kind: &'static str) -> Self {
         // INVARIANT: with_kind runs before the sink is shared, so self is
         // the sole owner of core and Arc::get_mut cannot fail.
-        Arc::get_mut(&mut self.core)
-            .expect("sink not shared yet") // INVARIANT: see comment above
-            .kind = kind;
+        #[allow(clippy::expect_used)]
+        {
+            Arc::get_mut(&mut self.core)
+                .expect("sink not shared yet") // INVARIANT: see comment above
+                .kind = kind;
+        }
         self
     }
 

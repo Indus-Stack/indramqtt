@@ -927,6 +927,7 @@ async fn handle_subscribe(
                     0x80
                 } else {
                     // INVARIANT: sub.qos <= 2 validated in enclosing match guard.
+                    #[allow(clippy::expect_used)]
                     let qos = QoS::try_from(sub.qos).expect("validated above");
                     // B4-08 bound: a new entry past the subscription-table
                     // cap is denied fail closed with 0x80 Failure in MQTT 3.1.1,

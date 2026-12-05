@@ -17,7 +17,9 @@ use crate::ApiState;
 
 use crate::node_scope::local_node_name;
 
-use crate::v5::connector_ssrf::{refused_target, target_changed, validate_webhook_target};
+use crate::v5::connector_ssrf::{
+    check_kafka_probe_ssrf, refused_target, target_changed, validate_webhook_target,
+};
 
 // ---------------------------------------------------------------------------
 // Streaming Rules (W3-13, C06-18/C06-19/C06-20): paged list, validated
@@ -8827,14 +8829,12 @@ pub async fn run_node_connector_operation(
     State(state): State<ApiState>,
     Path((node, id, operation)): Path<(String, String, String)>,
 ) -> Response {
-    if resolve_node(&state.node_id, &node).is_err()
-        && resolve_node(local_node_name(), &node).is_err()
-    {
-        // Reuse the helper's error so the unknown-node shape stays exactly
-        // the documented `{code: NOT_FOUND, message}` body.
-        return resolve_node(&state.node_id, &node)
-            .expect_err("node already checked as unknown")
-            .into_response();
+    if let Err(err) = resolve_node(&state.node_id, &node) {
+        if resolve_node(local_node_name(), &node).is_err() {
+            // Reuse the helper's error so the unknown-node shape stays exactly
+            // the documented `{code: NOT_FOUND, message}` body.
+            return err.into_response();
+        }
     }
     apply_connector_operation(&state, &id, &operation).await
 }
@@ -9754,20 +9754,8 @@ pub async fn probe_connector(
             None
         }
     });
-    if kind == "kafka_consumer" {
-        if let Some(bootstrap) = body
-            .get("bootstrap_hosts")
-            .or_else(|| body.get("bootstrap_servers"))
-            .or_else(|| body.get("servers"))
-            .and_then(|value| value.as_str())
-        {
-            let ssrf = state.rule_engine_config.get().ssrf;
-            if let Err(error) =
-                broker_rules::ssrf_guard::validate_probe_target_list(bootstrap, &ssrf)
-            {
-                return probe_failed(error);
-            }
-        }
+    if let Err(error) = check_kafka_probe_ssrf(&kind, &body, &state.rule_engine_config.get().ssrf) {
+        return probe_failed(error);
     }
     if let Some(target) = target {
         if let Some(r) = check_probe_ssrf(&state, &target) {

@@ -3918,6 +3918,7 @@ pub(crate) fn build_clickhouse_sink(
 /// known but the runtime is absent, so the build fails closed naming
 /// the missing feature.
 #[cfg(not(feature = "clickhouse"))]
+#[allow(dead_code)]
 pub(crate) fn build_clickhouse_sink(
     record: &ActionRecord,
     _connector_doc: &serde_json::Value,
@@ -6212,10 +6213,11 @@ pub(crate) fn bigquery_auth(
             "connector {connector:?} is missing required field: authentication (action {action_id:?})"
         ));
     }
+    // INVARIANT: authentication is always present at this point due to prior validation in gcp_pubsub connector
+    #[allow(clippy::expect_used)]
     let authentication = connector_doc
         .get("authentication")
         .or_else(|| connector_doc.get("auth"))
-        // INVARIANT: authentication is always present at this point due to prior validation in gcp_pubsub connector
         .expect("authentication present");
     let kind = authentication
         .get("type")

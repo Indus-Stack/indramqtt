@@ -355,6 +355,7 @@ impl OcppGateway {
                 .to_json_string()?;
 
                 // INVARIANT: mqtt_payload contains valid JSON values that serialize without error.
+                #[allow(clippy::unwrap_used)]
                 let mqtt_bytes = Bytes::from(serde_json::to_vec(&mqtt_payload).unwrap());
                 Ok((topic, mqtt_bytes, Some(response_frame)))
             }
@@ -369,6 +370,7 @@ impl OcppGateway {
                     "payload": payload
                 });
                 // INVARIANT: mqtt_payload contains valid JSON values that serialize without error.
+                #[allow(clippy::unwrap_used)]
                 let mqtt_bytes = Bytes::from(serde_json::to_vec(&mqtt_payload).unwrap());
                 Ok((topic, mqtt_bytes, None))
             }
@@ -387,6 +389,7 @@ impl OcppGateway {
                     "error_details": error_details,
                 });
                 // INVARIANT: mqtt_payload contains valid JSON values that serialize without error.
+                #[allow(clippy::unwrap_used)]
                 let mqtt_bytes = Bytes::from(serde_json::to_vec(&mqtt_payload).unwrap());
                 Ok((topic, mqtt_bytes, None))
             }

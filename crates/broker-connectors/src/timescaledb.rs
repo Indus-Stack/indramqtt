@@ -740,6 +740,7 @@ impl TimescaleDbTransport for DriverTimescaleDbTransport {
                 *guard = Some(self.dial().await?);
             }
             // INVARIANT: the guard always holds an active connection after initialization.
+            #[allow(clippy::expect_used)]
             let client = guard.as_ref().expect("connected");
             match Self::execute_rows(client, &batch.sql, &batch.rows).await {
                 Ok(()) => return Ok(()),

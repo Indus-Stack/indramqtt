@@ -1920,6 +1920,7 @@ fn parse_import_batch(value: &serde_json::Value) -> Result<Vec<(String, String)>
     } else if let Some(obj) = value.as_object() {
         match obj.get("users") {
             // INVARIANT: The match guard verifies that array.is_array() is true.
+            #[allow(clippy::expect_used)]
             Some(array) if array.is_array() => array.as_array().expect("checked is array"),
             _ => {
                 return Err(

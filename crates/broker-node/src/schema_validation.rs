@@ -249,3 +249,15 @@ fn order_validation_disconnect(shared: &Shared, conn_id: u64) {
         let _ = shared.sessions.unbind_connection(&client_id, conn_id);
     }
 }
+
+/// Attach the schema validation policy file from the data directory.
+pub fn attach_policy(data_dir: impl AsRef<std::path::Path>) -> Result<(), String> {
+    let path = data_dir.as_ref().join("schema_validations.json");
+    let loaded = broker_api::v5::schema_validation::SchemaValidationStore::global()
+        .attach_file(path)
+        .map_err(|e| format!("schema validation policy not loaded: {e}"))?;
+    if loaded > 0 {
+        tracing::info!("Loaded {loaded} schema validations");
+    }
+    Ok(())
+}

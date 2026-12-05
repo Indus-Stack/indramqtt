@@ -1006,10 +1006,11 @@ impl AzureIotSink {
     /// frames sent straight through the transport.
     pub(crate) fn sas_token(&self) -> Result<String> {
         match &self.config.auth {
+            // INVARIANT: sas_cache is always initialized when auth is SharedAccessKey.
+            #[allow(clippy::expect_used)]
             AzureIotAuth::SharedAccessKey { .. } => Ok(self
                 .sas_cache
                 .as_ref()
-                // INVARIANT: sas_cache is always initialized when auth is SharedAccessKey.
                 .expect("cache built with SharedAccessKey")
                 .token_now()),
             AzureIotAuth::SasToken { token } => Ok(token.clone()),

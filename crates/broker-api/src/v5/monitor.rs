@@ -339,14 +339,12 @@ pub async fn get_monitor_node(
     Path(node): Path<String>,
     Query(query): Query<MonitorListQuery>,
 ) -> Response {
-    if resolve_node(&state.node_id, &node).is_err()
-        && resolve_node(local_node_name(), &node).is_err()
-    {
-        // Reuse the helper's error so the unknown-node shape stays exactly
-        // the documented `{code: NOT_FOUND, message}` body.
-        return resolve_node(&state.node_id, &node)
-            .expect_err("node already checked as unknown")
-            .into_response();
+    if let Err(err) = resolve_node(&state.node_id, &node) {
+        if resolve_node(local_node_name(), &node).is_err() {
+            // Reuse the helper's error so the unknown-node shape stays exactly
+            // the documented `{code: NOT_FOUND, message}` body.
+            return err.into_response();
+        }
     }
     if let Some(raw) = query.latest.as_deref() {
         if let Ok(value) = raw.trim().parse::<u64>() {

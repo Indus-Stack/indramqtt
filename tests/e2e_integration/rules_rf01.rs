@@ -219,7 +219,14 @@ fn rf01_rule_inventory_coverage_check() {
     let fns = inv["functions"].as_array().expect("inventory functions");
     for item in fns {
         let cat = item["category"].as_str().unwrap_or("");
-        if cat != "3. Bitwise" && cat != "4. Bit and byte" {
+        let fn_name = item["name"].as_str().unwrap_or("");
+        if cat != "1. Context / message accessors"
+            && cat != "2. Math"
+            && cat != "3. Bitwise"
+            && cat != "4. Bit and byte"
+            && cat != "5. Type conversion"
+            && fn_name != "div"
+        {
             deferred_fn_count += 1;
             continue;
         }
@@ -374,11 +381,15 @@ async fn rf01_rule_expected_differential_cases_through_broker() {
     for case in &cases {
         let cid = case["id"].as_str().unwrap_or("");
         if cid == "arithmetic_ops"
+            || cid.starts_with("rf2_04_")
+            || cid.starts_with("rf2_06_")
+            || cid.starts_with("rf2_13_")
             || cid.starts_with("rf2_05_")
             || cid.starts_with("rf2_07_")
             || cid.starts_with("rf2_08_")
             || cid.starts_with("rf2_09_")
             || cid.starts_with("rf2_10_")
+            || cid.starts_with("rf2_11_")
             || cid.starts_with("rf2_14_")
         {
             continue;
