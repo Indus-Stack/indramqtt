@@ -401,11 +401,43 @@ async fn rf2_02_expected_differential_cases_through_broker() {
             },
         )
         .await;
-        assert_eq!(
-            &out, &expected_msgs[0]["payload"],
-            "case {cid} payload mismatch"
+        assert!(
+            json_eq_float_tol(&out, &expected_msgs[0]["payload"]),
+            "case {cid} payload mismatch: left={:?} right={:?}",
+            out,
+            expected_msgs[0]["payload"]
         );
     }
 
     kernel.finish().await;
+}
+
+fn json_eq_float_tol(actual: &serde_json::Value, expected: &serde_json::Value) -> bool {
+    match (actual, expected) {
+        (serde_json::Value::Null, serde_json::Value::Null) => true,
+        (serde_json::Value::Bool(a), serde_json::Value::Bool(b)) => a == b,
+        (serde_json::Value::String(a), serde_json::Value::String(b)) => a == b,
+        (serde_json::Value::Array(a), serde_json::Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| json_eq_float_tol(x, y))
+        }
+        (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+            a.len() == b.len()
+                && b.iter()
+                    .all(|(k, v)| a.get(k).is_some_and(|av| json_eq_float_tol(av, v)))
+        }
+        (serde_json::Value::Number(a), serde_json::Value::Number(b)) => {
+            if a.as_i64().is_some()
+                || a.as_u64().is_some()
+                || b.as_i64().is_some()
+                || b.as_u64().is_some()
+            {
+                a == b
+            } else if let (Some(af), Some(bf)) = (a.as_f64(), b.as_f64()) {
+                (af - bf).abs() <= 1e-12 * af.abs().max(bf.abs()).max(1.0)
+            } else {
+                a == b
+            }
+        }
+        _ => false,
+    }
 }

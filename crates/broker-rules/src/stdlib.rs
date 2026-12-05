@@ -3066,11 +3066,27 @@ fn func_format_date(args: &[Value]) -> Value {
         let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0) else {
             return Value::Null;
         };
-        let mut out = String::new();
+        struct BoundedString {
+            buf: String,
+            limit: usize,
+        }
+        impl std::fmt::Write for BoundedString {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                if self.buf.len().saturating_add(s.len()) > self.limit {
+                    return Err(std::fmt::Error);
+                }
+                self.buf.push_str(s);
+                Ok(())
+            }
+        }
+        let mut out = BoundedString {
+            buf: String::new(),
+            limit: MAX_STDLIB_STRING_BYTES,
+        };
         if std::fmt::write(&mut out, format_args!("{}", dt.format(fmt))).is_err() {
             return Value::Null;
         }
-        return capped_string(out);
+        return Value::String(out.buf);
     }
     if args.len() != 3 && args.len() != 4 {
         return Value::Null;
@@ -3529,4 +3545,22 @@ pub fn ensure_stdlib_registered() {
         add("std_rtrim", func_rtrim_full);
         add("std_replace", func_replace);
     });
+}
+
+#[cfg(test)]
+mod format_date_tests {
+    use super::*;
+
+    #[test]
+    fn format_date_bounds_output_while_writing() {
+        assert_eq!(
+            func_format_date(&[Value::from(0), Value::from("%Y-%m-%d")]),
+            Value::from("1970-01-01")
+        );
+        let huge_fmt = "%+".repeat(60_000);
+        assert_eq!(
+            func_format_date(&[Value::from(0), Value::from(huge_fmt)]),
+            Value::Null
+        );
+    }
 }
