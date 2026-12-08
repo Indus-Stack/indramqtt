@@ -691,3 +691,284 @@ async fn ta_027_websocket_subprotocol_mqtt_accepted() {
     );
     kernel.finish().await;
 }
+
+/// Sends a masked client-to-server WebSocket frame over a raw TCP stream.
+async fn ws_send_masked_frame(
+    sock: &mut tokio::net::TcpStream,
+    fin: bool,
+    opcode: u8,
+    payload: &[u8],
+) {
+    use tokio::io::AsyncWriteExt as _;
+    let mut frame = Vec::with_capacity(14 + payload.len());
+    let b0 = if fin { 0x80 } else { 0x00 } | (opcode & 0x0F);
+    frame.push(b0);
+    if payload.len() < 126 {
+        frame.push(0x80 | (payload.len() as u8));
+    } else if payload.len() <= u16::MAX as usize {
+        frame.push(0x80 | 126);
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        frame.push(0x80 | 127);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    let mask = [0x12u8, 0x34, 0x56, 0x78];
+    frame.extend_from_slice(&mask);
+    for (idx, byte) in payload.iter().enumerate() {
+        frame.push(byte ^ mask[idx & 3]);
+    }
+    tokio::time::timeout(STEP, sock.write_all(&frame))
+        .await
+        .expect("ws frame write time")
+        .expect("ws frame write");
+}
+
+/// Reads one unmasked server-to-client WebSocket frame `(opcode, payload)` from a raw TCP stream.
+async fn ws_recv_raw_frame(sock: &mut tokio::net::TcpStream) -> (u8, Vec<u8>) {
+    use tokio::io::AsyncReadExt as _;
+    let mut hdr = [0u8; 2];
+    tokio::time::timeout(STEP, sock.read_exact(&mut hdr))
+        .await
+        .expect("ws frame hdr time")
+        .expect("ws frame hdr");
+    let opcode = hdr[0] & 0x0F;
+    let len_tag = hdr[1] & 0x7F;
+    let len = if len_tag < 126 {
+        len_tag as usize
+    } else if len_tag == 126 {
+        let mut ext = [0u8; 2];
+        tokio::time::timeout(STEP, sock.read_exact(&mut ext))
+            .await
+            .expect("ws frame len16 time")
+            .expect("ws frame len16");
+        u16::from_be_bytes(ext) as usize
+    } else {
+        let mut ext = [0u8; 8];
+        tokio::time::timeout(STEP, sock.read_exact(&mut ext))
+            .await
+            .expect("ws frame len64 time")
+            .expect("ws frame len64");
+        u64::from_be_bytes(ext) as usize
+    };
+    let mut payload = vec![0u8; len];
+    tokio::time::timeout(STEP, sock.read_exact(&mut payload))
+        .await
+        .expect("ws frame payload time")
+        .expect("ws frame payload");
+    (opcode, payload)
+}
+
+/// Boots a kernel with explicit `session.max_packet_size` and `listeners.ws.max_frame_size`.
+async fn boot_ws_kernel_explicit(
+    name: &str,
+    max_packet_size: u32,
+    ws_max_frame_size: usize,
+) -> Kernel {
+    let run_tag = format!("ta027-{name}-{}", std::process::id());
+    let scratch = std::env::temp_dir().join(format!("indramqtt-{run_tag}-data"));
+    let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
+    std::fs::create_dir_all(&config_dir).expect("create temp config dir");
+    let (bl_port, mqtt_port, ws_port, api_port) = distinct_ports();
+    std::fs::write(
+        config_dir.join("indra.toml"),
+        format!(
+            "[node]\n             id = \"{run_tag}\"\n             data_dir = \"{}\"\n             brokerlink_bind = \"127.0.0.1:{bl_port}\"\n             [session]\n             max_packet_size = {max_packet_size}\n             [listeners.tcp]\n             bind = \"127.0.0.1:{mqtt_port}\"\n             [listeners.ws]\n             bind = \"127.0.0.1:{ws_port}\"\n             max_frame_size = {ws_max_frame_size}\n             [listeners.api]\n             bind = \"127.0.0.1:{api_port}\"\n             [logging]\n             level = \"warn\"\n",
+            scratch.display(),
+        ),
+    )
+    .expect("write indra.toml");
+    let child = tokio::process::Command::new(kernel_binary())
+        .arg("--config-dir")
+        .arg(&config_dir)
+        .arg("--allow-anonymous")
+        .env("INDRA_API_KEYS", API_KEY)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn kernel");
+    let http = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{api_port}");
+    let deadline = std::time::Instant::now() + BOOT;
+    loop {
+        if let Ok(Ok(res)) = tokio::time::timeout(
+            Duration::from_secs(2),
+            http.get(format!("{base}/healthz")).send(),
+        )
+        .await
+        {
+            if let Ok(text) = res.text().await {
+                if text.trim() == "OK" {
+                    break;
+                }
+            }
+        }
+        assert!(std::time::Instant::now() < deadline, "kernel boot timeout");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Kernel {
+        child,
+        mqtt_port,
+        ws_port,
+        api_port,
+        scratch,
+        config_dir,
+    }
+}
+
+/// A WebSocket frame exceeding `session.max_packet_size` (within the derived `2 * (max_packet_size + 5)` bound)
+/// carrying MQTT PUBLISH packets within `session.max_packet_size` is accepted over WebSocket.
+/// When the WebSocket frame bound equals `session.max_packet_size` instead of `2 * (max_packet_size + 5)`,
+/// the broker closes the connection with WebSocket code 1009 instead of returning PUBACK (`0x40`).
+#[tokio::test]
+async fn t_ws_max_frame_size_boundary() {
+    let kernel = boot_kernel(
+        "ta-027-ws-frame-boundary",
+        None,
+        "\n[session]\nmax_packet_size = 1024\n",
+    )
+    .await;
+    let mut ws = ws_dial(kernel.ws_port).await;
+    ws.send(Message::Binary(connect5("ta27-ws-bnd", true, 60, 0)))
+        .await
+        .expect("connect send");
+    let cack = ws_recv_binary(&mut ws).await;
+    assert_eq!(cack[0], 0x20);
+
+    let pkt1 = publish5("t/b", 1, 1, false, None, &vec![b'x'; 590]);
+    let pkt2 = publish5("t/b", 2, 1, false, None, &vec![b'y'; 590]);
+    assert!(
+        pkt1.len() <= 1024 && pkt2.len() <= 1024,
+        "each MQTT packet fits session.max_packet_size"
+    );
+    let mut frame = Vec::with_capacity(pkt1.len() + pkt2.len());
+    frame.extend_from_slice(&pkt1);
+    frame.extend_from_slice(&pkt2);
+    assert!(
+        frame.len() > 1024 && frame.len() <= 2 * (1024 + 5),
+        "WebSocket frame exceeds session.max_packet_size but fits derived bound"
+    );
+
+    ws.send(Message::Binary(frame)).await.expect("publish send");
+    let mut inbuf = Vec::new();
+    let ack1 = ws_recv_packet(&mut ws, &mut inbuf).await;
+    assert_eq!(ack1[0], 0x40, "PUBACK received for first boundary PUBLISH");
+    let ack2 = ws_recv_packet(&mut ws, &mut inbuf).await;
+    assert_eq!(ack2[0], 0x40, "PUBACK received for second boundary PUBLISH");
+
+    let _ = ws.close(None).await;
+    kernel.finish().await;
+}
+
+/// When `listeners.ws.max_frame_size` is unset/0, frames exceeding `2 * (max_packet_size + 5)` close with 1009.
+/// When the broker fails to close oversized frames with code 1009,
+/// `assert_eq!(code, 1009, "oversized frame closes with WebSocket code 1009")` is the assertion that fails.
+#[tokio::test]
+async fn t_ws_max_frame_size_derived() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    let kernel = boot_kernel(
+        "ta-027-ws-frame-derived",
+        None,
+        "\n[session]\nmax_packet_size = 1024\n",
+    )
+    .await;
+    let mut ws = ws_dial(kernel.ws_port).await;
+    ws.send(Message::Binary(connect5("ta27-ws-drv", true, 60, 0)))
+        .await
+        .expect("connect send");
+    let cack = ws_recv_binary(&mut ws).await;
+    assert_eq!(cack[0], 0x20);
+
+    let oversized = 2 * (1024 + 5) + 1;
+    ws.send(Message::Binary(vec![0x30; oversized]))
+        .await
+        .expect("oversized send");
+
+    let msg = tokio::time::timeout(STEP, ws.next())
+        .await
+        .expect("close timeout")
+        .expect("close item")
+        .expect("close frame");
+    let code = match msg {
+        Message::Close(Some(frame)) => u16::from(frame.code),
+        other => panic!("expected Close(1009), got: {other:?}"),
+    };
+    assert_eq!(
+        code,
+        u16::from(CloseCode::Size),
+        "oversized frame closes with WebSocket code 1009"
+    );
+    kernel.finish().await;
+}
+
+/// An explicit `listeners.ws.max_frame_size` enforces the configured limit and closes with 1009.
+/// When `listeners.ws.max_frame_size` is ignored,
+/// `assert_eq!(code, 1009, "explicit max_frame_size closes with WebSocket code 1009")` is the assertion that fails.
+#[tokio::test]
+async fn t_ws_max_frame_size_explicit() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    let kernel = boot_ws_kernel_explicit("ws-frame-explicit", 65535, 512).await;
+    let mut ws = ws_dial(kernel.ws_port).await;
+    ws.send(Message::Binary(connect5("ta27-ws-exp", true, 60, 0)))
+        .await
+        .expect("connect send");
+    let cack = ws_recv_binary(&mut ws).await;
+    assert_eq!(cack[0], 0x20);
+
+    ws.send(Message::Binary(vec![0x30; 513]))
+        .await
+        .expect("explicit oversized send");
+
+    let msg = tokio::time::timeout(STEP, ws.next())
+        .await
+        .expect("close timeout")
+        .expect("close item")
+        .expect("close frame");
+    let code = match msg {
+        Message::Close(Some(frame)) => u16::from(frame.code),
+        other => panic!("expected Close(1009), got: {other:?}"),
+    };
+    assert_eq!(
+        code,
+        u16::from(CloseCode::Size),
+        "explicit max_frame_size closes with WebSocket code 1009"
+    );
+    kernel.finish().await;
+}
+
+/// Fragmented WebSocket messages whose reassembled payload exceeds `max_message_size` close with 1009.
+/// When the broker fails to enforce `max_message_size` across fragments with close code 1009,
+/// `assert_eq!(code, 1009, "fragmented oversized message closes with WebSocket code 1009")` is the assertion that fails.
+#[tokio::test]
+async fn t_ws_max_frame_size_fragmented() {
+    let kernel = boot_kernel(
+        "ta-027-ws-frame-frag",
+        None,
+        "\n[session]\nmax_packet_size = 1024\n",
+    )
+    .await;
+    let mut sock = dial(kernel.ws_port).await;
+    let head = ws_handshake_raw(&mut sock, kernel.ws_port, "/mqtt", Some("mqtt")).await;
+    let status = head.lines().next().unwrap_or_default();
+    assert!(status.starts_with("HTTP/1.1 101"), "got: {status}");
+
+    ws_send_masked_frame(&mut sock, true, 0x2, &connect5("ta27-ws-frag", true, 60, 0)).await;
+    let (op, cack) = ws_recv_raw_frame(&mut sock).await;
+    assert_eq!(op, 0x2);
+    assert_eq!(cack[0], 0x20);
+
+    // Derived bound is 2 * (1024 + 5) = 2058. Send 800 + 800 + 459 = 2059 bytes.
+    ws_send_masked_frame(&mut sock, false, 0x2, &vec![0x30; 800]).await;
+    ws_send_masked_frame(&mut sock, false, 0x0, &vec![0x00; 800]).await;
+    ws_send_masked_frame(&mut sock, true, 0x0, &vec![0x00; 459]).await;
+
+    let (close_op, close_payload) = ws_recv_raw_frame(&mut sock).await;
+    assert_eq!(close_op, 0x8, "expected WebSocket Close frame");
+    assert!(close_payload.len() >= 2, "close frame carries status code");
+    let code = u16::from_be_bytes([close_payload[0], close_payload[1]]);
+    assert_eq!(
+        code, 1009,
+        "fragmented oversized message closes with WebSocket code 1009"
+    );
+    kernel.finish().await;
+}

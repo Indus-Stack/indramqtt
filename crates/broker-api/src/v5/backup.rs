@@ -17,8 +17,10 @@ use axum::{
     Json,
 };
 use broker_config::{
-    AclConf, AdminUsersConf, AuthnNodeCacheConf, AuthnSettingsConf, AuthzNodeCacheConf,
-    AuthzSettingsConf, ConfigRoot, FullSnapshot, MqttUsersConf, RuleEngineConf, RulesConf,
+    AclConf, ActionsConf, AdminUsersConf, AuthnNodeCacheConf, AuthnSettingsConf,
+    AuthzNodeCacheConf, AuthzSettingsConf, ClusterMetaConf, ConfigRoot, FullSnapshot,
+    GlobalZoneConf, MqttUsersConf, NamespacesConf, PrometheusConf, RuleEngineConf, RulesConf,
+    SchemasConf,
 };
 use broker_protocol::{QoS, Topic, TopicFilter};
 use bytes::Bytes;
@@ -27,6 +29,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::sync::Arc;
 
 use crate::errors::ApiError;
 use crate::v5::banned::{BanEntry, MAX_WHO_LEN, VALID_AS};
@@ -60,6 +63,11 @@ const KNOWN_ROOTS: &[&str] = &[
     "sources",
     "rule_engine",
     "transformations",
+    "schemas",
+    "cluster_meta",
+    "global_zone",
+    "prometheus",
+    "namespaces",
 ];
 
 // Live tables the export writes. Each name maps to one tables part.
@@ -415,7 +423,13 @@ struct Materialized {
     authn_settings: Option<AuthnSettingsConf>,
     authz_node_cache: Option<AuthzNodeCacheConf>,
     authz_settings: Option<AuthzSettingsConf>,
+    actions: Option<ActionsConf>,
     rule_engine: Option<RuleEngineConf>,
+    schemas: Option<SchemasConf>,
+    cluster_meta: Option<ClusterMetaConf>,
+    global_zone: Option<GlobalZoneConf>,
+    prometheus: Option<PrometheusConf>,
+    namespaces: Option<NamespacesConf>,
     bans: Option<Vec<BanEntry>>,
     retained: Option<Vec<RetainedImportRow>>,
 }
@@ -468,7 +482,13 @@ validate_root_for!(AuthnNodeCacheConf);
 validate_root_for!(AuthnSettingsConf);
 validate_root_for!(AuthzNodeCacheConf);
 validate_root_for!(AuthzSettingsConf);
+validate_root_for!(ActionsConf);
 validate_root_for!(RuleEngineConf);
+validate_root_for!(SchemasConf);
+validate_root_for!(ClusterMetaConf);
+validate_root_for!(GlobalZoneConf);
+validate_root_for!(PrometheusConf);
+validate_root_for!(NamespacesConf);
 
 // Merge file MQTT users with live verifiers. The file is authoritative
 // for membership and quotas; live fills each password hash. Unknown
@@ -1105,29 +1125,37 @@ fn materialize(state: &ApiState, parsed: &ParsedBackup) -> Result<Materialized, 
                     .ok_or_else(|| {
                         ApiError::BadRequest("actions part misses `actions`".to_string())
                     })?;
-                let mut file_refs: Vec<String> = Vec::with_capacity(items.len());
-                for (index, item) in items.iter().enumerate() {
-                    let row: FileActionRef =
-                        serde_json::from_value(item.clone()).map_err(|error| {
-                            ApiError::BadRequest(format!(
-                                "actions.actions[{index}] is not an action: {error}"
-                            ))
-                        })?;
-                    file_refs.push(format!("{}\0{}\0{}", row.id, row.action_type, row.enable));
-                }
-                let mut live_refs: Vec<String> = previous
-                    .actions
-                    .actions
-                    .iter()
-                    .map(|entry| format!("{}\0{}\0{}", entry.id, entry.action_type, entry.enable))
-                    .collect();
-                file_refs.sort();
-                live_refs.sort();
-                if file_refs != live_refs {
-                    return Err(ApiError::ValidationFailed(
-                        "actions does not match live state: the backup carries no secrets to restore it"
-                            .to_string(),
-                    ));
+                if !items.is_empty() && items.iter().all(|item| item.get("config").is_some()) {
+                    let conf: ActionsConf = parse_part("actions", value)?;
+                    check_part("actions", &conf)?;
+                    out.actions = Some(conf);
+                } else {
+                    let mut file_refs: Vec<String> = Vec::with_capacity(items.len());
+                    for (index, item) in items.iter().enumerate() {
+                        let row: FileActionRef =
+                            serde_json::from_value(item.clone()).map_err(|error| {
+                                ApiError::BadRequest(format!(
+                                    "actions.actions[{index}] is not an action: {error}"
+                                ))
+                            })?;
+                        file_refs.push(format!("{}\0{}\0{}", row.id, row.action_type, row.enable));
+                    }
+                    let mut live_refs: Vec<String> = previous
+                        .actions
+                        .actions
+                        .iter()
+                        .map(|entry| {
+                            format!("{}\0{}\0{}", entry.id, entry.action_type, entry.enable)
+                        })
+                        .collect();
+                    file_refs.sort();
+                    live_refs.sort();
+                    if file_refs != live_refs {
+                        return Err(ApiError::ValidationFailed(
+                            "actions does not match live state: the backup carries no secrets to restore it"
+                                .to_string(),
+                        ));
+                    }
                 }
             }
             "sources" => {
@@ -1229,6 +1257,31 @@ fn materialize(state: &ApiState, parsed: &ParsedBackup) -> Result<Materialized, 
                     ));
                 }
             }
+            "schemas" => {
+                let conf: SchemasConf = parse_part("schemas", value)?;
+                check_part("schemas", &conf)?;
+                out.schemas = Some(conf);
+            }
+            "cluster_meta" => {
+                let conf: ClusterMetaConf = parse_part("cluster_meta", value)?;
+                check_part("cluster_meta", &conf)?;
+                out.cluster_meta = Some(conf);
+            }
+            "global_zone" => {
+                let conf: GlobalZoneConf = parse_part("global_zone", value)?;
+                check_part("global_zone", &conf)?;
+                out.global_zone = Some(conf);
+            }
+            "prometheus" => {
+                let conf: PrometheusConf = parse_part("prometheus", value)?;
+                check_part("prometheus", &conf)?;
+                out.prometheus = Some(conf);
+            }
+            "namespaces" => {
+                let conf: NamespacesConf = parse_part("namespaces", value)?;
+                check_part("namespaces", &conf)?;
+                out.namespaces = Some(conf);
+            }
             other => {
                 return Err(ApiError::BadRequest(format!(
                     "backup lists an unknown root: {other}"
@@ -1266,73 +1319,85 @@ fn materialize(state: &ApiState, parsed: &ParsedBackup) -> Result<Materialized, 
     Ok(out)
 }
 
-// Roll every applied part back to the previous snapshot. Best effort:
-// errors here are swallowed so the original failure stays reported.
-async fn rollback(
+// Roll committed registry roots and live bans back to `previous`.
+fn rollback_registry(
     state: &ApiState,
     previous: &FullSnapshot,
     previous_bans: &[BanEntry],
-    previous_retained: &[broker_storage::StoredMessage],
     committed_roots: &[ConfigRoot],
     expected_admin_after_commit: Option<&AdminUsersConf>,
 ) {
     let owns_admin = expected_admin_after_commit
         .is_some_and(|expected| &state.config.snapshot().admin_users == expected);
-    if owns_admin
-        && committed_roots
-            .iter()
-            .any(|r| matches!(r, ConfigRoot::AdminUsers(_)))
-    {
-        let _ = state
-            .config
-            .commit(ConfigRoot::AdminUsers(previous.admin_users.clone()));
+    for root in committed_roots {
+        let prev_root = match root {
+            ConfigRoot::AdminUsers(_) if owns_admin => {
+                ConfigRoot::AdminUsers(previous.admin_users.clone())
+            }
+            ConfigRoot::AdminUsers(_) => continue,
+            ConfigRoot::MqttUsers(_) => ConfigRoot::MqttUsers(previous.mqtt_users.clone()),
+            ConfigRoot::Rules(_) => ConfigRoot::Rules(previous.rules.clone()),
+            ConfigRoot::Connectors(_) => ConfigRoot::Connectors(previous.connectors.clone()),
+            ConfigRoot::AuthnChain(_) => ConfigRoot::AuthnChain(previous.authn_chain.clone()),
+            ConfigRoot::AuthnNodeCache(_) => {
+                ConfigRoot::AuthnNodeCache(previous.authn_node_cache.clone())
+            }
+            ConfigRoot::AuthnSettings(_) => {
+                ConfigRoot::AuthnSettings(previous.authn_settings.clone())
+            }
+            ConfigRoot::AuthzNodeCache(_) => {
+                ConfigRoot::AuthzNodeCache(previous.authz_node_cache.clone())
+            }
+            ConfigRoot::AuthzSettings(_) => {
+                ConfigRoot::AuthzSettings(previous.authz_settings.clone())
+            }
+            ConfigRoot::AuthzSources(_) => ConfigRoot::AuthzSources(previous.authz_sources.clone()),
+            ConfigRoot::ApiKeys(_) => ConfigRoot::ApiKeys(previous.api_keys.clone()),
+            ConfigRoot::SsoBackends(_) => ConfigRoot::SsoBackends(previous.sso_backends.clone()),
+            ConfigRoot::Actions(_) => ConfigRoot::Actions(previous.actions.clone()),
+            ConfigRoot::Sources(_) => ConfigRoot::Sources(previous.sources.clone()),
+            ConfigRoot::RuleEngine(_) => ConfigRoot::RuleEngine(previous.rule_engine.clone()),
+            ConfigRoot::Transformations(_) => {
+                ConfigRoot::Transformations(previous.transformations.clone())
+            }
+            ConfigRoot::Schemas(_) => ConfigRoot::Schemas(previous.schemas.clone()),
+            ConfigRoot::ClusterMeta(_) => ConfigRoot::ClusterMeta(previous.cluster_meta.clone()),
+            ConfigRoot::GlobalZone(_) => ConfigRoot::GlobalZone(previous.global_zone.clone()),
+            ConfigRoot::Prometheus(_) => ConfigRoot::Prometheus(previous.prometheus.clone()),
+            ConfigRoot::Namespaces(_) => ConfigRoot::Namespaces(previous.namespaces.clone()),
+        };
+        let _ = state.config.commit(prev_root);
     }
-    let _ = state
-        .config
-        .commit(ConfigRoot::MqttUsers(previous.mqtt_users.clone()));
-    let _ = state
-        .config
-        .commit(ConfigRoot::Rules(previous.rules.clone()));
-    let _ = state.config.commit(ConfigRoot::AuthnNodeCache(
-        previous.authn_node_cache.clone(),
-    ));
-    let _ = state
-        .config
-        .commit(ConfigRoot::AuthnSettings(previous.authn_settings.clone()));
-    let _ = state.config.commit(ConfigRoot::AuthzNodeCache(
-        previous.authz_node_cache.clone(),
-    ));
-    let _ = state
-        .config
-        .commit(ConfigRoot::AuthzSettings(previous.authz_settings.clone()));
-    let _ = state
-        .config
-        .commit(ConfigRoot::RuleEngine(previous.rule_engine.clone()));
     let _ = state.config.save();
-    let _ = state.auth.seed_from_registry(&state.config);
-    let _ = state.engine.seed_from_registry(&state.config);
-    if owns_admin
-        && committed_roots
-            .iter()
-            .any(|r| matches!(r, ConfigRoot::AdminUsers(_)))
-    {
-        let _ = state.admin_users.apply_snapshot_conf(&previous.admin_users);
-    }
-    state.authn_node_cache.seed_from_registry(&state.config);
-    state.authn_settings.seed_from_registry(&state.config);
-    state.authz_node_cache.seed_from_registry(&state.config);
-    state.authz_settings.seed_from_registry(&state.config);
-    state.rule_engine_config.seed_from_registry(&state.config);
-    state
-        .engine
-        .apply_engine_config(previous.rule_engine.clone());
-    state.authn_node_cache.apply_settings(
-        previous.authn_settings.node_cache.enable,
-        previous.authn_settings.node_cache.max_count,
-    );
     state.bans.clear();
     for entry in previous_bans {
         let _ = state.bans.insert(entry.clone());
+    }
+}
+
+// Roll every applied part back to the previous snapshot. Best effort:
+// errors here are swallowed so the original failure stays reported.
+async fn rollback(
+    state: &ApiState,
+    previous: &Arc<FullSnapshot>,
+    candidate: &FullSnapshot,
+    previous_bans: &[BanEntry],
+    previous_retained: &[broker_storage::StoredMessage],
+    committed_roots: &[ConfigRoot],
+    expected_admin_after_commit: Option<&AdminUsersConf>,
+) {
+    rollback_registry(
+        state,
+        previous,
+        previous_bans,
+        committed_roots,
+        expected_admin_after_commit,
+    );
+    let candidate_arc = Arc::new(candidate.clone());
+    if let Ok(guard) =
+        crate::snapshot_reconcile::stage_pre_commit(state, &candidate_arc, previous).await
+    {
+        let _ = guard.finish_post_commit(state, previous).await;
     }
     // Restore retained rows. Best effort; errors stay swallowed.
     // The filter matches all topics, so the clear removes current rows.
@@ -1357,16 +1422,15 @@ async fn rollback(
     }
 }
 
-// Commit every pending root, then reseed each live owner from the
-// registry. A refused reseed restores every part already applied.
+// Reconcile pre-commit owners, commit pending roots, then reseed every
+// remaining FullSnapshot root through `snapshot_reconcile`. A failure
+// rolls every already-applied part back to `previous`.
 async fn apply_materialized(
     state: &ApiState,
     pending: &Materialized,
     authorized_admin_users: Option<&AdminUsersConf>,
 ) -> Result<(), ApiError> {
     let previous_bans = state.bans.list_live();
-    // Snapshot retained rows before any apply. A list failure stops
-    // the import with no state moved.
     let previous_retained = match TopicFilter::new("#") {
         Ok(filter) => match state.retained.find_matching(&filter).await {
             Ok(rows) => rows,
@@ -1397,153 +1461,116 @@ async fn apply_materialized(
             }
         }
     }
+    let _sink_guard = state.action_sink_lock.lock().await;
     // Re-read the config snapshot after async retained-store reads so a
     // concurrent admin change cannot be overwritten silently.
     let current_snapshot = state.config.snapshot();
     if let Some(expected) = authorized_admin_users {
         if &current_snapshot.admin_users != expected {
+            state.bans.clear();
+            for old in &previous_bans {
+                let _ = state.bans.insert(old.clone());
+            }
             return Err(ApiError::BadRequest(
                 "dashboard users changed concurrently during import".to_string(),
             ));
         }
     }
     let previous = current_snapshot;
-    // Registry commits. Each commit validates again; the parts were
-    // validated above, so a failure here is an internal error.
+    let mut candidate = (*previous).clone();
     let mut commits: Vec<ConfigRoot> = Vec::new();
     let mut committed_admin: Option<&AdminUsersConf> = None;
     if let Some(conf) = &pending.admin_users {
         if conf != &previous.admin_users {
+            candidate.admin_users = conf.clone();
             commits.push(ConfigRoot::AdminUsers(conf.clone()));
             committed_admin = Some(conf);
         }
     }
     if let Some(conf) = &pending.mqtt_users {
+        candidate.mqtt_users = conf.clone();
         commits.push(ConfigRoot::MqttUsers(conf.clone()));
     }
     if let Some(conf) = &pending.rules {
+        candidate.rules = conf.clone();
         commits.push(ConfigRoot::Rules(conf.clone()));
     }
     if let Some(conf) = &pending.authn_node_cache {
+        candidate.authn_node_cache = conf.clone();
         commits.push(ConfigRoot::AuthnNodeCache(conf.clone()));
     }
     if let Some(conf) = &pending.authn_settings {
+        candidate.authn_settings = conf.clone();
         commits.push(ConfigRoot::AuthnSettings(conf.clone()));
     }
     if let Some(conf) = &pending.authz_node_cache {
+        candidate.authz_node_cache = conf.clone();
         commits.push(ConfigRoot::AuthzNodeCache(conf.clone()));
     }
     if let Some(conf) = &pending.authz_settings {
+        candidate.authz_settings = conf.clone();
         commits.push(ConfigRoot::AuthzSettings(conf.clone()));
     }
+    if let Some(conf) = &pending.actions {
+        candidate.actions = conf.clone();
+        commits.push(ConfigRoot::Actions(conf.clone()));
+    }
     if let Some(conf) = &pending.rule_engine {
+        candidate.rule_engine = conf.clone();
         commits.push(ConfigRoot::RuleEngine(conf.clone()));
     }
+    if let Some(conf) = &pending.schemas {
+        candidate.schemas = conf.clone();
+        commits.push(ConfigRoot::Schemas(conf.clone()));
+    }
+    if let Some(conf) = &pending.cluster_meta {
+        candidate.cluster_meta = conf.clone();
+        commits.push(ConfigRoot::ClusterMeta(conf.clone()));
+    }
+    if let Some(conf) = &pending.global_zone {
+        candidate.global_zone = conf.clone();
+        commits.push(ConfigRoot::GlobalZone(conf.clone()));
+    }
+    if let Some(conf) = &pending.prometheus {
+        candidate.prometheus = conf.clone();
+        commits.push(ConfigRoot::Prometheus(conf.clone()));
+    }
+    if let Some(conf) = &pending.namespaces {
+        candidate.namespaces = conf.clone();
+        commits.push(ConfigRoot::Namespaces(conf.clone()));
+    }
+
+    let guard =
+        match crate::snapshot_reconcile::stage_pre_commit(state, &previous, &candidate).await {
+            Ok(guard) => guard,
+            Err(error) => {
+                state.bans.clear();
+                for old in &previous_bans {
+                    let _ = state.bans.insert(old.clone());
+                }
+                return Err(ApiError::InternalError(error));
+            }
+        };
+
     for root in &commits {
         if let Err(error) = state.config.commit(root.clone()) {
-            rollback(
-                state,
-                &previous,
-                &previous_bans,
-                &previous_retained,
-                &commits,
-                committed_admin,
-            )
-            .await;
+            guard.rollback_pre_commit(state);
+            rollback_registry(state, &previous, &previous_bans, &commits, committed_admin);
             return Err(ApiError::InternalError(format!(
                 "config commit failed: {error}"
             )));
         }
     }
     if let Err(error) = state.config.save() {
-        rollback(
-            state,
-            &previous,
-            &previous_bans,
-            &previous_retained,
-            &commits,
-            committed_admin,
-        )
-        .await;
+        guard.rollback_pre_commit(state);
+        rollback_registry(state, &previous, &previous_bans, &commits, committed_admin);
         return Err(ApiError::InternalError(format!(
             "config persist failed: {error}"
         )));
     }
-    // Reseed each live owner from the committed registry, mirroring
-    // kernel boot. A refusal restores every part already applied.
-    if pending.mqtt_users.is_some() {
-        if let Err(error) = state.auth.seed_from_registry(&state.config) {
-            rollback(
-                state,
-                &previous,
-                &previous_bans,
-                &previous_retained,
-                &commits,
-                committed_admin,
-            )
-            .await;
-            return Err(ApiError::InternalError(format!(
-                "mqtt_users backend refused: {error}"
-            )));
-        }
-    }
-    if pending.rules.is_some() {
-        if let Err(error) = state.engine.seed_from_registry(&state.config) {
-            rollback(
-                state,
-                &previous,
-                &previous_bans,
-                &previous_retained,
-                &commits,
-                committed_admin,
-            )
-            .await;
-            return Err(ApiError::InternalError(format!(
-                "rules backend refused: {error}"
-            )));
-        }
-    }
-    if committed_admin.is_some() {
-        if let Err(error) = state
-            .admin_users
-            .apply_snapshot_conf(&state.config.snapshot().admin_users)
-        {
-            rollback(
-                state,
-                &previous,
-                &previous_bans,
-                &previous_retained,
-                &commits,
-                committed_admin,
-            )
-            .await;
-            return Err(ApiError::InternalError(format!(
-                "admin_users backend refused: {error}"
-            )));
-        }
-    }
-    if pending.authn_node_cache.is_some() {
-        state.authn_node_cache.seed_from_registry(&state.config);
-    }
-    if pending.authn_settings.is_some() {
-        state.authn_settings.seed_from_registry(&state.config);
-        let next = state.authn_settings.get();
-        state
-            .authn_node_cache
-            .apply_settings(next.node_cache.enable, next.node_cache.max_count);
-    }
-    if pending.authz_node_cache.is_some() {
-        state.authz_node_cache.seed_from_registry(&state.config);
-    }
-    if pending.authz_settings.is_some() {
-        state.authz_settings.seed_from_registry(&state.config);
-    }
-    if pending.rule_engine.is_some() {
-        state.rule_engine_config.seed_from_registry(&state.config);
-        state
-            .engine
-            .apply_engine_config(state.rule_engine_config.get());
-    }
+
+    let _pending_live = guard.finish_post_commit(state, &candidate).await;
+
     // Apply retained rows last. The file lists the full set, so the
     // current set is cleared first. A failure rolls back every part.
     if let Some(rows) = &pending.retained {
@@ -1559,6 +1586,7 @@ async fn apply_materialized(
                 rollback(
                     state,
                     &previous,
+                    &candidate,
                     &previous_bans,
                     &previous_retained,
                     &commits,
@@ -1579,6 +1607,7 @@ async fn apply_materialized(
                 rollback(
                     state,
                     &previous,
+                    &candidate,
                     &previous_bans,
                     &previous_retained,
                     &commits,

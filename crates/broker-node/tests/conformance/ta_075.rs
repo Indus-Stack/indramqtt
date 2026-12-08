@@ -15,7 +15,7 @@ async fn connect5_client(port: u16, client_id: &str) -> tokio::net::TcpStream {
 /// Sends a raw UNSUBSCRIBE packet on a connected MQTT 5 session and asserts
 /// that the broker responds with DISCONNECT (0xE0, reason 0x82) and closes
 /// the TCP socket.
-async fn assert_malformed_unsubscribe_disconnects(name: &str, raw_unsubscribe: &[u8]) {
+async fn assert_unsubscribe_disconnects(name: &str, raw_unsubscribe: &[u8], expected_reason: u8) {
     let kernel = spawn_kernel(name, None).await;
     let mut sock = connect5_client(kernel.mqtt_port, name).await;
 
@@ -24,12 +24,12 @@ async fn assert_malformed_unsubscribe_disconnects(name: &str, raw_unsubscribe: &
     let (d_head, d_body) = recv(&mut sock).await;
     assert_eq!(
         d_head, 0xE0,
-        "{name}: malformed UNSUBSCRIBE triggers DISCONNECT"
+        "{name}: invalid UNSUBSCRIBE triggers DISCONNECT"
     );
     assert_eq!(
         d_body.first().copied(),
-        Some(0x82),
-        "{name}: protocol error reason code"
+        Some(expected_reason),
+        "{name}: expected DISCONNECT reason code {expected_reason:#04x}"
     );
 
     let eof = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
@@ -105,7 +105,7 @@ async fn ta_075_unsubscribe_with_user_properties_and_multiple_topics() {
 /// with DISCONNECT (0x82) and closes the socket.
 #[tokio::test]
 async fn ta_075_unsubscribe_invalid_property_id_disconnects() {
-    assert_malformed_unsubscribe_disconnects("ta075-unsub-bad-prop", &[0xA2, 5, 0, 1, 2, 0xBB, 0])
+    assert_unsubscribe_disconnects("ta075-unsub-bad-prop", &[0xA2, 5, 0, 1, 2, 0xBB, 0], 0x81)
         .await;
 }
 
@@ -113,19 +113,20 @@ async fn ta_075_unsubscribe_invalid_property_id_disconnects() {
 /// (0x82) and closes the socket.
 #[tokio::test]
 async fn ta_075_unsubscribe_no_topic_filters_disconnects() {
-    assert_malformed_unsubscribe_disconnects("ta075-unsub-no-topics", &[0xA2, 3, 0, 1, 0]).await;
+    assert_unsubscribe_disconnects("ta075-unsub-no-topics", &[0xA2, 3, 0, 1, 0], 0x82).await;
 }
 
 /// MQTT 5 UNSUBSCRIBE whose property length is shorter than the encoded
 /// property is rejected with DISCONNECT (0x82) and closes the socket.
 #[tokio::test]
 async fn ta_075_unsubscribe_properties_length_too_short_disconnects() {
-    assert_malformed_unsubscribe_disconnects(
+    assert_unsubscribe_disconnects(
         "ta075-unsub-prop-short",
         &[
             0xA2, 17, 0, 1, 1, 0x26, 0, 4, b't', b'e', b's', b't', 0, 5, b'v', b'a', b'l', b'u',
             b'e',
         ],
+        0x81,
     )
     .await;
 }
@@ -134,9 +135,10 @@ async fn ta_075_unsubscribe_properties_length_too_short_disconnects() {
 /// with DISCONNECT (0x82) and closes the socket.
 #[tokio::test]
 async fn ta_075_unsubscribe_trailing_bytes_after_topic_disconnects() {
-    assert_malformed_unsubscribe_disconnects(
+    assert_unsubscribe_disconnects(
         "ta075-unsub-topic-long",
         &[0xA2, 7, 0, 1, 0, 0, 1, b't', b'o'],
+        0x81,
     )
     .await;
 }
@@ -145,9 +147,10 @@ async fn ta_075_unsubscribe_trailing_bytes_after_topic_disconnects() {
 /// bytes is rejected with DISCONNECT (0x82) and closes the socket.
 #[tokio::test]
 async fn ta_075_unsubscribe_topic_length_exceeds_packet_disconnects() {
-    assert_malformed_unsubscribe_disconnects(
+    assert_unsubscribe_disconnects(
         "ta075-unsub-topic-short",
         &[0xA2, 6, 0, 1, 0, 0, 2, b't'],
+        0x81,
     )
     .await;
 }
@@ -156,7 +159,7 @@ async fn ta_075_unsubscribe_topic_length_exceeds_packet_disconnects() {
 /// (0x82) and closes the socket.
 #[tokio::test]
 async fn ta_075_unsubscribe_packet_id_zero_disconnects() {
-    assert_malformed_unsubscribe_disconnects("ta075-unsub-id-zero", &[0xA2, 3, 0, 0, 0]).await;
+    assert_unsubscribe_disconnects("ta075-unsub-id-zero", &[0xA2, 3, 0, 0, 0], 0x81).await;
 }
 
 /// MQTT 5 UNSUBSCRIBE with invalid fixed header reserved flags (anything other
@@ -190,29 +193,28 @@ async fn ta_075_unsubscribe_invalid_fixed_header_flags_disconnects() {
 /// DISCONNECT (0x82) and closes the socket.
 #[tokio::test]
 async fn ta_075_unsubscribe_missing_property_length_disconnects() {
-    assert_malformed_unsubscribe_disconnects("ta075-unsub-prop-missing", &[0xA2, 2, 0, 1]).await;
+    assert_unsubscribe_disconnects("ta075-unsub-prop-missing", &[0xA2, 2, 0, 1], 0x81).await;
 }
 
 /// MQTT 5 UNSUBSCRIBE with a truncated/continuation-bit-only property length
 /// varint (0xFF) is rejected with DISCONNECT (0x82) and closes the socket.
 #[tokio::test]
 async fn ta_075_unsubscribe_malformed_property_length_varint_disconnects() {
-    assert_malformed_unsubscribe_disconnects("ta075-unsub-prop-neg", &[0xA2, 3, 0, 1, 0xFF]).await;
+    assert_unsubscribe_disconnects("ta075-unsub-prop-neg", &[0xA2, 3, 0, 1, 0xFF], 0x81).await;
 }
 
 /// MQTT 5 UNSUBSCRIBE whose property length exceeds the remaining packet
 /// bytes is rejected with DISCONNECT (0x82) and closes the socket.
 #[tokio::test]
 async fn ta_075_unsubscribe_property_length_exceeds_packet_disconnects() {
-    assert_malformed_unsubscribe_disconnects("ta075-unsub-prop-tooshort", &[0xA2, 3, 0, 1, 5])
-        .await;
+    assert_unsubscribe_disconnects("ta075-unsub-prop-tooshort", &[0xA2, 3, 0, 1, 5], 0x81).await;
 }
 
 /// MQTT 5 UNSUBSCRIBE whose remaining length is too short for a 2-byte packet
 /// identifier is rejected with DISCONNECT (0x82) and closes the socket.
 #[tokio::test]
 async fn ta_075_unsubscribe_remaining_length_too_short_disconnects() {
-    assert_malformed_unsubscribe_disconnects("ta075-unsub-rem-short", &[0xA2, 1, 0]).await;
+    assert_unsubscribe_disconnects("ta075-unsub-rem-short", &[0xA2, 1, 0], 0x81).await;
 }
 
 /// A client sends an MQTT 5 PUBLISH with a zero-length Correlation Data binary

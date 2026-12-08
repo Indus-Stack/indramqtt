@@ -868,6 +868,13 @@ DX2_064_ITEMS = {
 }
 
 
+# API operations owned by DX2-065 (clients and sessions).
+DX2_065_ITEMS = {
+    "getClientDetail",
+    "listClients",
+}
+
+
 def verify_api(ex, broker):
     """Run one API example in its flow. Return (ok, record dict)."""
     if broker is None:
@@ -984,6 +991,8 @@ def failure_marker(item):
         return "DX2-064"
     if item.startswith("indramqtt_"):
         return "DX2-072"
+    if item in DX2_065_ITEMS:
+        return "DX2-065"
     if item.startswith(("node.", "session.", "delayed.", "gateway.", "persistence.")):
         return "DX2-056"
     if item.startswith(("observability.", "logging.")):

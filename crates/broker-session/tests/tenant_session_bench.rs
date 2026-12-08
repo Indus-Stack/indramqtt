@@ -86,6 +86,7 @@ fn tenant_session_publish_deliver_bench() {
                 payload: payload.clone(),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: broker_session::StoredV5Props::default(),
             },
         );
         assert!(queued, "detached durable session must buffer");
@@ -174,6 +175,7 @@ fn tenant_session_hot_path_bench() {
                 payload: payload.clone(),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: broker_session::StoredV5Props::default(),
             },
         );
         assert!(queued, "session must buffer");

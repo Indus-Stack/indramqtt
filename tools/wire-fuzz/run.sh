@@ -28,7 +28,8 @@ OUT="$HERE/results.md"
 LOG="$HERE/fuzz-run.log"
 : > "$LOG"
 
-# Run one target. Bounds the run at four times the budget plus 120 s.
+# Run one target.
+# The 120 s offset covers cold compilation. The 4x factor covers slow debug runs and teardown.
 run_target() {
   local pkg=$1 target=$2
   local limit=$((BUDGET * 4 + 120))

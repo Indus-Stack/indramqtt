@@ -357,7 +357,8 @@ async fn max_awaiting_rel_m500_pubrec_0x93() {
         packet_id += 1;
     }
 
-    // Send one more QoS 2 PUBLISH: the broker must reply PUBREC 0x93.
+    // Send one more QoS 2 PUBLISH: [MQTT-3.5.2-1], [MQTT-3.3.4-7] require
+    // DISCONNECT 0x93 followed by connection close (never PUBREC 0x93).
     let p = publish_qos2(
         false,
         2,
@@ -368,13 +369,17 @@ async fn max_awaiting_rel_m500_pubrec_0x93() {
         5,
     );
     let (cmd, body) = send_recv(&mut pub_sock, &p).await;
-    // PUBREC with reason code 0x93 means "Maximum QoS 2 messages exceeded".
-    assert_eq!(cmd, 0x50, "PUBREC cmd: {cmd:02x}"); // 0x50 = PUBREC
-    let (pid, reason) = decode_qos2_meta_with_reason(&body);
-    assert_eq!(pid, packet_id, "PUBREC packet id matches");
+    assert_eq!(cmd, 0xE0, "DISCONNECT cmd expected, got {cmd:02x}");
     assert_eq!(
-        reason, 0x93,
-        "PUBREC reason code must be 0x93, got {reason:02x}"
+        body.first().copied(),
+        Some(0x93),
+        "DISCONNECT reason code must be 0x93, got {body:?}"
+    );
+    let mut eof_buf = [0u8; 8];
+    let closed = tokio::time::timeout(STEP, pub_sock.read(&mut eof_buf)).await;
+    assert!(
+        matches!(closed, Ok(Ok(0)) | Ok(Err(_))),
+        "broker must close socket after DISCONNECT 0x93, got {closed:?}"
     );
 
     kernel.finish().await;

@@ -401,7 +401,6 @@ async fn postgres_auth_through_broker() {
 ///
 /// Needs no server.
 #[tokio::test]
-#[ignore = "needs no server; template validation runs in qualification"]
 async fn postgres_sql_template_rejected_through_broker() {
     let broker = TestBroker::start("").await;
     let url = "postgresql://qual:qualpass1@127.0.0.1:5432/qual";
@@ -621,7 +620,6 @@ async fn postgres_batch_timeout_through_broker() {
 ///
 /// Covers `tls` (known limit: server has no TLS configured).
 #[tokio::test]
-#[ignore = "needs no server; the TLS API check runs in qualification"]
 async fn postgres_tls_through_api() {
     let broker = TestBroker::start("").await;
     broker
@@ -649,7 +647,6 @@ async fn postgres_tls_through_api() {
 ///
 /// Needs no server.
 #[tokio::test]
-#[ignore = "needs no server; the v5 duplicate path runs in qualification"]
 async fn postgres_duplicate_through_broker() {
     let broker = TestBroker::start("").await;
     let body = json!({

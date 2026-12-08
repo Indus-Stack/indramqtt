@@ -329,8 +329,8 @@ async fn ta_054_connack_receive_maximum_advertised() {
     assert_eq!(body[1], 0x00, "CONNACK reason code is Success (0x00)");
     assert_eq!(
         connack_get_u16(&body, 33),
-        Some(65535),
-        "CONNACK carries Receive Maximum 65535"
+        Some(100),
+        "CONNACK carries Receive Maximum capped by max_awaiting_rel (100)"
     );
     kernel.finish().await;
 }
@@ -341,10 +341,18 @@ async fn ta_054_connack_receive_maximum_advertised() {
 /// `assert_eq!(connack_get_u32(&body, 17), Some(100), "CONNACK echoes Session Expiry Interval 100")` is the assertion that fails.
 #[tokio::test]
 async fn ta_054_connack_session_expiry_interval_echoed() {
-    let kernel = spawn_kernel("ta054-sess-exp", None).await;
+    let kernel = boot_kernel(
+        "ta054-sess-exp",
+        None,
+        "
+[session]
+max_session_expiry_secs = 100
+",
+    )
+    .await;
     let mut sock = dial(kernel.mqtt_port).await;
 
-    let props = vec![17, 0, 0, 0, 100];
+    let props = vec![17, 0, 0, 0, 200];
     send(
         &mut sock,
         &connect5_with_props("ta54-sessexp-cli", true, 60, &props),
@@ -481,6 +489,53 @@ async fn ta_054_connack_refusal_echoes_user_properties_when_request_problem_info
         connack_get_user_props(&body),
         vec![("lc-echo-k".to_string(), "lc-echo-v".to_string())],
         "CONNACK echoes user properties even when Request Problem Information is zero"
+    );
+    kernel.finish().await;
+}
+
+/// A client sends an invalid CONNECT (empty client id with clean_start=false)
+/// and receives CONNACK 0x85 carrying Reason String with property id 31 (0x1F).
+/// Assertion that fails without the fix: `assert!(connack_get_string(&body, 31).is_some(), "CONNACK carries Reason String with property id 31")`.
+#[tokio::test]
+async fn test_reason_string() {
+    let kernel = spawn_kernel("ta054-reason-str", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    send(&mut sock, &connect5("", false, 60, 0)).await;
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(head, 0x20, "broker responds with CONNACK");
+    assert_eq!(body[1], 0x85);
+    assert!(
+        connack_get_string(&body, 31).is_some(),
+        "CONNACK carries Reason String with property id 31"
+    );
+    kernel.finish().await;
+}
+
+/// A client sends Request Problem Information = 0 on a refused CONNECT.
+/// CONNACK still encodes Reason String with property id 31 and echoes User Properties (38).
+/// Assertion that fails without the fix: `assert!(connack_get_string(&body, 31).is_some(), "CONNACK carries Reason String (31) even when Request Problem Information = 0")`.
+#[tokio::test]
+async fn test_reason_string_request_problem_information_false() {
+    let kernel = spawn_kernel("ta054-req-prob-false", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    let mut props = vec![23u8, 0u8];
+    props.push(38u8);
+    props.extend_from_slice(&mqtt_str("k"));
+    props.extend_from_slice(&mqtt_str("v"));
+    send(&mut sock, &connect5_with_props("", false, 60, &props)).await;
+
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(head, 0x20, "broker responds with CONNACK");
+    assert_eq!(body[1], 0x85);
+    assert!(
+        connack_get_string(&body, 31).is_some(),
+        "CONNACK carries Reason String (31) even when Request Problem Information = 0"
+    );
+    assert_eq!(
+        connack_get_user_props(&body),
+        vec![("k".to_string(), "v".to_string())]
     );
     kernel.finish().await;
 }

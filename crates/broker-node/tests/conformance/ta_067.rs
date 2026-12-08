@@ -29,8 +29,8 @@ async fn assert_malformed_publish_disconnects(sock: &mut tokio::net::TcpStream) 
     assert_eq!(head, 0xE0, "malformed PUBLISH triggers DISCONNECT");
     assert_eq!(
         body.first().copied(),
-        Some(0x82),
-        "malformed PUBLISH DISCONNECT reason code is 0x82"
+        Some(0x81),
+        "malformed PUBLISH DISCONNECT reason code is 0x81"
     );
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(sock)).await;
     assert!(
@@ -157,7 +157,18 @@ async fn ta_067_publish_duplicate_topic_alias_rejected() {
         &build_raw_publish5(0x00, "ta67/dup/alias", None, &props, b""),
     )
     .await;
-    assert_malformed_publish_disconnects(&mut sock).await;
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(head, 0xE0, "duplicate Topic Alias triggers DISCONNECT");
+    assert_eq!(
+        body.first().copied(),
+        Some(0x82),
+        "duplicate Topic Alias DISCONNECT reason code is 0x82"
+    );
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(
+        matches!(closed, Ok(Err(_))),
+        "socket closes after DISCONNECT 0x82"
+    );
     kernel.finish().await;
 }
 

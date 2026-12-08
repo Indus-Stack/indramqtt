@@ -1358,12 +1358,11 @@ async fn source_types_lists_documented_names() {
             "type list has no ingress-less kind {unsupported}"
         );
     }
-    for pending in ["timescaledb", "oci_streaming"] {
-        assert!(
-            !kinds.contains(pending),
-            "type list has no pending '{pending}'"
-        );
-    }
+    let pending = "oci_streaming";
+    assert!(
+        !kinds.contains(pending),
+        "type list has no pending '{pending}'"
+    );
     for name in &kinds {
         assert!(
             broker_config::is_kind_ready(name),
@@ -1433,7 +1432,7 @@ async fn source_types_lists_documented_names() {
 #[tokio::test]
 async fn ap05_sources_typed_round_trip() {
     // AP-05/KC-00: the ready MQTT ingress kind round trips. Pending
-    // timescaledb and oci_streaming are refused and store nothing.
+    // oci_streaming is refused and stores nothing.
     // MV-08 keeps only the MQTT subscriber as a source with a runtime.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
@@ -1467,10 +1466,7 @@ async fn ap05_sources_typed_round_trip() {
             .await;
         assert_eq!(status, 204);
     }
-    for (name, kind) in [
-        ("ap05-src-ts", "timescaledb"),
-        ("ap05-src-oci", "oci_streaming"),
-    ] {
+    for (name, kind) in [("ap05-src-oci", "oci_streaming")] {
         let (status, refused) = server
             .post_auth(
                 "/api/v5/sources",

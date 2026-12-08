@@ -632,9 +632,7 @@ async fn opentsdb_buffer_capacity_through_broker() {
 /// The test points the connector at a delayed HTTP loopback server.
 /// The action fails within three seconds.
 #[tokio::test]
-#[ignore = "needs no server; loopback target delays response"]
 async fn opentsdb_timeout_through_broker() {
-    let (_http_url, _telnet_addr, _query_url) = require_env();
     let target = LocalHttpInspector::start(Duration::from_millis(500)).await;
 
     let broker = TestBroker::start("").await;
@@ -661,9 +659,7 @@ async fn opentsdb_timeout_through_broker() {
 /// The test sends an HTTPS endpoint to the create route.
 /// The create route answers 201.
 #[tokio::test]
-#[ignore = "needs no server; the endpoint scheme validation runs in qualification"]
 async fn opentsdb_tls_scheme_through_api() {
-    let (_http_url, _telnet_addr, _query_url) = require_env();
     let broker = TestBroker::start("").await;
 
     let cfg = base_cfg("https://127.0.0.1:4243", "metric.tls", &[]);
@@ -682,9 +678,7 @@ async fn opentsdb_tls_scheme_through_api() {
 /// Proves duplicate connector rejection on the v5 route.
 /// The second create answers 400 with ALREADY_EXISTS.
 #[tokio::test]
-#[ignore = "needs no server; the v5 duplicate path runs in qualification"]
 async fn opentsdb_duplicate_through_broker() {
-    let (_http_url, _telnet_addr, _query_url) = require_env();
     let broker = TestBroker::start("").await;
 
     let cfg = json!({

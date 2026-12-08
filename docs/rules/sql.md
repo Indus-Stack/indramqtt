@@ -55,6 +55,7 @@ Event sources:
 | `$events/message_acked` | Each acknowledgement. |
 | `$events/message_dropped` | Each dropped message. |
 | `$events/delivery_dropped` | Each dropped delivery. |
+| `$events/schema_validation_failed` | Each message that fails schema validation at ingress. |
 
 > [!NOTE]
 > A message outside every `FROM` source never reaches `WHERE`. The engine drops it before evaluation.
@@ -238,7 +239,7 @@ unmatched
 
 ## Dialect version and accepted contract
 
-This page pins the broker Rule SQL dialect to `rekuiper-sql` `2026.12.1` and `rekuiper-core` `2026.12.1` in `crates/broker-rules/Cargo.toml`.
+This page pins the broker Rule SQL dialect to `rekuiper-sql` `2026.12.1` and `rekuiper-core` `2026.12.1`.
 
 | Construct | Disposition | Behaviour |
 |---|---|---|

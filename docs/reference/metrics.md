@@ -32,7 +32,7 @@ The text exposition serves these names.
 
 | Metric | Kind | Unit | Meaning | Source |
 |---|---|---|---|---|
-| `indramqtt_connections_active` | gauge | connections | Currently bound edge connections. | HELP text |
+| `indramqtt_connections_active` | gauge | connections | Active MQTT client connections. | HELP text |
 | `indramqtt_dead_mailbox_dropped_total` | counter | count | Frames sent into a dead mailbox whose receiver is gone. | HELP text |
 | `indramqtt_detached_clean_dropped_total` | counter | count | Frames dropped for detached clean sessions. | HELP text |
 | `indramqtt_egress_qos0_shed_total` | counter | count | QoS 0 frames shed at route time by the per-connection egress bound. | HELP text |
@@ -41,8 +41,8 @@ The text exposition serves these names.
 | `indramqtt_inflight_spill_replayed_total` | counter | count | Spilled QoS 1 entries redelivered with DUP set on reconnect replay. | HELP text |
 | `indramqtt_inflight_spilled_total` | counter | count | QoS 1 downlinks spilled past the window into the bounded overflow buffer (still tracked for DUP redelivery). | HELP text |
 | `indramqtt_messages_dropped_total` | counter | count | Total ingress messages dropped by quota/rate policing. | HELP text |
-| `indramqtt_messages_forwarded_total` | counter | count | Total PublishOut frames admitted into the shard transport mailbox (transport enqueue, not edge arrival; compare with transport_sent). | HELP text |
-| `indramqtt_messages_received_total` | counter | count | Total MQTT ingress messages accepted over BrokerLink. | HELP text |
+| `indramqtt_messages_forwarded_total` | counter | count | Outbound PUBLISH packets queued for client delivery. | HELP text |
+| `indramqtt_messages_received_total` | counter | count | Total MQTT PUBLISH packets accepted at ingress. | HELP text |
 | `indramqtt_offline_queue_evicted_total` | counter | count | Offline-queue entries evicted for detached durable sessions. | HELP text |
 | `indramqtt_puback_deferred_released_total` | counter | count | Deferred PUBACKs released after credit arrived. | HELP text |
 | `indramqtt_puback_deferred_total` | counter | count | QoS 1 publishes whose PUBACK is deferred for credit. | HELP text |
@@ -53,14 +53,15 @@ The text exposition serves these names.
 | `indramqtt_rule_spill_torn_total` | counter | count | Torn spill tails truncated (plus later segments discarded) on recovery or replay. | HELP text |
 | `indramqtt_rules_executed_total` | counter | count | Total ingress rules whose filter matched. | HELP text |
 | `indramqtt_tenant_mismatch_dropped_total` | counter | count | Fan-out matches excluded by tenant scope. | HELP text |
-| `indramqtt_transport_send_failed_total` | counter | count | Failed transport batch writes toward the edge. | HELP text |
-| `indramqtt_transport_sent_total` | counter | count | Frames actually written toward the edge by successful transport batch writes. | HELP text |
-| `indramqtt_unknown_conn_dropped_total` | counter | count | Frames routed to a conn_id with no registered mailbox. | HELP text |
+| `indramqtt_tls_handshakes_total` | counter | count | Total completed TLS handshakes by negotiated key exchange group. | HELP text |
+| `indramqtt_transport_send_failed_total` | counter | count | Failed outbound transport batch writes to client sockets. | HELP text |
+| `indramqtt_transport_sent_total` | counter | count | Outbound packets written to client sockets by completed transport batch writes. | HELP text |
+| `indramqtt_unknown_conn_dropped_total` | counter | count | Outbound packets dropped because the target connection has no registered mailbox. | HELP text |
 
 Notes:
 
 - Read the Source column for the origin of each meaning.
-- `HELP text` comes from the exposition. `counter docs` comes from the increment method. `unstated` has no source text.
+- `HELP text` comes from the exposition. `counter docs` comes from the broker counter documentation.
 
 ## Snapshot counters
 
@@ -70,20 +71,20 @@ The snapshot struct carries these fields.
 |---|---|---|---|---|
 | `validation_succeeded` | counter | count | One message that passed all schema validation checks. | counter docs |
 | `validation_failed` | counter | count | One message that failed schema validation checks. | counter docs |
-| `connect_received` | counter | count | One CONNECT packet (`BindConnection`) received from the edge. | counter docs |
-| `connack_sent` | counter | count | One CONNACK (`SessionBinding`) sent toward the edge, including rejections (bad password, anonymous denied): every bind is answered. | counter docs |
-| `publish_received` | counter | count | One PUBLISH packet (`PublishIn`) received, before validation. | counter docs |
-| `publish_sent` | counter | count | One `PublishOut` delivery fanned out toward a live edge connection. | counter docs |
-| `subscribe_received` | counter | count | One SUBSCRIBE packet (`SubscribeIn`) received, before validation. | counter docs |
-| `suback_sent` | counter | count | One SUBACK (`SubAckOut`) sent toward the edge. | counter docs |
-| `pingreq_received` | counter | count | One PINGREQ (`Ping`) received from the edge. | counter docs |
-| `pingresp_sent` | counter | count | One PINGRESP (`Pong`) sent toward the edge. | counter docs |
-| `bytes_received` | counter | bytes | Ingress bytes measured from real BrokerLink frame lengths. | counter docs |
-| `bytes_sent` | counter | bytes | Egress `PublishOut` bytes measured from real frame lengths. | counter docs |
+| `connect_received` | counter | count | MQTT CONNECT packets received from clients. | counter docs |
+| `connack_sent` | counter | count | MQTT CONNACK packets sent to clients, including connection rejections. | counter docs |
+| `publish_received` | counter | count | MQTT PUBLISH packets received from clients before validation. | counter docs |
+| `publish_sent` | counter | count | Outbound MQTT PUBLISH packets routed to connected subscribers. | counter docs |
+| `subscribe_received` | counter | count | MQTT SUBSCRIBE packets received from clients before validation. | counter docs |
+| `suback_sent` | counter | count | MQTT SUBACK packets sent to clients. | counter docs |
+| `pingreq_received` | counter | count | MQTT PINGREQ packets received from clients. | counter docs |
+| `pingresp_sent` | counter | count | MQTT PINGRESP packets sent to clients. | counter docs |
+| `bytes_received` | counter | bytes | Inbound MQTT payload and frame bytes received from clients. | counter docs |
+| `bytes_sent` | counter | bytes | Outbound MQTT payload and frame bytes sent to clients. | counter docs |
 | `qos0_received` | counter | count | One ingress publish with QoS 0 accepted for routing. | counter docs |
 | `qos1_received` | counter | count | One ingress publish with QoS 1 accepted for routing. | counter docs |
 | `qos2_received` | counter | count | One ingress publish with QoS 2 accepted for routing. | counter docs |
-| `delivered` | counter | count | One live delivery toward an edge connection (mirrors `publish_sent` until per-ack tracking lands; offline buffering counts on replay). | counter docs |
+| `delivered` | counter | count | Live MQTT PUBLISH deliveries to connected subscribers. The broker counts offline messages on replay. | counter docs |
 | `overload_dropped` | counter | count | One ingress message dropped by overload/quota policing. | counter docs |
 | `auth_failures` | counter | count | One bind rejected on credential verification (bad password or anonymous denied while users exist). | counter docs |
 | `delivery_dropped_expired` | counter | count | One message dropped because its MQTT 5.0 Message Expiry Interval elapsed before delivery (offline queue, inflight window, retained store or QoS 2 outbound entry). | counter docs |
@@ -94,7 +95,7 @@ The snapshot struct carries these fields.
 | `tenant_bytes_sent` | counter | count | One egress byte sent for tenant `ns`. | counter docs |
 | `tenant_messages_received` | counter | count | One ingress message received for tenant `ns`. | counter docs |
 | `tenant_messages_sent` | counter | count | One egress message sent for tenant `ns`. | counter docs |
-| `tenant_namespace_refusals` | counter | count | Counted by the broker. No HELP text names it. | unstated |
+| `tenant_namespace_refusals` | counter | count | Per-tenant metric updates refused because the 10 000-namespace counter map cap was reached. | counter docs |
 
 ## Check that it works
 

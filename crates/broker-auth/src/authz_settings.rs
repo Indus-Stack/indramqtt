@@ -13,8 +13,9 @@
 //! unmatched or denied message, no clone). The `cache` half is enforced
 //! on the publish, subscribe and will paths in
 //! `crates/broker-node/src/main.rs` (enable, cap, TTL, excludes).
-//! The `include_mountpoint` and `ignore_backend_failures` halves are
-//! stored, validated and reported only.
+//! `ignore_backend_failures` is also read during authorizer chain
+//! evaluation in `crate::lib`; `include_mountpoint` is stored, validated
+//! and reported.
 //!
 //! Store bounds (both stated here and enforced below):
 //! - exactly one small validated struct (two decision strings, one cache

@@ -2,7 +2,8 @@
 
 use broker_protocol::v5 as protocol_v5;
 use broker_protocol::{QoS, Topic, TopicFilter};
-use broker_storage::{OfflineQueueStore, OfflineRecord};
+pub use broker_storage::StoredV5Props;
+use broker_storage::{OfflineQueueStore, OfflineRecord, SubscriptionRecord, SubscriptionStore};
 use bytes::Bytes;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,18 @@ pub struct StoredWill {
     pub payload: Bytes,
     /// MQTT 5.0 Will Delay Interval in seconds (0 means publish immediately).
     pub will_delay_interval: u32,
+    /// MQTT 5.0 Will Payload Format Indicator (0 = unspecified, 1 = UTF-8).
+    pub payload_format: u8,
+    /// MQTT 5.0 Will Message Expiry Interval in seconds.
+    pub message_expiry: Option<u32>,
+    /// MQTT 5.0 Will Content Type.
+    pub content_type: Option<String>,
+    /// MQTT 5.0 Will Response Topic.
+    pub response_topic: Option<String>,
+    /// MQTT 5.0 Will Correlation Data.
+    pub correlation_data: Option<Vec<u8>>,
+    /// MQTT 5.0 Will User Properties in wire order.
+    pub user_properties: Vec<(String, String)>,
 }
 
 /// Credential-derived ACL rule stored on an authenticated session (e.g. JWT
@@ -232,6 +245,13 @@ pub struct Session {
     /// (packet id retained, payload dropped). Bounded by
     /// [`MAX_QOS2_INFLIGHT`]; the kernel owns this state.
     pub qos2_outbound: RwLock<VecDeque<Qos2OutboundEntry>>,
+    /// Per-downlink retry tracking (`packet_id -> (last_sent_ms, retry_count)`).
+    retry_state: RwLock<HashMap<u16, (u64, u8)>>,
+    /// Tracks which inflight downlink packet ids belong to a shared subscription group.
+    shared_inflight_groups: RwLock<HashMap<u16, Arc<str>>>,
+    /// Tracks which topics in the live delivery queue belong to a shared subscription group.
+    /// Bounded by [`MAX_SHARED_MQUEUE_TOPICS`].
+    shared_mqueue_topics: RwLock<HashMap<String, Arc<str>>>,
     /// Inbound topic-alias table (B4-05, T-92): `alias -> topic` for
     /// publishes the client sends with an alias. Index 0 is always
     /// `None` (alias 0 is never valid); once an alias-carrying publish
@@ -312,6 +332,10 @@ pub struct Session {
     /// overwritten when a peer address arrives); drives `peerhost` and
     /// `peerhost_net` ban checks on the publish path.
     pub peerhost: RwLock<Option<String>>,
+    /// Negotiated TLS key exchange group name (e.g. `X25519MLKEM768`), if over TLS.
+    pub tls_kx_group: RwLock<Option<String>>,
+    /// Whether the negotiated TLS key exchange used post-quantum hybrid/ML-KEM.
+    pub tls_pqc: RwLock<Option<bool>>,
     /// Wall-clock time of the last connect/bind, as millis since the Unix
     /// epoch. Recorded where the session is already being written
     /// (creation, reconnect, bind); surfaced read-only for observability.
@@ -387,6 +411,9 @@ pub struct Session {
     /// kernel sends that connection (delivery event). 0 means the
     /// client announced no limit (no cap). Version-4 sessions hold 0.
     client_max_packet_size: AtomicU32,
+    /// Client Request Problem Information flag from the latest v5 CONNECT
+    /// (`[MQTT-3.1.2-29]`). Defaults to `true`.
+    request_problem_info: AtomicBool,
 }
 
 /// Current wall-clock time as millis since the Unix epoch. Read once per
@@ -431,6 +458,8 @@ pub struct QueuedMessage {
     /// MQTT 5.0 Message Expiry Interval in seconds. `None` means the
     /// message never expires.
     pub message_expiry_interval: Option<u32>,
+    /// MQTT 5.0 PUBLISH properties preserved across offline/live queue replay.
+    pub v5_props: StoredV5Props,
 }
 
 impl QueuedMessage {
@@ -529,6 +558,8 @@ pub struct InflightMessage {
     /// MQTT 5.0 Message Expiry Interval in seconds. `None` means the
     /// message never expires.
     pub message_expiry_interval: Option<u32>,
+    /// MQTT 5.0 PUBLISH properties preserved across QoS 1 retransmission.
+    pub v5_props: StoredV5Props,
 }
 
 impl InflightMessage {
@@ -664,6 +695,10 @@ pub const DEFAULT_CLIENT_RECEIVE_MAXIMUM: u16 = u16::MAX;
 /// egress frame and sheds above a nonzero cap.
 pub const DEFAULT_CLIENT_MAX_PACKET_SIZE: u32 = 0;
 
+/// Default Request Problem Information flag (`[MQTT-3.1.2-29]`): `true`
+/// when absent from an MQTT 5 CONNECT packet or on MQTT 3.1.1 sessions.
+pub const DEFAULT_REQUEST_PROBLEM_INFO: bool = true;
+
 /// Most detached expired sessions reaped by one bounded expiry sweep
 /// (X1-02). Rationale: caps one sweep's work near 128 small session
 /// objects so a bind/unbind never pays an unbounded scan; the sweep
@@ -714,6 +749,8 @@ pub const DEFAULT_AWAIT_REL_TIMEOUT: u64 = 300;
 /// once but left untracked (counted via `inflight_dropped`), so the live
 /// rate never pays for the window.
 pub const MAX_QOS2_INFLIGHT: usize = 100;
+/// Bound for per-session shared-subscription mqueue topic tracking (R-CLARIFY-1121 #6).
+const MAX_SHARED_MQUEUE_TOPICS: usize = 10_000;
 
 /// One QoS 2 inbound publish held between PUBLISH and PUBREL (D1-01).
 /// Routed exactly once on PUBREL, then released.
@@ -779,6 +816,8 @@ pub struct PendingRetained {
     /// MQTT 5.0 Message Expiry Interval in seconds. `None` means the
     /// message never expires.
     pub message_expiry_interval: Option<u32>,
+    /// MQTT 5.0 PUBLISH properties preserved across deferred retained replay.
+    pub v5_props: StoredV5Props,
 }
 
 /// Hard upper bound on deferred per-connection retained payload bytes so a
@@ -805,6 +844,8 @@ pub struct Qos2OutboundEntry {
     /// MQTT 5.0 Message Expiry Interval in seconds. `None` means the
     /// message never expires.
     pub message_expiry_interval: Option<u32>,
+    /// MQTT 5.0 PUBLISH properties preserved across QoS 2 retransmission.
+    pub v5_props: StoredV5Props,
 }
 
 impl Qos2OutboundEntry {
@@ -962,7 +1003,40 @@ pub struct Qos1DownlinkAlloc {
     pub payload: Bytes,
     pub enqueued_at: Instant,
     pub message_expiry_interval: Option<u32>,
+    pub v5_props: StoredV5Props,
 }
+
+/// All fields of one QoS 2 outbound allocation attempt.
+#[derive(Debug, Clone)]
+pub struct Qos2OutboundAlloc {
+    pub expected_conn_id: Option<u64>,
+    pub topic: Topic,
+    pub retain: bool,
+    pub payload: Bytes,
+    pub publish_at_ms: Option<u64>,
+    pub message_expiry_interval: Option<u32>,
+    pub v5_props: StoredV5Props,
+}
+
+/// An unacknowledged or queued shared-subscription message drained for redispatch.
+pub type SharedUnackedEntry = (
+    Arc<str>,
+    Topic,
+    QoS,
+    bool,
+    Bytes,
+    Option<u64>,
+    Option<u32>,
+    StoredV5Props,
+);
+
+/// Expired topics and due retry packets collected for a connected session.
+pub type ExpiredAndDueRetries = (
+    Vec<(Topic, u8)>,
+    Vec<InflightMessage>,
+    Vec<Qos2OutboundEntry>,
+    Vec<u16>,
+);
 
 impl Session {
     pub fn new(id: SessionId, client_id: String, clean_start: bool) -> Self {
@@ -1005,6 +1079,8 @@ impl Session {
             verified_username: RwLock::new(None),
             verified_is_superuser: AtomicBool::new(false),
             peerhost: RwLock::new(None),
+            tls_kx_group: RwLock::new(None),
+            tls_pqc: RwLock::new(None),
             connected_at_ms: RwLock::new(Some(now_ms())),
             ended_at_ms: RwLock::new(None),
             authz_cache: RwLock::new(VecDeque::new()),
@@ -1018,9 +1094,13 @@ impl Session {
             session_expiry: AtomicU32::new(DEFAULT_SESSION_EXPIRY_SECS),
             client_receive_max: AtomicU16::new(DEFAULT_CLIENT_RECEIVE_MAXIMUM),
             client_max_packet_size: AtomicU32::new(DEFAULT_CLIENT_MAX_PACKET_SIZE),
+            request_problem_info: AtomicBool::new(DEFAULT_REQUEST_PROBLEM_INFO),
             awaiting_rel_cnt: AtomicU32::new(0),
             max_awaiting_rel: AtomicU32::new(DEFAULT_MAX_QOS2_INBOUND),
             await_rel_timeout: AtomicU64::new(DEFAULT_AWAIT_REL_TIMEOUT),
+            retry_state: RwLock::new(HashMap::new()),
+            shared_inflight_groups: RwLock::new(HashMap::new()),
+            shared_mqueue_topics: RwLock::new(HashMap::new()),
         }
     }
 
@@ -1110,6 +1190,17 @@ impl Session {
         self.client_max_packet_size.store(max, Ordering::Relaxed);
     }
 
+    /// Return whether the client permits problem information on non-PUBLISH,
+    /// non-CONNACK, non-DISCONNECT packets (`[MQTT-3.1.2-29]`).
+    pub fn request_problem_info(&self) -> bool {
+        self.request_problem_info.load(Ordering::Relaxed)
+    }
+
+    /// Store the client Request Problem Information flag from CONNECT.
+    pub fn set_request_problem_info(&self, allow: bool) {
+        self.request_problem_info.store(allow, Ordering::Relaxed);
+    }
+
     /// Apply one v5 CONNECT's session parameters atomically from the
     /// bind (X1-02, CONNECT event only): protocol version, session
     /// expiry, receive maximum and maximum packet size. Version-4
@@ -1132,21 +1223,23 @@ impl Session {
         } else {
             DEFAULT_CLIENT_MAX_PACKET_SIZE
         });
+        if version != 5 {
+            self.set_request_problem_info(DEFAULT_REQUEST_PROBLEM_INFO);
+        }
     }
 
     /// True when this detached session's retained state has outlived
     /// its Session Expiry Interval (X1-02, reconnect path only). Live
-    /// sessions never expire; version-4 sessions never expire through
-    /// this path (their lifecycle is `clean_start`-driven, so a v5
-    /// resume of a durable 3.1.1 session resumes instead of dropping
-    /// it); `SESSION_EXPIRY_NEVER` never expires; a version-5 expiry
-    /// of 0 means "drop at disconnect" (expired once detached — the
-    /// unbind already cleared the state, so this only catches paths
-    /// that bypassed the clear). Otherwise expired when
-    /// `now_ms - ended_at > expiry * 1000`. Sessions that never ended
-    /// (`ended_at_ms == None`) while detached predate end-stamping and
-    /// are treated as unexpired (fail to retain, never to drop a
-    /// session whose age is unknown).
+    /// sessions do not expire. Detached non-v5 sessions expire when
+    /// `clean_start` is true (`[MQTT-3.1.2-6]`) and stay valid when
+    /// `clean_start` is false. `SESSION_EXPIRY_NEVER` does not expire.
+    /// A version-5 expiry of 0 means "drop at disconnect" (expired
+    /// once detached — the unbind already cleared the state, so this
+    /// only catches paths that bypassed the clear). Otherwise, a
+    /// session expires when `now_ms - ended_at >= expiry * 1000`.
+    /// Detached sessions without `ended_at_ms` (`ended_at_ms == None`)
+    /// predate end-stamping and stay unexpired (fail to retain, never
+    /// to drop a session whose age is unknown).
     /// TODO(parity): should a detached session with unknown age
     /// (`ended_at_ms == None`) and a nonzero expiry be treated as
     /// freshly ended or as expired? The rulebook does not decide the
@@ -1157,7 +1250,7 @@ impl Session {
             return false;
         }
         if self.protocol_version.load(Ordering::Relaxed) != 5 {
-            return false;
+            return self.clean_start;
         }
         let expiry = self.session_expiry.load(Ordering::Relaxed);
         if expiry == SESSION_EXPIRY_NEVER {
@@ -1170,7 +1263,7 @@ impl Session {
             None => false,
             Some(ended_at) => {
                 let elapsed = now.saturating_sub(ended_at);
-                elapsed > u64::from(expiry).saturating_mul(1_000)
+                elapsed >= u64::from(expiry).saturating_mul(1_000)
             }
         }
     }
@@ -1341,6 +1434,28 @@ impl Session {
         enqueued_at: Instant,
         message_expiry_interval: Option<u32>,
     ) -> (u16, InflightTrackOutcome) {
+        self.alloc_qos1_downlink_with_props(
+            topic,
+            qos,
+            retain,
+            payload,
+            enqueued_at,
+            message_expiry_interval,
+            StoredV5Props::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn alloc_qos1_downlink_with_props(
+        &self,
+        topic: Topic,
+        qos: QoS,
+        retain: bool,
+        payload: Bytes,
+        enqueued_at: Instant,
+        message_expiry_interval: Option<u32>,
+        v5_props: StoredV5Props,
+    ) -> (u16, InflightTrackOutcome) {
         let pid = self.next_packet_id();
         let message = InflightMessage {
             packet_id: pid,
@@ -1349,8 +1464,9 @@ impl Session {
             retain,
             payload,
             enqueued_at,
-            publish_at_ms: Some(now_ms()),
+            publish_at_ms: Some(broker_storage::now_ms()),
             message_expiry_interval,
+            v5_props,
         };
         let outcome = self.track_inflight_or_spill(message);
         (pid, outcome)
@@ -1387,6 +1503,8 @@ impl Session {
             // (slow-path section). A missed promotion under a concurrent
             // spill push only defers promotion to the next ack; replay
             // still covers window then spill oldest-first.
+            self.retry_state.write().remove(&packet_id);
+            self.shared_inflight_groups.write().remove(&packet_id);
             if self.spill_count.load(Ordering::Relaxed) == 0 {
                 return Some(entry);
             }
@@ -1404,6 +1522,8 @@ impl Session {
             #[allow(clippy::expect_used)]
             let entry = spill.remove(pos).expect("position checked");
             self.spill_count.fetch_sub(1, Ordering::Relaxed);
+            self.retry_state.write().remove(&packet_id);
+            self.shared_inflight_groups.write().remove(&packet_id);
             return Some(entry);
         }
         None
@@ -1449,6 +1569,8 @@ impl Session {
         self.inflight.write().clear();
         self.inflight_spill.write().clear();
         self.spill_count.store(0, Ordering::Relaxed);
+        self.retry_state.write().clear();
+        self.shared_inflight_groups.write().clear();
     }
 
     /// Store one QoS 2 inbound publish between PUBLISH and PUBREL.
@@ -1518,6 +1640,7 @@ impl Session {
             if !entry.rec_received {
                 entry.rec_received = true;
                 entry.payload = Bytes::new();
+                self.retry_state.write().insert(packet_id, (now_ms(), 0));
                 return true;
             }
         }
@@ -1530,9 +1653,43 @@ impl Session {
         let mut outbound = self.qos2_outbound.write();
         if let Some(pos) = outbound.iter().position(|m| m.packet_id == packet_id) {
             outbound.remove(pos);
+            self.retry_state.write().remove(&packet_id);
+            self.shared_inflight_groups.write().remove(&packet_id);
             return true;
         }
         false
+    }
+
+    pub fn has_qos1_inflight(&self, packet_id: u16) -> bool {
+        if self
+            .inflight
+            .read()
+            .iter()
+            .any(|m| m.packet_id == packet_id)
+        {
+            return true;
+        }
+        self.has_spill()
+            && self
+                .inflight_spill
+                .read()
+                .iter()
+                .any(|m| m.packet_id == packet_id)
+    }
+
+    pub fn has_qos2_outbound(&self, packet_id: u16) -> bool {
+        self.qos2_outbound
+            .read()
+            .iter()
+            .any(|m| m.packet_id == packet_id)
+    }
+
+    pub fn qos2_outbound_rec_received(&self, packet_id: u16) -> Option<bool> {
+        self.qos2_outbound
+            .read()
+            .iter()
+            .find(|m| m.packet_id == packet_id)
+            .map(|m| m.rec_received)
     }
 
     /// Ordered snapshot of uncompleted QoS 2 downlinks for reconnect
@@ -1965,6 +2122,7 @@ impl Session {
             payload: message.payload.clone(),
             publish_at_ms: message.publish_at_ms,
             message_expiry_interval: message.message_expiry_interval,
+            v5_props: message.v5_props.clone(),
         };
         // One writer per client queue: the persist mutex stays held across
         // the file append, the memory push and any eviction rewrite, so a
@@ -2005,6 +2163,7 @@ impl Session {
                             payload: queued.payload.clone(),
                             publish_at_ms: queued.publish_at_ms,
                             message_expiry_interval: queued.message_expiry_interval,
+                            v5_props: queued.v5_props.clone(),
                         })
                         .collect(),
                 )
@@ -2090,12 +2249,14 @@ impl Session {
     pub fn drain_offline(&self) -> Vec<QueuedMessage> {
         let store = self.offline_store.read().clone();
         let Some(store) = store else {
-            return self
+            let drained: Vec<QueuedMessage> = self
                 .offline_queue
                 .write()
                 .drain(..)
                 .filter(|m| !m.is_expired())
                 .collect();
+            self.shared_mqueue_topics.write().clear();
+            return drained;
         };
         let _persist = self
             .offline_persist
@@ -2107,6 +2268,7 @@ impl Session {
             .drain(..)
             .filter(|m| !m.is_expired())
             .collect();
+        self.shared_mqueue_topics.write().clear();
         if !drained.is_empty() {
             let tenant = self.offline_tenant();
             store.remove_queue_in_tenant(&tenant, &self.client_id);
@@ -2133,6 +2295,256 @@ impl Session {
     /// Total unacknowledged QoS 1 + QoS 2 PUBLISH packets currently in-flight
     /// on the active connection (excluding retransmissions still deferred in
     /// `pending_replays` for this connection).
+    /// Effective live inflight window capacity: on MQTT 5.0, the minimum of
+    /// the client's `Receive-Maximum` and the configured `max_inflight`;
+    /// on MQTT 3.1.1, the configured `max_inflight`.
+    pub fn effective_inflight_limit(&self) -> usize {
+        let server_cap = self.max_inflight().max(1);
+        if self.protocol_version() == 5 {
+            let client_cap = usize::from(self.client_receive_maximum().max(1));
+            server_cap.min(client_cap)
+        } else {
+            server_cap
+        }
+    }
+
+    /// Push one message into the live per-session delivery queue (`mqueue`),
+    /// shedding the newest excess message (returning `false`) when `limit` is reached.
+    pub fn push_live_mqueue_with_limit(&self, mut message: QueuedMessage, limit: usize) -> bool {
+        if message.publish_at_ms.is_none() {
+            message.publish_at_ms = Some(now_ms());
+        }
+        let mut queue = self.offline_queue.write();
+        if queue.len() >= limit.max(1) {
+            return false;
+        }
+        queue.push_back(message);
+        true
+    }
+
+    pub fn record_shared_inflight(&self, packet_id: u16, group: Arc<str>) {
+        if packet_id != 0 {
+            self.shared_inflight_groups.write().insert(packet_id, group);
+        }
+    }
+
+    pub fn record_shared_mqueue_topic(&self, topic: &str, group: Arc<str>) {
+        let mut topics = self.shared_mqueue_topics.write();
+        if !topics.contains_key(topic) && topics.len() >= MAX_SHARED_MQUEUE_TOPICS {
+            return;
+        }
+        topics.insert(topic.to_string(), group);
+    }
+
+    fn prune_shared_mqueue_topics(&self, queue: &VecDeque<QueuedMessage>) {
+        let mut topics = self.shared_mqueue_topics.write();
+        if topics.is_empty() {
+            return;
+        }
+        if queue.is_empty() {
+            topics.clear();
+            return;
+        }
+        topics.retain(|topic, _| queue.iter().any(|m| m.topic.as_str() == topic.as_str()));
+    }
+
+    /// Drain all unacknowledged QoS 1, uncompleted QoS 2 (before PUBREC), and
+    /// queued delivery-queue entries that belong to a shared subscription group
+    /// where `has_other_member(group)` returns `true`.
+    pub fn take_shared_unacked<F>(&self, mut has_other_member: F) -> Vec<SharedUnackedEntry>
+    where
+        F: FnMut(&str) -> bool,
+    {
+        let mut out = Vec::new();
+        let groups_map = self.shared_inflight_groups.read().clone();
+        if !groups_map.is_empty() {
+            {
+                let mut inflight = self.inflight.write();
+                let mut kept = VecDeque::with_capacity(inflight.len());
+                while let Some(msg) = inflight.pop_front() {
+                    if let Some(group) = groups_map.get(&msg.packet_id) {
+                        if has_other_member(group) {
+                            self.retry_state.write().remove(&msg.packet_id);
+                            self.shared_inflight_groups.write().remove(&msg.packet_id);
+                            out.push((
+                                group.clone(),
+                                msg.topic,
+                                msg.qos,
+                                msg.retain,
+                                msg.payload,
+                                msg.publish_at_ms,
+                                msg.message_expiry_interval,
+                                msg.v5_props,
+                            ));
+                            continue;
+                        }
+                    }
+                    kept.push_back(msg);
+                }
+                *inflight = kept;
+            }
+            if self.has_spill() {
+                let mut spill = self.inflight_spill.write();
+                let mut kept = VecDeque::with_capacity(spill.len());
+                while let Some(msg) = spill.pop_front() {
+                    if let Some(group) = groups_map.get(&msg.packet_id) {
+                        if has_other_member(group) {
+                            self.spill_count.fetch_sub(1, Ordering::Relaxed);
+                            self.retry_state.write().remove(&msg.packet_id);
+                            self.shared_inflight_groups.write().remove(&msg.packet_id);
+                            out.push((
+                                group.clone(),
+                                msg.topic,
+                                msg.qos,
+                                msg.retain,
+                                msg.payload,
+                                msg.publish_at_ms,
+                                msg.message_expiry_interval,
+                                msg.v5_props,
+                            ));
+                            continue;
+                        }
+                    }
+                    kept.push_back(msg);
+                }
+                *spill = kept;
+            }
+            {
+                let mut outbound = self.qos2_outbound.write();
+                let mut kept = VecDeque::with_capacity(outbound.len());
+                while let Some(msg) = outbound.pop_front() {
+                    if !msg.rec_received {
+                        if let Some(group) = groups_map.get(&msg.packet_id) {
+                            if has_other_member(group) {
+                                self.retry_state.write().remove(&msg.packet_id);
+                                self.shared_inflight_groups.write().remove(&msg.packet_id);
+                                out.push((
+                                    group.clone(),
+                                    msg.topic,
+                                    QoS::ExactlyOnce,
+                                    msg.retain,
+                                    msg.payload,
+                                    msg.publish_at_ms,
+                                    msg.message_expiry_interval,
+                                    msg.v5_props,
+                                ));
+                                continue;
+                            }
+                        }
+                    }
+                    kept.push_back(msg);
+                }
+                *outbound = kept;
+            }
+        }
+        let mqueue_groups = self.shared_mqueue_topics.read().clone();
+        if !mqueue_groups.is_empty() {
+            let mut queue = self.offline_queue.write();
+            let mut kept = VecDeque::with_capacity(queue.len());
+            while let Some(msg) = queue.pop_front() {
+                if let Some(group) = mqueue_groups.get(msg.topic.as_str()) {
+                    if has_other_member(group) {
+                        out.push((
+                            group.clone(),
+                            msg.topic,
+                            msg.qos,
+                            msg.retain,
+                            msg.payload,
+                            msg.publish_at_ms,
+                            msg.message_expiry_interval,
+                            msg.v5_props,
+                        ));
+                        continue;
+                    }
+                }
+                kept.push_back(msg);
+            }
+            *queue = kept;
+            self.prune_shared_mqueue_topics(&queue);
+        }
+        out
+    }
+
+    /// Remove expired inflight/QoS 2 entries and collect due retries for a
+    /// connected session. Returns `(expired_topics, due_qos1, due_qos2_pub, due_qos2_rel)`.
+    pub fn collect_expired_and_due_retries(
+        &self,
+        now_ms_val: u64,
+        retry_interval_ms: u64,
+        max_retries: u8,
+    ) -> ExpiredAndDueRetries {
+        let mut expired = Vec::new();
+        let mut due_qos1 = Vec::new();
+        let mut due_qos2_pub = Vec::new();
+        let mut due_qos2_rel = Vec::new();
+        let mut retry_map = self.retry_state.write();
+
+        // 1. QoS 1 inflight window
+        {
+            let mut inflight = self.inflight.write();
+            let mut kept = VecDeque::with_capacity(inflight.len());
+            while let Some(msg) = inflight.pop_front() {
+                if msg.is_expired() {
+                    retry_map.remove(&msg.packet_id);
+                    self.shared_inflight_groups.write().remove(&msg.packet_id);
+                    expired.push((msg.topic, u8::from(msg.qos)));
+                    continue;
+                }
+                if retry_interval_ms > 0 {
+                    let entry = retry_map.entry(msg.packet_id).or_insert_with(|| {
+                        let base = msg.publish_at_ms.unwrap_or_else(|| {
+                            now_ms_val.saturating_sub(msg.enqueued_at.elapsed().as_millis() as u64)
+                        });
+                        (base, 0)
+                    });
+                    if entry.1 < max_retries
+                        && now_ms_val.saturating_sub(entry.0) >= retry_interval_ms
+                    {
+                        entry.0 = now_ms_val;
+                        entry.1 = entry.1.saturating_add(1);
+                        due_qos1.push(msg.clone());
+                    }
+                }
+                kept.push_back(msg);
+            }
+            *inflight = kept;
+        }
+
+        // 2. QoS 2 outbound
+        {
+            let mut outbound = self.qos2_outbound.write();
+            let mut kept = VecDeque::with_capacity(outbound.len());
+            while let Some(msg) = outbound.pop_front() {
+                if !msg.rec_received && msg.is_expired() {
+                    retry_map.remove(&msg.packet_id);
+                    self.shared_inflight_groups.write().remove(&msg.packet_id);
+                    expired.push((msg.topic, 2));
+                    continue;
+                }
+                if retry_interval_ms > 0 {
+                    let entry = retry_map
+                        .entry(msg.packet_id)
+                        .or_insert((msg.publish_at_ms.unwrap_or(now_ms_val), 0));
+                    if entry.1 < max_retries
+                        && now_ms_val.saturating_sub(entry.0) >= retry_interval_ms
+                    {
+                        entry.0 = now_ms_val;
+                        entry.1 = entry.1.saturating_add(1);
+                        if msg.rec_received {
+                            due_qos2_rel.push(msg.packet_id);
+                        } else {
+                            due_qos2_pub.push(msg.clone());
+                        }
+                    }
+                }
+                kept.push_back(msg);
+            }
+            *outbound = kept;
+        }
+
+        (expired, due_qos1, due_qos2_pub, due_qos2_rel)
+    }
+
     pub fn unacked_on_conn_len(&self) -> usize {
         let total_unacked = self
             .inflight_total_len()
@@ -2378,6 +2790,7 @@ impl Session {
             payload,
             enqueued_at,
             message_expiry_interval,
+            v5_props: StoredV5Props::default(),
         })
     }
 
@@ -2397,32 +2810,35 @@ impl Session {
             payload,
             enqueued_at,
             message_expiry_interval,
+            v5_props,
         } = alloc;
         let _quota = self.send_quota_lock.lock();
         if expected_conn_id.is_some_and(|cid| *self.conn_id.read() != Some(cid)) {
             return None;
         }
         if self.protocol_version() != 5 {
-            return Some(self.alloc_qos1_downlink(
+            return Some(self.alloc_qos1_downlink_with_props(
                 topic,
                 qos,
                 retain,
                 payload,
                 enqueued_at,
                 message_expiry_interval,
+                v5_props,
             ));
         }
         let cap = usize::from(self.client_receive_maximum().max(1));
         if self.unacked_on_conn_len() >= cap {
             return None;
         }
-        let (pid, outcome) = self.alloc_qos1_downlink(
+        let (pid, outcome) = self.alloc_qos1_downlink_with_props(
             topic,
             qos,
             retain,
             payload,
             enqueued_at,
             message_expiry_interval,
+            v5_props,
         );
         if outcome == InflightTrackOutcome::Dropped {
             return None;
@@ -2479,6 +2895,32 @@ impl Session {
         publish_at_ms: Option<u64>,
         message_expiry_interval: Option<u32>,
     ) -> Option<(u16, bool)> {
+        self.try_alloc_qos2_outbound_v5_checked_alloc(Qos2OutboundAlloc {
+            expected_conn_id,
+            topic,
+            retain,
+            payload,
+            publish_at_ms,
+            message_expiry_interval,
+            v5_props: StoredV5Props::default(),
+        })
+    }
+
+    /// Struct-parameter variant of [`Session::try_alloc_qos2_outbound_v5_checked_for_conn`]
+    /// carrying persisted MQTT 5.0 PUBLISH properties.
+    pub fn try_alloc_qos2_outbound_v5_checked_alloc(
+        &self,
+        alloc: Qos2OutboundAlloc,
+    ) -> Option<(u16, bool)> {
+        let Qos2OutboundAlloc {
+            expected_conn_id,
+            topic,
+            retain,
+            payload,
+            publish_at_ms,
+            message_expiry_interval,
+            v5_props,
+        } = alloc;
         let _quota = self.send_quota_lock.lock();
         if expected_conn_id.is_some_and(|cid| *self.conn_id.read() != Some(cid)) {
             return None;
@@ -2493,6 +2935,7 @@ impl Session {
                 rec_received: false,
                 publish_at_ms,
                 message_expiry_interval,
+                v5_props,
             });
             return Some((pid, tracked));
         }
@@ -2509,6 +2952,7 @@ impl Session {
             rec_received: false,
             publish_at_ms,
             message_expiry_interval,
+            v5_props,
         });
         if !tracked {
             return None;
@@ -2542,12 +2986,13 @@ impl Session {
     /// guarantees they are retained, never silently dropped.
     pub fn confirm_offline_consumed(&self, unrouted: Vec<QueuedMessage>) {
         let Some(store) = self.offline_store.read().clone() else {
+            let mut queue = self.offline_queue.write();
             if !unrouted.is_empty() {
-                let mut queue = self.offline_queue.write();
                 let arrivals: Vec<QueuedMessage> = queue.drain(..).collect();
                 queue.extend(unrouted);
                 queue.extend(arrivals);
             }
+            self.prune_shared_mqueue_topics(&queue);
             return;
         };
         // The persist mutex stays held across the merge and the file
@@ -2567,6 +3012,7 @@ impl Session {
                 queue.extend(unrouted);
                 queue.extend(arrivals);
             }
+            self.prune_shared_mqueue_topics(&queue);
             queue
                 .iter()
                 .map(|queued| OfflineRecord {
@@ -2576,6 +3022,7 @@ impl Session {
                     payload: queued.payload.clone(),
                     publish_at_ms: queued.publish_at_ms,
                     message_expiry_interval: queued.message_expiry_interval,
+                    v5_props: queued.v5_props.clone(),
                 })
                 .collect()
         };
@@ -2782,6 +3229,23 @@ pub struct SessionManager {
     /// `<tenant>+<client>.log`, so two tenants sharing a client id hold
     /// two independent files.
     offline_store: RwLock<Option<Arc<OfflineQueueStore>>>,
+    /// Connected QoS 1/2 inflight retry interval in milliseconds (0 disables).
+    retry_interval_ms: AtomicU64,
+    /// Per-session subscription quota (0 means unlimited).
+    max_subscriptions: AtomicUsize,
+    /// Durable backing for per-session subscriptions.
+    subscription_store: RwLock<Option<Arc<SubscriptionStore>>>,
+}
+
+/// Outcome of [`SessionManager::restore_durable_subscriptions`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SubscriptionRestoreStats {
+    /// Restored subscription entries inserted into the router.
+    pub subscriptions: usize,
+    /// Durable clients restored from subscription files.
+    pub clients: usize,
+    /// Corrupt trailing frames discarded during recovery.
+    pub torn: u64,
 }
 
 /// Outcome of [`SessionManager::restore_offline_queues`]: what the restart
@@ -2870,6 +3334,9 @@ impl SessionManager {
             await_rel_timeout_tx,
             max_awaiting_rel: AtomicU32::new(DEFAULT_MAX_QOS2_INBOUND),
             offline_store: RwLock::new(None),
+            retry_interval_ms: AtomicU64::new(30_000),
+            max_subscriptions: AtomicUsize::new(10_000),
+            subscription_store: RwLock::new(None),
         }
     }
 
@@ -2893,6 +3360,106 @@ impl SessionManager {
     /// Installed durable offline backing, if any.
     pub fn offline_store(&self) -> Option<Arc<OfflineQueueStore>> {
         self.offline_store.read().clone()
+    }
+
+    /// Install durable subscription backing at boot.
+    pub fn set_subscription_store(&self, store: Arc<SubscriptionStore>) {
+        *self.subscription_store.write() = Some(store);
+    }
+
+    /// Installed durable subscription backing, if any.
+    pub fn subscription_store(&self) -> Option<Arc<SubscriptionStore>> {
+        self.subscription_store.read().clone()
+    }
+
+    fn persist_session_subscriptions(&self, tenant: &str, client_id: &str, session: &Session) {
+        let Some(store) = self.subscription_store.read().clone() else {
+            return;
+        };
+        if session.drops_state_at_disconnect() {
+            store.remove_in_tenant(tenant, client_id);
+            return;
+        }
+        let mut records: Vec<SubscriptionRecord> = session
+            .subscriptions
+            .read()
+            .iter()
+            .map(|(filter, opts)| SubscriptionRecord {
+                filter: filter.clone(),
+                qos: opts.qos,
+                no_local: opts.nl,
+                rap: opts.rap,
+                rh: opts.rh,
+            })
+            .collect();
+        records.sort_by(|a, b| a.filter.as_str().cmp(b.filter.as_str()));
+        if store
+            .rewrite_in_tenant(tenant, client_id, &records)
+            .is_err()
+        {
+            tracing::warn!("Subscription persist failed for {tenant}/{client_id}");
+        }
+    }
+
+    /// Restore persisted durable subscriptions into detached sessions and
+    /// invoke `on_sub(tenant, client_id, session_id, record)` for each entry.
+    pub fn restore_durable_subscriptions<F>(&self, mut on_sub: F) -> SubscriptionRestoreStats
+    where
+        F: FnMut(&str, &str, u64, &SubscriptionRecord),
+    {
+        let Some(store) = self.subscription_store.read().clone() else {
+            return SubscriptionRestoreStats::default();
+        };
+        let offline_store = self.offline_store.read().clone();
+        let mut stats = SubscriptionRestoreStats::default();
+        for (tenant, client_id) in store.session_keys() {
+            let (records, torn) = store.load_in_tenant(&tenant, &client_id);
+            stats.torn += torn;
+            if records.is_empty() {
+                if torn > 0 {
+                    store.remove_in_tenant(&tenant, &client_id);
+                }
+                continue;
+            }
+            let session = {
+                let mut map = self.sessions.write();
+                if let Some(existing) = map
+                    .get(tenant.as_str())
+                    .and_then(|inner| inner.get(&client_id))
+                    .cloned()
+                {
+                    existing
+                } else {
+                    let id = SessionId(self.next_session_id.fetch_add(1, Ordering::SeqCst));
+                    let sess = Arc::new(Session::new(id, client_id.clone(), false));
+                    sess.set_tenant_id(tenant.clone());
+                    self.apply_qos1_limits(&sess);
+                    self.apply_await_rel_limits(&sess);
+                    self.apply_topic_alias_limits(&sess);
+                    sess.set_offline_store(offline_store.clone());
+                    *sess.connected.write() = false;
+                    map.entry(tenant.clone())
+                        .or_default()
+                        .insert(client_id.clone(), sess.clone());
+                    sess
+                }
+            };
+            {
+                let mut subs = session.subscriptions.write();
+                for rec in &records {
+                    subs.insert(
+                        rec.filter.clone(),
+                        SubscriptionOptions::new(rec.qos, rec.no_local, rec.rap, rec.rh),
+                    );
+                }
+            }
+            for rec in &records {
+                on_sub(&tenant, &client_id, session.id.0, rec);
+                stats.subscriptions += 1;
+            }
+            stats.clients += 1;
+        }
+        stats
     }
 
     /// Rebuild the in-memory offline index from the durable store after a
@@ -2953,6 +3520,7 @@ impl SessionManager {
                     payload: record.payload,
                     publish_at_ms: record.publish_at_ms,
                     message_expiry_interval: record.message_expiry_interval,
+                    v5_props: record.v5_props,
                 })
                 .collect();
             let id = SessionId(self.next_session_id.fetch_add(1, Ordering::SeqCst));
@@ -2979,6 +3547,7 @@ impl SessionManager {
                         payload: queued.payload.clone(),
                         publish_at_ms: queued.publish_at_ms,
                         message_expiry_interval: queued.message_expiry_interval,
+                        v5_props: queued.v5_props.clone(),
                     })
                     .collect();
                 if store
@@ -3019,6 +3588,35 @@ impl SessionManager {
     /// set (default [`DEFAULT_MAX_QOS1_INFLIGHT`]).
     pub fn max_qos1_inflight(&self) -> usize {
         self.max_qos1_inflight.load(Ordering::Relaxed).max(1)
+    }
+
+    pub fn retry_interval_ms(&self) -> u64 {
+        self.retry_interval_ms.load(Ordering::Relaxed)
+    }
+
+    pub fn set_retry_interval_ms(&self, ms: u64) {
+        self.retry_interval_ms.store(ms, Ordering::Relaxed);
+    }
+
+    pub fn max_subscriptions(&self) -> usize {
+        self.max_subscriptions.load(Ordering::Relaxed)
+    }
+
+    pub fn set_max_subscriptions(&self, limit: usize) {
+        self.max_subscriptions.store(limit, Ordering::Relaxed);
+    }
+
+    pub fn connected_sessions(&self) -> Vec<(String, Arc<Session>)> {
+        let map = self.sessions.read();
+        let mut out = Vec::new();
+        for (tenant, inner) in map.iter() {
+            for session in inner.values() {
+                if *session.connected.read() && session.conn_id.read().is_some() {
+                    out.push((tenant.clone(), session.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// Override the default QoS 1 window bound for sessions created
@@ -3150,15 +3748,17 @@ impl SessionManager {
         self.max_session_expiry_secs.store(max, Ordering::Relaxed);
     }
 
-    /// Clamp one CONNECT expiry to the cap. Zero cap means no cap.
-    /// Connect path only. Never allocates. Never touches the hot path.
+    /// Clamp one CONNECT expiry to the cap.
+    /// Zero clamps every expiry to 0. Values >= u32::MAX mean infinity (no cap).
     pub fn cap_session_expiry(&self, expiry: u32) -> u32 {
         let max = self.max_session_expiry_secs.load(Ordering::Relaxed);
         if max == 0 {
+            return if expiry == u32::MAX { u32::MAX } else { 0 };
+        }
+        if max >= u32::MAX as u64 {
             return expiry;
         }
-        let capped = (expiry as u64).min(max);
-        capped.min(u32::MAX as u64) as u32
+        (expiry as u64).min(max) as u32
     }
 
     /// Sessions held in one tenant (live plus detached with state).
@@ -3707,6 +4307,7 @@ impl SessionManager {
                 .subscriptions
                 .write()
                 .insert(filter, SubscriptionOptions::new(qos, nl, rap, rh));
+            self.persist_session_subscriptions(tenant, client_id, &session);
         }
     }
 
@@ -3726,6 +4327,7 @@ impl SessionManager {
     ) {
         if let Some(session) = self.get_in_tenant(tenant, client_id) {
             session.subscriptions.write().remove(filter);
+            self.persist_session_subscriptions(tenant, client_id, &session);
         }
     }
 
@@ -3770,6 +4372,9 @@ impl SessionManager {
             // missing file is a no-op.
             if let Some(store) = store.clone() {
                 store.remove_in_tenant(tenant, client_id);
+            }
+            if let Some(sub_store) = self.subscription_store.read().clone() {
+                sub_store.remove_in_tenant(tenant, client_id);
             }
         }
         let _route_guard = clean_start.then(|| self.route_guard.lock());
@@ -4053,6 +4658,9 @@ impl SessionManager {
             if let Some(store) = store.as_ref() {
                 store.remove_in_tenant(tenant, client_id);
             }
+            if let Some(sub_store) = self.subscription_store.read().clone() {
+                sub_store.remove_in_tenant(tenant, client_id);
+            }
             let id = SessionId(self.next_session_id.fetch_add(1, Ordering::SeqCst));
             let session = Arc::new(Session::new(id, client_id.to_string(), clean_start));
             session.set_tenant_id(tenant.to_string());
@@ -4227,6 +4835,9 @@ impl SessionManager {
                             if let Some(store) = store.as_ref() {
                                 store.remove_in_tenant(tenant, &client_id);
                             }
+                            if let Some(sub_store) = self.subscription_store.read().clone() {
+                                sub_store.remove_in_tenant(tenant, &client_id);
+                            }
                             removed.push((client_id, filters));
                         }
                     }
@@ -4391,21 +5002,31 @@ impl SessionManager {
         };
         if let Some(detached_id) = drop_session_id {
             let store = self.offline_store.read().clone();
-            if let Some(store) = store {
-                // Serialize disk cleanup with replacement under the session-map
-                // write lock: if a reconnect already installed a new session for
-                // this key, leave its persisted state untouched.
-                let map = self.sessions.write();
-                let same_detached = map
-                    .get(tenant)
-                    .and_then(|inner| inner.get(client_id))
-                    .is_some_and(|current| {
-                        current.id == detached_id
-                            && current.conn_id.read().is_none()
-                            && current.drops_state_at_disconnect()
-                    });
-                if same_detached {
+            let sub_store = self.subscription_store.read().clone();
+            // Serialize map and disk cleanup with replacement under the
+            // session-map write lock. If a reconnect installed a new session
+            // for this key, leave its entry and persisted state untouched.
+            let mut map = self.sessions.write();
+            let same_detached = map
+                .get(tenant)
+                .and_then(|inner| inner.get(client_id))
+                .is_some_and(|current| {
+                    current.id == detached_id
+                        && current.conn_id.read().is_none()
+                        && current.drops_state_at_disconnect()
+                });
+            if same_detached {
+                if let Some(inner) = map.get_mut(tenant) {
+                    inner.remove(client_id);
+                    if inner.is_empty() {
+                        map.remove(tenant);
+                    }
+                }
+                if let Some(store) = store {
                     store.remove_in_tenant(tenant, client_id);
+                }
+                if let Some(sub_store) = sub_store {
+                    sub_store.remove_in_tenant(tenant, client_id);
                 }
             }
         }
@@ -4724,6 +5345,7 @@ mod tests {
                 payload: Bytes::from(vec![i]),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             });
         }
         assert_eq!(session.offline_len(), 3);
@@ -4788,6 +5410,7 @@ mod tests {
                 payload: payload_id(id),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             }
         }
 
@@ -4893,6 +5516,12 @@ mod tests {
             retain: true,
             payload: Bytes::from_static(b"gone"),
             will_delay_interval: 0,
+            payload_format: 0,
+            message_expiry: None,
+            content_type: None,
+            response_topic: None,
+            correlation_data: None,
+            user_properties: Vec::new(),
         }));
         let taken = session.take_last_will().expect("will stored");
         assert_eq!(taken.topic.as_str(), "will/test");
@@ -4908,6 +5537,12 @@ mod tests {
             retain: false,
             payload: Bytes::from_static(b"x"),
             will_delay_interval: 0,
+            payload_format: 0,
+            message_expiry: None,
+            content_type: None,
+            response_topic: None,
+            correlation_data: None,
+            user_properties: Vec::new(),
         }));
         session.set_last_will(None);
         assert!(session.take_last_will().is_none());
@@ -5051,6 +5686,7 @@ mod tests {
                 payload: Bytes::from(vec![i]),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             });
         }
         assert_eq!(session.offline_len(), 3);
@@ -5078,6 +5714,7 @@ mod tests {
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             }
         }
 
@@ -5147,6 +5784,7 @@ mod tests {
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             }
         }
 
@@ -5225,6 +5863,7 @@ mod tests {
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             }
         }
 
@@ -5301,6 +5940,7 @@ mod tests {
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             });
             let want = match step {
                 0..=2 => InflightTrackOutcome::Tracked,
@@ -5358,6 +5998,7 @@ mod tests {
             enqueued_at: Instant::now(),
             publish_at_ms: None,
             message_expiry_interval: None,
+            v5_props: StoredV5Props::default(),
         };
 
         // BEFORE baseline (pre-B4-01 window-only entry point): the legacy
@@ -5530,6 +6171,7 @@ mod tests {
                 payload: Bytes::from((i as u32).to_be_bytes().to_vec()),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             });
         }
         assert_eq!(session.offline_len(), MAX_OFFLINE_QUEUE);
@@ -5553,6 +6195,7 @@ mod tests {
                 payload: Bytes::from(i.to_be_bytes().to_vec()),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             }
         }
 
@@ -6010,6 +6653,7 @@ mod tests {
                 payload: Bytes::from(vec![payload]),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             }
         }
 
@@ -6074,6 +6718,7 @@ mod tests {
                 payload: Bytes::from(vec![payload]),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             }
         }
 
@@ -6135,10 +6780,10 @@ mod tests {
         let manager = SessionManager::new();
         let past = now_ms().saturating_sub(ENDED_SESSION_TTL_SECS.saturating_mul(1_000) + 60_000);
 
-        // Tenant A ends two clean sessions; tenant B stays live.
-        let (a1, _) = manager.get_or_create_in_tenant("gone-a", "c1", true);
+        // Tenant A ends two durable stateless sessions; tenant B stays live.
+        let (a1, _) = manager.get_or_create_in_tenant("gone-a", "c1", false);
         manager.bind_session(&a1, 901);
-        let (a2, _) = manager.get_or_create_in_tenant("gone-a", "c2", true);
+        let (a2, _) = manager.get_or_create_in_tenant("gone-a", "c2", false);
         manager.bind_session(&a2, 902);
         let (b, _) = manager.get_or_create_in_tenant("stays-b", "c1", true);
         manager.bind_session(&b, 903);
@@ -6177,6 +6822,7 @@ mod tests {
                 payload: Bytes::from(vec![0xD0u8]),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             }
         ));
         *d.ended_at_ms.write() = Some(past);
@@ -6542,6 +7188,7 @@ mod tests {
             payload: Bytes::from_static(b"bob-msg"),
             publish_at_ms: None,
             message_expiry_interval: None,
+            v5_props: StoredV5Props::default(),
         });
         assert_eq!(
             store
@@ -6598,6 +7245,7 @@ mod tests {
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             }),
             InflightTrackOutcome::Tracked
         );
@@ -6611,6 +7259,7 @@ mod tests {
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             }),
             InflightTrackOutcome::Spilled
         );
@@ -6650,6 +7299,7 @@ mod tests {
                 enqueued_at: Instant::now(),
                 publish_at_ms: None,
                 message_expiry_interval: None,
+                v5_props: StoredV5Props::default(),
             })
             .is_none());
     }
@@ -6696,5 +7346,159 @@ mod tests {
             )
             .is_none());
         assert_eq!(session.unacked_on_conn_len(), 2);
+    }
+    #[test]
+    fn df29_clean_session_disconnect_then_durable_reconnect_preserves_state() {
+        let manager = SessionManager::new();
+        let tenant = tenant::DEFAULT_TENANT_ID;
+
+        // Connect v3.1.1 with CleanSession=1 and add a subscription.
+        let (clean_sess, present, _, _) = manager.connect_bind_v5_in_tenant(
+            tenant,
+            "df29-lifecycle",
+            true,
+            None,
+            4,
+            0,
+            u16::MAX,
+            0,
+            Some(ConnectBindMeta {
+                conn_id: 1,
+                username: None,
+                verified_username: None,
+                is_superuser: false,
+                peerhost: None,
+                keepalive_secs: 60,
+                client_alias_max: 0,
+                will: None,
+            }),
+        );
+        assert!(!present);
+        manager.add_subscription(
+            "df29-lifecycle",
+            TopicFilter::new("df29/clean").unwrap(),
+            QoS::AtLeastOnce,
+        );
+
+        // Disconnect removes the CleanSession=1 entry from SessionManager.
+        let swept = manager.unbind_connection_in_tenant(tenant, "df29-lifecycle", 1);
+        assert_eq!(swept.len(), 1);
+        assert!(
+            manager.get_in_tenant(tenant, "df29-lifecycle").is_none(),
+            "CleanSession=1 session must be removed on disconnect"
+        );
+
+        // Reconnect with CleanSession=0 starts fresh (Session Present = 0).
+        let (durable_sess, present, _, _) = manager.connect_bind_v5_in_tenant(
+            tenant,
+            "df29-lifecycle",
+            false,
+            None,
+            4,
+            0,
+            u16::MAX,
+            0,
+            Some(ConnectBindMeta {
+                conn_id: 2,
+                username: None,
+                verified_username: None,
+                is_superuser: false,
+                peerhost: None,
+                keepalive_secs: 60,
+                client_alias_max: 0,
+                will: None,
+            }),
+        );
+        assert!(
+            !present,
+            "durable reconnect after CleanSession=1 must report present=false"
+        );
+        assert_ne!(durable_sess.id, clean_sess.id);
+        assert!(!durable_sess.clean_start);
+        assert!(!durable_sess.drops_state_at_disconnect());
+
+        manager.add_subscription(
+            "df29-lifecycle",
+            TopicFilter::new("df29/durable").unwrap(),
+            QoS::AtLeastOnce,
+        );
+        let swept_durable = manager.unbind_connection_in_tenant(tenant, "df29-lifecycle", 2);
+        assert!(
+            swept_durable.is_empty(),
+            "durable session keeps subscriptions on disconnect"
+        );
+        assert!(manager.get_in_tenant(tenant, "df29-lifecycle").is_some());
+
+        // Subsequent CleanSession=0 reconnect resumes the durable session.
+        let (resumed, present, _, _) = manager.connect_bind_v5_in_tenant(
+            tenant,
+            "df29-lifecycle",
+            false,
+            None,
+            4,
+            0,
+            u16::MAX,
+            0,
+            Some(ConnectBindMeta {
+                conn_id: 3,
+                username: None,
+                verified_username: None,
+                is_superuser: false,
+                peerhost: None,
+                keepalive_secs: 60,
+                client_alias_max: 0,
+                will: None,
+            }),
+        );
+        assert!(present, "second durable reconnect must report present=true");
+        assert_eq!(resumed.id, durable_sess.id);
+        let filters = manager.subscription_filters_in_tenant(tenant, "df29-lifecycle");
+        assert_eq!(filters.len(), 1);
+        assert_eq!(filters[0].as_str(), "df29/durable");
+    }
+
+    #[test]
+    fn df29_detached_clean_v4_session_expires_while_durable_v4_stays_valid() {
+        let manager = SessionManager::new();
+        let tenant = tenant::DEFAULT_TENANT_ID;
+
+        let (clean_sess, _, _, _) = manager.get_or_create_v5_with_discard_in_tenant(
+            tenant,
+            "df29-exp-clean",
+            true,
+            None,
+            4,
+            0,
+            u16::MAX,
+            0,
+        );
+        *clean_sess.connected.write() = false;
+        assert!(
+            clean_sess.session_expired(now_ms()),
+            "detached v4 CleanSession=1 must report expired"
+        );
+
+        // Even if a stale detached CleanSession=1 entry remained in the map,
+        // connect_bind_v5_in_tenant discards it on a CleanSession=0 reconnect.
+        let (replacement, present, _, _) = manager.connect_bind_v5_in_tenant(
+            tenant,
+            "df29-exp-clean",
+            false,
+            None,
+            4,
+            0,
+            u16::MAX,
+            0,
+            None,
+        );
+        assert!(!present);
+        assert_ne!(replacement.id, clean_sess.id);
+        assert!(!replacement.clean_start);
+
+        *replacement.connected.write() = false;
+        assert!(
+            !replacement.session_expired(now_ms()),
+            "detached v4 CleanSession=0 must not expire"
+        );
     }
 }

@@ -451,3 +451,86 @@ async fn wss_origin_rejection_and_trusted_proxy_ip() {
     k.finish().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
+
+async fn ws_handshake_with_subprotocol(
+    s: &mut tokio::net::TcpStream,
+    port: u16,
+    subprotocol: Option<&str>,
+) -> (String, String) {
+    let mut req = format!(
+        "GET /mqtt HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+    );
+    if let Some(proto) = subprotocol {
+        req.push_str(&format!("Sec-WebSocket-Protocol: {proto}\r\n"));
+    }
+    req.push_str("\r\n");
+    io("ws subproto write", s.write_all(req.as_bytes())).await;
+    let (mut head, mut byte) = (Vec::new(), [0u8; 1]);
+    loop {
+        io("ws subproto read", s.read_exact(&mut byte)).await;
+        head.push(byte[0]);
+        if head.ends_with(b"\r\n\r\n") {
+            let full = String::from_utf8_lossy(&head).to_string();
+            let status = full.lines().next().unwrap_or_default().to_string();
+            return (status, full);
+        }
+        assert!(head.len() <= 8192);
+    }
+}
+
+/// All documented MQTT WebSocket subprotocol tokens are negotiated and echoed,
+/// while missing or unsupported tokens receive HTTP 400 Bad Request.
+/// When the broker rejects equivalent MQTT subprotocols,
+/// `assert!(status.starts_with("HTTP/1.1 101"), "accepted {offered}")` is the assertion that fails.
+#[tokio::test]
+async fn t_ws_sub_protocols_mqtt_equivalents() {
+    let k = boot_kernel("subproto", "", "").await;
+
+    for (offered, expected) in [
+        ("mqtt", "mqtt"),
+        ("mqttv3.1", "mqttv3.1"),
+        ("mqttv3.1.1", "mqttv3.1.1"),
+        ("mqtt-v3", "mqtt-v3"),
+        ("mqtt-v3.1.1", "mqtt-v3.1.1"),
+        ("mqtt-v5", "mqtt-v5"),
+        ("chat, MQTTv3.1.1", "MQTTv3.1.1"),
+    ] {
+        let mut s = dial(k.ws).await;
+        let (status, head) = ws_handshake_with_subprotocol(&mut s, k.ws, Some(offered)).await;
+        assert!(
+            status.starts_with("HTTP/1.1 101"),
+            "expected 101 for {offered}, got: {status}"
+        );
+        let selected = head
+            .lines()
+            .find_map(|line| {
+                let (name, val) = line.split_once(':')?;
+                name.trim()
+                    .eq_ignore_ascii_case("Sec-WebSocket-Protocol")
+                    .then(|| val.trim().to_string())
+            })
+            .unwrap_or_default();
+        assert_eq!(selected, expected, "echoed subprotocol for {offered}");
+
+        if offered == "mqttv3.1.1" {
+            ws_send(&mut s, 0x2, &connect311("subproto-cli")).await;
+            let mut hdr = [0u8; 2];
+            io("connack hdr", s.read_exact(&mut hdr)).await;
+            assert_eq!(hdr[0] & 0x0F, 0x2, "binary frame");
+            let mut pay = vec![0u8; (hdr[1] & 0x7F) as usize];
+            io("connack pay", s.read_exact(&mut pay)).await;
+            assert_eq!(pay[0], 0x20, "CONNACK received");
+        }
+    }
+
+    for bad in [None, Some("not-mqtt")] {
+        let mut s = dial(k.ws).await;
+        let (status, _) = ws_handshake_with_subprotocol(&mut s, k.ws, bad).await;
+        assert!(
+            status.starts_with("HTTP/1.1 400"),
+            "expected 400 for {bad:?}, got: {status}"
+        );
+    }
+
+    k.finish().await;
+}

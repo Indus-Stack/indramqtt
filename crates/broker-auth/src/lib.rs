@@ -49,7 +49,8 @@ pub use psk::{PskInsertError, PskStore};
 pub use psk::{MAX_PSK_ENTRIES, MAX_PSK_IDENTITY_BYTES, MAX_PSK_KEY_BYTES, MIN_PSK_KEY_BYTES};
 pub use settings::{AuthnSettingsStore, SettingsSubscriber, SettingsUpdateError};
 pub use webhook::{
-    WebhookAuth, WebhookConfig, WEBHOOK_BREAKER_RESET_MS, WEBHOOK_BREAKER_THRESHOLD,
+    authenticate_chain_webhook, chain_config_ignores_backend_failures, WebhookAuth,
+    WebhookAuthVerdict, WebhookConfig, WEBHOOK_BREAKER_RESET_MS, WEBHOOK_BREAKER_THRESHOLD,
     WEBHOOK_CACHE_MAX_ENTRIES, WEBHOOK_CACHE_TTL_SECS, WEBHOOK_POOL_SIZE,
     WEBHOOK_REQUEST_TIMEOUT_MS,
 };
@@ -1024,6 +1025,15 @@ impl MemoryAuth {
             .load()
             .as_deref()
             .is_some_and(|store| store.deny_action_is_disconnect())
+    }
+
+    /// True when authorizer backend failures should fall through to the next
+    /// authorizer or `no_match` policy.
+    pub fn ignore_backend_failures(&self) -> bool {
+        self.authz_settings
+            .load()
+            .as_deref()
+            .is_some_and(|store| store.ignore_backend_failures())
     }
 
     /// True when the built-in database source may execute: unlinked
@@ -3329,12 +3339,19 @@ impl MemoryAuth {
                 // No matching rule: abstain, a later source decides.
                 continue;
             }
-            // D2: an enabled source this build does not evaluate denies the
-            // decision that reaches it; never fall through to a later allow.
+            // D2: an enabled source that fails/cannot evaluate denies unless
+            // `ignore_backend_failures` is enabled, in which case it falls
+            // through to the next authorizer or `no_match`.
             sources.record_deny(&entry.source_type);
+            if self.ignore_backend_failures() {
+                continue;
+            }
             return Some(false);
         }
         if !built_in_enabled {
+            if self.ignore_backend_failures() {
+                return None;
+            }
             self.record_authz_verdict(false);
             return Some(false);
         }
@@ -3400,7 +3417,7 @@ impl MemoryAuth {
         // Stored order and enable gate: a disabled or removed built-in
         // source denies fail closed in every tenant.
         let built_in_enabled = self.built_in_live();
-        if !built_in_enabled {
+        if !built_in_enabled && !self.ignore_backend_failures() {
             self.record_authz_verdict(false);
             return Err(AuthError::PublishDenied(format!(
                 "{client_id} cannot publish"
@@ -3526,7 +3543,7 @@ impl MemoryAuth {
         // Stored order and enable gate: a disabled or removed built-in
         // source denies fail closed in every tenant.
         let built_in_enabled = self.built_in_live();
-        if !built_in_enabled {
+        if !built_in_enabled && !self.ignore_backend_failures() {
             self.record_authz_verdict(false);
             return Err(AuthError::SubscribeDenied(format!(
                 "{client_id} cannot subscribe"

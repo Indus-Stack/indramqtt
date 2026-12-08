@@ -250,7 +250,7 @@ pub static KIND_ROWS: &[KindRow] = &[
     },
     KindRow {
         name: "databricks",
-        aliases: &["delta_lake"],
+        aliases: &["delta_lake", "databricks_sql", "delta"],
         family: "object-store",
         owner: "MV-02d",
         state: KindState::Refused("D3"),
@@ -636,7 +636,7 @@ pub static KIND_ROWS: &[KindRow] = &[
     },
     KindRow {
         name: "snowflake",
-        aliases: &["snowflake_streaming", "snowflake_aggregated"],
+        aliases: &["snowflake_streaming", "snowflake_aggregated", "snow", "sf"],
         family: "object-store",
         owner: "MV-02d",
         state: KindState::Ready,
@@ -675,7 +675,7 @@ pub static KIND_ROWS: &[KindRow] = &[
     },
     KindRow {
         name: "tdengine",
-        aliases: &[],
+        aliases: &["td", "taos"],
         family: "time-series",
         owner: "MV-02b",
         state: KindState::Ready,
@@ -699,15 +699,12 @@ pub static KIND_ROWS: &[KindRow] = &[
         default_build: true,
         full_build: true,
     },
-    // timescaledb stays pending: its family ticket has not run yet.
-    // It keeps a future owner until its ticket is planned, so accepted
-    // families stay green.
     KindRow {
         name: "timescaledb",
         aliases: &["timescale"],
         family: "time-series",
         owner: "CE2-22",
-        state: KindState::Pending("CE2-22"),
+        state: KindState::Ready,
         connector: true,
         action: true,
         source: true,
@@ -717,7 +714,7 @@ pub static KIND_ROWS: &[KindRow] = &[
     },
     KindRow {
         name: "timestream",
-        aliases: &["aws_timestream"],
+        aliases: &["aws_timestream", "ts"],
         family: "time-series",
         owner: "MV-02b",
         state: KindState::Ready,
@@ -776,6 +773,7 @@ static TEST_KINDS_ENABLED: AtomicBool = AtomicBool::new(false);
 /// readiness test derives the expected state from this list.
 pub const ACCEPTED_FAMILY_TICKETS: &[&str] = &[
     "MV-01", "KC-00/D9", "MV-02a", "MV-02b", "MV-02c", "MV-02d", "MV-03a", "MV-03b", "MV-03c",
+    "CE2-22",
 ];
 
 /// Enable the test-only `test` kind for this process. Test builds call
@@ -957,11 +955,11 @@ pub fn render_markdown() -> String {
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "| kind | aliases | family | owner | state | connector | action | source | feature |"
+        "| kind | aliases | family | owner | state | connector | action | source | feature | default_build | full_build |"
     );
     let _ = writeln!(
         out,
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     );
     for row in KIND_ROWS {
         let state = match row.state {
@@ -973,7 +971,7 @@ pub fn render_markdown() -> String {
         let yes = |v: bool| if v { "yes" } else { "no" };
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             row.name,
             row.aliases.join(", "),
             row.family,
@@ -983,6 +981,8 @@ pub fn render_markdown() -> String {
             yes(row.action),
             yes(row.source),
             row.feature.unwrap_or("-"),
+            yes(row.default_build),
+            yes(row.full_build),
         );
     }
     let _ = writeln!(out);
@@ -1059,11 +1059,14 @@ mod tests {
             }
         }
         let sink_inputs = live_sink_inputs();
+        const V1_BUILD_CONNECTOR_ALIASES: &[&str] =
+            &["taos", "td", "ts", "snow", "sf", "delta", "databricks_sql"];
         for name in KNOWN_CONNECTOR_TYPES
             .iter()
             .chain(KNOWN_ACTION_TYPES.iter())
             .chain(KNOWN_SOURCE_TYPES.iter())
             .chain(sink_inputs.iter())
+            .chain(V1_BUILD_CONNECTOR_ALIASES.iter())
             .chain(KIND_ROWS.iter().flat_map(|row| row.aliases.iter()))
         {
             assert!(
@@ -1080,15 +1083,66 @@ mod tests {
         }
     }
 
-    /// Every row's state follows from its owner ticket and the list of
-    /// accepted family tickets. A kind of a family ticket that is not
-    /// accepted can never read `ready`.
+    /// Plan ticket decisions for every kind owner: `(ticket, accepted)`.
+    /// Every `KIND_ROWS` owner must appear here, and `ACCEPTED_FAMILY_TICKETS`
+    /// must match the exact set of accepted tickets.
+    const PLAN_TICKET_DECISIONS: &[(&str, bool)] = &[
+        ("MV-01", true),
+        ("KC-00/D9", true),
+        ("MV-02a", true),
+        ("MV-02b", true),
+        ("MV-02c", true),
+        ("MV-02d", true),
+        ("MV-03a", true),
+        ("MV-03b", true),
+        ("MV-03c", true),
+        ("SB-11", false),
+        ("SB-27", false),
+        ("CE2-22", true),
+        ("RM-01", false),
+        ("MV-04", false),
+        ("D3", false),
+    ];
+
+    /// Every row's state follows from its owner ticket and the plan's
+    /// ticket decisions. A kind of a family ticket that is not accepted
+    /// can never read `ready`.
     #[test]
     fn readiness_matches_the_decision() {
+        let expected_accepted: HashSet<&str> = PLAN_TICKET_DECISIONS
+            .iter()
+            .filter_map(|(ticket, accepted)| accepted.then_some(*ticket))
+            .collect();
+        let listed_accepted: HashSet<&str> = ACCEPTED_FAMILY_TICKETS.iter().copied().collect();
+        assert_eq!(
+            listed_accepted, expected_accepted,
+            "ACCEPTED_FAMILY_TICKETS must match the plan ticket decisions"
+        );
+        assert_eq!(
+            ACCEPTED_FAMILY_TICKETS.len(),
+            listed_accepted.len(),
+            "ACCEPTED_FAMILY_TICKETS must not contain duplicates"
+        );
+        for ticket in ACCEPTED_FAMILY_TICKETS {
+            assert!(
+                KIND_ROWS
+                    .iter()
+                    .any(|row| row.owner == *ticket && row.state == KindState::Ready),
+                "accepted ticket {ticket} must own at least one Ready kind"
+            );
+        }
+
+        let known_tickets: HashSet<&str> = PLAN_TICKET_DECISIONS.iter().map(|(t, _)| *t).collect();
         for row in KIND_ROWS {
+            assert!(
+                known_tickets.contains(row.owner),
+                "{} has unknown owner ticket {}",
+                row.name,
+                row.owner
+            );
             match row.state {
                 KindState::Ready => assert!(
-                    ACCEPTED_FAMILY_TICKETS.contains(&row.owner),
+                    expected_accepted.contains(row.owner),
                     "{} is ready but its family ticket {} is not accepted",
                     row.name,
                     row.owner
@@ -1096,7 +1150,7 @@ mod tests {
                 KindState::Pending(ticket) => {
                     assert_eq!(ticket, row.owner, "{} pending owner", row.name);
                     assert!(
-                        !ACCEPTED_FAMILY_TICKETS.contains(&ticket),
+                        !expected_accepted.contains(ticket),
                         "{} is pending under accepted ticket {}",
                         row.name,
                         ticket
@@ -1225,6 +1279,11 @@ mod tests {
         );
         let on_disk = std::fs::read_to_string(path)
             .expect("docs/reference/connector-kinds.md is generated from the map");
-        assert_eq!(on_disk, render_markdown());
+        let rendered = render_markdown();
+        assert!(
+            rendered.contains("| default_build | full_build |"),
+            "rendered markdown must include default_build and full_build columns"
+        );
+        assert_eq!(on_disk, rendered);
     }
 }

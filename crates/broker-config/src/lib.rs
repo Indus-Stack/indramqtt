@@ -35,7 +35,7 @@ pub use layers::{
     load_layered, load_layered_with_env, CliOverrides, LayeredConfig, DEFAULT_CONFIG_DIR,
 };
 pub use runtime::{ConfigDiff, ConfigHistory, ConfigVersion};
-pub use schema::BrokerConfig;
+pub use schema::{build_crypto_provider, is_pqc_kx_group, BrokerConfig, PqcMode};
 
 /// Name of the persistence file inside the state directory.
 pub const STATE_FILE_NAME: &str = "state.toml";
@@ -4082,6 +4082,214 @@ impl NamespacesConf {
     }
 }
 
+// Reason: matches the v5 retainer API defaults so a fresh snapshot behaves like
+// `RetainerConfig::default()` without changing operator-visible defaults.
+/// Enable retained-message storage and subscribe replay by default.
+const DEFAULT_RETAINER_ENABLE: bool = true;
+/// Default broker-imposed message expiry (`0s` disables forced expiry).
+const DEFAULT_RETAINER_MSG_EXPIRY_INTERVAL: &str = "0s";
+/// Default expiry override mode (`disabled` keeps the publisher expiry).
+const DEFAULT_RETAINER_MSG_EXPIRY_OVERRIDE: &str = "disabled";
+/// Allow retained messages that carry no expiry interval by default.
+const DEFAULT_RETAINER_ALLOW_NEVER_EXPIRE: bool = true;
+/// Default periodic expiry sweep interval (`0s` disables periodic sweeps).
+const DEFAULT_RETAINER_MSG_CLEAR_INTERVAL: &str = "0s";
+/// Default per-sweep deletion cap; 50,000 matches the v5 API default and bounds sweep latency.
+const DEFAULT_RETAINER_MSG_CLEAR_LIMIT: u64 = 50_000;
+/// Default batch read count (`0` disables read chunking, matching the v5 API default).
+const DEFAULT_RETAINER_BATCH_READ_NUMBER: u64 = 0;
+/// Default batch delivery count (`0` disables delivery chunking, matching the v5 API default).
+const DEFAULT_RETAINER_BATCH_DELIVER_NUMBER: u64 = 0;
+/// Default retained batch delivery rate limit, matching the v5 API default.
+const DEFAULT_RETAINER_BATCH_DELIVER_LIMITER: &str = "1000/s";
+/// Default retained payload cap (`1MB`), matching the v5 API default to bound RAM per topic.
+const DEFAULT_RETAINER_MAX_PAYLOAD_SIZE: &str = "1MB";
+/// Default MQTT empty-payload clear behaviour (`false` keeps standard MQTT clear semantics).
+const DEFAULT_RETAINER_STOP_PUBLISH_CLEAR_MSG: bool = false;
+/// Default retained delivery rate limit, matching the v5 API default.
+const DEFAULT_RETAINER_DELIVERY_RATE: &str = "1000/s";
+/// Default retained publish rate limit, matching the v5 API default.
+const DEFAULT_RETAINER_MAX_PUBLISH_RATE: &str = "1000/s";
+/// Default storage backend; only `ram` is supported in this broker (`disc` is deferred).
+const DEFAULT_RETAINER_STORAGE_TYPE: &str = "ram";
+/// Default soft cap on retained topics (`0` defers to the hard store cap in `broker-storage`).
+const DEFAULT_RETAINER_MAX_RETAINED_MESSAGES: u64 = 0;
+/// Upper bound in bytes for retainer duration, size, and rate strings so malformed input
+/// cannot bloat `state.toml`; 256 bytes gives wide headroom over valid literals.
+pub const MAX_RETAINER_TEXT_LEN: usize = 256;
+
+fn default_retainer_enable() -> bool {
+    DEFAULT_RETAINER_ENABLE
+}
+fn default_retainer_msg_expiry_interval() -> String {
+    DEFAULT_RETAINER_MSG_EXPIRY_INTERVAL.to_string()
+}
+fn default_retainer_msg_expiry_override() -> String {
+    DEFAULT_RETAINER_MSG_EXPIRY_OVERRIDE.to_string()
+}
+fn default_retainer_allow_never_expire() -> bool {
+    DEFAULT_RETAINER_ALLOW_NEVER_EXPIRE
+}
+fn default_retainer_msg_clear_interval() -> String {
+    DEFAULT_RETAINER_MSG_CLEAR_INTERVAL.to_string()
+}
+fn default_retainer_msg_clear_limit() -> u64 {
+    DEFAULT_RETAINER_MSG_CLEAR_LIMIT
+}
+fn default_retainer_batch_read_number() -> u64 {
+    DEFAULT_RETAINER_BATCH_READ_NUMBER
+}
+fn default_retainer_batch_deliver_number() -> u64 {
+    DEFAULT_RETAINER_BATCH_DELIVER_NUMBER
+}
+fn default_retainer_batch_deliver_limiter() -> String {
+    DEFAULT_RETAINER_BATCH_DELIVER_LIMITER.to_string()
+}
+fn default_retainer_max_payload_size() -> String {
+    DEFAULT_RETAINER_MAX_PAYLOAD_SIZE.to_string()
+}
+fn default_retainer_stop_publish_clear_msg() -> bool {
+    DEFAULT_RETAINER_STOP_PUBLISH_CLEAR_MSG
+}
+fn default_retainer_delivery_rate() -> String {
+    DEFAULT_RETAINER_DELIVERY_RATE.to_string()
+}
+fn default_retainer_max_publish_rate() -> String {
+    DEFAULT_RETAINER_MAX_PUBLISH_RATE.to_string()
+}
+fn default_retainer_storage_type() -> String {
+    DEFAULT_RETAINER_STORAGE_TYPE.to_string()
+}
+fn default_retainer_max_retained_messages() -> u64 {
+    DEFAULT_RETAINER_MAX_RETAINED_MESSAGES
+}
+
+/// Flow-control settings for retained delivery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetainerFlowControlConf {
+    #[serde(default = "default_retainer_batch_read_number")]
+    pub batch_read_number: u64,
+    #[serde(default = "default_retainer_batch_deliver_number")]
+    pub batch_deliver_number: u64,
+    #[serde(default = "default_retainer_batch_deliver_limiter")]
+    pub batch_deliver_limiter: String,
+}
+
+impl Default for RetainerFlowControlConf {
+    fn default() -> Self {
+        Self {
+            batch_read_number: default_retainer_batch_read_number(),
+            batch_deliver_number: default_retainer_batch_deliver_number(),
+            batch_deliver_limiter: default_retainer_batch_deliver_limiter(),
+        }
+    }
+}
+
+/// Backend settings for retained delivery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetainerBackendConf {
+    #[serde(default = "default_retainer_storage_type")]
+    pub storage_type: String,
+    #[serde(default = "default_retainer_max_retained_messages")]
+    pub max_retained_messages: u64,
+}
+
+impl Default for RetainerBackendConf {
+    fn default() -> Self {
+        Self {
+            storage_type: default_retainer_storage_type(),
+            max_retained_messages: default_retainer_max_retained_messages(),
+        }
+    }
+}
+
+/// Validated retained-delivery settings root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetainerConf {
+    #[serde(default = "default_retainer_enable")]
+    pub enable: bool,
+    #[serde(default = "default_retainer_msg_expiry_interval")]
+    pub msg_expiry_interval: String,
+    #[serde(default = "default_retainer_msg_expiry_override")]
+    pub msg_expiry_interval_override: String,
+    #[serde(default = "default_retainer_allow_never_expire")]
+    pub allow_never_expire: bool,
+    #[serde(default = "default_retainer_msg_clear_interval")]
+    pub msg_clear_interval: String,
+    #[serde(default = "default_retainer_msg_clear_limit")]
+    pub msg_clear_limit: u64,
+    #[serde(default)]
+    pub flow_control: RetainerFlowControlConf,
+    #[serde(default = "default_retainer_max_payload_size")]
+    pub max_payload_size: String,
+    #[serde(default = "default_retainer_stop_publish_clear_msg")]
+    pub stop_publish_clear_msg: bool,
+    #[serde(default = "default_retainer_delivery_rate")]
+    pub delivery_rate: String,
+    #[serde(default = "default_retainer_max_publish_rate")]
+    pub max_publish_rate: String,
+    #[serde(default)]
+    pub backend: RetainerBackendConf,
+}
+
+impl Default for RetainerConf {
+    fn default() -> Self {
+        Self {
+            enable: default_retainer_enable(),
+            msg_expiry_interval: default_retainer_msg_expiry_interval(),
+            msg_expiry_interval_override: default_retainer_msg_expiry_override(),
+            allow_never_expire: default_retainer_allow_never_expire(),
+            msg_clear_interval: default_retainer_msg_clear_interval(),
+            msg_clear_limit: default_retainer_msg_clear_limit(),
+            flow_control: RetainerFlowControlConf::default(),
+            max_payload_size: default_retainer_max_payload_size(),
+            stop_publish_clear_msg: default_retainer_stop_publish_clear_msg(),
+            delivery_rate: default_retainer_delivery_rate(),
+            max_publish_rate: default_retainer_max_publish_rate(),
+            backend: RetainerBackendConf::default(),
+        }
+    }
+}
+
+impl RetainerConf {
+    /// Validates the storage type, limits, and text lengths.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.backend.storage_type != "ram" {
+            return Err(ConfigError::Invalid(format!(
+                "retainer.backend.storage_type holds {:?}, must be `ram` (field `storage_type`)",
+                self.backend.storage_type
+            )));
+        }
+        if self.msg_clear_limit == 0 {
+            return Err(ConfigError::Invalid(
+                "retainer.msg_clear_limit must be positive (field `msg_clear_limit`)".to_string(),
+            ));
+        }
+        for (field, value) in [
+            ("msg_expiry_interval", self.msg_expiry_interval.as_str()),
+            (
+                "msg_expiry_interval_override",
+                self.msg_expiry_interval_override.as_str(),
+            ),
+            ("msg_clear_interval", self.msg_clear_interval.as_str()),
+            (
+                "flow_control.batch_deliver_limiter",
+                self.flow_control.batch_deliver_limiter.as_str(),
+            ),
+            ("max_payload_size", self.max_payload_size.as_str()),
+            ("delivery_rate", self.delivery_rate.as_str()),
+            ("max_publish_rate", self.max_publish_rate.as_str()),
+        ] {
+            if value.trim().is_empty() || value.len() > MAX_RETAINER_TEXT_LEN {
+                return Err(ConfigError::Invalid(format!(
+                    "retainer.{field} is invalid (field `{field}`)"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The full validated configuration: all roots in one snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FullSnapshot {
@@ -4131,6 +4339,9 @@ pub struct FullSnapshot {
     /// Managed tenant namespaces (TM-02).
     #[serde(default)]
     pub namespaces: NamespacesConf,
+    /// Retained-delivery settings (DF-20).
+    #[serde(default)]
+    pub retainer: RetainerConf,
 }
 
 impl FullSnapshot {
@@ -4176,6 +4387,7 @@ impl FullSnapshot {
         self.global_zone.validate()?;
         self.prometheus.validate()?;
         self.namespaces.validate()?;
+        self.retainer.validate()?;
         Ok(())
     }
 
@@ -4213,6 +4425,7 @@ impl FullSnapshot {
         self.global_zone.validate()?;
         self.prometheus.validate()?;
         self.namespaces.validate()?;
+        self.retainer.validate()?;
         Ok(())
     }
 
@@ -4961,6 +5174,17 @@ impl ConfigRegistry {
         Ok(())
     }
 
+    /// Commits validated retainer settings without touching other roots.
+    pub fn commit_retainer(&self, conf: RetainerConf) -> Result<(), ConfigError> {
+        conf.validate()?;
+        self.current.rcu(|snapshot| {
+            let mut next = (**snapshot).clone();
+            next.retainer = conf.clone();
+            next
+        });
+        Ok(())
+    }
+
     /// Commits validated exporter settings without touching other roots.
     pub fn commit_prometheus(&self, conf: PrometheusConf) -> Result<(), ConfigError> {
         conf.validate()?;
@@ -5128,6 +5352,7 @@ mod tests {
             global_zone: GlobalZoneConf::default(),
             prometheus: PrometheusConf::default(),
             namespaces: NamespacesConf::default(),
+            retainer: RetainerConf::default(),
         }
     }
 
@@ -5704,22 +5929,22 @@ mod tests {
         let dir = unique_dir("pending-kinds");
         let mut snapshot = FullSnapshot::default();
         snapshot.connectors.connectors.push(ConnectorEntry {
-            id: "pending-timescaledb".to_string(),
-            connector_type: "timescaledb".to_string(),
+            id: "pending-oci".to_string(),
+            connector_type: "oci_streaming".to_string(),
             enable: true,
             tenant: "default".to_string(),
             config: "{}".to_string(),
         });
         snapshot.actions.actions.push(ActionEntry {
-            id: "pending-timescaledb".to_string(),
-            action_type: "timescaledb".to_string(),
+            id: "pending-oci".to_string(),
+            action_type: "oci_streaming".to_string(),
             enable: true,
             tenant: "default".to_string(),
             config: "{}".to_string(),
         });
         snapshot.sources.sources.push(SourceEntry {
-            id: "pending-timescaledb".to_string(),
-            source_type: "timescaledb".to_string(),
+            id: "pending-oci".to_string(),
+            source_type: "oci_streaming".to_string(),
             enable: true,
             config: "{}".to_string(),
         });
@@ -5739,7 +5964,10 @@ mod tests {
             message.contains("connector_type"),
             "names the key: {message}"
         );
-        assert!(message.contains("timescaledb"), "names the kind: {message}");
+        assert!(
+            message.contains("oci_streaming"),
+            "names the kind: {message}"
+        );
 
         let registry = ConfigRegistry::load_for_boot(&dir).expect("boot accepts pending");
         let loaded = registry.snapshot();

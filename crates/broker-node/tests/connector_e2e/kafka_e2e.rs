@@ -869,7 +869,6 @@ async fn kafka_headers_json_through_broker() {
 ///
 /// Covers the acks refusal. Needs no server.
 #[tokio::test]
-#[ignore = "needs no server; the refusal runs in qualification"]
 async fn kafka_acks_rejected_through_broker() {
     let broker = TestBroker::start("").await;
     let mut config = kafka_config("127.0.0.1:1", "no-topic");

@@ -66,7 +66,7 @@ Create a source with `type` set to `kafka_consumer` via `POST /api/v5/sources`. 
 1. List supported source types:
 
 ```bash no-test
-# Not verified: requires a running broker on port 18083.
+# Illustrative call; requires a running broker on port 18083.
 curl -s http://127.0.0.1:18083/api/v5/source_types
 ```
 
@@ -79,7 +79,7 @@ Expected response (`200 OK`):
 2. Probe a source before creation:
 
 ```bash no-test
-# Not verified: requires a live broker and reachable Kafka cluster.
+# Illustrative call; requires a live broker and reachable Kafka cluster.
 curl -i -X POST http://127.0.0.1:18083/api/v5/sources_probe \
   -H "Content-Type: application/json" \
   -d '{"type":"kafka_consumer","bootstrap_hosts":"127.0.0.1:9092","parameters":{"topic":"kafka-ingress-test"}}'
@@ -90,7 +90,7 @@ Expected response: `HTTP/1.1 204 No Content` when partition 0 is reachable, or `
 3. Create the connector and source:
 
 ```bash no-test
-# Not verified: requires a live broker and reachable Kafka cluster.
+# Illustrative call; requires a live broker and reachable Kafka cluster.
 curl -i -X POST http://127.0.0.1:18083/api/v5/connectors \
   -H "Content-Type: application/json" \
   -d '{"type":"kafka_consumer","name":"kafka-in","bootstrap_hosts":"127.0.0.1:9092"}'

@@ -23,7 +23,12 @@ fn connect5_with_will(
 
 /// Sends a malformed DISCONNECT and verifies that the broker sends
 /// DISCONNECT 0x82 and closes the socket.
-async fn assert_disconnect_malformed(name: &str, client_id: &str, raw_disconnect: &[u8]) {
+async fn assert_disconnect_rejected(
+    name: &str,
+    client_id: &str,
+    raw_disconnect: &[u8],
+    expected_reason: u8,
+) {
     let kernel = spawn_kernel(name, None).await;
     let mut sock = dial(kernel.mqtt_port).await;
     send(&mut sock, &connect5(client_id, true, 60, 0)).await;
@@ -33,52 +38,43 @@ async fn assert_disconnect_malformed(name: &str, client_id: &str, raw_disconnect
 
     send(&mut sock, raw_disconnect).await;
     let (d_head, d_body) = recv(&mut sock).await;
-    assert_eq!(d_head, 0xE0, "broker sends DISCONNECT on malformed packet");
-    assert_eq!(d_body, vec![0x82], "broker sends protocol error 0x82");
+    assert_eq!(d_head, 0xE0, "broker sends DISCONNECT on invalid packet");
+    assert_eq!(
+        d_body,
+        vec![expected_reason],
+        "broker sends DISCONNECT reason {expected_reason:#04x}"
+    );
 
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
     assert!(
         matches!(closed, Ok(Err(_))),
-        "broker closes socket after protocol error DISCONNECT"
+        "broker closes socket after error DISCONNECT"
     );
     kernel.finish().await;
 }
 
-/// A client sends DISCONNECT with a truncated Session Expiry Interval.
-/// The broker sends DISCONNECT 0x82 and closes the socket.
-/// The reason code assertion fails if the broker accepts the truncated property.
 #[tokio::test]
 async fn ta_061_disconnect_session_expiry_truncated_closes_socket() {
-    // Reason code 0x00, properties length 4, property 0x11 with 3 value bytes.
     let pkt = [0xE0, 0x06, 0x00, 0x04, 0x11, 0x00, 0x00, 0x64];
-    assert_disconnect_malformed("ta061-exp-trunc", "ta061-exp-trunc-cli", &pkt).await;
+    assert_disconnect_rejected("ta061-exp-trunc", "ta061-exp-trunc-cli", &pkt, 0x81).await;
 }
 
-/// A client sends DISCONNECT with non-zero fixed header flags.
-/// The broker sends DISCONNECT 0x82 and closes the socket.
-/// The reason code assertion fails if the broker ignores fixed header flags.
 #[tokio::test]
 async fn ta_061_disconnect_invalid_flags_closes_socket() {
     let pkt = [0xE2, 0x00];
-    assert_disconnect_malformed("ta061-bad-flags", "ta061-bad-flags-cli", &pkt).await;
+    assert_disconnect_rejected("ta061-bad-flags", "ta061-bad-flags-cli", &pkt, 0x82).await;
 }
 
-/// A client sends DISCONNECT with an incomplete properties length varint.
-/// The broker sends DISCONNECT 0x82 and closes the socket.
-/// The reason code assertion fails if the broker accepts the malformed varint.
 #[tokio::test]
 async fn ta_061_disconnect_properties_length_truncated_varint_closes_socket() {
     let pkt = [0xE0, 0x02, 0x00, 0xFF];
-    assert_disconnect_malformed("ta061-prop-neg", "ta061-prop-neg-cli", &pkt).await;
+    assert_disconnect_rejected("ta061-prop-neg", "ta061-prop-neg-cli", &pkt, 0x81).await;
 }
 
-/// A client sends DISCONNECT whose properties length exceeds remaining bytes.
-/// The broker sends DISCONNECT 0x82 and closes the socket.
-/// The reason code assertion fails if the broker accepts truncated properties.
 #[tokio::test]
 async fn ta_061_disconnect_properties_length_exceeds_remaining_closes_socket() {
     let pkt = [0xE0, 0x03, 0x00, 0x02, 0x11];
-    assert_disconnect_malformed("ta061-prop-short", "ta061-prop-short-cli", &pkt).await;
+    assert_disconnect_rejected("ta061-prop-short", "ta061-prop-short-cli", &pkt, 0x81).await;
 }
 
 /// A client sends a minimal DISCONNECT packet with zero remaining length.
@@ -238,5 +234,56 @@ async fn ta_061_server_disconnect_topic_alias_invalid_reason_code() {
 
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
     assert!(matches!(closed, Ok(Err(_))));
+    kernel.finish().await;
+}
+
+/// Client connected with Session Expiry 0 sends DISCONNECT with non-zero Session Expiry.
+/// Broker sends DISCONNECT 0x82 and closes abnormally.
+/// Assertion that fails without the fix: `assert_eq!(head, 0xE0, "broker sends DISCONNECT 0x82 on zero session expiry overwrite")`.
+#[tokio::test]
+async fn decode_failed_disconnect_with_session_expiry_zero_overwrite() {
+    let kernel = spawn_kernel("ta061-zero-exp", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    send(&mut sock, &connect5("ta61-zero-exp-cli", true, 60, 0)).await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head, 0x20);
+
+    let mut body = vec![0x00, 5, 17];
+    body.extend_from_slice(&60u32.to_be_bytes());
+    let mut pkt = vec![0xE0];
+    pkt.extend_from_slice(&rl(body.len()));
+    pkt.extend_from_slice(&body);
+    send(&mut sock, &pkt).await;
+
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(
+        head, 0xE0,
+        "broker sends DISCONNECT 0x82 on zero session expiry overwrite"
+    );
+    assert_eq!(body, vec![0x82]);
+    kernel.finish().await;
+}
+
+/// MQTT 5.0 client sends DISCONNECT with invalid reason code 0x50.
+/// Broker sends DISCONNECT 0x82 and closes abnormally.
+/// Assertion that fails without the fix: `assert_eq!(head, 0xE0, "broker sends DISCONNECT 0x82 on invalid DISCONNECT reason code")`.
+#[tokio::test]
+async fn decode_failed_reason_code() {
+    let kernel = spawn_kernel("ta061-bad-rc", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    send(&mut sock, &connect5("ta61-bad-rc-cli", true, 60, 0)).await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head, 0x20);
+
+    send(&mut sock, &[0xE0, 0x01, 0x50]).await;
+
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(
+        head, 0xE0,
+        "broker sends DISCONNECT 0x82 on invalid DISCONNECT reason code"
+    );
+    assert_eq!(body, vec![0x82]);
     kernel.finish().await;
 }

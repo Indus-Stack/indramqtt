@@ -297,6 +297,12 @@ impl AuthnChain {
             .any(|e| e.backend == "built_in_database" && e.enable)
     }
 
+    /// True when the chain has stored entries and every entry is disabled.
+    pub fn all_disabled(&self) -> bool {
+        let snap = self.snapshot.load();
+        !snap.is_empty() && !snap.iter().any(|e| e.enable)
+    }
+
     /// Append one entry. Fails cleanly on duplicate `id` (caller maps to
     /// `ALREADY_EXISTS`), a full chain (caller maps to `BAD_REQUEST`)
     /// or an invalid entry (caller maps to `BAD_REQUEST`). Validated
@@ -914,6 +920,24 @@ mod tests {
                 "password_based:mysql".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn non_built_in_chain_all_disabled_detected() {
+        let chain = AuthnChain::new();
+        assert!(!chain.all_disabled());
+
+        chain
+            .insert(entry("password_based:http", "http"))
+            .expect("http insert");
+        assert!(!chain.all_disabled());
+
+        let mut disabled = entry("password_based:http", "http");
+        disabled.enable = false;
+        chain
+            .update("password_based:http", disabled)
+            .expect("disable http");
+        assert!(chain.all_disabled());
     }
 
     #[test]

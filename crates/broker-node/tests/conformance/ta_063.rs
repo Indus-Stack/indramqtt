@@ -17,7 +17,7 @@ async fn ta_063_pubcomp_zero_packet_id_rejected() {
         head, 0xE0,
         "zero packet identifier PUBCOMP triggers DISCONNECT"
     );
-    assert_eq!(body.first().copied(), Some(0x82));
+    assert_eq!(body.first().copied(), Some(0x81));
     kernel.finish().await;
 }
 
@@ -38,7 +38,7 @@ async fn ta_063_pubcomp_one_byte_packet_id_rejected() {
         head, 0xE0,
         "1-byte packet identifier PUBCOMP triggers DISCONNECT"
     );
-    assert_eq!(body.first().copied(), Some(0x82));
+    assert_eq!(body.first().copied(), Some(0x81));
     kernel.finish().await;
 }
 
@@ -63,7 +63,7 @@ async fn ta_063_pubcomp_disallowed_property_rejected() {
         head, 0xE0,
         "disallowed property on PUBCOMP triggers DISCONNECT"
     );
-    assert_eq!(body.first().copied(), Some(0x82));
+    assert_eq!(body.first().copied(), Some(0x81));
     kernel.finish().await;
 }
 
@@ -91,7 +91,7 @@ async fn ta_063_puback_truncated_user_property_rejected() {
         head, 0xE0,
         "truncated user property on PUBACK triggers DISCONNECT"
     );
-    assert_eq!(body.first().copied(), Some(0x82));
+    assert_eq!(body.first().copied(), Some(0x81));
     kernel.finish().await;
 }
 

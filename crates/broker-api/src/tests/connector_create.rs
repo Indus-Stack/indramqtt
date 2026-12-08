@@ -294,11 +294,8 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
                 &token,
             )
             .await;
-    assert_eq!(status, 400);
-    assert_eq!(
-        created["error"],
-        json!("connector type timescaledb is not available in this broker")
-    );
+    assert_eq!(status, 201);
+    assert_eq!(created["kind"], json!("timescaledb"));
 
     // Webhook sink: validated without sending any request.
     let (status, created) = server
@@ -1277,6 +1274,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
             "spb-1",
             "tdengine-1",
             "timestream-1",
+            "ts-sink-1",
         ] {
             assert!(ids.contains(always), "connector {always} must be listed");
         }
@@ -1299,7 +1297,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
         ] {
             assert_eq!(ids.contains(id), enabled, "gated connector {id} presence");
         }
-        let expected = 26
+        let expected = 27
             + (cfg!(feature = "s3") as usize)
             + (cfg!(feature = "azure_eventhubs") as usize)
             + (cfg!(feature = "dynamodb") as usize)
@@ -1523,7 +1521,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     assert_eq!(status, 200);
     // X1-09/X1-10: count follows the enabled gated features (29 always
     // plus each gated kind when its feature is on).
-    let expected = 26
+    let expected = 27
         + (cfg!(feature = "s3") as usize)
         + (cfg!(feature = "azure_eventhubs") as usize)
         + (cfg!(feature = "dynamodb") as usize)
@@ -1702,7 +1700,7 @@ async fn cf05_v5_connector_create_refuses_sink_build_failure() {
     let token = server.login_as_admin().await;
 
     for (name, kind) in [
-        ("cf05-timescaledb-pending", "timescaledb"),
+        ("cf05-rmq-pending", "rocketmq"),
         ("cf05-s3tables-removed", "s3_tables"),
     ] {
         let (status, body) = server

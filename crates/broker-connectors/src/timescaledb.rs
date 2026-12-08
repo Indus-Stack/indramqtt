@@ -382,9 +382,12 @@ fn ts_root_store() -> Result<rustls::RootCertStore> {
 fn ts_tls_connector() -> Result<tokio_postgres_rustls::MakeRustlsConnect> {
     install_ts_tls_provider();
     let roots = ts_root_store()?;
-    let tls = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let tls =
+        rustls::ClientConfig::builder_with_provider(crate::cloud_tls::default_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| ConnectorError::Dispatch(format!("TLS setup failed: {e}")))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
     Ok(tokio_postgres_rustls::MakeRustlsConnect::new(tls))
 }
 

@@ -90,8 +90,6 @@ Notes:
 
 - Related calls sit on the same tag page.
 
-Not verified: see `../_verification/failures.md`.
-
 Example:
 
 ```curl
@@ -142,8 +140,6 @@ Media type `application/json`:
 Notes:
 
 - Related calls sit on the same tag page.
-
-Not verified: see `../_verification/failures.md`.
 
 Example:
 

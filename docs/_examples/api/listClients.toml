@@ -1,0 +1,25 @@
+[example]
+area = "api"
+item = "listClients"
+kind = "api"
+request = "GET /api/v1/clients after the flow connects two clients"
+expect = "listed"
+expected = "The broker lists both connected client identifiers in sorted order."
+
+script = '''
+from config_probe import connect, disconnect, http
+
+s1, _, _ = connect("doc-client-list-b")
+s2, _, _ = connect("doc-client-list-a")
+try:
+    status, clients = http("GET", "/api/v1/clients")
+    assert status == 200, (status, clients)
+    assert isinstance(clients, list), clients
+    assert "doc-client-list-a" in clients, clients
+    assert "doc-client-list-b" in clients, clients
+    assert clients.index("doc-client-list-a") < clients.index("doc-client-list-b"), clients
+finally:
+    disconnect(s2)
+    disconnect(s1)
+print("listed")
+'''

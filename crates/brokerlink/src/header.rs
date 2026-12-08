@@ -5,6 +5,10 @@ use bytes::{Buf, BufMut, BytesMut};
 pub const MAGIC: [u8; 2] = [0x42, 0x4C]; // 'B', 'L'
 pub const PROTOCOL_VERSION_1: u8 = 1;
 pub const HEADER_LEN: usize = 28;
+/// Flag in `FrameHeader.flags` indicating `meta_len` is carried as a
+/// 4-byte big-endian prefix in the frame body instead of the 2-byte
+/// header field. Set when `metadata.len() > u16::MAX`.
+pub const FLAG_EXTENDED_META: u8 = 0x01;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameHeader {

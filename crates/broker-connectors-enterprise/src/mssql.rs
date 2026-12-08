@@ -170,6 +170,73 @@ fn default_true() -> bool {
     true
 }
 
+/// Validates a custom MSSQL SQL template before parameter binding: rejects
+/// empty templates, embedded NUL bytes, unclosed single-quoted literals, and
+/// multi-statement `;`, line comment `--`, or block comment `/* */` tokens
+/// outside single-quoted string literals.
+fn validate_mssql_sql_template(sql_template: &str) -> Result<()> {
+    if sql_template.trim().is_empty() {
+        return Err(ConnectorError::Dispatch(
+            "mssql sql_template must not be empty".to_string(),
+        ));
+    }
+    if sql_template.contains('\0') {
+        return Err(ConnectorError::Dispatch(
+            "mssql sql_template must not contain NUL bytes".to_string(),
+        ));
+    }
+    let bytes = sql_template.as_bytes();
+    let mut i = 0;
+    let mut in_single_quote = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_single_quote {
+            if b == b'\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                    i += 2;
+                    continue;
+                }
+                in_single_quote = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' => {
+                in_single_quote = true;
+                i += 1;
+            }
+            b';' => {
+                return Err(ConnectorError::Dispatch(
+                    "mssql sql_template must not contain multi-statement `;`".to_string(),
+                ));
+            }
+            b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
+                return Err(ConnectorError::Dispatch(
+                    "mssql sql_template must not contain SQL line comments `--`".to_string(),
+                ));
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                return Err(ConnectorError::Dispatch(
+                    "mssql sql_template must not contain SQL block comments `/* */`".to_string(),
+                ));
+            }
+            b'*' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                return Err(ConnectorError::Dispatch(
+                    "mssql sql_template must not contain SQL block comments `/* */`".to_string(),
+                ));
+            }
+            _ => i += 1,
+        }
+    }
+    if in_single_quote {
+        return Err(ConnectorError::Dispatch(
+            "mssql sql_template has an unclosed single-quoted literal".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 impl MssqlSinkConfig {
     pub fn timeout(&self) -> Duration {
         Duration::from_millis(self.timeout_ms.unwrap_or(5000).max(1))
@@ -210,6 +277,7 @@ impl MssqlSinkConfig {
             MssqlAuth::Integrated => {}
         }
         if let MssqlQueryMode::CustomUpsert { sql_template } = &self.query_mode {
+            validate_mssql_sql_template(sql_template)?;
             let mut referenced = broker_connectors::postgres::referenced_params(sql_template)?;
             referenced.sort_unstable();
             referenced.dedup();
@@ -1512,6 +1580,21 @@ mod tests {
             sql_template: "UPDATE t SET payload = $5 WHERE topic = $2".to_string(),
         };
         assert!(config.validate().is_ok());
+        for bad_sql in [
+            "UPDATE t SET payload = $5 WHERE topic = $2; DROP TABLE t",
+            "UPDATE t SET payload = $5 WHERE topic = $2 -- comment",
+            "UPDATE t SET payload = $5 /* comment */ WHERE topic = $2",
+            "UPDATE t SET payload = $5\0 WHERE topic = $2",
+            "UPDATE t SET payload = 'unclosed $5",
+        ] {
+            config.query_mode = MssqlQueryMode::CustomUpsert {
+                sql_template: bad_sql.to_string(),
+            };
+            assert!(
+                config.validate().is_err(),
+                "expected invalid UPDATE sql_template to fail: {bad_sql:?}"
+            );
+        }
         config.query_mode = MssqlQueryMode::InsertJson;
 
         config.batch_size = Some(0);

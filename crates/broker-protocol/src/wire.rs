@@ -43,20 +43,31 @@ pub mod kind {
 pub mod prop {
     pub const PAYLOAD_FORMAT: u32 = 1;
     pub const MESSAGE_EXPIRY: u32 = 2;
+    pub const CONTENT_TYPE: u32 = 3;
+    pub const RESPONSE_TOPIC: u32 = 8;
+    pub const CORRELATION_DATA: u32 = 9;
     pub const SUBSCRIPTION_ID: u32 = 11;
     pub const SESSION_EXPIRY: u32 = 17;
     pub const ASSIGNED_CLIENT_ID: u32 = 18;
+    pub const SERVER_KEEP_ALIVE: u32 = 19;
     pub const WILL_DELAY_INTERVAL: u32 = 24;
     pub const AUTH_METHOD: u32 = 21;
     pub const AUTH_DATA: u32 = 22;
     pub const REQUEST_PROBLEM_INFO: u32 = 23;
     pub const REQUEST_RESPONSE_INFO: u32 = 25;
-    pub const REASON_STRING: u32 = 28;
+    pub const RESPONSE_INFORMATION: u32 = 26;
+    pub const SERVER_REFERENCE: u32 = 28;
+    pub const REASON_STRING: u32 = 31;
     pub const RECEIVE_MAXIMUM: u32 = 33;
     pub const TOPIC_ALIAS_MAXIMUM: u32 = 34;
     pub const TOPIC_ALIAS: u32 = 35;
+    pub const MAXIMUM_QOS: u32 = 36;
+    pub const RETAIN_AVAILABLE: u32 = 37;
     pub const USER_PROPERTY: u32 = 38;
     pub const MAXIMUM_PACKET_SIZE: u32 = 39;
+    pub const WILDCARD_SUBSCRIPTION_AVAILABLE: u32 = 40;
+    pub const SUBSCRIPTION_IDENTIFIERS_AVAILABLE: u32 = 41;
+    pub const SHARED_SUBSCRIPTION_AVAILABLE: u32 = 42;
 }
 
 /// MQTT 5.0 DISCONNECT reason code requesting will publication after the
@@ -68,6 +79,8 @@ pub const DISCONNECT_WITH_WILL: u8 = 0x04;
 pub enum WireError {
     /// The bytes do not agree with the specification.
     Malformed(&'static str),
+    /// The bytes violate a protocol rule.
+    Protocol(&'static str),
     /// The packet is correct, but this broker does not accept it.
     Unsupported(&'static str),
 }
@@ -76,6 +89,7 @@ impl fmt::Display for WireError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             WireError::Malformed(what) => write!(f, "malformed packet: {what}"),
+            WireError::Protocol(what) => write!(f, "protocol error: {what}"),
             WireError::Unsupported(what) => write!(f, "unsupported packet: {what}"),
         }
     }
@@ -92,6 +106,9 @@ pub fn decode_varint(buf: &[u8]) -> Result<Option<(u32, usize)>> {
     for (index, byte) in buf.iter().enumerate().take(4) {
         value |= u32::from(byte & 0x7F) << (7 * index);
         if byte & 0x80 == 0 {
+            if index > 0 && *byte == 0 {
+                return Err(WireError::Malformed("non-minimal variable byte integer"));
+            }
             return Ok(Some((value, index + 1)));
         }
     }
@@ -164,7 +181,7 @@ pub fn fixed_header(buf: &[u8]) -> Result<Option<FixedHeader>> {
         _ => return Err(WireError::Malformed("packet type 0 is reserved")),
     };
     if flags != expected {
-        return Err(WireError::Malformed("incorrect fixed header flags"));
+        return Err(WireError::Protocol("incorrect fixed header flags"));
     }
     Ok(Some(FixedHeader {
         kind,
@@ -233,6 +250,11 @@ impl<'a> Reader<'a> {
         if text.contains('\0') {
             return Err(WireError::Malformed("string contains a null character"));
         }
+        if text.chars().any(is_forbidden_mqtt_utf8_char) {
+            return Err(WireError::Malformed(
+                "string contains a forbidden control or non-character",
+            ));
+        }
         Ok(text)
     }
 
@@ -242,6 +264,19 @@ impl<'a> Reader<'a> {
         let len = self.varint()? as usize;
         self.take(len)
     }
+}
+
+/// Returns `true` when `ch` is a C0/C1 control character (`U+0001..=U+001F`,
+/// `U+007F..=U+009F`) or a Unicode non-character (`U+FDD0..=U+FDEF`, or any
+/// code point whose low 16 bits are `0xFFFE` or `0xFFFF` across planes
+/// `0x00..=0x10`), disallowed in MQTT UTF-8 strings per MQTT-1.5.4-3.
+fn is_forbidden_mqtt_utf8_char(ch: char) -> bool {
+    let cp = ch as u32;
+    (0x0001..=0x001F).contains(&cp)
+        || (0x007F..=0x009F).contains(&cp)
+        || (0xFDD0..=0xFDEF).contains(&cp)
+        || (cp & 0xFFFF) == 0xFFFE
+        || (cp & 0xFFFF) == 0xFFFF
 }
 
 /// One property value.
@@ -261,6 +296,14 @@ enum PropValue<'a> {
 /// size of the user properties have a limit.
 fn walk_properties<'a>(
     section: &'a [u8],
+    visit: impl FnMut(u32, PropValue<'a>) -> Result<()>,
+) -> Result<()> {
+    walk_properties_inner(section, true, visit)
+}
+
+fn walk_properties_inner<'a>(
+    section: &'a [u8],
+    enforce_user_bounds: bool,
     mut visit: impl FnMut(u32, PropValue<'a>) -> Result<()>,
 ) -> Result<()> {
     let mut reader = Reader::new(section);
@@ -283,11 +326,13 @@ fn walk_properties<'a>(
                 let key = reader.utf8()?;
                 let value = reader.utf8()?;
                 users += 1;
-                if users > MAX_USER_PROPS {
-                    return Err(WireError::Unsupported("too many user properties"));
-                }
-                if key.len() > MAX_PROP_STRING || value.len() > MAX_PROP_STRING {
-                    return Err(WireError::Unsupported("user property is too large"));
+                if enforce_user_bounds {
+                    if users > MAX_USER_PROPS {
+                        return Err(WireError::Unsupported("too many user properties"));
+                    }
+                    if key.len() > MAX_PROP_STRING || value.len() > MAX_PROP_STRING {
+                        return Err(WireError::Unsupported("user property is too large"));
+                    }
                 }
                 PropValue::Pair(key, value)
             }
@@ -299,10 +344,10 @@ fn walk_properties<'a>(
 }
 
 /// Sets `slot` one time. A property that is not a user property must
-/// not be in a section two times.
+/// not appear more than once in a section (MQTT 5.0 Protocol Error).
 fn set_once<T>(slot: &mut Option<T>, value: T) -> Result<()> {
     if slot.is_some() {
-        return Err(WireError::Malformed("property is in the section two times"));
+        return Err(WireError::Protocol("property is in the section two times"));
     }
     *slot = Some(value);
     Ok(())
@@ -316,6 +361,12 @@ pub struct Will {
     pub qos: u8,
     pub retain: bool,
     pub will_delay_interval: u32,
+    pub payload_format: u8,
+    pub message_expiry: Option<u32>,
+    pub content_type: Option<String>,
+    pub response_topic: Option<String>,
+    pub correlation_data: Option<Vec<u8>>,
+    pub user_properties: Vec<(String, String)>,
 }
 
 /// The properties of an MQTT 5 CONNECT packet. `None` means that the
@@ -384,23 +435,33 @@ pub fn decode_connect(body: &[u8]) -> Result<Connect> {
             (prop::SESSION_EXPIRY, PropValue::U32(v)) => set_once(&mut props.session_expiry, v),
             (prop::RECEIVE_MAXIMUM, PropValue::U16(v)) => {
                 if v == 0 {
-                    return Err(WireError::Malformed("receive maximum is 0"));
+                    return Err(WireError::Protocol("receive maximum is 0"));
                 }
                 set_once(&mut props.receive_maximum, v)
             }
             (prop::MAXIMUM_PACKET_SIZE, PropValue::U32(v)) => {
                 if v == 0 {
-                    return Err(WireError::Malformed("maximum packet size is 0"));
+                    return Err(WireError::Protocol("maximum packet size is 0"));
                 }
                 set_once(&mut props.maximum_packet_size, v)
             }
             (prop::TOPIC_ALIAS_MAXIMUM, PropValue::U16(v)) => {
                 set_once(&mut props.topic_alias_maximum, v)
             }
-            (prop::REQUEST_RESPONSE_INFO, PropValue::Byte(v)) if v <= 1 => {
+            (prop::REQUEST_RESPONSE_INFO, PropValue::Byte(v)) => {
+                if v > 1 {
+                    return Err(WireError::Protocol(
+                        "request response information is not 0 or 1",
+                    ));
+                }
                 set_once(&mut props.request_response_info, v)
             }
-            (prop::REQUEST_PROBLEM_INFO, PropValue::Byte(v)) if v <= 1 => {
+            (prop::REQUEST_PROBLEM_INFO, PropValue::Byte(v)) => {
+                if v > 1 {
+                    return Err(WireError::Protocol(
+                        "request problem information is not 0 or 1",
+                    ));
+                }
                 set_once(&mut props.request_problem_info, v)
             }
             (prop::AUTH_METHOD, PropValue::Text(v)) => {
@@ -413,6 +474,9 @@ pub fn decode_connect(body: &[u8]) -> Result<Connect> {
             }
             _ => Err(WireError::Malformed("property is not permitted in CONNECT")),
         })?;
+        if props.auth_data.is_some() && props.auth_method.is_none() {
+            return Err(WireError::Protocol("authentication data without a method"));
+        }
         Some(props)
     } else {
         None
@@ -420,21 +484,49 @@ pub fn decode_connect(body: &[u8]) -> Result<Connect> {
     let client_id = reader.utf8()?.to_string();
     let will = if will_flag {
         let mut will_delay_interval = None;
+        let mut payload_format = None;
+        let mut message_expiry = None;
+        let mut content_type = None;
+        let mut correlation_data = None;
+        let mut response_topic = None;
+        let mut user_properties = Vec::new();
         if level == 5 {
             let section = reader.properties()?;
-            walk_properties(section, |id, value| match (id, value) {
+            walk_properties_inner(section, false, |id, value| match (id, value) {
                 (prop::WILL_DELAY_INTERVAL, PropValue::U32(v)) => {
                     if will_delay_interval.is_some() {
-                        return Err(WireError::Malformed("duplicate will delay interval"));
+                        return Err(WireError::Protocol("duplicate will delay interval"));
                     }
                     will_delay_interval = Some(v);
                     Ok(())
                 }
-                (prop::PAYLOAD_FORMAT, PropValue::Byte(v)) if v <= 1 => Ok(()),
-                (prop::MESSAGE_EXPIRY, PropValue::U32(_)) => Ok(()),
-                (prop::USER_PROPERTY, PropValue::Pair(_, _)) => Ok(()),
-                // Content Type (3), Response Topic (8), Correlation Data (9)
-                (3, PropValue::Text(_)) | (8, PropValue::Text(_)) | (9, PropValue::Binary(_)) => {
+                (prop::PAYLOAD_FORMAT, PropValue::Byte(v)) if v <= 1 => {
+                    set_once(&mut payload_format, v)
+                }
+                (prop::PAYLOAD_FORMAT, PropValue::Byte(_)) => Err(WireError::Malformed(
+                    "will payload format indicator is not 0 or 1",
+                )),
+                (prop::MESSAGE_EXPIRY, PropValue::U32(v)) => set_once(&mut message_expiry, v),
+                (prop::CONTENT_TYPE, PropValue::Text(v)) => {
+                    set_once(&mut content_type, v.to_string())
+                }
+                (prop::CORRELATION_DATA, PropValue::Binary(v)) => {
+                    set_once(&mut correlation_data, v.to_vec())
+                }
+                (prop::RESPONSE_TOPIC, PropValue::Text(v)) => {
+                    set_once(&mut response_topic, v.to_string())?;
+                    if v.is_empty() {
+                        return Err(WireError::Malformed("will response topic is empty"));
+                    }
+                    if v.contains(['+', '#']) {
+                        return Err(WireError::Malformed(
+                            "will response topic contains a wildcard",
+                        ));
+                    }
+                    Ok(())
+                }
+                (prop::USER_PROPERTY, PropValue::Pair(k, v)) => {
+                    user_properties.push((k.to_string(), v.to_string()));
                     Ok(())
                 }
                 _ => Err(WireError::Malformed(
@@ -443,6 +535,9 @@ pub fn decode_connect(body: &[u8]) -> Result<Connect> {
             })?;
         }
         let topic = reader.utf8()?.to_string();
+        if topic.is_empty() || topic.contains(['+', '#']) {
+            return Err(WireError::Protocol("invalid will topic"));
+        }
         let payload = reader.binary()?.to_vec();
         Some(Will {
             topic,
@@ -450,6 +545,12 @@ pub fn decode_connect(body: &[u8]) -> Result<Connect> {
             qos: will_qos,
             retain: will_retain,
             will_delay_interval: will_delay_interval.unwrap_or(0),
+            payload_format: payload_format.unwrap_or(0),
+            message_expiry,
+            content_type,
+            response_topic,
+            correlation_data,
+            user_properties,
         })
     } else {
         None
@@ -497,6 +598,14 @@ pub struct Publish<'a> {
     pub payload_format: u8,
     /// Message Expiry Interval in seconds (0 when absent).
     pub message_expiry: u32,
+    /// True when Message Expiry Interval was explicitly present on the wire.
+    pub message_expiry_present: bool,
+    /// Content-Type property (UTF-8 string, when present).
+    pub content_type: Option<&'a str>,
+    /// Response-Topic property (UTF-8 string without wildcards, when present).
+    pub response_topic: Option<&'a str>,
+    /// Correlation-Data property (binary data, when present).
+    pub correlation_data: Option<&'a [u8]>,
     pub user_properties: Vec<(&'a str, &'a str)>,
     pub payload: &'a [u8],
 }
@@ -511,7 +620,7 @@ pub fn decode_publish(flags: u8, body: &[u8], level: u8) -> Result<Publish<'_>> 
         return Err(WireError::Malformed("QoS 3"));
     }
     if qos == 0 && dup {
-        return Err(WireError::Malformed("DUP with QoS 0"));
+        return Err(WireError::Protocol("DUP with QoS 0"));
     }
     let mut reader = Reader::new(body);
     let topic = reader.utf8()?;
@@ -527,32 +636,40 @@ pub fn decode_publish(flags: u8, body: &[u8], level: u8) -> Result<Publish<'_>> 
     let mut alias = None;
     let mut format = None;
     let mut expiry = None;
+    let mut content_type = None;
+    let mut response_topic = None;
+    let mut correlation_data = None;
     let mut users = Vec::new();
     if level == 5 {
         let section = reader.properties()?;
-        walk_properties(section, |id, value| match (id, value) {
+        walk_properties_inner(section, false, |id, value| match (id, value) {
             (prop::TOPIC_ALIAS, PropValue::U16(v)) => set_once(&mut alias, v),
             (prop::PAYLOAD_FORMAT, PropValue::Byte(v)) if v <= 1 => set_once(&mut format, v),
             (prop::MESSAGE_EXPIRY, PropValue::U32(v)) => set_once(&mut expiry, v),
+            (prop::CONTENT_TYPE, PropValue::Text(v)) => set_once(&mut content_type, v),
+            (prop::RESPONSE_TOPIC, PropValue::Text(v)) => set_once(&mut response_topic, v),
+            (prop::CORRELATION_DATA, PropValue::Binary(v)) => set_once(&mut correlation_data, v),
             (prop::USER_PROPERTY, PropValue::Pair(k, v)) => {
                 users.push((k, v));
                 Ok(())
             }
             // A client must not send a subscription identifier.
-            (prop::SUBSCRIPTION_ID, _) => Err(WireError::Malformed(
-                "subscription identifier from a client",
-            )),
-            // Content type, response topic and correlation data are
-            // correct in a PUBLISH. This broker does not forward them.
-            (3, PropValue::Text(_)) | (8, PropValue::Text(_)) | (9, PropValue::Binary(_)) => Ok(()),
+            (prop::SUBSCRIPTION_ID, _) => {
+                Err(WireError::Protocol("subscription identifier from a client"))
+            }
             _ => Err(WireError::Malformed("property is not permitted in PUBLISH")),
         })?;
     }
     if topic.is_empty() && alias.is_none() {
-        return Err(WireError::Malformed("empty topic without an alias"));
+        return Err(WireError::Protocol("empty topic without an alias"));
     }
     if topic.contains(['+', '#']) {
-        return Err(WireError::Malformed("wildcard in a topic name"));
+        return Err(WireError::Protocol("wildcard in a topic name"));
+    }
+    if let Some(rt) = response_topic {
+        if rt.contains(['+', '#']) {
+            return Err(WireError::Protocol("wildcard in response topic"));
+        }
     }
     Ok(Publish {
         dup,
@@ -563,6 +680,10 @@ pub fn decode_publish(flags: u8, body: &[u8], level: u8) -> Result<Publish<'_>> 
         alias,
         payload_format: format.unwrap_or(0),
         message_expiry: expiry.unwrap_or(0),
+        message_expiry_present: expiry.is_some(),
+        content_type,
+        response_topic,
+        correlation_data,
         user_properties: users,
         payload: reader.buf,
     })
@@ -593,7 +714,7 @@ pub fn decode_subscribe(body: &[u8], level: u8) -> Result<Subscribe<'_>> {
         walk_properties(section, |id, value| match (id, value) {
             (prop::SUBSCRIPTION_ID, PropValue::Varint(v)) => {
                 if v == 0 {
-                    return Err(WireError::Malformed("subscription identifier is 0"));
+                    return Err(WireError::Protocol("subscription identifier is 0"));
                 }
                 set_once(&mut subscription_id, v)
             }
@@ -605,17 +726,18 @@ pub fn decode_subscribe(body: &[u8], level: u8) -> Result<Subscribe<'_>> {
     }
     let mut filters = Vec::new();
     while !reader.is_empty() {
-        let bytes = reader.binary()?;
-        if bytes.is_empty() {
-            return Err(WireError::Malformed("empty topic filter"));
+        let filter = reader.utf8()?;
+        if filter.is_empty() {
+            return Err(WireError::Protocol("empty topic filter"));
         }
-        let filter =
-            std::str::from_utf8(bytes).map_err(|_| WireError::Malformed("string is not UTF-8"))?;
         let options = reader.u8()?;
+        if (level < 5 && options > 2) || (level == 5 && (options & 0x03) == 3) {
+            return Err(WireError::Malformed("subscribe QoS is higher than 2"));
+        }
         filters.push((filter, options));
     }
     if filters.is_empty() {
-        return Err(WireError::Malformed("SUBSCRIBE without a topic filter"));
+        return Err(WireError::Protocol("SUBSCRIBE without a topic filter"));
     }
     Ok(Subscribe {
         packet_id,
@@ -656,15 +778,27 @@ pub fn decode_unsubscribe(body: &[u8], level: u8) -> Result<Unsubscribe<'_>> {
         filters.push(filter);
     }
     if filters.is_empty() {
-        return Err(WireError::Malformed("UNSUBSCRIBE without a topic filter"));
+        return Err(WireError::Protocol("UNSUBSCRIBE without a topic filter"));
     }
     Ok(Unsubscribe { packet_id, filters })
+}
+
+/// Whether an MQTT 5.0 acknowledgement reason code is valid for `packet_kind`.
+fn valid_ack_reason(packet_kind: u8, reason: u8) -> bool {
+    match packet_kind {
+        kind::PUBACK | kind::PUBREC => matches!(
+            reason,
+            0x00 | 0x10 | 0x80 | 0x83 | 0x87 | 0x90 | 0x91 | 0x97 | 0x99
+        ),
+        kind::PUBREL | kind::PUBCOMP => matches!(reason, 0x00 | 0x92),
+        _ => false,
+    }
 }
 
 /// Decodes the body of PUBACK, PUBREC, PUBREL or PUBCOMP into the
 /// packet identifier and the reason code. The reason code is 0 when the
 /// packet does not carry one.
-pub fn decode_ack(body: &[u8], level: u8) -> Result<(u16, u8)> {
+pub fn decode_ack(packet_kind: u8, body: &[u8], level: u8) -> Result<(u16, u8)> {
     let mut reader = Reader::new(body);
     let packet_id = reader.u16()?;
     if packet_id == 0 {
@@ -677,10 +811,14 @@ pub fn decode_ack(body: &[u8], level: u8) -> Result<(u16, u8)> {
         return Err(WireError::Malformed("bytes after the packet identifier"));
     }
     let reason = reader.u8()?;
+    if !valid_ack_reason(packet_kind, reason) {
+        return Err(WireError::Protocol("invalid acknowledgement reason code"));
+    }
     if !reader.is_empty() {
         let section = reader.properties()?;
+        let mut reason_string = None;
         walk_properties(section, |id, value| match (id, value) {
-            (prop::REASON_STRING, PropValue::Text(_)) => Ok(()),
+            (prop::REASON_STRING, PropValue::Text(v)) => set_once(&mut reason_string, v),
             (prop::USER_PROPERTY, PropValue::Pair(_, _)) => Ok(()),
             _ => Err(WireError::Malformed(
                 "property is not permitted in an acknowledgement",
@@ -693,25 +831,59 @@ pub fn decode_ack(body: &[u8], level: u8) -> Result<(u16, u8)> {
     Ok((packet_id, reason))
 }
 
-/// Decodes the body of a DISCONNECT packet into its reason code. For
-/// protocol level 4 the body must be empty.
-pub fn decode_disconnect(body: &[u8], level: u8) -> Result<u8> {
+/// The decoded result of an MQTT 5 DISCONNECT packet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Disconnect {
+    pub reason: u8,
+    pub session_expiry: Option<u32>,
+}
+
+/// Whether a DISCONNECT reason code is valid per MQTT 5.0.
+fn valid_disconnect_reason(reason: u8) -> bool {
+    matches!(
+        reason,
+        0x00
+            | 0x04
+            | 0x80..=0x83
+            | 0x87
+            | 0x89
+            | 0x8B
+            | 0x8D..=0x90
+            | 0x93..=0xA2
+    )
+}
+
+/// Decodes the body of a client DISCONNECT packet. For protocol level 4
+/// the body must be empty. For protocol level 5 the reason code is
+/// validated, `SESSION_EXPIRY` and `REASON_STRING` may each appear at
+/// most once, and `SERVER_REFERENCE` is rejected as a protocol error.
+pub fn decode_disconnect(body: &[u8], level: u8) -> Result<Disconnect> {
     if body.is_empty() {
-        return Ok(0);
+        return Ok(Disconnect {
+            reason: 0,
+            session_expiry: None,
+        });
     }
     if level != 5 {
         return Err(WireError::Malformed("DISCONNECT with a body"));
     }
     let mut reader = Reader::new(body);
     let reason = reader.u8()?;
+    if !valid_disconnect_reason(reason) {
+        return Err(WireError::Protocol("invalid DISCONNECT reason code"));
+    }
+    let mut session_expiry = None;
+    let mut reason_string = None;
     if !reader.is_empty() {
         let section = reader.properties()?;
         walk_properties(section, |id, value| match (id, value) {
-            (prop::SESSION_EXPIRY, PropValue::U32(_)) => Ok(()),
-            (prop::REASON_STRING, PropValue::Text(_)) => Ok(()),
+            (prop::SESSION_EXPIRY, PropValue::U32(v)) => set_once(&mut session_expiry, v),
+            (prop::REASON_STRING, PropValue::Text(v)) => set_once(&mut reason_string, v),
+            // MQTT 5.0 section 3.14.2.2.5: Server Reference is server-to-client only.
+            (prop::SERVER_REFERENCE, PropValue::Text(_)) => Err(WireError::Protocol(
+                "server reference is not permitted from a client",
+            )),
             (prop::USER_PROPERTY, PropValue::Pair(_, _)) => Ok(()),
-            // Server Reference: correct, not used.
-            (31, PropValue::Text(_)) => Ok(()),
             _ => Err(WireError::Malformed(
                 "property is not permitted in DISCONNECT",
             )),
@@ -720,7 +892,10 @@ pub fn decode_disconnect(body: &[u8], level: u8) -> Result<u8> {
             return Err(WireError::Malformed("bytes after the properties"));
         }
     }
-    Ok(reason)
+    Ok(Disconnect {
+        reason,
+        session_expiry,
+    })
 }
 
 /// The properties of an MQTT 5 AUTH packet.
@@ -750,6 +925,9 @@ pub fn decode_auth(body: &[u8], level: u8) -> Result<Auth> {
     }
     let mut reader = Reader::new(body);
     let reason = reader.u8()?;
+    if !matches!(reason, 0x00 | 0x18 | 0x19) {
+        return Err(WireError::Protocol("invalid AUTH reason code"));
+    }
     let mut properties = AuthProperties::default();
     if !reader.is_empty() {
         let section = reader.properties()?;
@@ -812,7 +990,15 @@ pub struct ConnackProperties<'a> {
     pub receive_maximum: Option<u16>,
     pub maximum_packet_size: Option<u32>,
     pub topic_alias_maximum: Option<u16>,
+    pub server_keep_alive: Option<u16>,
     pub assigned_client_id: Option<&'a str>,
+    pub response_information: Option<&'a str>,
+    pub maximum_qos: Option<u8>,
+    pub retain_available: Option<bool>,
+    pub wildcard_subscription_available: Option<bool>,
+    pub subscription_identifiers_available: Option<bool>,
+    pub shared_subscription_available: Option<bool>,
+    pub server_reference: Option<&'a str>,
     pub reason_string: Option<&'a str>,
     pub auth_method: Option<&'a str>,
     pub auth_data: Option<&'a [u8]>,
@@ -843,8 +1029,41 @@ pub fn encode_connack_v5(
         section.push(prop::TOPIC_ALIAS_MAXIMUM as u8);
         section.extend_from_slice(&v.to_be_bytes());
     }
+    if let Some(v) = props.server_keep_alive {
+        section.push(prop::SERVER_KEEP_ALIVE as u8);
+        section.extend_from_slice(&v.to_be_bytes());
+    }
     if let Some(v) = props.assigned_client_id {
         section.push(prop::ASSIGNED_CLIENT_ID as u8);
+        put_binary(v.as_bytes(), &mut section);
+    }
+    if let Some(v) = props.response_information {
+        section.push(prop::RESPONSE_INFORMATION as u8);
+        put_binary(v.as_bytes(), &mut section);
+    }
+    // [MQTT-3.2.2-9]: Maximum QoS must be 0 or 1; omit when QoS 2 is supported.
+    if let Some(v) = props.maximum_qos.filter(|&q| q <= 1) {
+        section.push(prop::MAXIMUM_QOS as u8);
+        section.push(v);
+    }
+    if let Some(v) = props.retain_available {
+        section.push(prop::RETAIN_AVAILABLE as u8);
+        section.push(u8::from(v));
+    }
+    if let Some(v) = props.wildcard_subscription_available {
+        section.push(prop::WILDCARD_SUBSCRIPTION_AVAILABLE as u8);
+        section.push(u8::from(v));
+    }
+    if let Some(v) = props.subscription_identifiers_available {
+        section.push(prop::SUBSCRIPTION_IDENTIFIERS_AVAILABLE as u8);
+        section.push(u8::from(v));
+    }
+    if let Some(v) = props.shared_subscription_available {
+        section.push(prop::SHARED_SUBSCRIPTION_AVAILABLE as u8);
+        section.push(u8::from(v));
+    }
+    if let Some(v) = props.server_reference {
+        section.push(prop::SERVER_REFERENCE as u8);
         put_binary(v.as_bytes(), &mut section);
     }
     if let Some(v) = props.reason_string {
@@ -871,6 +1090,58 @@ pub fn encode_connack_v5(
     out.extend_from_slice(&section);
 }
 
+/// Appends an MQTT 5 CONNACK that respects the client `Maximum Packet Size`.
+/// When `client_max_packet_size > 0` and the encoded packet exceeds it, omit
+/// `user_properties` first and then `reason_string` (`[MQTT-3.2.2-19..20]`).
+pub fn encode_connack_v5_bounded(
+    session_present: bool,
+    reason: u8,
+    props: &ConnackProperties<'_>,
+    client_max_packet_size: u32,
+    out: &mut Vec<u8>,
+) {
+    if client_max_packet_size == 0 {
+        encode_connack_v5(session_present, reason, props, out);
+        return;
+    }
+    let limit = client_max_packet_size as usize;
+    let mut buf = Vec::new();
+    encode_connack_v5(session_present, reason, props, &mut buf);
+    if buf.len() <= limit {
+        out.extend_from_slice(&buf);
+        return;
+    }
+    let mut trimmed = props.clone();
+    if !trimmed.user_properties.is_empty() {
+        trimmed.user_properties = &[];
+        buf.clear();
+        encode_connack_v5(session_present, reason, &trimmed, &mut buf);
+        if buf.len() <= limit {
+            out.extend_from_slice(&buf);
+            return;
+        }
+    }
+    if trimmed.reason_string.is_some() {
+        trimmed.reason_string = None;
+        buf.clear();
+        encode_connack_v5(session_present, reason, &trimmed, &mut buf);
+        if buf.len() <= limit {
+            out.extend_from_slice(&buf);
+            return;
+        }
+    }
+    if reason != 0 {
+        buf.clear();
+        encode_connack_v5(
+            session_present,
+            reason,
+            &ConnackProperties::default(),
+            &mut buf,
+        );
+    }
+    out.extend_from_slice(&buf);
+}
+
 /// One PUBLISH to send to a client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishOut<'a> {
@@ -884,10 +1155,18 @@ pub struct PublishOut<'a> {
     pub alias: u16,
     /// Subscription identifier (0 = none). Sent only for protocol level 5.
     pub subscription_id: u32,
+    /// Multiple subscription identifiers (when overlapping subscriptions match). Sent only for protocol level 5.
+    pub subscription_ids: &'a [u32],
     /// Payload Format Indicator (0 = not sent).
     pub payload_format: u8,
-    /// Message Expiry Interval (0 = not sent).
-    pub message_expiry: u32,
+    /// Message Expiry Interval (`None` = not sent; `Some(0)` encodes explicit 0).
+    pub message_expiry: Option<u32>,
+    /// Content-Type property (UTF-8). Sent only for protocol level 5.
+    pub content_type: Option<&'a str>,
+    /// Response-Topic property (UTF-8). Sent only for protocol level 5.
+    pub response_topic: Option<&'a str>,
+    /// Correlation-Data property (binary). Sent only for protocol level 5.
+    pub correlation_data: Option<&'a [u8]>,
     /// User properties as raw UTF-8 pairs. Sent only for protocol level 5.
     pub user_properties: &'a [(Vec<u8>, Vec<u8>)],
     pub payload: &'a [u8],
@@ -906,14 +1185,29 @@ pub fn encode_publish(publish: &PublishOut<'_>, level: u8, out: &mut Vec<u8>) ->
         if publish.alias != 0 {
             section_len += 3;
         }
-        if publish.subscription_id != 0 {
+        if !publish.subscription_ids.is_empty() {
+            for &sub_id in publish.subscription_ids {
+                if sub_id != 0 && sub_id <= MAX_SUB_ID {
+                    section_len += 1 + varint_len(sub_id as usize);
+                }
+            }
+        } else if publish.subscription_id != 0 && publish.subscription_id <= MAX_SUB_ID {
             section_len += 1 + varint_len(publish.subscription_id as usize);
         }
         if publish.payload_format != 0 {
             section_len += 2;
         }
-        if publish.message_expiry != 0 {
+        if publish.message_expiry.is_some() {
             section_len += 5;
+        }
+        if let Some(ct) = publish.content_type {
+            section_len += 1 + 2 + ct.len();
+        }
+        if let Some(rt) = publish.response_topic {
+            section_len += 1 + 2 + rt.len();
+        }
+        if let Some(cd) = publish.correlation_data {
+            section_len += 1 + 2 + cd.len();
         }
         for (key, value) in publish.user_properties {
             section_len += 1 + 2 + key.len() + 2 + value.len();
@@ -946,7 +1240,14 @@ pub fn encode_publish(publish: &PublishOut<'_>, level: u8, out: &mut Vec<u8>) ->
             out.push(prop::TOPIC_ALIAS as u8);
             out.extend_from_slice(&publish.alias.to_be_bytes());
         }
-        if publish.subscription_id != 0 {
+        if !publish.subscription_ids.is_empty() {
+            for &sub_id in publish.subscription_ids {
+                if sub_id != 0 && sub_id <= MAX_SUB_ID {
+                    out.push(prop::SUBSCRIPTION_ID as u8);
+                    encode_varint(sub_id, out);
+                }
+            }
+        } else if publish.subscription_id != 0 && publish.subscription_id <= MAX_SUB_ID {
             out.push(prop::SUBSCRIPTION_ID as u8);
             encode_varint(publish.subscription_id, out);
         }
@@ -954,9 +1255,21 @@ pub fn encode_publish(publish: &PublishOut<'_>, level: u8, out: &mut Vec<u8>) ->
             out.push(prop::PAYLOAD_FORMAT as u8);
             out.push(publish.payload_format);
         }
-        if publish.message_expiry != 0 {
+        if let Some(expiry) = publish.message_expiry {
             out.push(prop::MESSAGE_EXPIRY as u8);
-            out.extend_from_slice(&publish.message_expiry.to_be_bytes());
+            out.extend_from_slice(&expiry.to_be_bytes());
+        }
+        if let Some(ct) = publish.content_type {
+            out.push(prop::CONTENT_TYPE as u8);
+            put_binary(ct.as_bytes(), out);
+        }
+        if let Some(rt) = publish.response_topic {
+            out.push(prop::RESPONSE_TOPIC as u8);
+            put_binary(rt.as_bytes(), out);
+        }
+        if let Some(cd) = publish.correlation_data {
+            out.push(prop::CORRELATION_DATA as u8);
+            put_binary(cd, out);
         }
         for (key, value) in publish.user_properties {
             out.push(prop::USER_PROPERTY as u8);
@@ -968,14 +1281,86 @@ pub fn encode_publish(publish: &PublishOut<'_>, level: u8, out: &mut Vec<u8>) ->
     Ok(())
 }
 
+/// Optional Reason String and User Properties for MQTT 5 response packets.
+/// Suppressed on packets other than PUBLISH, CONNACK, and DISCONNECT when
+/// `Request Problem Information` is 0 (`[MQTT-3.1.2-29]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProblemInfo<'a> {
+    pub reason_string: Option<&'a str>,
+    pub user_properties: &'a [(String, String)],
+}
+
+fn encode_problem_section(
+    problem: &ProblemInfo<'_>,
+    allow_problem_info: bool,
+    section: &mut Vec<u8>,
+) {
+    if !allow_problem_info {
+        return;
+    }
+    if let Some(reason) = problem.reason_string {
+        section.push(prop::REASON_STRING as u8);
+        put_binary(reason.as_bytes(), section);
+    }
+    for (key, value) in problem.user_properties {
+        section.push(prop::USER_PROPERTY as u8);
+        put_binary(key.as_bytes(), section);
+        put_binary(value.as_bytes(), section);
+    }
+}
+
+/// Appends an MQTT 5 SUBACK, omitting problem information when
+/// `allow_problem_info` is `false` (`[MQTT-3.1.2-29]`).
+pub fn encode_suback_v5(
+    packet_id: u16,
+    codes: &[u8],
+    problem: &ProblemInfo<'_>,
+    allow_problem_info: bool,
+    out: &mut Vec<u8>,
+) {
+    let mut section = Vec::new();
+    encode_problem_section(problem, allow_problem_info, &mut section);
+    put_fixed_header(
+        0x90,
+        2 + varint_len(section.len()) + section.len() + codes.len(),
+        out,
+    );
+    out.extend_from_slice(&packet_id.to_be_bytes());
+    encode_varint(section.len() as u32, out);
+    out.extend_from_slice(&section);
+    out.extend_from_slice(codes);
+}
+
 /// Appends a SUBACK. `codes` has one byte for each filter.
 pub fn encode_suback(packet_id: u16, codes: &[u8], level: u8, out: &mut Vec<u8>) {
-    let props_len = usize::from(level == 5);
-    put_fixed_header(0x90, 2 + props_len + codes.len(), out);
-    out.extend_from_slice(&packet_id.to_be_bytes());
     if level == 5 {
-        out.push(0);
+        encode_suback_v5(packet_id, codes, &ProblemInfo::default(), true, out);
+        return;
     }
+    put_fixed_header(0x90, 2 + codes.len(), out);
+    out.extend_from_slice(&packet_id.to_be_bytes());
+    out.extend_from_slice(codes);
+}
+
+/// Appends an MQTT 5 UNSUBACK, omitting problem information when
+/// `allow_problem_info` is `false` (`[MQTT-3.1.2-29]`).
+pub fn encode_unsuback_v5(
+    packet_id: u16,
+    codes: &[u8],
+    problem: &ProblemInfo<'_>,
+    allow_problem_info: bool,
+    out: &mut Vec<u8>,
+) {
+    let mut section = Vec::new();
+    encode_problem_section(problem, allow_problem_info, &mut section);
+    put_fixed_header(
+        0xB0,
+        2 + varint_len(section.len()) + section.len() + codes.len(),
+        out,
+    );
+    out.extend_from_slice(&packet_id.to_be_bytes());
+    encode_varint(section.len() as u32, out);
+    out.extend_from_slice(&section);
     out.extend_from_slice(codes);
 }
 
@@ -983,12 +1368,43 @@ pub fn encode_suback(packet_id: u16, codes: &[u8], level: u8, out: &mut Vec<u8>)
 /// code for each filter. Protocol level 4 has no codes.
 pub fn encode_unsuback(packet_id: u16, codes: &[u8], level: u8, out: &mut Vec<u8>) {
     if level == 5 {
-        put_fixed_header(0xB0, 2 + 1 + codes.len(), out);
-        out.extend_from_slice(&packet_id.to_be_bytes());
-        out.push(0);
-        out.extend_from_slice(codes);
+        encode_unsuback_v5(packet_id, codes, &ProblemInfo::default(), true, out);
     } else {
         out.extend_from_slice(&[0xB0, 0x02]);
+        out.extend_from_slice(&packet_id.to_be_bytes());
+    }
+}
+
+/// Appends an MQTT 5 PUBACK, PUBREC, PUBREL, or PUBCOMP, omitting problem
+/// information when `allow_problem_info` is `false` (`[MQTT-3.1.2-29]`).
+pub fn encode_ack_v5(
+    packet_kind: u8,
+    packet_id: u16,
+    reason: u8,
+    problem: &ProblemInfo<'_>,
+    allow_problem_info: bool,
+    out: &mut Vec<u8>,
+) {
+    let flags = if packet_kind == kind::PUBREL {
+        0x02
+    } else {
+        0x00
+    };
+    let first = (packet_kind << 4) | flags;
+    let mut section = Vec::new();
+    encode_problem_section(problem, allow_problem_info, &mut section);
+    if !section.is_empty() {
+        put_fixed_header(first, 3 + varint_len(section.len()) + section.len(), out);
+        out.extend_from_slice(&packet_id.to_be_bytes());
+        out.push(reason);
+        encode_varint(section.len() as u32, out);
+        out.extend_from_slice(&section);
+    } else if reason != 0 {
+        out.extend_from_slice(&[first, 0x03]);
+        out.extend_from_slice(&packet_id.to_be_bytes());
+        out.push(reason);
+    } else {
+        out.extend_from_slice(&[first, 0x02]);
         out.extend_from_slice(&packet_id.to_be_bytes());
     }
 }
@@ -997,20 +1413,25 @@ pub fn encode_unsuback(packet_id: u16, codes: &[u8], level: u8, out: &mut Vec<u8
 /// the constants in [`kind`]. A reason code other than 0 is sent only
 /// for protocol level 5.
 pub fn encode_ack(packet_kind: u8, packet_id: u16, reason: u8, level: u8, out: &mut Vec<u8>) {
+    if level == 5 {
+        encode_ack_v5(
+            packet_kind,
+            packet_id,
+            reason,
+            &ProblemInfo::default(),
+            true,
+            out,
+        );
+        return;
+    }
     let flags = if packet_kind == kind::PUBREL {
         0x02
     } else {
         0x00
     };
     let first = (packet_kind << 4) | flags;
-    if level == 5 && reason != 0 {
-        out.extend_from_slice(&[first, 0x03]);
-        out.extend_from_slice(&packet_id.to_be_bytes());
-        out.push(reason);
-    } else {
-        out.extend_from_slice(&[first, 0x02]);
-        out.extend_from_slice(&packet_id.to_be_bytes());
-    }
+    out.extend_from_slice(&[first, 0x02]);
+    out.extend_from_slice(&packet_id.to_be_bytes());
 }
 
 /// Appends a PINGRESP.
@@ -1084,7 +1505,9 @@ mod tests {
             let _ = decode_publish(first & 0x0F, body, level);
             let _ = decode_subscribe(body, level);
             let _ = decode_unsubscribe(body, level);
-            let _ = decode_ack(body, level);
+            for ack_kind in [kind::PUBACK, kind::PUBREC, kind::PUBREL, kind::PUBCOMP] {
+                let _ = decode_ack(ack_kind, body, level);
+            }
             let _ = decode_disconnect(body, level);
         }
     }
@@ -1194,6 +1617,12 @@ mod tests {
                 qos: 1,
                 retain: true,
                 will_delay_interval: 0,
+                payload_format: 0,
+                message_expiry: None,
+                content_type: None,
+                response_topic: None,
+                correlation_data: None,
+                user_properties: Vec::new(),
             })
         );
         assert_eq!(connect.username.as_deref(), Some("u"));
@@ -1258,8 +1687,12 @@ mod tests {
                 packet_id: 7,
                 alias: 0,
                 subscription_id: 0,
+                subscription_ids: &[],
                 payload_format: 0,
-                message_expiry: 0,
+                content_type: None,
+                response_topic: None,
+                correlation_data: None,
+                message_expiry: None,
                 user_properties: &[],
                 payload: b"hello",
             },
@@ -1290,8 +1723,12 @@ mod tests {
             packet_id: 0,
             alias: 0,
             subscription_id: 0,
+            subscription_ids: &[],
             payload_format: 0,
-            message_expiry: 0,
+            content_type: None,
+            response_topic: None,
+            correlation_data: None,
+            message_expiry: None,
             user_properties: &[],
             payload: b"hi",
         };
@@ -1308,7 +1745,7 @@ mod tests {
                 alias: 3,
                 subscription_id: 200,
                 payload_format: 1,
-                message_expiry: 60,
+                message_expiry: Some(60),
                 user_properties: &users,
                 ..base.clone()
             },
@@ -1401,11 +1838,17 @@ mod tests {
 
     #[test]
     fn acknowledgements() {
-        assert_eq!(decode_ack(&[0, 7], 4).unwrap(), (7, 0));
-        assert_eq!(decode_ack(&[0, 7, 0x10], 5).unwrap(), (7, 0x10));
-        assert_eq!(decode_ack(&[0, 7, 0x10, 0], 5).unwrap(), (7, 0x10));
-        assert!(decode_ack(&[0, 7, 0], 4).is_err());
-        assert!(decode_ack(&[0, 0], 4).is_err());
+        assert_eq!(decode_ack(kind::PUBACK, &[0, 7], 4).unwrap(), (7, 0));
+        assert_eq!(
+            decode_ack(kind::PUBACK, &[0, 7, 0x10], 5).unwrap(),
+            (7, 0x10)
+        );
+        assert_eq!(
+            decode_ack(kind::PUBREC, &[0, 7, 0x10, 0], 5).unwrap(),
+            (7, 0x10)
+        );
+        assert!(decode_ack(kind::PUBACK, &[0, 7, 0], 4).is_err());
+        assert!(decode_ack(kind::PUBACK, &[0, 0], 4).is_err());
         let mut out = Vec::new();
         encode_ack(kind::PUBACK, 7, 0, 4, &mut out);
         encode_ack(kind::PUBREL, 7, 0, 5, &mut out);
@@ -1451,9 +1894,27 @@ mod tests {
         encode_disconnect_v5(0, &mut out);
         assert_eq!(out, [0xD0, 0, 0xE0, 1, 0x94, 0xE0, 0]);
 
-        assert_eq!(decode_disconnect(&[], 4).unwrap(), 0);
-        assert_eq!(decode_disconnect(&[4], 5).unwrap(), 4);
-        assert_eq!(decode_disconnect(&[4, 0], 5).unwrap(), 4);
+        assert_eq!(
+            decode_disconnect(&[], 4).unwrap(),
+            Disconnect {
+                reason: 0,
+                session_expiry: None
+            }
+        );
+        assert_eq!(
+            decode_disconnect(&[4], 5).unwrap(),
+            Disconnect {
+                reason: 4,
+                session_expiry: None
+            }
+        );
+        assert_eq!(
+            decode_disconnect(&[4, 0], 5).unwrap(),
+            Disconnect {
+                reason: 4,
+                session_expiry: None
+            }
+        );
         assert!(decode_disconnect(&[4], 4).is_err());
     }
 
@@ -1685,7 +2146,7 @@ mod tests {
         dup.extend_from_slice(&[0x00, 0x01, b'w', 0x00, 0x01, b'x']);
         assert_eq!(
             decode_connect(&dup),
-            Err(WireError::Malformed("duplicate will delay interval"))
+            Err(WireError::Protocol("duplicate will delay interval"))
         );
 
         let mut trunc = Vec::new();
@@ -1712,8 +2173,12 @@ mod tests {
                 packet_id: 0,
                 alias: 0,
                 subscription_id: 0,
+                subscription_ids: &[],
                 payload_format: 0,
-                message_expiry: 0,
+                message_expiry: None,
+                content_type: None,
+                response_topic: None,
+                correlation_data: None,
                 user_properties: &[],
                 payload: &payload,
             },
@@ -1723,5 +2188,536 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, WireError::Malformed(_)));
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn varint_rejects_non_minimal_encodings() {
+        for overlong in [
+            &[0x80u8, 0x00][..],
+            &[0x81, 0x00],
+            &[0xFF, 0x00],
+            &[0x80, 0x80, 0x00],
+            &[0x80, 0x80, 0x80, 0x00],
+        ] {
+            assert_eq!(
+                decode_varint(overlong),
+                Err(WireError::Malformed("non-minimal variable byte integer")),
+                "overlong varint {overlong:?} must be rejected as malformed"
+            );
+        }
+        // Minimal multi-byte encodings stay accepted.
+        assert_eq!(decode_varint(&[0x00]).unwrap(), Some((0, 1)));
+        assert_eq!(decode_varint(&[0x80, 0x01]).unwrap(), Some((128, 2)));
+        assert_eq!(
+            decode_varint(&[0x80, 0x80, 0x01]).unwrap(),
+            Some((16_384, 3))
+        );
+        assert_eq!(
+            decode_varint(&[0x80, 0x80, 0x80, 0x01]).unwrap(),
+            Some((2_097_152, 4))
+        );
+    }
+
+    #[test]
+    fn connect_validates_will_topic_for_all_levels() {
+        // v3.1.1 with empty will topic and wildcard will topics.
+        for bad_topic in ["", "a/#", "a/+/b"] {
+            let mut body = vec![0, 4, b'M', b'Q', b'T', b'T', 4, 0x06, 0, 30];
+            body.extend_from_slice(&[0, 2, b'c', b'1']);
+            body.extend_from_slice(&(bad_topic.len() as u16).to_be_bytes());
+            body.extend_from_slice(bad_topic.as_bytes());
+            body.extend_from_slice(&[0, 1, b'x']);
+            assert_eq!(
+                decode_connect(&body),
+                Err(WireError::Protocol("invalid will topic")),
+                "v3.1.1 will topic {bad_topic:?} must fail"
+            );
+        }
+        // v3.1 with wildcard will topic.
+        let mut body_v31 = vec![0, 6, b'M', b'Q', b'I', b's', b'd', b'p', 3, 0x06, 0, 30];
+        body_v31.extend_from_slice(&[0, 2, b'c', b'1']);
+        body_v31.extend_from_slice(&[0, 3, b'a', b'/', b'#']);
+        body_v31.extend_from_slice(&[0, 1, b'x']);
+        assert_eq!(
+            decode_connect(&body_v31),
+            Err(WireError::Protocol("invalid will topic"))
+        );
+        // v5 with wildcard will topic.
+        let mut body_v5 = vec![0, 4, b'M', b'Q', b'T', b'T', 5, 0x06, 0, 30, 0];
+        body_v5.extend_from_slice(&[0, 2, b'c', b'1', 0]);
+        body_v5.extend_from_slice(&[0, 3, b'a', b'/', b'+']);
+        body_v5.extend_from_slice(&[0, 1, b'x']);
+        assert_eq!(
+            decode_connect(&body_v5),
+            Err(WireError::Protocol("invalid will topic"))
+        );
+    }
+
+    #[test]
+    fn v5_duplicate_and_invalid_properties_return_protocol_error() {
+        // RECEIVE_MAXIMUM == 0 -> Protocol
+        let body = [
+            0, 4, b'M', b'Q', b'T', b'T', 5, 0x02, 0, 0, 3, 33, 0, 0, 0, 0,
+        ];
+        assert!(matches!(decode_connect(&body), Err(WireError::Protocol(_))));
+        // MAXIMUM_PACKET_SIZE == 0 -> Protocol
+        let body = [
+            0, 4, b'M', b'Q', b'T', b'T', 5, 0x02, 0, 0, 5, 39, 0, 0, 0, 0, 0, 0,
+        ];
+        assert!(matches!(decode_connect(&body), Err(WireError::Protocol(_))));
+        // REQUEST_RESPONSE_INFO > 1 -> Protocol
+        let body = [0, 4, b'M', b'Q', b'T', b'T', 5, 0x02, 0, 0, 2, 25, 2, 0, 0];
+        assert!(matches!(decode_connect(&body), Err(WireError::Protocol(_))));
+        // REQUEST_PROBLEM_INFO > 1 -> Protocol
+        let body = [0, 4, b'M', b'Q', b'T', b'T', 5, 0x02, 0, 0, 2, 23, 2, 0, 0];
+        assert!(matches!(decode_connect(&body), Err(WireError::Protocol(_))));
+        // AUTH_DATA without AUTH_METHOD -> Protocol
+        let body = [
+            0, 4, b'M', b'Q', b'T', b'T', 5, 0x02, 0, 0, 4, 22, 0, 1, b'x', 0, 0,
+        ];
+        assert_eq!(
+            decode_connect(&body),
+            Err(WireError::Protocol("authentication data without a method"))
+        );
+        // Duplicate CONNECT property -> Protocol
+        let body = [
+            0, 4, b'M', b'Q', b'T', b'T', 5, 0x02, 0, 0, 6, 33, 0, 1, 33, 0, 2, 0, 0,
+        ];
+        assert!(matches!(decode_connect(&body), Err(WireError::Protocol(_))));
+        // Duplicate PUBLISH property -> Protocol
+        let pub_dup = [0, 1, b't', 4, 1, 0, 1, 0];
+        assert!(matches!(
+            decode_publish(0, &pub_dup, 5),
+            Err(WireError::Protocol(_))
+        ));
+        // SUBSCRIBE SUBSCRIPTION_ID == 0 and duplicate -> Protocol
+        let sub_zero = [0, 1, 2, 11, 0, 0, 1, b't', 0];
+        assert!(matches!(
+            decode_subscribe(&sub_zero, 5),
+            Err(WireError::Protocol(_))
+        ));
+        let sub_dup = [0, 1, 4, 11, 1, 11, 2, 0, 1, b't', 0];
+        assert!(matches!(
+            decode_subscribe(&sub_dup, 5),
+            Err(WireError::Protocol(_))
+        ));
+        // Duplicate REASON_STRING in ACK -> Protocol
+        let ack_dup = [0, 7, 0x00, 8, 31, 0, 1, b'a', 31, 0, 1, b'b'];
+        assert!(matches!(
+            decode_ack(kind::PUBACK, &ack_dup, 5),
+            Err(WireError::Protocol(_))
+        ));
+    }
+
+    #[test]
+    fn ack_and_auth_reason_code_tables_enforced() {
+        for ack_kind in [kind::PUBACK, kind::PUBREC] {
+            for valid in [0x00u8, 0x10, 0x80, 0x83, 0x87, 0x90, 0x91, 0x97, 0x99] {
+                assert_eq!(
+                    decode_ack(ack_kind, &[0, 5, valid], 5),
+                    Ok((5, valid)),
+                    "kind {ack_kind} must accept reason {valid:#04x}"
+                );
+            }
+            for invalid in [0x01u8, 0x04, 0x18, 0x81, 0x82, 0x92, 0xFF] {
+                assert_eq!(
+                    decode_ack(ack_kind, &[0, 5, invalid], 5),
+                    Err(WireError::Protocol("invalid acknowledgement reason code")),
+                    "kind {ack_kind} must reject reason {invalid:#04x}"
+                );
+            }
+        }
+        for ack_kind in [kind::PUBREL, kind::PUBCOMP] {
+            for valid in [0x00u8, 0x92] {
+                assert_eq!(
+                    decode_ack(ack_kind, &[0, 5, valid], 5),
+                    Ok((5, valid)),
+                    "kind {ack_kind} must accept reason {valid:#04x}"
+                );
+            }
+            for invalid in [0x10u8, 0x80, 0x83, 0x87, 0x90, 0x91, 0x97, 0x99, 0xFF] {
+                assert_eq!(
+                    decode_ack(ack_kind, &[0, 5, invalid], 5),
+                    Err(WireError::Protocol("invalid acknowledgement reason code")),
+                    "kind {ack_kind} must reject reason {invalid:#04x}"
+                );
+            }
+        }
+        for valid in [0x00u8, 0x18, 0x19] {
+            assert_eq!(
+                decode_auth(&[valid, 0], 5)
+                    .expect("valid AUTH reason")
+                    .reason,
+                valid
+            );
+        }
+        for invalid in [0x01u8, 0x04, 0x10, 0x80, 0x82, 0x87, 0xFF] {
+            assert_eq!(
+                decode_auth(&[invalid, 0], 5),
+                Err(WireError::Protocol("invalid AUTH reason code")),
+                "AUTH must reject reason {invalid:#04x}"
+            );
+        }
+    }
+
+    #[test]
+    fn disconnect_rejects_client_server_reference() {
+        // Reason 0x00, props len 5, SERVER_REFERENCE (0x1C), "s1"
+        let body = [0x00, 5, 0x1C, 0, 2, b's', b'1'];
+        assert_eq!(
+            decode_disconnect(&body, 5),
+            Err(WireError::Protocol(
+                "server reference is not permitted from a client"
+            ))
+        );
+    }
+
+    #[test]
+    fn connack_v5_encodes_optional_server_capability_properties() {
+        let mut out = Vec::new();
+        encode_connack_v5(
+            false,
+            0,
+            &ConnackProperties {
+                server_keep_alive: Some(120),
+                response_information: Some("reply/base"),
+                maximum_qos: Some(1),
+                retain_available: Some(true),
+                wildcard_subscription_available: Some(false),
+                subscription_identifiers_available: Some(true),
+                shared_subscription_available: Some(false),
+                server_reference: Some("mqtt-backup.example"),
+                ..ConnackProperties::default()
+            },
+            &mut out,
+        );
+        let (header, body) = body_of(&out);
+        assert_eq!(header.kind, kind::CONNACK);
+        assert_eq!(body[0], 0);
+        assert_eq!(body[1], 0);
+        let (prop_len, used) = decode_varint(&body[2..]).unwrap().unwrap();
+        let section = &body[2 + used..2 + used + prop_len as usize];
+        let mut seen = Vec::new();
+        walk_properties(section, |id, val| {
+            match (id, val) {
+                (prop::SERVER_KEEP_ALIVE, PropValue::U16(v)) => {
+                    assert_eq!(v, 120);
+                    seen.push(id);
+                }
+                (prop::RESPONSE_INFORMATION, PropValue::Text(v)) => {
+                    assert_eq!(v, "reply/base");
+                    seen.push(id);
+                }
+                (prop::MAXIMUM_QOS, PropValue::Byte(v)) => {
+                    assert_eq!(v, 1);
+                    seen.push(id);
+                }
+                (prop::RETAIN_AVAILABLE, PropValue::Byte(v)) => {
+                    assert_eq!(v, 1);
+                    seen.push(id);
+                }
+                (prop::WILDCARD_SUBSCRIPTION_AVAILABLE, PropValue::Byte(v)) => {
+                    assert_eq!(v, 0);
+                    seen.push(id);
+                }
+                (prop::SUBSCRIPTION_IDENTIFIERS_AVAILABLE, PropValue::Byte(v)) => {
+                    assert_eq!(v, 1);
+                    seen.push(id);
+                }
+                (prop::SHARED_SUBSCRIPTION_AVAILABLE, PropValue::Byte(v)) => {
+                    assert_eq!(v, 0);
+                    seen.push(id);
+                }
+                (prop::SERVER_REFERENCE, PropValue::Text(v)) => {
+                    assert_eq!(v, "mqtt-backup.example");
+                    seen.push(id);
+                }
+                _ => panic!("unexpected property id {id}"),
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                prop::SERVER_KEEP_ALIVE,
+                prop::RESPONSE_INFORMATION,
+                prop::MAXIMUM_QOS,
+                prop::RETAIN_AVAILABLE,
+                prop::WILDCARD_SUBSCRIPTION_AVAILABLE,
+                prop::SUBSCRIPTION_IDENTIFIERS_AVAILABLE,
+                prop::SHARED_SUBSCRIPTION_AVAILABLE,
+                prop::SERVER_REFERENCE,
+            ]
+        );
+
+        // [MQTT-3.2.2-9]: Maximum QoS value 2 must not be emitted on the wire.
+        let mut qos2_out = Vec::new();
+        encode_connack_v5(
+            false,
+            0,
+            &ConnackProperties {
+                maximum_qos: Some(2),
+                ..ConnackProperties::default()
+            },
+            &mut qos2_out,
+        );
+        assert_eq!(qos2_out, [0x20, 0x03, 0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn connack_v5_bounded_drops_user_properties_then_reason_string() {
+        let users = vec![("trace".to_string(), "1234567890abcdef".to_string())];
+        let props = ConnackProperties {
+            receive_maximum: Some(100),
+            maximum_packet_size: Some(65536),
+            reason_string: Some("Bad User Name or Password"),
+            user_properties: &users,
+            ..ConnackProperties::default()
+        };
+        let mut full = Vec::new();
+        encode_connack_v5(false, 0x86, &props, &mut full);
+
+        let mut no_users = Vec::new();
+        encode_connack_v5(
+            false,
+            0x86,
+            &ConnackProperties {
+                user_properties: &[],
+                ..props.clone()
+            },
+            &mut no_users,
+        );
+        let mut no_reason = Vec::new();
+        encode_connack_v5(
+            false,
+            0x86,
+            &ConnackProperties {
+                user_properties: &[],
+                reason_string: None,
+                ..props.clone()
+            },
+            &mut no_reason,
+        );
+        assert!(no_reason.len() < no_users.len() && no_users.len() < full.len());
+
+        // Cap fits reason string without user properties: drops user properties only.
+        let mut bounded_mid = Vec::new();
+        encode_connack_v5_bounded(false, 0x86, &props, no_users.len() as u32, &mut bounded_mid);
+        assert_eq!(bounded_mid, no_users);
+
+        // Cap excludes both user properties and reason string: drops both.
+        let mut bounded_small = Vec::new();
+        encode_connack_v5_bounded(
+            false,
+            0x86,
+            &props,
+            no_reason.len() as u32,
+            &mut bounded_small,
+        );
+        assert_eq!(bounded_small, no_reason);
+
+        // Tiny cap (8 bytes): drops optional properties so minimal 5-byte failure CONNACK fits.
+        let mut bounded_tiny = Vec::new();
+        encode_connack_v5_bounded(false, 0x86, &props, 8, &mut bounded_tiny);
+        assert_eq!(bounded_tiny, [0x20, 0x03, 0x00, 0x86, 0x00]);
+    }
+
+    #[test]
+    fn request_problem_info_suppresses_ack_suback_unsuback_problem_props() {
+        let users = vec![("k".to_string(), "v".to_string())];
+        let problem = ProblemInfo {
+            reason_string: Some("denied"),
+            user_properties: &users,
+        };
+
+        let mut ack_allowed = Vec::new();
+        encode_ack_v5(kind::PUBACK, 7, 0x87, &problem, true, &mut ack_allowed);
+        assert!(ack_allowed.len() > 5);
+
+        let mut ack_suppressed = Vec::new();
+        encode_ack_v5(kind::PUBACK, 7, 0x87, &problem, false, &mut ack_suppressed);
+        assert_eq!(ack_suppressed, [0x40, 0x03, 0x00, 0x07, 0x87]);
+
+        let mut sub_allowed = Vec::new();
+        encode_suback_v5(9, &[0x87], &problem, true, &mut sub_allowed);
+        assert!(sub_allowed.len() > 6);
+
+        let mut sub_suppressed = Vec::new();
+        encode_suback_v5(9, &[0x87], &problem, false, &mut sub_suppressed);
+        assert_eq!(sub_suppressed, [0x90, 0x04, 0x00, 0x09, 0x00, 0x87]);
+
+        let mut unsub_allowed = Vec::new();
+        encode_unsuback_v5(10, &[0x87], &problem, true, &mut unsub_allowed);
+        assert!(unsub_allowed.len() > 6);
+
+        let mut unsub_suppressed = Vec::new();
+        encode_unsuback_v5(10, &[0x87], &problem, false, &mut unsub_suppressed);
+        assert_eq!(unsub_suppressed, [0xB0, 0x04, 0x00, 0x0A, 0x00, 0x87]);
+    }
+
+    #[test]
+    fn decodes_all_will_properties_in_order() {
+        let mut will_props = Vec::new();
+        will_props.extend_from_slice(&[prop::WILL_DELAY_INTERVAL as u8, 0, 0, 0, 5]);
+        will_props.extend_from_slice(&[prop::PAYLOAD_FORMAT as u8, 1]);
+        will_props.extend_from_slice(&[prop::MESSAGE_EXPIRY as u8, 0, 0, 0, 120]);
+        will_props.extend_from_slice(&[prop::CONTENT_TYPE as u8, 0, 10]);
+        will_props.extend_from_slice(b"text/plain");
+        will_props.extend_from_slice(&[prop::RESPONSE_TOPIC as u8, 0, 7]);
+        will_props.extend_from_slice(b"resp/w1");
+        will_props.extend_from_slice(&[prop::CORRELATION_DATA as u8, 0, 4, 0xDE, 0xAD, 0xBE, 0xEF]);
+        will_props.extend_from_slice(&[prop::USER_PROPERTY as u8, 0, 1, b'k', 0, 1, b'1']);
+        will_props.extend_from_slice(&[prop::USER_PROPERTY as u8, 0, 1, b'k', 0, 1, b'2']);
+        will_props.extend_from_slice(&[prop::USER_PROPERTY as u8, 0, 1, b'a', 0, 1, b'z']);
+
+        let mut body = vec![0x00, 0x04, b'M', b'Q', b'T', b'T', 5, 0x06, 0x00, 30, 0];
+        body.extend_from_slice(&[0x00, 0x02, b'c', b'1']);
+        encode_varint(will_props.len() as u32, &mut body);
+        body.extend_from_slice(&will_props);
+        body.extend_from_slice(&[0x00, 0x04]);
+        body.extend_from_slice(b"w/t1");
+        body.extend_from_slice(&[0x00, 0x03]);
+        body.extend_from_slice(b"bye");
+
+        let connect = decode_connect(&body).expect("valid connect with full will props");
+        let will = connect.will.expect("will");
+        assert_eq!(will.will_delay_interval, 5);
+        assert_eq!(will.payload_format, 1);
+        assert_eq!(will.message_expiry, Some(120));
+        assert_eq!(will.content_type.as_deref(), Some("text/plain"));
+        assert_eq!(will.response_topic.as_deref(), Some("resp/w1"));
+        assert_eq!(
+            will.correlation_data.as_deref(),
+            Some(&[0xDE, 0xAD, 0xBE, 0xEF][..])
+        );
+        assert_eq!(
+            will.user_properties,
+            vec![
+                ("k".to_string(), "1".to_string()),
+                ("k".to_string(), "2".to_string()),
+                ("a".to_string(), "z".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn encode_publish_explicit_zero_message_expiry() {
+        let mut out = Vec::new();
+        encode_publish(
+            &PublishOut {
+                dup: false,
+                qos: 0,
+                retain: false,
+                topic: "t",
+                packet_id: 0,
+                alias: 0,
+                subscription_id: 0,
+                subscription_ids: &[],
+                payload_format: 0,
+                message_expiry: Some(0),
+                content_type: None,
+                response_topic: None,
+                correlation_data: None,
+                user_properties: &[],
+                payload: b"x",
+            },
+            5,
+            &mut out,
+        )
+        .expect("encode");
+        let (header, body) = body_of(&out);
+        assert_eq!(&body[3..9], &[5, 0x02, 0x00, 0x00, 0x00, 0x00]);
+        let decoded = decode_publish(header.flags, body, 5).expect("decode");
+        assert_eq!(decoded.message_expiry, 0);
+        assert!(decoded.message_expiry_present);
+    }
+
+    #[test]
+    fn decode_publish_allows_large_and_many_user_properties() {
+        let big_val = "v".repeat(2048);
+        let users: Vec<(Vec<u8>, Vec<u8>)> = (0..20)
+            .map(|i| (format!("k{i}").into_bytes(), big_val.as_bytes().to_vec()))
+            .collect();
+        let mut out = Vec::new();
+        encode_publish(
+            &PublishOut {
+                dup: false,
+                qos: 0,
+                retain: false,
+                topic: "t",
+                packet_id: 0,
+                alias: 0,
+                subscription_id: 0,
+                subscription_ids: &[],
+                payload_format: 0,
+                message_expiry: None,
+                content_type: None,
+                response_topic: None,
+                correlation_data: None,
+                user_properties: &users,
+                payload: b"ok",
+            },
+            5,
+            &mut out,
+        )
+        .expect("encode");
+        let (header, body) = body_of(&out);
+        let decoded = decode_publish(header.flags, body, 5).expect("decode");
+        assert_eq!(decoded.user_properties.len(), 20);
+        assert_eq!(decoded.user_properties[0], ("k0", big_val.as_str()));
+        assert_eq!(decoded.user_properties[19], ("k19", big_val.as_str()));
+    }
+
+    #[test]
+    fn utf8_rejects_all_c0_c1_controls_and_unicode_non_characters() {
+        let check_rejected = |ch: char| {
+            let s = format!("a{ch}b");
+            let bytes = s.as_bytes();
+            let mut buf = Vec::with_capacity(2 + bytes.len());
+            buf.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+            buf.extend_from_slice(bytes);
+            let mut reader = Reader::new(&buf);
+            let err = reader.utf8().unwrap_err();
+            assert!(
+                matches!(err, WireError::Malformed(_)),
+                "expected Malformed for U+{:04X}, got {err:?}",
+                ch as u32
+            );
+        };
+
+        for cp in 0x0000u32..=0x001F {
+            check_rejected(char::from_u32(cp).unwrap());
+        }
+        for cp in 0x007Fu32..=0x009F {
+            check_rejected(char::from_u32(cp).unwrap());
+        }
+        for cp in 0xFDD0u32..=0xFDEF {
+            check_rejected(char::from_u32(cp).unwrap());
+        }
+        for plane in 0u32..=0x10 {
+            let base = plane << 16;
+            check_rejected(char::from_u32(base | 0xFFFE).unwrap());
+            check_rejected(char::from_u32(base | 0xFFFF).unwrap());
+        }
+
+        for ch in [
+            ' ',
+            '~',
+            '\u{00A0}',
+            '\u{FDCF}',
+            '\u{FDF0}',
+            '\u{FEFF}',
+            '\u{FFFD}',
+            '\u{10FFFD}',
+        ] {
+            let s = format!("ok-{ch}");
+            let bytes = s.as_bytes();
+            let mut buf = Vec::with_capacity(2 + bytes.len());
+            buf.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+            buf.extend_from_slice(bytes);
+            let mut reader = Reader::new(&buf);
+            assert_eq!(reader.utf8().unwrap(), s.as_str());
+        }
     }
 }

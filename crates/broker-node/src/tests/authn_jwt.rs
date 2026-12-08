@@ -242,11 +242,9 @@ async fn jwks_unreachable_endpoint_fails_closed() {
 /// 3 valid CONNECTs accepted, exactly 1 live delivery carrying the
 /// exact payload, rotation accepted without a restart with the retired
 /// and unknown kids refused, 4 claim/signature refusals, outage
-/// refused fail-closed, recovery accepted. Setup failures panic
-/// (`expect`); the test never skips or returns early. `#[ignore]` so
-/// only the pipeline's qualification run picks it up explicitly.
+/// Refused fail-closed, recovery accepted. Setup failures panic
+/// (`expect`); the test never skips or returns early.
 #[tokio::test]
-#[ignore]
 async fn test_qualify_jwks_connect_publish_deliver() {
     // Valid tokens against the live endpoint: exactly 3 CONNECTs
     // accepted through the broker.

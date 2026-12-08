@@ -36,7 +36,6 @@ allow_anonymous = true
 
 Open `http://localhost:18083/dashboard`. Use port 18083 or your API bind. The dashboard serves a 200 answer.
 
-<!-- screenshot: dashboard home with nodes and clients -->
 
 ```mermaid
 flowchart LR

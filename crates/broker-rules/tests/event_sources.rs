@@ -9,6 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use broker_protocol::{QoS, Topic, TopicFilter};
+/// Sample Unix epoch milliseconds timestamp for synthetic connect events.
+const TEST_CONNECTED_AT_MS: i64 = 1_700_000_000_000;
+
 use broker_rules::{
     BackpressurePolicy, BrokerSink, ClientCheckAuthzCompleteEvent, ClientConnackEvent,
     ClientConnectedEvent, ClientDisconnectedEvent, DeliveryDroppedEvent, MessageAckedEvent,
@@ -157,6 +160,7 @@ async fn test_event_zero_cost_when_no_rules() {
         proto_ver: 4,
         clean_start: true,
         conn_ack_code: 0,
+        connected_at: TEST_CONNECTED_AT_MS,
     });
     engine.fire_client_disconnected(ClientDisconnectedEvent {
         client_id: "test".to_string(),
@@ -264,6 +268,7 @@ async fn test_event_flag_cleared_on_disable() {
         proto_ver: 4,
         clean_start: true,
         conn_ack_code: 0,
+        connected_at: TEST_CONNECTED_AT_MS,
     });
     drain_through_ingress(&engine, &sink).await;
     assert_eq!(
@@ -284,6 +289,7 @@ async fn test_event_flag_cleared_on_disable() {
         proto_ver: 4,
         clean_start: true,
         conn_ack_code: 0,
+        connected_at: TEST_CONNECTED_AT_MS,
     });
     drain_through_ingress(&engine, &sink).await;
     assert_eq!(
@@ -313,6 +319,7 @@ async fn test_event_flag_cleared_on_remove() {
         proto_ver: 4,
         clean_start: true,
         conn_ack_code: 0,
+        connected_at: TEST_CONNECTED_AT_MS,
     });
     drain_through_ingress(&engine, &sink).await;
     assert_eq!(
@@ -333,6 +340,7 @@ async fn test_event_flag_cleared_on_remove() {
         proto_ver: 4,
         clean_start: true,
         conn_ack_code: 0,
+        connected_at: TEST_CONNECTED_AT_MS,
     });
     drain_through_ingress(&engine, &sink).await;
     assert_eq!(

@@ -335,3 +335,32 @@ async fn ta_092_client_disconnected_marks_session_disconnected_and_fires_will() 
 
     kernel.finish().await;
 }
+
+/// A disconnected MQTT 5 session whose elapsed time since disconnect equals
+/// its session expiry interval is expired.
+#[test]
+fn ta_092_disconnected_session_expired_at_exact_expiry_boundary() {
+    let session = broker_session::Session::new(
+        broker_session::SessionId(92),
+        "ta92-expiry-boundary".to_string(),
+        false,
+    );
+    session.apply_v5_connect(5, 30, 16, 0);
+    *session.connected.write() = false;
+    let disconnected_at_ms = 1_700_000_000_000u64;
+    *session.ended_at_ms.write() = Some(disconnected_at_ms);
+
+    let exact_expiry_ms = disconnected_at_ms + 30_000;
+    assert!(
+        !session.session_expired(exact_expiry_ms - 1),
+        "session must remain unexpired before the expiry interval elapses"
+    );
+    assert!(
+        session.session_expired(exact_expiry_ms),
+        "session must be expired when elapsed time equals the expiry interval"
+    );
+    assert!(
+        session.session_expired(exact_expiry_ms + 1),
+        "session must remain expired after the expiry interval elapses"
+    );
+}

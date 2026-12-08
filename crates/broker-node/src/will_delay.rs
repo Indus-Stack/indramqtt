@@ -451,6 +451,12 @@ mod tests {
                 retain: false,
                 payload: Bytes::from(format!("p{i}")),
                 will_delay_interval: 30,
+                payload_format: 0,
+                message_expiry: None,
+                content_type: None,
+                response_topic: None,
+                correlation_data: None,
+                user_properties: Vec::new(),
             };
             let evicted = store.schedule(sess, "default".to_string(), None, None, None, will, 30);
             if i < 3 {

@@ -428,3 +428,237 @@ async fn ta_023_shared_subscription_basic_delivery() {
 
     kernel.finish().await;
 }
+
+#[tokio::test]
+async fn t_retry() {
+    let kernel = boot_kernel("ta-023-retry", None, "[session]\nretry_interval_ms = 200\n").await;
+    let mut sub = dial(kernel.mqtt_port).await;
+    send(&mut sub, &connect5("ta23-retry-sub", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub).await.0 & 0xF0, 0x20);
+    send(&mut sub, &subscribe_v5(1, &[("ta23/retry", 1)], 0)).await;
+    assert_eq!(recv(&mut sub).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta23-retry-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+    send(
+        &mut pub_sock,
+        &publish5("ta23/retry", 1, 1, false, None, b"retry-me"),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x40);
+
+    let (h1, b1) = recv(&mut sub).await;
+    assert_eq!(h1 & 0x08, 0, "initial delivery has DUP=0");
+    let p1 = parse_publish5(h1, &b1);
+
+    // Do not ack: connected retry timer resends with DUP=1.
+    let (h2, b2) = recv(&mut sub).await;
+    assert_ne!(h2 & 0x08, 0, "retried delivery has DUP=1");
+    let p2 = parse_publish5(h2, &b2);
+    assert_eq!(p2.packet_id, p1.packet_id);
+    assert_eq!(p2.payload, b"retry-me");
+
+    send(&mut sub, &ack(0x40, p1.packet_id)).await;
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_retry_expired_empties_inflight() {
+    let kernel = boot_kernel(
+        "ta-023-retry-exp",
+        None,
+        "[session]\nretry_interval_ms = 2000\n",
+    )
+    .await;
+    let mut sub = dial(kernel.mqtt_port).await;
+    send(&mut sub, &connect5_recvmax("ta23-exp-sub", 60, 1)).await;
+    assert_eq!(recv(&mut sub).await.0 & 0xF0, 0x20);
+    send(&mut sub, &subscribe_v5(1, &[("ta23/exp", 1)], 0)).await;
+    assert_eq!(recv(&mut sub).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta23-exp-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+
+    // Publish QoS 1 with Message-Expiry-Interval = 1s (prop id 2, u32=1).
+    let mut pkt = Vec::new();
+    let mut rest = mqtt_str("ta23/exp");
+    rest.extend_from_slice(&1u16.to_be_bytes());
+    rest.extend_from_slice(&[5, 2, 0, 0, 0, 1]);
+    rest.extend_from_slice(b"expires");
+    pkt.push(0x32);
+    pkt.extend_from_slice(&rl(rest.len()));
+    pkt.extend_from_slice(&rest);
+    send(&mut pub_sock, &pkt).await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x40);
+
+    let (h1, b1) = recv(&mut sub).await;
+    assert_eq!(parse_publish5(h1, &b1).payload, b"expires");
+
+    // Wait past 1s expiry + retry sweeper tick; expired entry is removed, not retried.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert!(tokio::time::timeout(QUIET, read_mqtt_packet(&mut sub))
+        .await
+        .is_err());
+
+    // Inflight count is now 0, so a new QoS 1 message delivers immediately without acking the expired one.
+    send(
+        &mut pub_sock,
+        &publish5("ta23/exp", 2, 1, false, None, b"fresh"),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x40);
+    let (h2, b2) = recv(&mut sub).await;
+    let p2 = parse_publish5(h2, &b2);
+    assert_eq!(p2.payload, b"fresh");
+    send(&mut sub, &ack(0x40, p2.packet_id)).await;
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_dispatch_qos2() {
+    let kernel = spawn_kernel("ta-023-disp-q2", None).await;
+    let share = "$share/ta23q2grp/ta23/sh/q2";
+
+    let mut sub1 = dial(kernel.mqtt_port).await;
+    send(&mut sub1, &connect5("ta23-q2-s1", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub1).await.0 & 0xF0, 0x20);
+    send(&mut sub1, &subscribe_v5(1, &[(share, 2)], 0)).await;
+    assert_eq!(recv(&mut sub1).await.0, 0x90);
+
+    let mut sub2 = dial(kernel.mqtt_port).await;
+    send(&mut sub2, &connect5("ta23-q2-s2", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub2).await.0 & 0xF0, 0x20);
+    send(&mut sub2, &subscribe_v5(1, &[(share, 2)], 0)).await;
+    assert_eq!(recv(&mut sub2).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta23-q2-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+
+    send(
+        &mut pub_sock,
+        &publish5("ta23/sh/q2", 1, 2, false, None, b"q2-redispatch"),
+    )
+    .await;
+    let (_, ab) = recv(&mut pub_sock).await;
+    send(
+        &mut pub_sock,
+        &ack(0x62, u16::from_be_bytes([ab[0], ab[1]])),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x70);
+
+    // One of sub1/sub2 receives it at QoS 2; disconnect that receiver without acking.
+    let got1 = tokio::time::timeout(Duration::from_millis(400), read_mqtt_packet(&mut sub1)).await;
+    if let Ok(Ok((dh, db))) = got1 {
+        assert_eq!((dh >> 1) & 0x03, 2);
+        assert_eq!(parse_publish5(dh, &db).payload, b"q2-redispatch");
+        drop(sub1);
+        let (dh2, db2) = recv(&mut sub2).await;
+        let p2 = parse_publish5(dh2, &db2);
+        assert_eq!(p2.payload, b"q2-redispatch");
+        send(&mut sub2, &ack(0x50, p2.packet_id)).await;
+        assert_eq!(recv(&mut sub2).await.0 & 0xF0, 0x60);
+        send(&mut sub2, &ack(0x70, p2.packet_id)).await;
+    } else {
+        let (dh, db) = recv(&mut sub2).await;
+        assert_eq!((dh >> 1) & 0x03, 2);
+        assert_eq!(parse_publish5(dh, &db).payload, b"q2-redispatch");
+        drop(sub2);
+        let (dh1, db1) = recv(&mut sub1).await;
+        let p1 = parse_publish5(dh1, &db1);
+        assert_eq!(p1.payload, b"q2-redispatch");
+        send(&mut sub1, &ack(0x50, p1.packet_id)).await;
+        assert_eq!(recv(&mut sub1).await.0 & 0xF0, 0x60);
+        send(&mut sub1, &ack(0x70, p1.packet_id)).await;
+    }
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_no_connection_nack() {
+    let kernel = spawn_kernel("ta-023-no-conn-nack", None).await;
+    let share = "$share/ta23nackgrp/ta23/sh/nack";
+
+    // Both members have persistent sessions (clean_start = false, expiry = 300).
+    let mut sub1 = dial(kernel.mqtt_port).await;
+    send(
+        &mut sub1,
+        &connect5_with_props("ta23-nack-s1", false, 60, &[17, 0, 0, 1, 0x2C]),
+    )
+    .await;
+    assert_eq!(recv(&mut sub1).await.0 & 0xF0, 0x20);
+    send(&mut sub1, &subscribe_v5(1, &[(share, 1)], 0)).await;
+    assert_eq!(recv(&mut sub1).await.0, 0x90);
+
+    let mut sub2 = dial(kernel.mqtt_port).await;
+    send(
+        &mut sub2,
+        &connect5_with_props("ta23-nack-s2", false, 60, &[17, 0, 0, 1, 0x2C]),
+    )
+    .await;
+    assert_eq!(recv(&mut sub2).await.0 & 0xF0, 0x20);
+    send(&mut sub2, &subscribe_v5(1, &[(share, 1)], 0)).await;
+    assert_eq!(recv(&mut sub2).await.0, 0x90);
+
+    // Disconnect sub1 cleanly (keeps persistent session & shared sub).
+    send(&mut sub1, &[0xE0, 0x00]).await;
+    wait_client_detached(kernel.api_port, "ta23-nack-s1").await;
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta23-nack-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+
+    // All 4 messages must deliver to active sub2 rather than queuing in disconnected sub1.
+    for i in 1..=4u16 {
+        let pay = format!("live-{i}");
+        send(
+            &mut pub_sock,
+            &publish5("ta23/sh/nack", i, 1, false, None, pay.as_bytes()),
+        )
+        .await;
+        assert_eq!(recv(&mut pub_sock).await.0, 0x40);
+        let (dh, db) = recv(&mut sub2).await;
+        let p = parse_publish5(dh, &db);
+        assert_eq!(p.payload, pay.as_bytes());
+        send(&mut sub2, &ack(0x40, p.packet_id)).await;
+    }
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_subscribe_limit() {
+    let kernel = boot_kernel(
+        "ta-023-sub-limit",
+        None,
+        "[session]\nmax_subscriptions = 2\n",
+    )
+    .await;
+    let mut sub = dial(kernel.mqtt_port).await;
+    send(&mut sub, &connect5("ta23-sublim", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub).await.0 & 0xF0, 0x20);
+
+    send(
+        &mut sub,
+        &subscribe_v5(
+            1,
+            &[("ta23/lim/1", 1), ("ta23/lim/2", 1), ("ta23/lim/3", 1)],
+            0,
+        ),
+    )
+    .await;
+    let (sh, sb) = recv(&mut sub).await;
+    assert_eq!(sh, 0x90);
+    // PacketId (2) + PropLen (1) + 3 reason codes
+    assert!(sb.len() >= 6);
+    let rcs = &sb[sb.len() - 3..];
+    assert_eq!(rcs[0], 0x01);
+    assert_eq!(rcs[1], 0x01);
+    assert_eq!(
+        rcs[2], 0x97,
+        "3rd subscription rejected with 0x97 Quota Exceeded"
+    );
+    kernel.finish().await;
+}

@@ -20,6 +20,8 @@
 //! - `force_gc`, `force_shutdown`, `durable_sessions`: `enable: false`.
 //!   The broker has no such function.
 //! - `alarm.size_limit`: true alarm cap (`v5/alarms.rs`, `MAX_ALARMS`).
+//! - `rule_engine`: live rule-engine settings (`v5/rule_engine.rs`,
+//!   `EngineConfigStore`), including `ssrf`.
 //!   All other static roots report `{}`.
 // TODO(parity): does the edge keepalive path use the same 1.5
 // multiplier as the native listener? The rulebook does not decide it;
@@ -37,7 +39,8 @@ use bytes::Bytes;
 
 use crate::node_scope::local_node_name;
 use crate::ApiState;
-use broker_config::{ConfigRoot, GlobalZoneConf, MAX_GLOBAL_ZONE_MQUEUE_LEN};
+use broker_config::{ConfigRoot, GlobalZoneConf, RuleEngineConf, MAX_GLOBAL_ZONE_MQUEUE_LEN};
+use broker_rules::EngineConfigUpdateError;
 
 use super::alarms::MAX_ALARMS;
 
@@ -50,7 +53,7 @@ const MAX_BODY_LEN: usize = 64 * 1024;
 const KEEPALIVE_MULTIPLIER: f64 = 1.5;
 
 /// Routed configs roots served by `GET /configs` without a key.
-const ROUTED_ROOTS: [&str; 7] = [
+const ROUTED_ROOTS: [&str; 8] = [
     "broker",
     "log",
     "sysmon",
@@ -58,6 +61,7 @@ const ROUTED_ROOTS: [&str; 7] = [
     "alarm",
     "dashboard",
     "global_zone",
+    "rule_engine",
 ];
 
 /// Resettable root names: the routed roots. Dropped groups (`a2a_registry`,
@@ -95,13 +99,14 @@ fn global_zone_view(state: &ApiState) -> serde_json::Value {
     })
 }
 
-/// Render one static root. `global_zone` reads live state; `alarm`
-/// reports its true cap; `dashboard` reports the true initial admin
-/// password (`public`, the value that seeds the admin record); every
-/// other routed root has no broker setting and reads as an empty object.
+/// Render one routed root. `global_zone` and `rule_engine` read live
+/// state. `alarm` reports its cap. `dashboard` reports the initial
+/// admin password (`public`). Every other routed root reads as an
+/// empty object.
 fn root_body(state: &ApiState, root: &str) -> Option<serde_json::Value> {
     match root {
         "global_zone" => Some(global_zone_view(state)),
+        "rule_engine" => serde_json::to_value(&*state.rule_engine_config.snapshot()).ok(),
         "alarm" => Some(serde_json::json!({"size_limit": MAX_ALARMS})),
         "dashboard" => Some(serde_json::json!({"default_password": "public"})),
         "broker" | "log" | "sysmon" | "sys_topics" => Some(serde_json::json!({})),
@@ -451,6 +456,42 @@ static_put!(put_sys_topics, "sys_topics");
 static_put!(put_alarm, "alarm");
 static_put!(put_dashboard, "dashboard");
 
+/// Merge one JSON object into `base` and validate the resulting
+/// [`RuleEngineConf`].
+///
+/// Nested objects (`ssrf`) merge key-by-key so a partial update keeps
+/// sibling fields from `base`. Unknown fields, wrong types, empty root
+/// objects, and invalid values fail closed before anything applies.
+fn apply_rule_engine(
+    base: RuleEngineConf,
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> Result<RuleEngineConf, String> {
+    if obj.is_empty() {
+        return Err("rule engine body must not be empty".to_string());
+    }
+    let mut merged = serde_json::to_value(&base)
+        .map_err(|error| format!("cannot encode rule engine config: {error}"))?;
+    let Some(target) = merged.as_object_mut() else {
+        return Err("rule engine base must be a JSON object".to_string());
+    };
+    for (key, value) in obj {
+        match (target.get_mut(key), value.as_object()) {
+            (Some(serde_json::Value::Object(existing)), Some(incoming)) => {
+                for (sub_key, sub_val) in incoming {
+                    existing.insert(sub_key.clone(), sub_val.clone());
+                }
+            }
+            _ => {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    let candidate: RuleEngineConf = serde_json::from_value(merged)
+        .map_err(|error| format!("invalid rule engine config: {error}"))?;
+    candidate.validate().map_err(|error| error.to_string())?;
+    Ok(candidate)
+}
+
 /// `PUT /configs`: merge (default) or replace over the owned roots.
 ///
 /// The body is a JSON object keyed by root, as the console sends it.
@@ -489,15 +530,13 @@ pub async fn put_configs(
     }
     // Validate everything before anything applies.
     let mut zone_next: Option<GlobalZoneConf> = None;
+    let mut rule_engine_next: Option<RuleEngineConf> = None;
     for key in obj.keys() {
         match key.as_str() {
             "global_zone" => {
                 let raw = &obj[key];
-                let map = match raw.as_object() {
-                    Some(item) => item,
-                    None => {
-                        return update_failed("field `global_zone` must be an object".to_string());
-                    }
+                let Some(map) = raw.as_object() else {
+                    return update_failed("field `global_zone` must be an object".to_string());
                 };
                 let base = if replace {
                     GlobalZoneConf::default()
@@ -509,6 +548,21 @@ pub async fn put_configs(
                     Err(reason) => return update_failed(reason),
                 }
             }
+            "rule_engine" => {
+                let raw = &obj[key];
+                let Some(map) = raw.as_object() else {
+                    return update_failed("field `rule_engine` must be an object".to_string());
+                };
+                let base = if replace {
+                    RuleEngineConf::default()
+                } else {
+                    state.rule_engine_config.get()
+                };
+                match apply_rule_engine(base, map) {
+                    Ok(item) => rule_engine_next = Some(item),
+                    Err(reason) => return update_failed(reason),
+                }
+            }
             _ => {
                 return update_failed(format!("field `{key}` is not available in this broker"));
             }
@@ -517,6 +571,22 @@ pub async fn put_configs(
     if let Some(next) = zone_next {
         if let Err(error) = commit_zone(&state, next) {
             return *error;
+        }
+    }
+    if let Some(next) = rule_engine_next {
+        match state.rule_engine_config.replace(next) {
+            Ok(_) => {}
+            Err(EngineConfigUpdateError::Invalid(reason)) => return update_failed(reason),
+            Err(EngineConfigUpdateError::Persist(reason)) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({
+                        "code": "INTERNAL_ERROR",
+                        "message": format!("cannot persist rule engine settings: {reason}"),
+                    })),
+                )
+                    .into_response();
+            }
         }
     }
     StatusCode::OK.into_response()
@@ -771,6 +841,73 @@ mod tests {
         assert_eq!(body["code"], serde_json::json!("UPDATE_FAILED"));
         // A refused generic write leaves the live knobs untouched.
         assert_eq!(state.sessions.max_topic_alias(), 9);
+    }
+
+    #[tokio::test]
+    async fn generic_put_merges_and_replaces_rule_engine_atomically() {
+        let state = standalone_state();
+        let merge_query = || Query(HashMap::from([("mode".to_string(), "merge".to_string())]));
+        let replace_query = || Query(HashMap::from([("mode".to_string(), "replace".to_string())]));
+
+        let (status, _) = parts(
+            put_configs(
+                State(state.clone()),
+                merge_query(),
+                Bytes::from_static(br#"{"rule_engine":{"ignore_sys_message":false}}"#),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!state.rule_engine_config.get().ignore_sys_message);
+
+        // Merging a nested `ssrf` object keeps sibling fields intact.
+        let (status, _) = parts(
+            put_configs(
+                State(state.clone()),
+                merge_query(),
+                Bytes::from_static(br#"{"rule_engine":{"ssrf":{"enable":true}}}"#),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let live = state.rule_engine_config.get();
+        assert!(!live.ignore_sys_message);
+        assert!(live.ssrf.enable);
+        assert!(state.engine.engine_config_snapshot().ssrf.enable);
+
+        // Multi-root write fails atomically when `rule_engine` has an invalid CIDR.
+        let (status, body) = parts(
+            put_configs(
+                State(state.clone()),
+                merge_query(),
+                Bytes::from_static(
+                    br#"{"global_zone":{"mqtt":{"max_topic_alias":12}},"rule_engine":{"ssrf":{"allow_cidrs":["not-a-cidr"]}}}"#,
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], serde_json::json!("UPDATE_FAILED"));
+        assert_eq!(state.sessions.max_topic_alias(), 10);
+        assert!(state.rule_engine_config.get().ssrf.allow_cidrs.is_empty());
+
+        // Replace resets omitted fields back to defaults.
+        let (status, _) = parts(
+            put_configs(
+                State(state.clone()),
+                replace_query(),
+                Bytes::from_static(br#"{"rule_engine":{"ssrf":{"enable":false}}}"#),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let replaced = state.rule_engine_config.get();
+        assert!(replaced.ignore_sys_message);
+        assert!(!replaced.ssrf.enable);
     }
 
     #[tokio::test]

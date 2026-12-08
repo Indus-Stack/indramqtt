@@ -27,6 +27,9 @@ pub fn init_tracing_with_level(level: &str) {
 /// (R-CLARIFY-1121(6): default bound 10,000).
 pub const MAX_TENANT_NAMESPACES: usize = 10_000;
 
+/// Hard cap on distinct `(kx_group, pqc)` entries in `tls_handshakes`.
+pub const MAX_TLS_KX_GROUPS: usize = 10_000;
+
 #[derive(Debug, Default)]
 pub struct Metrics {
     messages_received: AtomicU64,
@@ -135,6 +138,9 @@ pub struct Metrics {
     tenant_messages_received: std::sync::RwLock<HashMap<String, AtomicU64>>,
     tenant_messages_sent: std::sync::RwLock<HashMap<String, AtomicU64>>,
     tenant_namespace_refusals: AtomicU64,
+    /// Completed TLS handshakes keyed by `(kx_group, pqc)` (PQC-01).
+    /// Bounded to `MAX_TLS_KX_GROUPS` distinct entries.
+    tls_handshakes: std::sync::RwLock<std::collections::BTreeMap<(String, bool), u64>>,
 }
 
 /// One consistent read of every counter for API handlers.
@@ -1019,7 +1025,7 @@ impl Metrics {
 
     /// Render all metrics in Prometheus text exposition format.
     pub fn render_prometheus_metrics(&self) -> String {
-        format!(
+        let base = format!(
             "# HELP indramqtt_messages_received_total Total MQTT ingress messages accepted over BrokerLink.\n\
              # TYPE indramqtt_messages_received_total counter\n\
              indramqtt_messages_received_total {}\n\
@@ -1116,7 +1122,40 @@ impl Metrics {
             self.egress_qos0_shed(),
             self.puback_deferred(),
             self.puback_deferred_released(),
-        )
+        );
+        let mut out = base;
+        out.push_str(
+            "# HELP indramqtt_tls_handshakes_total Total completed TLS handshakes by negotiated key exchange group.\n# TYPE indramqtt_tls_handshakes_total counter\n",
+        );
+        for (kx_group, pqc, count) in self.tls_handshakes() {
+            out.push_str(&format!(
+                "indramqtt_tls_handshakes_total{{kx_group=\"{kx_group}\",pqc=\"{pqc}\"}} {count}\n"
+            ));
+        }
+        out
+    }
+
+    /// Records one completed TLS handshake for `kx_group` and `pqc`.
+    pub fn inc_tls_handshake(&self, kx_group: &str, pqc: bool) {
+        if let Ok(mut map) = self.tls_handshakes.write() {
+            let key = (kx_group.to_string(), pqc);
+            if map.len() >= MAX_TLS_KX_GROUPS && !map.contains_key(&key) {
+                return;
+            }
+            *map.entry(key).or_insert(0) += 1;
+        }
+    }
+
+    /// Returns a sorted snapshot of `(kx_group, pqc, count)` TLS handshake counters.
+    pub fn tls_handshakes(&self) -> Vec<(String, bool, u64)> {
+        self.tls_handshakes
+            .read()
+            .map(|map| {
+                map.iter()
+                    .map(|((kx, pqc), count)| (kx.clone(), *pqc, *count))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 

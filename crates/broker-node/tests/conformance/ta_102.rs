@@ -45,7 +45,7 @@ fn connect311_auth(client_id: &str, username: &str, password: &[u8]) -> Vec<u8> 
 async fn set_authz_settings(api_port: u16, no_match: &str, deny_action: &str) {
     let url = format!("http://127.0.0.1:{api_port}/api/v5/authorization/settings");
     let resp = tokio::time::timeout(
-        STEP,
+        BOOT,
         reqwest::Client::new()
             .put(&url)
             .bearer_auth(API_KEY)
@@ -67,7 +67,7 @@ async fn set_catch_all_rules(api_port: u16, rules: serde_json::Value) {
         "http://127.0.0.1:{api_port}/api/v5/authorization/sources/built_in_database/rules/all"
     );
     let resp = tokio::time::timeout(
-        STEP,
+        BOOT,
         reqwest::Client::new()
             .post(&url)
             .bearer_auth(API_KEY)
@@ -673,7 +673,7 @@ async fn ta_102_connack_success_fires_auto_subscribe() {
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let resp = tokio::time::timeout(
-        STEP,
+        BOOT,
         http.put(format!("{base}/api/v5/mqtt/auto_subscribe"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!([
@@ -717,7 +717,7 @@ async fn ta_102_connack_refused_skips_auto_subscribe() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
     let resp = tokio::time::timeout(
-        STEP,
+        BOOT,
         http.put(format!("{base}/api/v5/mqtt/auto_subscribe"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!([
@@ -731,7 +731,7 @@ async fn ta_102_connack_refused_skips_auto_subscribe() {
     assert_eq!(resp.status().as_u16(), 200);
 
     let ban = tokio::time::timeout(
-        STEP,
+        BOOT,
         http.post(format!("{base}/api/v5/banned"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
@@ -753,7 +753,7 @@ async fn ta_102_connack_refused_skips_auto_subscribe() {
     assert_eq!(parse_connack311(&body), (false, 5));
 
     let subs_resp = tokio::time::timeout(
-        STEP,
+        BOOT,
         http.get(format!("{base}/api/v5/subscriptions"))
             .bearer_auth(API_KEY)
             .send(),

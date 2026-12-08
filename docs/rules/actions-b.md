@@ -156,8 +156,6 @@ The source reads the `topic` of `project_id`. The action store rejects this name
 
 Signature: `POST /api/v5/actions` with `{"type": "gcp_pubsub_consumer", "name": "<id>"}`.
 
-> **Not verified: see `../_verification/failures.md`.**
-
 Notes:
 
 - The type catalogue omits this name. The action store rejects it.

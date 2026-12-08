@@ -196,17 +196,10 @@ async fn ta_041_will_topic_wildcard_rejected() {
         ),
     )
     .await;
-    let (head, body) = recv(&mut sock).await;
-    assert_eq!(head, 0x20, "broker responds with CONNACK");
-    let (_, code) = parse_connack311(&body);
-    assert_eq!(
-        code, 2,
-        "CONNACK rejects wildcard will topic with return code 2"
-    );
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
     assert!(
         matches!(closed, Ok(Err(_))),
-        "socket closes after rejecting wildcard will topic"
+        "socket closes without CONNACK on wildcard will topic"
     );
     kernel.finish().await;
 }

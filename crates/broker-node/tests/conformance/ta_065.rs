@@ -107,8 +107,8 @@ async fn ta_065_publish_content_type_truncated_rejected() {
     assert_eq!(head, 0xE0, "truncated Content Type triggers DISCONNECT");
     assert_eq!(
         body.first().copied(),
-        Some(0x82),
-        "truncated Content Type triggers DISCONNECT 0x82"
+        Some(0x81),
+        "truncated Content Type triggers DISCONNECT 0x81"
     );
 
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
@@ -148,8 +148,8 @@ async fn ta_065_publish_correlation_data_truncated_rejected() {
     assert_eq!(head, 0xE0, "truncated Correlation Data triggers DISCONNECT");
     assert_eq!(
         body.first().copied(),
-        Some(0x82),
-        "truncated Correlation Data triggers DISCONNECT 0x82"
+        Some(0x81),
+        "truncated Correlation Data triggers DISCONNECT 0x81"
     );
 
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
@@ -286,8 +286,8 @@ async fn ta_065_publish_v5_fixed_header_qos3_rejected() {
     assert_eq!(head, 0xE0, "QoS 3 PUBLISH triggers DISCONNECT");
     assert_eq!(
         body.first().copied(),
-        Some(0x82),
-        "QoS 3 PUBLISH triggers DISCONNECT 0x82"
+        Some(0x81),
+        "QoS 3 PUBLISH triggers DISCONNECT 0x81"
     );
 
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;

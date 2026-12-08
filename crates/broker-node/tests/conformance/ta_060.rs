@@ -19,13 +19,13 @@ async fn assert_malformed_disconnect_rejected(name: &str, packet: &[u8]) {
     );
     assert_eq!(
         disc_body.first().copied(),
-        Some(0x82),
-        "DISCONNECT reason code must be 0x82"
+        Some(0x81),
+        "DISCONNECT reason code must be 0x81"
     );
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
     assert!(
         matches!(closed, Ok(Err(_))),
-        "broker must close socket after DISCONNECT 0x82"
+        "broker must close socket after DISCONNECT 0x81"
     );
     kernel.finish().await;
 }
@@ -132,4 +132,152 @@ async fn ta_060_disconnect_server_reference_not_enough_bytes_rejected() {
 async fn ta_060_disconnect_server_reference_too_short_rejected() {
     let packet = [0xE0, 7, 0x00, 5, 0x1C, 0, 3, b'r', b'e'];
     assert_malformed_disconnect_rejected("ta060-sr-short", &packet).await;
+}
+
+use std::time::Duration;
+
+fn disconnect5(reason: u8, props: &[u8]) -> Vec<u8> {
+    let mut body = vec![reason];
+    body.extend_from_slice(&varint(props.len() as u32));
+    body.extend_from_slice(props);
+    let mut pkt = vec![0xE0];
+    pkt.extend_from_slice(&rl(body.len()));
+    pkt.extend_from_slice(&body);
+    pkt
+}
+
+/// Client connected with non-zero Session Expiry sends DISCONNECT with a Session Expiry
+/// larger than the configured maximum. The broker clamps the updated expiry to that maximum.
+/// Assertion that fails without the fix: `assert!(!present, "clamped session expiry expires after 1s")`.
+#[tokio::test]
+async fn decode_disconnect_with_session_expiry_to_large() {
+    let kernel = boot_kernel(
+        "ta060-exp-cap",
+        None,
+        "[session]\nmax_session_expiry_secs = 1\n",
+    )
+    .await;
+    let client_id = "ta60-exp-cap-cli";
+
+    let mut sock = dial(kernel.mqtt_port).await;
+    let mut cprops = vec![17u8];
+    cprops.extend_from_slice(&1u32.to_be_bytes());
+    send(
+        &mut sock,
+        &connect5_with_props(client_id, false, 60, &cprops),
+    )
+    .await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head, 0x20);
+
+    let mut dprops = vec![17u8];
+    dprops.extend_from_slice(&3600u32.to_be_bytes());
+    send(&mut sock, &disconnect5(0x00, &dprops)).await;
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(matches!(closed, Ok(Err(_))));
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let mut sock2 = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock2,
+        &connect5_with_props(client_id, false, 60, &cprops),
+    )
+    .await;
+    let (head2, body2) = recv(&mut sock2).await;
+    assert_eq!(head2, 0x20);
+    let (present, code, _) = parse_connack5(&body2);
+    assert_eq!(code, 0);
+    assert!(!present, "clamped session expiry expires after 1s");
+    kernel.finish().await;
+}
+
+/// DISCONNECT with duplicate Reason String (0x1F) triggers DISCONNECT 0x82 and closes.
+/// Assertion that fails without the fix: `assert_eq!(head, 0xE0, "broker sends DISCONNECT 0x82 on duplicate Reason String")`.
+#[tokio::test]
+#[allow(non_snake_case)]
+async fn decode_failed_disconnect_with_reason_string_moreThanOnce() {
+    let kernel = spawn_kernel("ta060-dup-rs", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    send(&mut sock, &connect5("ta60-dup-rs-cli", true, 60, 0)).await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head, 0x20);
+
+    let mut dprops = Vec::new();
+    dprops.push(31);
+    dprops.extend_from_slice(&mqtt_str("one"));
+    dprops.push(31);
+    dprops.extend_from_slice(&mqtt_str("two"));
+    send(&mut sock, &disconnect5(0x00, &dprops)).await;
+
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(
+        head, 0xE0,
+        "broker sends DISCONNECT 0x82 on duplicate Reason String"
+    );
+    assert_eq!(body, vec![0x82]);
+    kernel.finish().await;
+}
+
+/// DISCONNECT with duplicate Server Reference (0x1C) triggers DISCONNECT 0x82 and closes.
+/// Assertion that fails without the fix: `assert_eq!(head, 0xE0, "broker sends DISCONNECT 0x82 on duplicate Server Reference")`.
+#[tokio::test]
+#[allow(non_snake_case)]
+async fn decode_failed_disconnect_with_server_reference_moreThanOnce() {
+    let kernel = spawn_kernel("ta060-dup-sr", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    send(&mut sock, &connect5("ta60-dup-sr-cli", true, 60, 0)).await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head, 0x20);
+
+    let mut dprops = Vec::new();
+    dprops.push(28);
+    dprops.extend_from_slice(&mqtt_str("s1"));
+    dprops.push(28);
+    dprops.extend_from_slice(&mqtt_str("s2"));
+    send(&mut sock, &disconnect5(0x00, &dprops)).await;
+
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(
+        head, 0xE0,
+        "broker sends DISCONNECT 0x82 on duplicate Server Reference"
+    );
+    assert_eq!(body, vec![0x82]);
+    kernel.finish().await;
+}
+
+/// DISCONNECT with duplicate Session Expiry Interval (0x11) triggers DISCONNECT 0x82 and closes.
+/// Assertion that fails without the fix: `assert_eq!(head, 0xE0, "broker sends DISCONNECT 0x82 on duplicate Session Expiry")`.
+#[tokio::test]
+#[allow(non_snake_case)]
+async fn decode_failed_disconnect_with_session_expiry_moreThanOnce() {
+    let kernel = spawn_kernel("ta060-dup-se", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    let mut cprops = vec![17u8];
+    cprops.extend_from_slice(&10u32.to_be_bytes());
+    send(
+        &mut sock,
+        &connect5_with_props("ta60-dup-se-cli", true, 60, &cprops),
+    )
+    .await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head, 0x20);
+
+    let mut dprops = Vec::new();
+    dprops.push(17);
+    dprops.extend_from_slice(&5u32.to_be_bytes());
+    dprops.push(17);
+    dprops.extend_from_slice(&6u32.to_be_bytes());
+    send(&mut sock, &disconnect5(0x00, &dprops)).await;
+
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(
+        head, 0xE0,
+        "broker sends DISCONNECT 0x82 on duplicate Session Expiry"
+    );
+    assert_eq!(body, vec![0x82]);
+    kernel.finish().await;
 }

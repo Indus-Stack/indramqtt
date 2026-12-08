@@ -370,7 +370,6 @@ async fn mysql_auth_through_broker() {
 ///
 /// Needs no server. The create answers 400 and stores nothing.
 #[tokio::test]
-#[ignore = "needs no server; the refusal runs in qualification"]
 async fn mysql_sql_template_rejected_through_broker() {
     let broker = TestBroker::start("").await;
     for (tag, template) in [
@@ -609,7 +608,6 @@ async fn mysql_batch_timeout_through_broker() {
 ///
 /// Needs no server.
 #[tokio::test]
-#[ignore = "needs no server; the v5 duplicate path runs in qualification"]
 async fn mysql_duplicate_through_broker() {
     let broker = TestBroker::start("").await;
     let body = json!({

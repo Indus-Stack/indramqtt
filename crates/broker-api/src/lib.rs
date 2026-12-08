@@ -45,6 +45,7 @@ pub mod mcp;
 pub mod mfa_totp;
 pub mod node_scope;
 pub mod pagination;
+pub(crate) mod snapshot_reconcile;
 pub mod swagger;
 mod v1_disk_log;
 pub mod v5;
@@ -667,7 +668,9 @@ impl ApiState {
                 &config,
             )),
             readiness: Arc::new(NodeReadiness::new()),
-            retainer_config: Arc::new(crate::v5::retainer::RetainerConfigStore::new()),
+            retainer_config: Arc::new(crate::v5::retainer::RetainerConfigStore::from_registry(
+                &config,
+            )),
             retained: Arc::new(broker_storage::MemoryStore::new()),
             retained_subscribe_gate: Arc::new(tokio::sync::RwLock::new(())),
             slow_subs: Arc::new(crate::v5::slow_subscriptions::SlowSubsStore::new()),

@@ -34,8 +34,8 @@ async fn assert_malformed_ack_rejected(
         );
         assert_eq!(
             body.first().copied(),
-            Some(0x82),
-            "{prefix} kind {kind:#04x}: DISCONNECT reason must be 0x82"
+            Some(0x81),
+            "{prefix} kind {kind:#04x}: DISCONNECT reason must be 0x81"
         );
 
         let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
@@ -269,8 +269,8 @@ async fn ta_062_ack_long_remaining_length_keeps_socket_open() {
         connect_v5_ok(&mut sock, &format!("ta062-long-rl-{idx}")).await;
 
         let pkt = vec![
-            kind, 0xFF, 0x00, 0x05, 0x00, 10, 0x1F, 0x00, 7, b's', b'u', b'c', b'c', b'e', b's',
-            b's',
+            kind, 0x80, 0x01, 0x00, 0x05, 0x00, 10, 0x1F, 0x00, 7, b's', b'u', b'c', b'c', b'e',
+            b's', b's',
         ];
         send(&mut sock, &pkt).await;
         let waiting = tokio::time::timeout(QUIET, read_mqtt_packet(&mut sock)).await;
@@ -292,8 +292,8 @@ async fn ta_062_ack_long_remaining_and_property_length_keeps_socket_open() {
         connect_v5_ok(&mut sock, &format!("ta062-long-rl-pl-{idx}")).await;
 
         let pkt = vec![
-            kind, 0xFF, 0x00, 0x05, 0x00, 0xFD, 0x1F, 0x00, 7, b's', b'u', b'c', b'c', b'e', b's',
-            b's',
+            kind, 0x80, 0x01, 0x00, 0x05, 0x00, 0xFD, 0x01, 0x1F, 0x00, 7, b's', b'u', b'c', b'c',
+            b'e', b's', b's',
         ];
         send(&mut sock, &pkt).await;
         let waiting = tokio::time::timeout(QUIET, read_mqtt_packet(&mut sock)).await;

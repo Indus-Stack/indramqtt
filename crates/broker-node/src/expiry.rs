@@ -11,7 +11,7 @@ use broker_protocol::Topic;
 use broker_rules::EventSource;
 use broker_session::{PendingReplayItem, QueuedMessage, Session, SessionManager};
 use broker_storage::{MemoryStore, RetainedStore};
-use brokerlink::{BrokerFrame, OpCode};
+use brokerlink::BrokerFrame;
 use bytes::Bytes;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -173,7 +173,8 @@ pub fn new_retained_store(
     retained_store
 }
 
-/// Encode a retained message publish out frame with optional message expiry.
+/// Encode a retained message publish out frame with persisted MQTT 5.0 properties.
+#[allow(clippy::too_many_arguments)]
 pub fn encode_retained_publish_out(
     conn_id: u64,
     topic: &Topic,
@@ -182,12 +183,9 @@ pub fn encode_retained_publish_out(
     sub_id: u32,
     payload: Bytes,
     expiry: Option<u32>,
+    v5_props: &broker_storage::StoredV5Props,
 ) -> Option<BrokerFrame> {
-    let props = crate::v5_props::PublishV5Props {
-        format: 0,
-        expiry,
-        users: Vec::new(),
-    };
+    let props = crate::v5_props::PublishV5Props::from_stored(v5_props, expiry);
     crate::v5_props::encode_publish_out_full_with_props(
         conn_id,
         topic.as_str(),
@@ -227,11 +225,8 @@ pub fn encode_pending_replay_item(
                 return None;
             }
             let remaining_secs = entry.remaining_expiry_secs();
-            let props = crate::v5_props::PublishV5Props {
-                format: 0,
-                expiry: remaining_secs,
-                users: Vec::new(),
-            };
+            let props =
+                crate::v5_props::PublishV5Props::from_stored(&entry.v5_props, remaining_secs);
             crate::v5_props::encode_publish_out_full_with_props(
                 conn_id,
                 entry.topic.as_str(),
@@ -255,11 +250,8 @@ pub fn encode_pending_replay_item(
                 return None;
             }
             let remaining_secs = held.remaining_expiry_secs();
-            let props = crate::v5_props::PublishV5Props {
-                format: 0,
-                expiry: remaining_secs,
-                users: Vec::new(),
-            };
+            let props =
+                crate::v5_props::PublishV5Props::from_stored(&held.v5_props, remaining_secs);
             crate::v5_props::encode_publish_out_full_with_props(
                 conn_id,
                 held.topic.as_str(),
@@ -301,38 +293,29 @@ pub fn check_and_drop_expired_queued(
     }
 }
 
-/// Encode an offline queued message into a PublishOut frame with expiry properties.
+/// Encode an offline queued message into a PublishOut frame preserving all
+/// persisted MQTT 5.0 properties and remaining expiry interval.
 pub fn encode_offline_publish_out(
     conn_id: u64,
     downlink_id: u16,
     queued: &QueuedMessage,
 ) -> Option<BrokerFrame> {
-    let remaining_secs = queued.remaining_expiry_secs().unwrap_or(0);
-    let presence = (remaining_secs != 0) as u8;
-    let topic_str = queued.topic.as_str();
-    let mut meta = Vec::with_capacity(2 + topic_str.len() + 2 + 3 + 2 + 4 + 1 + 1 + 4 + 2);
-    meta.extend_from_slice(&(topic_str.len() as u16).to_be_bytes());
-    meta.extend_from_slice(topic_str.as_bytes());
-    meta.extend_from_slice(&downlink_id.to_be_bytes());
-    meta.push(u8::from(queued.qos));
-    meta.push(u8::from(queued.retain));
-    meta.push(0u8); // dup
-    meta.extend_from_slice(&0u16.to_be_bytes()); // topic alias: 0 (full topic)
-    meta.extend_from_slice(&0u32.to_be_bytes()); // subscription id: 0
-    meta.push(0u8); // payload format: 0
-    meta.push(presence); // message expiry presence
-    if presence == 1 {
-        meta.extend_from_slice(&remaining_secs.to_be_bytes());
-    }
-    meta.extend_from_slice(&0u16.to_be_bytes()); // user property count: 0
-    BrokerFrame::new(
-        OpCode::PublishOut,
+    let props = crate::v5_props::PublishV5Props::from_stored(
+        &queued.v5_props,
+        queued.remaining_expiry_secs(),
+    );
+    crate::v5_props::encode_publish_out_full_with_props(
         conn_id,
+        queued.topic.as_str(),
+        downlink_id,
+        u8::from(queued.qos),
+        queued.retain,
+        false,
         0,
-        Bytes::from(meta),
-        queued.payload.clone(),
+        0,
+        &queued.payload,
+        &props,
     )
-    .ok()
 }
 
 /// Lookup session and expected connection ID for offline client replay.

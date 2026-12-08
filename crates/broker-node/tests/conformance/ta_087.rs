@@ -580,3 +580,224 @@ async fn ta_087_unsubscribe_multiple_topics_v311_success() {
     assert_no_packet(&mut sub, "unsubscribed topics must not deliver").await;
     kernel.finish().await;
 }
+
+// Conformance tests for startup durable subscription restore (TA-087).
+use std::path::Path;
+
+fn connect5_user(client_id: &str, username: &str, clean: bool, expiry: u32) -> Vec<u8> {
+    let mut props = vec![17];
+    props.extend_from_slice(&expiry.to_be_bytes());
+    let mut body = Vec::new();
+    body.extend_from_slice(&mqtt_str("MQTT"));
+    body.push(5);
+    body.push(if clean { 0x82 } else { 0x80 });
+    body.extend_from_slice(&60u16.to_be_bytes());
+    body.extend_from_slice(&varint(props.len() as u32));
+    body.extend_from_slice(&props);
+    body.extend_from_slice(&mqtt_str(client_id));
+    body.extend_from_slice(&mqtt_str(username));
+    let mut pkt = vec![0x10];
+    pkt.extend_from_slice(&rl(body.len()));
+    pkt.extend_from_slice(&body);
+    pkt
+}
+
+async fn boot_with_data_dir(name: &str, data_dir: &Path, extra_toml: &str) -> Kernel {
+    for attempt in 1..=3 {
+        let run_tag = format!("{}-{attempt}", tag(name));
+        let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
+        std::fs::create_dir_all(&config_dir).expect("create temp config dir");
+        std::fs::create_dir_all(data_dir).expect("create data dir");
+        let (bl_port, mqtt_port, ws_port, api_port) = distinct_ports();
+        std::fs::write(
+            config_dir.join("indra.toml"),
+            format!(
+                "[node]\n\
+                 id = \"lc-{run_tag}\"\n\
+                 data_dir = \"{}\"\n\
+                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
+                 \n\
+                 [listeners.tcp]\n\
+                 bind = \"127.0.0.1:{mqtt_port}\"\n\
+                 native = true\n\
+                 [listeners.ws]\n\
+                 bind = \"127.0.0.1:{ws_port}\"\n\
+                 native = true\n\
+                 [listeners.api]\n\
+                 bind = \"127.0.0.1:{api_port}\"\n\
+                 [logging]\n\
+                 level = \"warn\"\n\
+                 {extra_toml}",
+                data_dir.display(),
+            ),
+        )
+        .expect("write indra.toml");
+        let mut child = tokio::process::Command::new(kernel_binary())
+            .arg("--config-dir")
+            .arg(&config_dir)
+            .arg("--allow-anonymous")
+            .env("INDRA_API_KEYS", API_KEY)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn real kernel");
+        let http = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{api_port}");
+        let deadline = std::time::Instant::now() + BOOT;
+        loop {
+            let up = tokio::time::timeout(
+                Duration::from_secs(2),
+                http.get(format!("{base}/healthz")).send(),
+            )
+            .await;
+            if let Ok(Ok(res)) = up {
+                if let Ok(text) = res.text().await {
+                    if text == "OK"
+                        && tokio::net::TcpStream::connect(("127.0.0.1", mqtt_port))
+                            .await
+                            .is_ok()
+                    {
+                        return Kernel {
+                            child,
+                            mqtt_port,
+                            ws_port,
+                            api_port,
+                            scratch: data_dir.to_path_buf(),
+                            config_dir,
+                        };
+                    }
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill().await;
+                let _ = std::fs::remove_dir_all(&config_dir);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    panic!("kernel failed to boot");
+}
+
+#[tokio::test]
+async fn test_populate_topic_tree() {
+    let data_dir = std::env::temp_dir().join(format!("indramqtt-ta87-{}", tag("restore")));
+    let _ = std::fs::remove_dir_all(&data_dir);
+    let extra = "\n[[tenants.rules]]\nlistener = \"*\"\nattribute = \"tenant\"\nexpression = \"${username}\"\n";
+
+    let mut k1 = boot_with_data_dir("ta-087-1", &data_dir, extra).await;
+
+    // Tenant A durable subscriber.
+    let mut sub_a = dial(k1.mqtt_port).await;
+    send(
+        &mut sub_a,
+        &connect5_user("shared-cli", "tenant-a", false, 3600),
+    )
+    .await;
+    assert_eq!(recv(&mut sub_a).await.0 & 0xF0, 0x20);
+    send(&mut sub_a, &subscribe_v5(1, &[("ta87/shared/topic", 1)], 0)).await;
+    assert_eq!(recv(&mut sub_a).await.0, 0x90);
+    send(&mut sub_a, &[0xE0, 0x00]).await;
+    let _ = tokio::time::timeout(STEP, read_mqtt_packet(&mut sub_a)).await;
+
+    // Tenant B durable subscriber with the same client_id on the same topic.
+    let mut sub_b = dial(k1.mqtt_port).await;
+    send(
+        &mut sub_b,
+        &connect5_user("shared-cli", "tenant-b", false, 3600),
+    )
+    .await;
+    assert_eq!(recv(&mut sub_b).await.0 & 0xF0, 0x20);
+    send(&mut sub_b, &subscribe_v5(1, &[("ta87/shared/topic", 1)], 0)).await;
+    assert_eq!(recv(&mut sub_b).await.0, 0x90);
+    send(&mut sub_b, &[0xE0, 0x00]).await;
+    let _ = tokio::time::timeout(STEP, read_mqtt_packet(&mut sub_b)).await;
+
+    // Clean-session subscriber in Tenant A (must not be restored).
+    let mut sub_clean = dial(k1.mqtt_port).await;
+    send(
+        &mut sub_clean,
+        &connect5_user("clean-cli", "tenant-a", true, 0),
+    )
+    .await;
+    assert_eq!(recv(&mut sub_clean).await.0 & 0xF0, 0x20);
+    send(
+        &mut sub_clean,
+        &subscribe_v5(1, &[("ta87/shared/topic", 1)], 0),
+    )
+    .await;
+    assert_eq!(recv(&mut sub_clean).await.0, 0x90);
+    send(&mut sub_clean, &[0xE0, 0x00]).await;
+    let _ = tokio::time::timeout(STEP, read_mqtt_packet(&mut sub_clean)).await;
+
+    // Stop kernel 1, keeping data_dir intact.
+    let _ = k1.child.kill().await;
+    let _ = k1.child.wait().await;
+    let _ = std::fs::remove_dir_all(&k1.config_dir);
+
+    // Boot kernel 2 from the same data_dir.
+    let k2 = boot_with_data_dir("ta-087-2", &data_dir, extra).await;
+
+    // Publish in tenant-a before any subscriber reconnects.
+    let mut pub_a = dial(k2.mqtt_port).await;
+    send(&mut pub_a, &connect5_user("pub-a", "tenant-a", true, 0)).await;
+    assert_eq!(recv(&mut pub_a).await.0 & 0xF0, 0x20);
+    send(
+        &mut pub_a,
+        &publish5("ta87/shared/topic", 1, 1, false, None, b"after-restart-a"),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_a).await.0, 0x40);
+
+    // Reconnect tenant-a durable subscriber -> receives queued offline message.
+    let mut sub_a2 = dial(k2.mqtt_port).await;
+    send(
+        &mut sub_a2,
+        &connect5_user("shared-cli", "tenant-a", false, 3600),
+    )
+    .await;
+    let (h_a2, b_a2) = recv(&mut sub_a2).await;
+    assert_eq!(h_a2 & 0xF0, 0x20);
+    assert!(parse_connack5(&b_a2).0, "tenant-a durable session present");
+    let (ph, pb) = recv(&mut sub_a2).await;
+    assert_eq!(ph & 0xF0, 0x30);
+    assert_eq!(
+        parse_publish5(ph, &pb).payload,
+        b"after-restart-a",
+        "tenant-a durable client receives publish routed via restored topic tree"
+    );
+
+    // Reconnect tenant-b durable subscriber -> must NOT receive tenant-a's message.
+    let mut sub_b2 = dial(k2.mqtt_port).await;
+    send(
+        &mut sub_b2,
+        &connect5_user("shared-cli", "tenant-b", false, 3600),
+    )
+    .await;
+    let (h_b2, b_b2) = recv(&mut sub_b2).await;
+    assert_eq!(h_b2 & 0xF0, 0x20);
+    assert!(parse_connack5(&b_b2).0, "tenant-b durable session present");
+    assert!(
+        tokio::time::timeout(QUIET, read_mqtt_packet(&mut sub_b2))
+            .await
+            .is_err(),
+        "no cross-tenant leakage into tenant-b"
+    );
+
+    // Reconnect clean-session client -> not restored.
+    let mut sub_clean2 = dial(k2.mqtt_port).await;
+    send(
+        &mut sub_clean2,
+        &connect5_user("clean-cli", "tenant-a", false, 3600),
+    )
+    .await;
+    let (h_c2, b_c2) = recv(&mut sub_clean2).await;
+    assert_eq!(h_c2 & 0xF0, 0x20);
+    assert!(
+        !parse_connack5(&b_c2).0,
+        "clean-session client not restored"
+    );
+
+    k2.finish().await;
+}

@@ -6,6 +6,3 @@ as null.
 The SQL studio has no live message. The sample payload field `id` or
 `msgid` then supplies the value, and the value keeps the type of that
 field.
-
-TODO(parity): does a live message supply the id when the payload carries
-no `id` field?

@@ -285,3 +285,119 @@ async fn ta_096_invalid_keystore_refuses_boot() {
     let _ = std::fs::remove_dir_all(&config_dir);
     assert!(!status.success(), "missing TLS cert refuses kernel boot");
 }
+
+/// MQTT UTF-8 strings containing C0 (`U+0001..=U+001F`) or C1 (`U+007F..=U+009F`)
+/// control characters are rejected on the wire (MQTT-1.5.4-3).
+#[tokio::test]
+async fn ta_096_utf8_control_characters_rejected() {
+    let k = boot_kernel("utf8-ctrl", None, "").await;
+
+    let control_chars = [
+        '\u{0001}', '\u{0009}', '\u{000A}', '\u{000D}', '\u{001F}', '\u{007F}', '\u{0080}',
+        '\u{0085}', '\u{009F}',
+    ];
+    for (idx, ch) in control_chars.iter().enumerate() {
+        let mut sock = dial(k.mqtt_port).await;
+        let cid = format!("ta096-ctrl-{idx}");
+        assert!(!connect_client(&mut sock, &cid, true, 30).await);
+        let bad_topic = format!("ta096/ctrl/{ch}/end");
+        send(&mut sock, &publish311(&bad_topic, 0, 0, false, b"bad")).await;
+        assert_disconnects(&mut sock).await;
+    }
+
+    let mut v5 = dial(k.mqtt_port).await;
+    send(&mut v5, &connect5("ta096-ctrl-v5", true, 30, 0)).await;
+    let (head, body) = recv(&mut v5).await;
+    assert_eq!(head & 0xF0, 0x20);
+    assert_eq!(parse_connack5(&body).1, 0);
+    send(
+        &mut v5,
+        &publish5("ta096/ctrl/\u{007F}", 0, 0, false, None, b"bad"),
+    )
+    .await;
+    let (dhead, dbody) = recv(&mut v5).await;
+    assert_eq!(
+        dhead, 0xE0,
+        "v5 broker sends DISCONNECT on control character"
+    );
+    assert_eq!(
+        dbody,
+        vec![0x81],
+        "v5 PUBLISH with control character gets DISCONNECT 0x81"
+    );
+    assert_disconnects(&mut v5).await;
+
+    let mut ok = dial(k.mqtt_port).await;
+    assert!(!connect_client(&mut ok, "ta096-ctrl-ok", true, 30).await);
+    k.finish().await;
+}
+
+/// MQTT UTF-8 strings containing Unicode non-characters (`U+FDD0..=U+FDEF` and
+/// `U+nFFFE`/`U+nFFFF` across planes `0x00..=0x10`) are rejected (MQTT-1.5.4-3).
+#[tokio::test]
+async fn ta_096_utf8_non_characters_rejected() {
+    let k = boot_kernel("utf8-nonchar", None, "").await;
+
+    let non_chars = [
+        '\u{FDD0}',
+        '\u{FDE0}',
+        '\u{FDEF}',
+        '\u{FFFE}',
+        '\u{FFFF}',
+        '\u{1FFFE}',
+        '\u{1FFFF}',
+        '\u{10FFFE}',
+        '\u{10FFFF}',
+    ];
+    for (idx, ch) in non_chars.iter().enumerate() {
+        let mut sock = dial(k.mqtt_port).await;
+        let cid = format!("ta096-nonchar-{idx}");
+        assert!(!connect_client(&mut sock, &cid, true, 30).await);
+        let bad_topic = format!("ta096/nonchar/{ch}/end");
+        send(&mut sock, &publish311(&bad_topic, 0, 0, false, b"bad")).await;
+        assert_disconnects(&mut sock).await;
+    }
+
+    // Valid adjacent characters (including U+FEFF BOM) remain accepted.
+    let mut sub = dial(k.mqtt_port).await;
+    assert!(!connect_client(&mut sub, "ta096-nonchar-sub", true, 30).await);
+    let ok_topic = "ta096/ok/\u{FDCF}/\u{FDF0}/\u{FEFF}";
+    send(&mut sub, &subscribe(1, &[(ok_topic, 0)])).await;
+    assert_eq!(recv(&mut sub).await.0, 0x90);
+
+    let mut pub_sock = dial(k.mqtt_port).await;
+    assert!(!connect_client(&mut pub_sock, "ta096-nonchar-pub", true, 30).await);
+    send(&mut pub_sock, &publish311(ok_topic, 0, 0, false, b"ok")).await;
+    let (head, body) = recv(&mut sub).await;
+    assert_eq!(head & 0xF0, 0x30);
+    let msg = parse_publish(head, &body);
+    assert_eq!(msg.topic, ok_topic);
+    assert_eq!(msg.payload, b"ok");
+
+    k.finish().await;
+}
+
+/// Raw UTF-8 wire byte encodings of Unicode non-characters inside MQTT string
+/// fields are rejected and close the socket.
+#[tokio::test]
+async fn ta_096_utf8_non_characters_binary_rejected() {
+    let k = boot_kernel("utf8-nonchar-bin", None, "").await;
+
+    let raw_client_ids: [&[u8]; 6] = [
+        b"cid-\xEF\xB7\x90",     // U+FDD0
+        b"cid-\xEF\xB7\xAF",     // U+FDEF
+        b"cid-\xEF\xBF\xBE",     // U+FFFE
+        b"cid-\xEF\xBF\xBF",     // U+FFFF
+        b"cid-\xF0\x9F\xBF\xBE", // U+1FFFE
+        b"cid-\xF4\x8F\xBF\xBF", // U+10FFFF
+    ];
+    for raw_cid in raw_client_ids {
+        let mut bad = dial(k.mqtt_port).await;
+        send(&mut bad, &connect311_raw_client_id(raw_cid)).await;
+        assert_disconnects(&mut bad).await;
+    }
+
+    let mut ok = dial(k.mqtt_port).await;
+    assert!(!connect_client(&mut ok, "ta096-nonchar-bin-ok", true, 30).await);
+    k.finish().await;
+}

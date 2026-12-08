@@ -95,7 +95,6 @@ The Basic form works too. Send `api_key:api_secret` encoded in
 base64 after the word `Basic`. A user login token is refused with
 `401`. The endpoint accepts an API key only.
 
-<!-- screenshot: agent client configuration screen with URL and header fields -->
 
 ## Toolsets
 
@@ -3467,7 +3466,7 @@ The code holds one exclusion table with a reason for each entry:
   or raw bytes through `body` or `body_base64`; file downloads return
   through the base64 envelope.
 - The management API defines no request rate limit, so `/mcp` defines
-  none either. TODO(parity): decide a shared management rate limit.
+  none either.
 - Each inner handler still applies its own body cap to the re-entered
   request, exactly as over HTTP.
 
@@ -3489,7 +3488,6 @@ The code holds one exclusion table with a reason for each entry:
 - Read [Settings reference](./reference/settings.md) for the `mcp` settings table.
 - Read [Configuration](./operations/configuration.md) for file, fragment and environment layers.
 - Query `GET /api/v5/audit?from=mcp` for the call history.
-<!-- screenshot: management dashboard showing the MCP tool list -->
 
 ## Check that it works
 

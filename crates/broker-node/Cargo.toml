@@ -118,7 +118,7 @@ clap = { workspace = true }
 toml = { workspace = true }
 # TLS for the MQTT listener of the kernel. The same versions as
 # broker-auth and broker-connectors.
-rustls = { version = "0.23.45" }
+rustls = { version = "0.23.45", features = ["prefer-post-quantum"] }
 tokio-rustls = { version = "0.26" }
 # Enable std so PEM errors convert to Box. Keeps error texts.
 rustls-pki-types = { version = "1", features = ["std"] }
@@ -235,3 +235,13 @@ pulsar = { version = "6", default-features = false, features = ["tokio-runtime",
 # The RabbitMQ e2e helper reads messages back through this driver.
 # The version and features match crates/broker-connectors.
 lapin = { version = "4", default-features = false, features = ["tokio", "rustls"] }
+# The Redis e2e helper reads values and pub/sub back through this driver.
+# The version matches crates/broker-connectors.
+redis = { version = "0.25", default-features = false, features = ["tokio-comp"] }
+# The Couchbase e2e helper reads documents back through this driver.
+# The version matches crates/broker-connectors-enterprise.
+couchbase = { version = "1" }
+# The Sparkplug B e2e helper subscribes and decodes payloads through these crates.
+# The version and features match crates/broker-connectors-enterprise.
+rumqttc = { version = "0.25", default-features = false }
+broker-connectors-enterprise = { workspace = true }

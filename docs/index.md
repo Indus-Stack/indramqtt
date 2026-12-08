@@ -38,7 +38,7 @@ flowchart LR
 
 The [MCP management endpoint](./mcp.md) exposes operator tools on the management listener.
 
-SSO login is deferred. Protocol gateways, message schema validations, OpenTelemetry export and cluster links are also deferred. Each list or config read answers an empty or disabled state. Each write refuses with 400. Nothing is stored.
+SSO login is deferred. Protocol gateways, OpenTelemetry export and cluster links are also deferred. Each list or config read answers an empty or disabled state. Each write refuses with 400. Nothing is stored.
 
 ## Before you start
 

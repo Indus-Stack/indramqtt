@@ -3,6 +3,8 @@
 //! `support` holds the shared kernel boot, socket and packet helpers.
 //! Every later TA ticket adds one `mod ta_NNN;` line here.
 
+mod df_30_v5_props;
+mod df_34;
 mod support;
 mod ta_000;
 mod ta_001;

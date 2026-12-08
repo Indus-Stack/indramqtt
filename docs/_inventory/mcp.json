@@ -1,13 +1,1895 @@
 {
-  "hits": [
-    "crates/broker-api/src/lib.rs",
-    "crates/broker-api/src/mcp/catalog.rs",
-    "crates/broker-api/src/mcp/mod.rs",
-    "crates/broker-api/src/tests/mcp.rs",
-    "crates/broker-api/src/tests/support.rs",
-    "crates/broker-api/src/tests/users.rs",
-    "crates/broker-api/src/v5/api_keys.rs"
-  ],
-  "note": "Tree has no MCP endpoint.",
-  "tools": []
+  "endpoint": "POST /mcp",
+  "tools": [
+    {
+      "method": "GET",
+      "name": "broker_status",
+      "path": "/api/v5/status"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v1_auth_acls_by_id",
+      "path": "/api/v1/auth/acls/:id"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v1_auth_users_by_username",
+      "path": "/api/v1/auth/users/:username"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v1_rules_by_id",
+      "path": "/api/v1/rules/:id"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_actions_by_id",
+      "path": "/api/v5/actions/:id"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_ai_completion_profiles_by_name",
+      "path": "/api/v5/ai/completion_profiles/:name"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_ai_providers_by_name",
+      "path": "/api/v5/ai/providers/:name"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_alarms",
+      "path": "/api/v5/alarms"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_authentication_by_id",
+      "path": "/api/v5/authentication/:id"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_authentication_by_id_users_by_user_id",
+      "path": "/api/v5/authentication/:id/users/:user_id"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_authorization_cache",
+      "path": "/api/v5/authorization/cache"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_authorization_sources_built_in_database_rules",
+      "path": "/api/v5/authorization/sources/built_in_database/rules"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_authorization_sources_built_in_database_rules_all",
+      "path": "/api/v5/authorization/sources/built_in_database/rules/all"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_authorization_sources_built_in_database_rules_clients_by_clientid",
+      "path": "/api/v5/authorization/sources/built_in_database/rules/clients/:clientid"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_authorization_sources_built_in_database_rules_users_by_username",
+      "path": "/api/v5/authorization/sources/built_in_database/rules/users/:username"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_authorization_sources_by_type",
+      "path": "/api/v5/authorization/sources/:type"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_authorization_sources_by_type_rules_by_index",
+      "path": "/api/v5/authorization/sources/:type/rules/:index"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_banned",
+      "path": "/api/v5/banned"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_banned_by_as_by_who",
+      "path": "/api/v5/banned/:as/:who"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_certs_global_name_by_name",
+      "path": "/api/v5/certs/global/name/:name"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_certs_ns_by_namespace_name_by_name",
+      "path": "/api/v5/certs/ns/:namespace/name/:name"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_clients_by_clientid",
+      "path": "/api/v5/clients/:clientid"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_clients_by_clientid_authorization_cache",
+      "path": "/api/v5/clients/:clientid/authorization/cache"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_connectors_by_id",
+      "path": "/api/v5/connectors/:id"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_data_files_by_filename",
+      "path": "/api/v5/data/files/:filename"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_gateways_by_name_authentication",
+      "path": "/api/v5/gateways/:name/authentication"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_listeners_by_id",
+      "path": "/api/v5/listeners/:id"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_message_transformations_transformation_by_name",
+      "path": "/api/v5/message_transformations/transformation/:name"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_monitor",
+      "path": "/api/v5/monitor"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_mqtt_delayed_messages_by_node_by_msgid",
+      "path": "/api/v5/mqtt/delayed/messages/:node/:msgid"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_mqtt_delayed_messages_by_topic",
+      "path": "/api/v5/mqtt/delayed/messages/:topic"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_mqtt_retainer_message_by_topic",
+      "path": "/api/v5/mqtt/retainer/message/:topic"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_mqtt_retainer_messages",
+      "path": "/api/v5/mqtt/retainer/messages"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_mqtt_topic_metrics2",
+      "path": "/api/v5/mqtt/topic_metrics2"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_mqtt_topic_metrics2_by_name",
+      "path": "/api/v5/mqtt/topic_metrics2/:name"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_mt_bulk_delete_ns",
+      "path": "/api/v5/mt/bulk_delete_ns"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_mt_ns_by_ns",
+      "path": "/api/v5/mt/ns/:ns"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_queue_by_name",
+      "path": "/api/v5/queue/:name"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_rules_by_id",
+      "path": "/api/v5/rules/:id"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_schema_registry_by_name",
+      "path": "/api/v5/schema_registry/:name"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_schema_validations_validation_by_name",
+      "path": "/api/v5/schema_validations/validation/:name"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_slow_subscriptions",
+      "path": "/api/v5/slow_subscriptions"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_sources_by_id",
+      "path": "/api/v5/sources/:id"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_sso_by_backend",
+      "path": "/api/v5/sso/:backend"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_stream_by_name",
+      "path": "/api/v5/stream/:name"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_trace",
+      "path": "/api/v5/trace"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_trace_by_name",
+      "path": "/api/v5/trace/:name"
+    },
+    {
+      "method": "DELETE",
+      "name": "delete_api_v5_users_by_username",
+      "path": "/api/v5/users/:username"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_auth_acls",
+      "path": "/api/v1/auth/acls"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_auth_users",
+      "path": "/api/v1/auth/users"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_auth_verify_stats",
+      "path": "/api/v1/auth/verify_stats"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_clients",
+      "path": "/api/v1/clients"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_clients_by_id",
+      "path": "/api/v1/clients/:id"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_config_explain",
+      "path": "/api/v1/config/explain"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_config_history",
+      "path": "/api/v1/config/history"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_config_history_by_id",
+      "path": "/api/v1/config/history/:id"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_connectors",
+      "path": "/api/v1/connectors"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_metrics",
+      "path": "/api/v1/metrics"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_nodes",
+      "path": "/api/v1/nodes"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_rules",
+      "path": "/api/v1/rules"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_rules_by_id",
+      "path": "/api/v1/rules/:id"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_rules_functions",
+      "path": "/api/v1/rules/functions"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v1_rules_sources",
+      "path": "/api/v1/rules/sources"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_action_types",
+      "path": "/api/v5/action_types"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_actions",
+      "path": "/api/v5/actions"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_actions_by_id",
+      "path": "/api/v5/actions/:id"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_actions_by_id_metrics",
+      "path": "/api/v5/actions/:id/metrics"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_actions_summary",
+      "path": "/api/v5/actions_summary"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_ai_completion_profiles",
+      "path": "/api/v5/ai/completion_profiles"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_ai_completion_profiles_by_name",
+      "path": "/api/v5/ai/completion_profiles/:name"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_ai_providers",
+      "path": "/api/v5/ai/providers"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_ai_providers_by_name",
+      "path": "/api/v5/ai/providers/:name"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_ai_providers_by_name_models",
+      "path": "/api/v5/ai/providers/:name/models"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_alarms",
+      "path": "/api/v5/alarms"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_audit",
+      "path": "/api/v5/audit"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authentication",
+      "path": "/api/v5/authentication"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authentication_by_id",
+      "path": "/api/v5/authentication/:id"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authentication_by_id_status",
+      "path": "/api/v5/authentication/:id/status"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authentication_by_id_users",
+      "path": "/api/v5/authentication/:id/users"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authentication_by_id_users_by_user_id",
+      "path": "/api/v5/authentication/:id/users/:user_id"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authentication_node_cache_status",
+      "path": "/api/v5/authentication/node_cache/status"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authentication_settings",
+      "path": "/api/v5/authentication/settings"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authorization_node_cache",
+      "path": "/api/v5/authorization/node_cache"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authorization_node_cache_status",
+      "path": "/api/v5/authorization/node_cache/status"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authorization_settings",
+      "path": "/api/v5/authorization/settings"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authorization_sources",
+      "path": "/api/v5/authorization/sources"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authorization_sources_built_in_database_rules",
+      "path": "/api/v5/authorization/sources/built_in_database/rules"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authorization_sources_built_in_database_rules_all",
+      "path": "/api/v5/authorization/sources/built_in_database/rules/all"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authorization_sources_built_in_database_rules_clients",
+      "path": "/api/v5/authorization/sources/built_in_database/rules/clients"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authorization_sources_built_in_database_rules_clients_by_clientid",
+      "path": "/api/v5/authorization/sources/built_in_database/rules/clients/:clientid"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authorization_sources_built_in_database_rules_users",
+      "path": "/api/v5/authorization/sources/built_in_database/rules/users"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authorization_sources_built_in_database_rules_users_by_username",
+      "path": "/api/v5/authorization/sources/built_in_database/rules/users/:username"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authorization_sources_by_type",
+      "path": "/api/v5/authorization/sources/:type"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authorization_sources_by_type_rules",
+      "path": "/api/v5/authorization/sources/:type/rules"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_authorization_sources_by_type_status",
+      "path": "/api/v5/authorization/sources/:type/status"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_banned",
+      "path": "/api/v5/banned"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_certs_global_list",
+      "path": "/api/v5/certs/global/list"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_certs_global_name_by_name",
+      "path": "/api/v5/certs/global/name/:name"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_certs_ns_by_namespace_list",
+      "path": "/api/v5/certs/ns/:namespace/list"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_certs_ns_by_namespace_name_by_name",
+      "path": "/api/v5/certs/ns/:namespace/name/:name"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_clients",
+      "path": "/api/v5/clients"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_clients_by_clientid",
+      "path": "/api/v5/clients/:clientid"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_clients_by_clientid_authorization_cache",
+      "path": "/api/v5/clients/:clientid/authorization/cache"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_clients_by_clientid_inflight_messages",
+      "path": "/api/v5/clients/:clientid/inflight_messages"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_clients_by_clientid_mqueue_messages",
+      "path": "/api/v5/clients/:clientid/mqueue_messages"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_clients_by_clientid_subscriptions",
+      "path": "/api/v5/clients/:clientid/subscriptions"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_clients_v2",
+      "path": "/api/v5/clients_v2"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_cluster",
+      "path": "/api/v5/cluster"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_cluster_links",
+      "path": "/api/v5/cluster/links"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_cluster_topology",
+      "path": "/api/v5/cluster/topology"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_configs",
+      "path": "/api/v5/configs"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_configs_alarm",
+      "path": "/api/v5/configs/alarm"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_configs_broker",
+      "path": "/api/v5/configs/broker"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_configs_dashboard",
+      "path": "/api/v5/configs/dashboard"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_configs_global_zone",
+      "path": "/api/v5/configs/global_zone"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_configs_log",
+      "path": "/api/v5/configs/log"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_configs_sys_topics",
+      "path": "/api/v5/configs/sys_topics"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_configs_sysmon",
+      "path": "/api/v5/configs/sysmon"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_connectors",
+      "path": "/api/v5/connectors"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_connectors_by_id",
+      "path": "/api/v5/connectors/:id"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_current_user",
+      "path": "/api/v5/current_user"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_data_files",
+      "path": "/api/v5/data/files"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_data_files_by_filename",
+      "path": "/api/v5/data/files/:filename"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_error_codes",
+      "path": "/api/v5/error_codes"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_error_codes_by_code",
+      "path": "/api/v5/error_codes/:code"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_features",
+      "path": "/api/v5/features"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_gateways",
+      "path": "/api/v5/gateways"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_gateways_by_name",
+      "path": "/api/v5/gateways/:name"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_gateways_by_name_authentication",
+      "path": "/api/v5/gateways/:name/authentication"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_license",
+      "path": "/api/v5/license"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_license_session_hwm_history",
+      "path": "/api/v5/license/session_hwm_history"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_license_setting",
+      "path": "/api/v5/license/setting"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_listeners",
+      "path": "/api/v5/listeners"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_listeners_by_id",
+      "path": "/api/v5/listeners/:id"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_listeners_status",
+      "path": "/api/v5/listeners_status"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_load_rebalance_availability_check",
+      "path": "/api/v5/load_rebalance/availability_check"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_load_rebalance_global_status",
+      "path": "/api/v5/load_rebalance/global_status"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_load_rebalance_status",
+      "path": "/api/v5/load_rebalance/status"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_message_transformations",
+      "path": "/api/v5/message_transformations"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_message_transformations_transformation_by_name",
+      "path": "/api/v5/message_transformations/transformation/:name"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_message_transformations_transformation_by_name_metrics",
+      "path": "/api/v5/message_transformations/transformation/:name/metrics"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_metrics",
+      "path": "/api/v5/metrics"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_monitor",
+      "path": "/api/v5/monitor"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_monitor_current",
+      "path": "/api/v5/monitor_current"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_monitor_current_nodes_by_node",
+      "path": "/api/v5/monitor_current/nodes/:node"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_monitor_nodes_by_node",
+      "path": "/api/v5/monitor/nodes/:node"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mqtt_auto_subscribe",
+      "path": "/api/v5/mqtt/auto_subscribe"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mqtt_delayed",
+      "path": "/api/v5/mqtt/delayed"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mqtt_delayed_messages",
+      "path": "/api/v5/mqtt/delayed/messages"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mqtt_delayed_messages_by_node_by_msgid",
+      "path": "/api/v5/mqtt/delayed/messages/:node/:msgid"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mqtt_retainer",
+      "path": "/api/v5/mqtt/retainer"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mqtt_retainer_message_by_topic",
+      "path": "/api/v5/mqtt/retainer/message/:topic"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mqtt_retainer_messages",
+      "path": "/api/v5/mqtt/retainer/messages"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mqtt_topic_metrics2",
+      "path": "/api/v5/mqtt/topic_metrics2"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mqtt_topic_metrics2_by_name",
+      "path": "/api/v5/mqtt/topic_metrics2/:name"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mqtt_topic_rewrite",
+      "path": "/api/v5/mqtt/topic_rewrite"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mt_managed_ns_list",
+      "path": "/api/v5/mt/managed_ns_list"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mt_managed_ns_list_details",
+      "path": "/api/v5/mt/managed_ns_list_details"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mt_ns_by_ns_client_count",
+      "path": "/api/v5/mt/ns/:ns/client_count"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mt_ns_by_ns_client_list",
+      "path": "/api/v5/mt/ns/:ns/client_list"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mt_ns_by_ns_config",
+      "path": "/api/v5/mt/ns/:ns/config"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mt_ns_by_ns_metrics",
+      "path": "/api/v5/mt/ns/:ns/metrics"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mt_ns_list",
+      "path": "/api/v5/mt/ns_list"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_mt_ns_list_details",
+      "path": "/api/v5/mt/ns_list_details"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_node_eviction_status",
+      "path": "/api/v5/node_eviction/status"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_nodes",
+      "path": "/api/v5/nodes"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_nodes_by_node",
+      "path": "/api/v5/nodes/:node"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_nodes_by_node_clients_by_clientid",
+      "path": "/api/v5/nodes/:node/clients/:clientid"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_nodes_by_node_metrics",
+      "path": "/api/v5/nodes/:node/metrics"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_nodes_by_node_stats",
+      "path": "/api/v5/nodes/:node/stats"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_opentelemetry",
+      "path": "/api/v5/opentelemetry"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_prometheus",
+      "path": "/api/v5/prometheus"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_prometheus_auth",
+      "path": "/api/v5/prometheus/auth"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_prometheus_data_integration",
+      "path": "/api/v5/prometheus/data_integration"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_prometheus_message_transformation",
+      "path": "/api/v5/prometheus/message_transformation"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_prometheus_namespaced_stats",
+      "path": "/api/v5/prometheus/namespaced_stats"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_prometheus_schema_validation",
+      "path": "/api/v5/prometheus/schema_validation"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_prometheus_stats",
+      "path": "/api/v5/prometheus/stats"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_prometheus_topic_metrics",
+      "path": "/api/v5/prometheus/topic_metrics"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_queue_by_name",
+      "path": "/api/v5/queue/:name"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_queues",
+      "path": "/api/v5/queues"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_queues_config",
+      "path": "/api/v5/queues/config"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_rule_engine",
+      "path": "/api/v5/rule_engine"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_rule_events",
+      "path": "/api/v5/rule_events"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_rules",
+      "path": "/api/v5/rules"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_rules_by_id",
+      "path": "/api/v5/rules/:id"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_rules_by_id_metrics",
+      "path": "/api/v5/rules/:id/metrics"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_schema_registry",
+      "path": "/api/v5/schema_registry"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_schema_registry_by_name",
+      "path": "/api/v5/schema_registry/:name"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_schema_validations",
+      "path": "/api/v5/schema_validations"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_schema_validations_validation_by_name",
+      "path": "/api/v5/schema_validations/validation/:name"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_schema_validations_validation_by_name_metrics",
+      "path": "/api/v5/schema_validations/validation/:name/metrics"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_schemas",
+      "path": "/api/v5/schemas"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_schemas_by_name",
+      "path": "/api/v5/schemas/:name"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_sessions_count",
+      "path": "/api/v5/sessions_count"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_slow_subscriptions",
+      "path": "/api/v5/slow_subscriptions"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_slow_subscriptions_settings",
+      "path": "/api/v5/slow_subscriptions/settings"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_source_types",
+      "path": "/api/v5/source_types"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_sources",
+      "path": "/api/v5/sources"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_sources_by_id",
+      "path": "/api/v5/sources/:id"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_sources_by_id_metrics",
+      "path": "/api/v5/sources/:id/metrics"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_sources_summary",
+      "path": "/api/v5/sources_summary"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_sso",
+      "path": "/api/v5/sso"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_sso_by_backend",
+      "path": "/api/v5/sso/:backend"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_stats",
+      "path": "/api/v5/stats"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_status",
+      "path": "/api/v5/status"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_stream_by_name",
+      "path": "/api/v5/stream/:name"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_streams",
+      "path": "/api/v5/streams"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_streams_config",
+      "path": "/api/v5/streams/config"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_subscriptions",
+      "path": "/api/v5/subscriptions"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_telemetry_data",
+      "path": "/api/v5/telemetry/data"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_telemetry_status",
+      "path": "/api/v5/telemetry/status"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_topics",
+      "path": "/api/v5/topics"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_topics_by_topic",
+      "path": "/api/v5/topics/:topic"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_trace",
+      "path": "/api/v5/trace"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_trace_by_name_download",
+      "path": "/api/v5/trace/:name/download"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_trace_by_name_log",
+      "path": "/api/v5/trace/:name/log"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_trace_by_name_log_detail",
+      "path": "/api/v5/trace/:name/log_detail"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_tracing",
+      "path": "/api/v5/tracing"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_user_scopes",
+      "path": "/api/v5/user_scopes"
+    },
+    {
+      "method": "GET",
+      "name": "get_api_v5_users",
+      "path": "/api/v5/users"
+    },
+    {
+      "method": "GET",
+      "name": "get_schemas",
+      "path": "/schemas"
+    },
+    {
+      "method": "GET",
+      "name": "get_schemas_by_name",
+      "path": "/schemas/:name"
+    },
+    {
+      "method": "GET",
+      "name": "get_status",
+      "path": "/status"
+    },
+    {
+      "method": "POST",
+      "name": "list_toolsets",
+      "path": "/mcp"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v1_auth_acls",
+      "path": "/api/v1/auth/acls"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v1_auth_users",
+      "path": "/api/v1/auth/users"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v1_config_diff",
+      "path": "/api/v1/config/diff"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v1_config_history_by_id_restore",
+      "path": "/api/v1/config/history/:id/restore"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v1_config_reload",
+      "path": "/api/v1/config/reload"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v1_config_validate",
+      "path": "/api/v1/config/validate"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v1_connectors",
+      "path": "/api/v1/connectors"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v1_rules",
+      "path": "/api/v1/rules"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v1_rules_test",
+      "path": "/api/v1/rules/test"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_actions",
+      "path": "/api/v5/actions"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_actions_by_id_by_operation",
+      "path": "/api/v5/actions/:id/:operation"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_actions_probe",
+      "path": "/api/v5/actions_probe"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_ai_completion_profiles",
+      "path": "/api/v5/ai/completion_profiles"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_ai_models",
+      "path": "/api/v5/ai/models"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_ai_providers",
+      "path": "/api/v5/ai/providers"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_alarms_force_deactivate",
+      "path": "/api/v5/alarms/force_deactivate"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authentication",
+      "path": "/api/v5/authentication"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authentication_by_id_import_users",
+      "path": "/api/v5/authentication/:id/import_users"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authentication_by_id_metrics_reset",
+      "path": "/api/v5/authentication/:id/metrics/reset"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authentication_by_id_users",
+      "path": "/api/v5/authentication/:id/users"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authentication_node_cache_reset",
+      "path": "/api/v5/authentication/node_cache/reset"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authorization_node_cache_reset",
+      "path": "/api/v5/authorization/node_cache/reset"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authorization_sources",
+      "path": "/api/v5/authorization/sources"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authorization_sources_built_in_database_rules",
+      "path": "/api/v5/authorization/sources/built_in_database/rules"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authorization_sources_built_in_database_rules_all",
+      "path": "/api/v5/authorization/sources/built_in_database/rules/all"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authorization_sources_built_in_database_rules_clients",
+      "path": "/api/v5/authorization/sources/built_in_database/rules/clients"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authorization_sources_built_in_database_rules_users",
+      "path": "/api/v5/authorization/sources/built_in_database/rules/users"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authorization_sources_by_type_metrics_reset",
+      "path": "/api/v5/authorization/sources/:type/metrics/reset"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authorization_sources_by_type_move",
+      "path": "/api/v5/authorization/sources/:type/move"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_authorization_sources_by_type_rules",
+      "path": "/api/v5/authorization/sources/:type/rules"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_banned",
+      "path": "/api/v5/banned"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_certs_global_name_by_name",
+      "path": "/api/v5/certs/global/name/:name"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_certs_ns_by_namespace_name_by_name",
+      "path": "/api/v5/certs/ns/:namespace/name/:name"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_clients_by_clientid_subscribe",
+      "path": "/api/v5/clients/:clientid/subscribe"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_clients_by_clientid_subscribe_bulk",
+      "path": "/api/v5/clients/:clientid/subscribe/bulk"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_clients_by_clientid_unsubscribe",
+      "path": "/api/v5/clients/:clientid/unsubscribe"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_clients_by_clientid_unsubscribe_bulk",
+      "path": "/api/v5/clients/:clientid/unsubscribe/bulk"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_clients_kickout_bulk",
+      "path": "/api/v5/clients/kickout/bulk"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_cluster_links",
+      "path": "/api/v5/cluster/links"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_configs_reset_by_rootname",
+      "path": "/api/v5/configs_reset/:rootname"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_connectors",
+      "path": "/api/v5/connectors"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_connectors_by_id_by_operation",
+      "path": "/api/v5/connectors/:id/:operation"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_connectors_probe",
+      "path": "/api/v5/connectors_probe"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_data_export",
+      "path": "/api/v5/data/export"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_data_files",
+      "path": "/api/v5/data/files"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_data_import",
+      "path": "/api/v5/data/import"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_gateways_by_name_authentication",
+      "path": "/api/v5/gateways/:name/authentication"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_license",
+      "path": "/api/v5/license"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_listeners",
+      "path": "/api/v5/listeners"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_listeners_by_id",
+      "path": "/api/v5/listeners/:id"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_listeners_by_id_restart",
+      "path": "/api/v5/listeners/:id/restart"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_listeners_by_id_start",
+      "path": "/api/v5/listeners/:id/start"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_listeners_by_id_stop",
+      "path": "/api/v5/listeners/:id/stop"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_load_rebalance_by_node_evacuation_start",
+      "path": "/api/v5/load_rebalance/:node/evacuation/start"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_load_rebalance_by_node_evacuation_stop",
+      "path": "/api/v5/load_rebalance/:node/evacuation/stop"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_load_rebalance_by_node_start",
+      "path": "/api/v5/load_rebalance/:node/start"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_load_rebalance_by_node_stop",
+      "path": "/api/v5/load_rebalance/:node/stop"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_message_transformations",
+      "path": "/api/v5/message_transformations"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_message_transformations_dryrun",
+      "path": "/api/v5/message_transformations/dryrun"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_message_transformations_reorder",
+      "path": "/api/v5/message_transformations/reorder"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_message_transformations_transformation_by_name_enable_by_enable",
+      "path": "/api/v5/message_transformations/transformation/:name/enable/:enable"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_message_transformations_transformation_by_name_metrics_reset",
+      "path": "/api/v5/message_transformations/transformation/:name/metrics/reset"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_mqtt_topic_metrics2",
+      "path": "/api/v5/mqtt/topic_metrics2"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_mt_bulk_export_ns_configs",
+      "path": "/api/v5/mt/bulk_export_ns_configs"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_mt_bulk_import_configs",
+      "path": "/api/v5/mt/bulk_import_configs"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_mt_bulk_import_ns_configs",
+      "path": "/api/v5/mt/bulk_import_ns_configs"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_mt_ns_by_ns",
+      "path": "/api/v5/mt/ns/:ns"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_mt_ns_by_ns_kick_all_clients",
+      "path": "/api/v5/mt/ns/:ns/kick_all_clients"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_nodes_by_node_actions_by_id_by_operation",
+      "path": "/api/v5/nodes/:node/actions/:id/:operation"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_nodes_by_node_connectors_by_id_by_operation",
+      "path": "/api/v5/nodes/:node/connectors/:id/:operation"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_nodes_by_node_sources_by_id_by_operation",
+      "path": "/api/v5/nodes/:node/sources/:id/:operation"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_publish",
+      "path": "/api/v5/publish"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_publish_bulk",
+      "path": "/api/v5/publish/bulk"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_queues",
+      "path": "/api/v5/queues"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_rule_test",
+      "path": "/api/v5/rule_test"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_rules",
+      "path": "/api/v5/rules"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_rules_by_id_test",
+      "path": "/api/v5/rules/:id/test"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_schema_registry",
+      "path": "/api/v5/schema_registry"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_schema_registry_protobuf_bundle",
+      "path": "/api/v5/schema_registry_protobuf/bundle"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_schema_validations",
+      "path": "/api/v5/schema_validations"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_schema_validations_reorder",
+      "path": "/api/v5/schema_validations/reorder"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_schema_validations_validation_by_name_enable_by_enable",
+      "path": "/api/v5/schema_validations/validation/:name/enable/:enable"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_schema_validations_validation_by_name_metrics_reset",
+      "path": "/api/v5/schema_validations/validation/:name/metrics/reset"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_sources",
+      "path": "/api/v5/sources"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_sources_by_id_by_operation",
+      "path": "/api/v5/sources/:id/:operation"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_sources_probe",
+      "path": "/api/v5/sources_probe"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_streams",
+      "path": "/api/v5/streams"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_trace",
+      "path": "/api/v5/trace"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_users",
+      "path": "/api/v5/users"
+    },
+    {
+      "method": "POST",
+      "name": "post_api_v5_users_by_username_change_pwd",
+      "path": "/api/v5/users/:username/change_pwd"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_actions_by_id",
+      "path": "/api/v5/actions/:id"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_actions_by_id_enable_by_enable",
+      "path": "/api/v5/actions/:id/enable/:enable"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_actions_by_id_metrics_reset",
+      "path": "/api/v5/actions/:id/metrics/reset"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_ai_completion_profiles_by_name",
+      "path": "/api/v5/ai/completion_profiles/:name"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_ai_providers_by_name",
+      "path": "/api/v5/ai/providers/:name"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_authentication_by_id",
+      "path": "/api/v5/authentication/:id"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_authentication_by_id_position_by_position",
+      "path": "/api/v5/authentication/:id/position/:position"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_authentication_by_id_users_by_user_id",
+      "path": "/api/v5/authentication/:id/users/:user_id"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_authentication_order",
+      "path": "/api/v5/authentication/order"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_authentication_settings",
+      "path": "/api/v5/authentication/settings"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_authorization_node_cache",
+      "path": "/api/v5/authorization/node_cache"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_authorization_settings",
+      "path": "/api/v5/authorization/settings"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_authorization_sources_built_in_database_rules_clients_by_clientid",
+      "path": "/api/v5/authorization/sources/built_in_database/rules/clients/:clientid"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_authorization_sources_built_in_database_rules_users_by_username",
+      "path": "/api/v5/authorization/sources/built_in_database/rules/users/:username"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_authorization_sources_by_type",
+      "path": "/api/v5/authorization/sources/:type"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_authorization_sources_order",
+      "path": "/api/v5/authorization/sources/order"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_clients_by_clientid_keepalive",
+      "path": "/api/v5/clients/:clientid/keepalive"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_cluster",
+      "path": "/api/v5/cluster"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_configs",
+      "path": "/api/v5/configs"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_configs_alarm",
+      "path": "/api/v5/configs/alarm"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_configs_broker",
+      "path": "/api/v5/configs/broker"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_configs_dashboard",
+      "path": "/api/v5/configs/dashboard"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_configs_global_zone",
+      "path": "/api/v5/configs/global_zone"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_configs_log",
+      "path": "/api/v5/configs/log"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_configs_sys_topics",
+      "path": "/api/v5/configs/sys_topics"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_configs_sysmon",
+      "path": "/api/v5/configs/sysmon"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_connectors_by_id",
+      "path": "/api/v5/connectors/:id"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_connectors_by_id_enable_by_enable",
+      "path": "/api/v5/connectors/:id/enable/:enable"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_gateways_by_name",
+      "path": "/api/v5/gateways/:name"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_gateways_by_name_authentication",
+      "path": "/api/v5/gateways/:name/authentication"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_gateways_by_name_enable_by_enable",
+      "path": "/api/v5/gateways/:name/enable/:enable"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_license_setting",
+      "path": "/api/v5/license/setting"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_listeners_by_id",
+      "path": "/api/v5/listeners/:id"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_message_transformations",
+      "path": "/api/v5/message_transformations"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_mqtt_auto_subscribe",
+      "path": "/api/v5/mqtt/auto_subscribe"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_mqtt_delayed",
+      "path": "/api/v5/mqtt/delayed"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_mqtt_retainer",
+      "path": "/api/v5/mqtt/retainer"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_mqtt_topic_metrics2_by_name_reset",
+      "path": "/api/v5/mqtt/topic_metrics2/:name/reset"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_mqtt_topic_rewrite",
+      "path": "/api/v5/mqtt/topic_rewrite"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_mt_ns_by_ns_config",
+      "path": "/api/v5/mt/ns/:ns/config"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_opentelemetry",
+      "path": "/api/v5/opentelemetry"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_prometheus",
+      "path": "/api/v5/prometheus"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_queue_by_name",
+      "path": "/api/v5/queue/:name"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_queues_config",
+      "path": "/api/v5/queues/config"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_rule_engine",
+      "path": "/api/v5/rule_engine"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_rules_by_id",
+      "path": "/api/v5/rules/:id"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_rules_by_id_metrics_reset",
+      "path": "/api/v5/rules/:id/metrics/reset"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_schema_registry_by_name",
+      "path": "/api/v5/schema_registry/:name"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_schema_registry_protobuf_bundle",
+      "path": "/api/v5/schema_registry_protobuf/bundle"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_schema_validations",
+      "path": "/api/v5/schema_validations"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_slow_subscriptions_settings",
+      "path": "/api/v5/slow_subscriptions/settings"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_sources_by_id",
+      "path": "/api/v5/sources/:id"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_sources_by_id_enable_by_enable",
+      "path": "/api/v5/sources/:id/enable/:enable"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_sources_by_id_metrics_reset",
+      "path": "/api/v5/sources/:id/metrics/reset"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_sso_by_backend",
+      "path": "/api/v5/sso/:backend"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_stream_by_name",
+      "path": "/api/v5/stream/:name"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_streams_config",
+      "path": "/api/v5/streams/config"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_telemetry_status",
+      "path": "/api/v5/telemetry/status"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_trace_by_name_stop",
+      "path": "/api/v5/trace/:name/stop"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_tracing",
+      "path": "/api/v5/tracing"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_users_by_username",
+      "path": "/api/v5/users/:username"
+    },
+    {
+      "method": "PUT",
+      "name": "put_api_v5_users_by_username_change_pwd",
+      "path": "/api/v5/users/:username/change_pwd"
+    },
+    {
+      "method": "POST",
+      "name": "subscribe_collect",
+      "path": "/mcp"
+    }
+  ]
 }

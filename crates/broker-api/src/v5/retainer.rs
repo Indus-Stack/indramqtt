@@ -31,6 +31,7 @@ use axum::{
     Json,
 };
 use bytes::Bytes;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use crate::admin_users::RecoverGuard;
@@ -145,12 +146,12 @@ pub fn parse_rfc3339_ms(text: &str) -> Option<u64> {
 const BACKEND_TYPE: &str = "built_in_database";
 
 /// Backend storage choices the write path accepts.
-const VALID_STORAGE_TYPES: &[&str] = &["ram", "disc"];
+const VALID_STORAGE_TYPES: &[&str] = &["ram"];
 
 /// Retained-delivery backend settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendConfig {
-    /// `ram` keeps retained state in memory only; `disc` also persists it.
+    /// Storage backend choice. Only `ram` is supported.
     pub storage_type: String,
     /// Maximum retained topics (`0` means unlimited up to the hard cap).
     pub max_retained_messages: u64,
@@ -247,23 +248,78 @@ impl RetainerConfig {
     }
 }
 
-/// Persistence hook invoked after a validated update.
+impl RetainerConfig {
+    /// Convert to the persisted snapshot representation.
+    pub fn to_conf(&self) -> broker_config::RetainerConf {
+        broker_config::RetainerConf {
+            enable: self.enable,
+            msg_expiry_interval: self.msg_expiry_interval.clone(),
+            msg_expiry_interval_override: self.msg_expiry_interval_override.clone(),
+            allow_never_expire: self.allow_never_expire,
+            msg_clear_interval: self.msg_clear_interval.clone(),
+            msg_clear_limit: self.msg_clear_limit,
+            flow_control: broker_config::RetainerFlowControlConf {
+                batch_read_number: self.flow_control.batch_read_number,
+                batch_deliver_number: self.flow_control.batch_deliver_number,
+                batch_deliver_limiter: self.flow_control.batch_deliver_limiter.clone(),
+            },
+            max_payload_size: self.max_payload_size.clone(),
+            stop_publish_clear_msg: self.stop_publish_clear_msg,
+            delivery_rate: self.delivery_rate.clone(),
+            max_publish_rate: self.max_publish_rate.clone(),
+            backend: broker_config::RetainerBackendConf {
+                storage_type: self.backend.storage_type.clone(),
+                max_retained_messages: self.backend.max_retained_messages,
+            },
+        }
+    }
+
+    /// Construct from the persisted snapshot representation.
+    pub fn from_conf(conf: &broker_config::RetainerConf) -> Self {
+        Self {
+            enable: conf.enable,
+            msg_expiry_interval: conf.msg_expiry_interval.clone(),
+            msg_expiry_interval_override: conf.msg_expiry_interval_override.clone(),
+            allow_never_expire: conf.allow_never_expire,
+            msg_clear_interval: conf.msg_clear_interval.clone(),
+            msg_clear_limit: conf.msg_clear_limit,
+            flow_control: FlowControlConfig {
+                batch_read_number: conf.flow_control.batch_read_number,
+                batch_deliver_number: conf.flow_control.batch_deliver_number,
+                batch_deliver_limiter: conf.flow_control.batch_deliver_limiter.clone(),
+            },
+            max_payload_size: conf.max_payload_size.clone(),
+            stop_publish_clear_msg: conf.stop_publish_clear_msg,
+            delivery_rate: conf.delivery_rate.clone(),
+            max_publish_rate: conf.max_publish_rate.clone(),
+            backend: BackendConfig {
+                storage_type: conf.backend.storage_type.clone(),
+                max_retained_messages: conf.backend.max_retained_messages,
+            },
+        }
+    }
+}
+
+/// Optional persistence hook invoked before committing a validated update.
 ///
-/// `None` keeps settings in memory only. The store is shared between
-/// the kernel and the management API (see `serve_api`), so updates are
-/// visible to both ingress enforcement and config reads without a
-/// restart. There is no retainer section in the config registry yet, so
-/// no disk hook is wired; a hook failure must never be silent, so the
-/// update path maps it to a 500 while keeping the validated in-memory
-/// value (mirroring the rules persist path).
+/// The store persists to the attached [`broker_config::ConfigRegistry`] when
+/// present. A hook or registry save failure returns HTTP 500 and keeps the
+/// stored in-memory and registry settings unchanged.
 pub type PersistHook = Arc<dyn Fn(&RetainerConfig) -> Result<(), String> + Send + Sync>;
 
-/// Single validated settings object behind a short lock plus an optional
-/// persistence hook. Constant-time reads and writes; no delivery path
-/// touches it.
+enum RetainerUpdateError {
+    Validation(String),
+    Persist(String),
+}
+
+/// Validated retainer settings behind a short lock, with an atomic `enable`
+/// flag for lock-free reads on retained publish and subscribe paths.
 pub struct RetainerConfigStore {
     inner: RwLock<RetainerConfig>,
+    enabled: AtomicBool,
     persist: RwLock<Option<PersistHook>>,
+    registry: RwLock<Option<Arc<broker_config::ConfigRegistry>>>,
+    save_lock: std::sync::Mutex<()>,
 }
 
 impl RetainerConfigStore {
@@ -271,13 +327,42 @@ impl RetainerConfigStore {
     pub fn new() -> Self {
         Self {
             inner: RwLock::new(RetainerConfig::default()),
+            enabled: AtomicBool::new(DEFAULT_ENABLE),
             persist: RwLock::new(None),
+            registry: RwLock::new(None),
+            save_lock: std::sync::Mutex::new(()),
         }
     }
 
-    /// Install the persistence hook called after every validated update.
+    /// Seed from the registry snapshot and persist later mutations.
+    pub fn from_registry(registry: &Arc<broker_config::ConfigRegistry>) -> Self {
+        let store = Self::new();
+        store.seed_from_registry(registry);
+        store
+    }
+
+    /// Attach the registry and replace the current settings with its
+    /// snapshot, in place on the same instance.
+    pub fn seed_from_registry(&self, registry: &Arc<broker_config::ConfigRegistry>) {
+        let _guard = self.save_lock.lock().recover("retainer save lock");
+        let next = RetainerConfig::from_conf(&registry.snapshot().retainer);
+        let enable = next.enable;
+        *self.inner.write().recover("retainer config lock") = next;
+        self.enabled.store(enable, Ordering::Release);
+        *self.registry.write().recover("retainer config lock") = Some(Arc::clone(registry));
+    }
+
+    /// Install the persistence hook called before committing an update.
     pub fn set_persist_hook(&self, hook: PersistHook) {
         *self.persist.write().recover("retainer config lock") = Some(hook);
+    }
+
+    /// Return whether retained storage and subscribe replay are enabled.
+    ///
+    /// Uses one atomic load with no lock or allocation.
+    #[inline]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
     }
 
     /// Snapshot the current settings.
@@ -285,13 +370,55 @@ impl RetainerConfigStore {
         self.inner.read().recover("retainer config lock").clone()
     }
 
-    /// Replace the settings after full validation. The caller validates
-    /// first; this only swaps and runs the hook.
-    pub fn replace(&self, next: RetainerConfig) -> Result<RetainerConfig, String> {
-        *self.inner.write().recover("retainer config lock") = next.clone();
+    /// Run the persistence hook and atomic registry commit-and-save while the
+    /// caller holds `save_lock`. Rolls back the registry on save failure.
+    fn persist_locked(&self, next: &RetainerConfig) -> Result<(), String> {
         if let Some(hook) = self.persist.read().recover("retainer config lock").clone() {
-            hook(&next)?;
+            hook(next)?;
         }
+        if let Some(registry) = self.registry.read().recover("retainer config lock").clone() {
+            let previous = registry.snapshot().retainer.clone();
+            let saved = registry
+                .commit_retainer(next.to_conf())
+                .and_then(|()| registry.save());
+            if let Err(error) = saved {
+                if let Err(rollback) = registry.commit_retainer(previous) {
+                    tracing::warn!("retainer persist: rollback failed: {rollback}");
+                    return Err(format!(
+                        "cannot save retainer config: {error}; rollback failed: {rollback}"
+                    ));
+                }
+                return Err(format!("cannot save retainer config: {error}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Read, validate, persist, and publish an update under `save_lock`.
+    fn update_with<F>(&self, f: F) -> Result<RetainerConfig, RetainerUpdateError>
+    where
+        F: FnOnce(RetainerConfig) -> Result<RetainerConfig, String>,
+    {
+        let _guard = self.save_lock.lock().recover("retainer save lock");
+        let current = self.inner.read().recover("retainer config lock").clone();
+        let next = f(current).map_err(RetainerUpdateError::Validation)?;
+        self.persist_locked(&next)
+            .map_err(RetainerUpdateError::Persist)?;
+        let enable = next.enable;
+        *self.inner.write().recover("retainer config lock") = next.clone();
+        self.enabled.store(enable, Ordering::Release);
+        Ok(next)
+    }
+
+    /// Replace settings after validation. Runs persistence and registry save
+    /// under `save_lock` before updating memory; failures keep memory and the
+    /// registry unchanged.
+    pub fn replace(&self, next: RetainerConfig) -> Result<RetainerConfig, String> {
+        let _guard = self.save_lock.lock().recover("retainer save lock");
+        self.persist_locked(&next)?;
+        let enable = next.enable;
+        *self.inner.write().recover("retainer config lock") = next.clone();
+        self.enabled.store(enable, Ordering::Release);
         Ok(next)
     }
 
@@ -325,10 +452,9 @@ pub async fn get_retainer_config(State(state): State<ApiState>) -> Response {
 
 /// `PUT /mqtt/retainer`: validated full-or-partial update.
 ///
-/// The whole body is validated before anything is applied: one bad field
-/// rejects the entire write with the documented `UPDATE_FAILED` shape
-/// and leaves the stored settings untouched. Unknown fields are ignored
-/// so newer settings degrade to the known subset instead of a 400.
+/// Validates every field before persisting. One invalid or unknown field
+/// rejects the write with HTTP 400 `UPDATE_FAILED` and keeps stored settings
+/// unchanged.
 pub async fn put_retainer_config(State(state): State<ApiState>, body: Bytes) -> Response {
     let value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -341,14 +467,13 @@ pub async fn put_retainer_config(State(state): State<ApiState>, body: Bytes) -> 
     if obj.is_empty() {
         return update_failed("retainer body must not be empty".to_string());
     }
-    let current = state.retainer_config.get();
-    let next = match apply_update(current, &obj) {
-        Ok(cfg) => cfg,
-        Err(reason) => return update_failed(reason),
-    };
-    match state.retainer_config.replace(next.clone()) {
-        Ok(_) => (StatusCode::OK, Json(next.to_json())).into_response(),
-        Err(reason) => (
+    match state
+        .retainer_config
+        .update_with(|current| apply_update(current, &obj))
+    {
+        Ok(next) => (StatusCode::OK, Json(next.to_json())).into_response(),
+        Err(RetainerUpdateError::Validation(reason)) => update_failed(reason),
+        Err(RetainerUpdateError::Persist(reason)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({
                 "code": "UPDATE_FAILED",
@@ -370,12 +495,42 @@ fn update_failed(reason: String) -> Response {
         .into_response()
 }
 
-/// Validate every supplied field and merge into `current` without
-/// mutating it until all fields pass. Unknown fields are ignored.
+/// Accepted top-level keys for `PUT /mqtt/retainer`.
+const KNOWN_TOP_KEYS: &[&str] = &[
+    "enable",
+    "msg_expiry_interval",
+    "msg_expiry_interval_override",
+    "allow_never_expire",
+    "msg_clear_interval",
+    "msg_clear_limit",
+    "flow_control",
+    "max_payload_size",
+    "stop_publish_clear_msg",
+    "deliver_rate",
+    "delivery_rate",
+    "max_publish_rate",
+    "backend",
+];
+/// Accepted nested keys under `flow_control`.
+const KNOWN_FLOW_KEYS: &[&str] = &[
+    "batch_read_number",
+    "batch_deliver_number",
+    "batch_deliver_limiter",
+];
+/// Accepted nested keys under `backend`.
+const KNOWN_BACKEND_KEYS: &[&str] = &["type", "storage_type", "max_retained_messages"];
+
+/// Validate every supplied field and merge into `current`.
+/// Rejects unknown fields and values that fail validation.
 fn apply_update(
     mut current: RetainerConfig,
     obj: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<RetainerConfig, String> {
+    for key in obj.keys() {
+        if !KNOWN_TOP_KEYS.contains(&key.as_str()) {
+            return Err(format!("unknown retainer field `{key}`"));
+        }
+    }
     if let Some(value) = obj.get("enable") {
         let flag = value
             .as_bool()
@@ -422,6 +577,11 @@ fn apply_update(
         let map = value
             .as_object()
             .ok_or_else(|| "field `flow_control` must be an object".to_string())?;
+        for key in map.keys() {
+            if !KNOWN_FLOW_KEYS.contains(&key.as_str()) {
+                return Err(format!("unknown retainer field `flow_control.{key}`"));
+            }
+        }
         if let Some(raw) = map.get("batch_read_number") {
             let num = raw.as_u64().ok_or_else(|| {
                 "field `flow_control.batch_read_number` must be a non-negative integer".to_string()
@@ -483,6 +643,11 @@ fn apply_update(
         let map = value
             .as_object()
             .ok_or_else(|| "field `backend` must be an object".to_string())?;
+        for key in map.keys() {
+            if !KNOWN_BACKEND_KEYS.contains(&key.as_str()) {
+                return Err(format!("unknown retainer field `backend.{key}`"));
+            }
+        }
         if let Some(raw) = map.get("type") {
             let text = raw
                 .as_str()
@@ -496,7 +661,7 @@ fn apply_update(
                 .as_str()
                 .ok_or_else(|| "field `backend.storage_type` must be a string".to_string())?;
             if !VALID_STORAGE_TYPES.contains(&text) {
-                return Err("field `backend.storage_type` must be `ram` or `disc`".to_string());
+                return Err("field `backend.storage_type` must be `ram`".to_string());
             }
             current.backend.storage_type = text.to_string();
         }
@@ -515,6 +680,12 @@ fn apply_update(
 /// clear-interval disables). Plain integers are rejected: the documented
 /// shape is a string.
 fn validate_duration(field: &str, text: &str) -> Result<(), String> {
+    if text.len() > broker_config::MAX_RETAINER_TEXT_LEN {
+        return Err(format!(
+            "field `{field}` exceeds maximum length of {} bytes",
+            broker_config::MAX_RETAINER_TEXT_LEN
+        ));
+    }
     let lower = text.trim().to_ascii_lowercase();
     if lower.is_empty() {
         return Err(format!("field `{field}` must not be empty"));
@@ -557,6 +728,12 @@ fn split_duration(text: &str) -> Option<(&str, &str)> {
 /// Byte sizes are `<n>[B|KB|MB|GB]` (case-insensitive, optional space) or
 /// a plain positive integer string. The value must be above zero.
 fn validate_bytesize(field: &str, text: &str) -> Result<(), String> {
+    if text.len() > broker_config::MAX_RETAINER_TEXT_LEN {
+        return Err(format!(
+            "field `{field}` exceeds maximum length of {} bytes",
+            broker_config::MAX_RETAINER_TEXT_LEN
+        ));
+    }
     parse_bytesize_to_bytes(text)
         .filter(|v| *v > 0)
         .map(|_| ())
@@ -596,6 +773,12 @@ pub fn parse_bytesize_to_bytes(text: &str) -> Option<u64> {
 
 /// Rates are `infinity` or `<n>/s` (integer or float count per second).
 fn validate_rate(field: &str, text: &str) -> Result<(), String> {
+    if text.len() > broker_config::MAX_RETAINER_TEXT_LEN {
+        return Err(format!(
+            "field `{field}` exceeds maximum length of {} bytes",
+            broker_config::MAX_RETAINER_TEXT_LEN
+        ));
+    }
     let lower = text.trim().to_ascii_lowercase();
     if lower == "infinity" {
         return Ok(());
@@ -874,14 +1057,14 @@ mod tests {
 
         let update = serde_json::json!({
             "max_payload_size": "2MB",
-            "backend": {"storage_type": "disc", "max_retained_messages": 10},
+            "backend": {"storage_type": "ram", "max_retained_messages": 10},
         });
         let body = Bytes::from(serde_json::to_vec(&update).expect("update is JSON"));
         let (status, after) =
             response_parts(put_retainer_config(State(state.clone()), body).await).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(after["max_payload_size"], serde_json::json!("2MB"));
-        assert_eq!(after["backend"]["storage_type"], serde_json::json!("disc"));
+        assert_eq!(after["backend"]["storage_type"], serde_json::json!("ram"));
         assert_eq!(
             after["backend"]["max_retained_messages"],
             serde_json::json!(10)
@@ -904,6 +1087,10 @@ mod tests {
             serde_json::json!({"enable": "yes"}),
             serde_json::json!({"max_payload_size": "huge"}),
             serde_json::json!({"backend": {"storage_type": "tape"}}),
+            serde_json::json!({"backend": {"storage_type": "disc"}}),
+            serde_json::json!({"unknown_field": true}),
+            serde_json::json!({"flow_control": {"unknown_field": 1}}),
+            serde_json::json!({"backend": {"unknown_field": 1}}),
             serde_json::json!({"backend": {"max_retained_messages": -1}}),
             serde_json::json!({"delivery_rate": "fast"}),
             serde_json::json!({"msg_expiry_interval": ""}),
@@ -1214,6 +1401,7 @@ mod tests {
             payload: bytes::Bytes::from_static(b"old"),
             publish_at_ms: None,
             message_expiry_interval: None,
+            v5_props: broker_storage::StoredV5Props::default(),
         };
         let rendered = retained_detail_json(&stored);
         assert!(
@@ -1221,5 +1409,173 @@ mod tests {
             "entries predating timestamp recording must omit publish_at: {rendered}"
         );
         assert_eq!(rendered["topic"], serde_json::json!("conf/retainer/legacy"));
+    }
+
+    fn unique_retainer_dir(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "indramqtt-retainer-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create retainer test dir");
+        dir
+    }
+
+    #[tokio::test]
+    async fn oversized_padded_strings_return_400_without_mutation() {
+        let dir = unique_retainer_dir("oversized");
+        let registry = Arc::new(broker_config::ConfigRegistry::load(&dir).expect("load registry"));
+        let state = standalone_state();
+        state.retainer_config.seed_from_registry(&registry);
+
+        let pad = " ".repeat(broker_config::MAX_RETAINER_TEXT_LEN);
+        for bad in [
+            serde_json::json!({ "enable": false, "msg_expiry_interval": format!("{pad}10s") }),
+            serde_json::json!({ "enable": false, "msg_expiry_interval_override": format!("{pad}disabled") }),
+            serde_json::json!({ "enable": false, "msg_clear_interval": format!("{pad}5m") }),
+            serde_json::json!({ "enable": false, "flow_control": { "batch_deliver_limiter": format!("{pad}1000/s") } }),
+            serde_json::json!({ "enable": false, "max_payload_size": format!("{pad}1MB") }),
+            serde_json::json!({ "enable": false, "delivery_rate": format!("{pad}500/s") }),
+            serde_json::json!({ "enable": false, "max_publish_rate": format!("{pad}500/s") }),
+        ] {
+            let body = Bytes::from(serde_json::to_vec(&bad).expect("bad body JSON"));
+            let (status, err) =
+                response_parts(put_retainer_config(State(state.clone()), body).await).await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "oversized body {bad} must return 400"
+            );
+            assert_eq!(err["code"], serde_json::json!("UPDATE_FAILED"));
+            assert!(
+                state.retainer_config.get().enable,
+                "in-memory enable must stay true"
+            );
+            assert!(
+                state.retainer_config.is_enabled(),
+                "atomic enable must stay true"
+            );
+            assert!(
+                registry.snapshot().retainer.enable,
+                "registry enable must stay true"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn replace_save_failure_rolls_back_registry_and_keeps_memory_unchanged() {
+        let dir = unique_retainer_dir("save-fail");
+        let registry = Arc::new(broker_config::ConfigRegistry::load(&dir).expect("load registry"));
+        let state = standalone_state();
+        state.retainer_config.seed_from_registry(&registry);
+
+        let state_file = dir.join("state.toml");
+        let _ = std::fs::remove_file(&state_file);
+        std::fs::create_dir(&state_file).expect("replace state.toml with dir to force EISDIR");
+
+        let body = Bytes::from(
+            serde_json::to_vec(&serde_json::json!({
+                "enable": false,
+                "max_payload_size": "2MB",
+            }))
+            .expect("json"),
+        );
+        let (status, err) =
+            response_parts(put_retainer_config(State(state.clone()), body).await).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(err["code"], serde_json::json!("UPDATE_FAILED"));
+        assert!(
+            state.retainer_config.get().enable,
+            "memory must stay unchanged"
+        );
+        assert_eq!(state.retainer_config.get().max_payload_size, "1MB");
+        assert!(
+            state.retainer_config.is_enabled(),
+            "atomic flag must stay unchanged"
+        );
+        assert!(
+            registry.snapshot().retainer.enable,
+            "registry must roll back"
+        );
+        assert_eq!(registry.snapshot().retainer.max_payload_size, "1MB");
+
+        let mut direct = state.retainer_config.get();
+        direct.enable = false;
+        assert!(state.retainer_config.replace(direct).is_err());
+        assert!(state.retainer_config.get().enable);
+        assert!(state.retainer_config.is_enabled());
+        assert!(registry.snapshot().retainer.enable);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn retainer_all_fields_persist_to_state_toml_and_reload() {
+        let dir = unique_retainer_dir("persist-all");
+        let registry = Arc::new(broker_config::ConfigRegistry::load(&dir).expect("load registry"));
+        let state = standalone_state();
+        state.retainer_config.seed_from_registry(&registry);
+
+        let update = serde_json::json!({
+            "enable": false,
+            "msg_expiry_interval": "30s",
+            "msg_expiry_interval_override": "60s",
+            "allow_never_expire": false,
+            "msg_clear_interval": "10m",
+            "msg_clear_limit": 1234,
+            "flow_control": {
+                "batch_read_number": 25,
+                "batch_deliver_number": 50,
+                "batch_deliver_limiter": "500/s",
+            },
+            "max_payload_size": "2MB",
+            "stop_publish_clear_msg": true,
+            "delivery_rate": "250/s",
+            "max_publish_rate": "750/s",
+            "backend": {
+                "type": "built_in_database",
+                "storage_type": "ram",
+                "max_retained_messages": 99,
+            },
+        });
+        let body = Bytes::from(serde_json::to_vec(&update).expect("json"));
+        let (status, written) =
+            response_parts(put_retainer_config(State(state.clone()), body).await).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!state.retainer_config.is_enabled());
+        assert!(
+            dir.join("state.toml").is_file(),
+            "state.toml must be written"
+        );
+
+        let reloaded =
+            Arc::new(broker_config::ConfigRegistry::load(&dir).expect("reload registry"));
+        let restored_store = RetainerConfigStore::from_registry(&reloaded);
+        assert!(!restored_store.is_enabled());
+        assert_eq!(restored_store.get().to_json(), written);
+
+        let cfg = restored_store.get();
+        assert!(!cfg.enable);
+        assert_eq!(cfg.msg_expiry_interval, "30s");
+        assert_eq!(cfg.msg_expiry_interval_override, "60s");
+        assert!(!cfg.allow_never_expire);
+        assert_eq!(cfg.msg_clear_interval, "10m");
+        assert_eq!(cfg.msg_clear_limit, 1234);
+        assert_eq!(cfg.flow_control.batch_read_number, 25);
+        assert_eq!(cfg.flow_control.batch_deliver_number, 50);
+        assert_eq!(cfg.flow_control.batch_deliver_limiter, "500/s");
+        assert_eq!(cfg.max_payload_size, "2MB");
+        assert!(cfg.stop_publish_clear_msg);
+        assert_eq!(cfg.delivery_rate, "250/s");
+        assert_eq!(cfg.max_publish_rate, "750/s");
+        assert_eq!(cfg.backend.storage_type, "ram");
+        assert_eq!(cfg.backend.max_retained_messages, 99);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

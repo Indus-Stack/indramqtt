@@ -8,6 +8,8 @@
 
 #[path = "connector_e2e/cassandra_e2e.rs"]
 mod cassandra_e2e;
+#[path = "connector_e2e/couchbase_e2e.rs"]
+mod couchbase_e2e;
 #[path = "connector_e2e/e2e_support/mod.rs"]
 mod e2e_support;
 #[path = "connector_e2e/gcp_pubsub_e2e.rs"]
@@ -50,5 +52,11 @@ mod postgres_e2e;
 mod pulsar_e2e;
 #[path = "connector_e2e/rabbitmq_e2e.rs"]
 mod rabbitmq_e2e;
+#[path = "connector_e2e/redis_e2e.rs"]
+mod redis_e2e;
 #[path = "connector_e2e/shutdown_flush_e2e.rs"]
 mod shutdown_flush_e2e;
+#[path = "connector_e2e/sparkplug_b_e2e.rs"]
+mod sparkplug_b_e2e;
+#[path = "connector_e2e/timescaledb_e2e.rs"]
+mod timescaledb_e2e;

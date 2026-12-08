@@ -1,0 +1,8 @@
+{
+  "item": "getClientDetail",
+  "kind": "api",
+  "output": "detail",
+  "request": "GET /api/v1/clients/{id} after the flow connects a client and subscribes",
+  "returncode": 0,
+  "verified": true
+}

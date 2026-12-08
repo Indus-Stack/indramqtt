@@ -1,5 +1,5 @@
 use crate::error::{BrokerLinkError, Result};
-use crate::header::{FrameHeader, HEADER_LEN};
+use crate::header::{FrameHeader, FLAG_EXTENDED_META, HEADER_LEN};
 use crate::opcode::OpCode;
 use bytes::{Bytes, BytesMut};
 
@@ -23,11 +23,18 @@ impl BrokerFrame {
         let meta_bytes = metadata.into();
         let payload_bytes = payload.into();
 
-        if meta_bytes.len() > u16::MAX as usize {
-            return Err(BrokerLinkError::FrameTooLarge(
-                meta_bytes.len(),
-                u16::MAX as usize,
-            ));
+        let extended = meta_bytes.len() > u16::MAX as usize;
+        if extended {
+            let total = 4usize
+                .checked_add(meta_bytes.len())
+                .and_then(|n| n.checked_add(payload_bytes.len()))
+                .ok_or(BrokerLinkError::FrameTooLarge(0, usize::MAX))?;
+            if total > DEFAULT_MAX_FRAME_SIZE {
+                return Err(BrokerLinkError::FrameTooLarge(
+                    total,
+                    DEFAULT_MAX_FRAME_SIZE,
+                ));
+            }
         }
         if payload_bytes.len() > u32::MAX as usize {
             return Err(BrokerLinkError::FrameTooLarge(
@@ -36,13 +43,20 @@ impl BrokerFrame {
             ));
         }
 
-        let header = FrameHeader::new(
+        let mut header = FrameHeader::new(
             opcode,
             conn_id,
             sequence_no,
-            meta_bytes.len() as u16,
-            payload_bytes.len() as u32,
+            if extended { 0 } else { meta_bytes.len() as u16 },
+            if extended {
+                (4 + meta_bytes.len() + payload_bytes.len()) as u32
+            } else {
+                payload_bytes.len() as u32
+            },
         );
+        if extended {
+            header.flags |= FLAG_EXTENDED_META;
+        }
 
         Ok(Self {
             header,
@@ -80,12 +94,21 @@ impl BrokerFrame {
     }
 
     pub fn total_frame_len(&self) -> usize {
-        HEADER_LEN + self.metadata.len() + self.payload.len()
+        let extra = if self.header.flags & FLAG_EXTENDED_META != 0 {
+            4
+        } else {
+            0
+        };
+        HEADER_LEN + extra + self.metadata.len() + self.payload.len()
     }
 
     pub fn encode(&self, dst: &mut BytesMut) {
         dst.reserve(self.total_frame_len());
         self.header.encode(dst);
+        if self.header.flags & FLAG_EXTENDED_META != 0 {
+            let meta_len = self.metadata.len() as u32;
+            dst.extend_from_slice(&meta_len.to_be_bytes());
+        }
         dst.extend_from_slice(&self.metadata);
         dst.extend_from_slice(&self.payload);
     }

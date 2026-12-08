@@ -5,8 +5,8 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "docs/reference/settings-inventory.json"
-TARGET = ROOT / "docs/reference/unapplied-settings.md"
+SOURCE = ROOT / "tests/settings_inventory/settings-inventory.json"
+TARGET = ROOT / "tests/settings_inventory/unapplied-settings.md"
 KEYS = ["field", "store", "reader", "condition", "restart", "expectation",
         "current", "evidence", "credential", "risk", "proposal", "owner",
         "legacy", "status"]

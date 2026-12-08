@@ -240,7 +240,6 @@ export default defineConfig({
             { label: 'Removed connectors', slug: 'reference/removed-connectors' },
             { label: 'Settings reference', slug: 'reference/settings' },
             { label: 'Sources', slug: 'reference/sources' },
-            { label: 'Stored setting audit', slug: 'reference/unapplied-settings' },
             { label: 'Verification failures', slug: 'reference/verification-failures' },
           ],
         },

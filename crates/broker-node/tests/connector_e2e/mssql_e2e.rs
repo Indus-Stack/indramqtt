@@ -521,7 +521,7 @@ async fn mssql_linger_through_broker() {
 
 /// Case 8: verifies timeout_ms failure on a non-responsive endpoint within 3 seconds.
 #[tokio::test]
-#[ignore = "needs no server; loopback listener measures timeout"]
+#[ignore = "setup_test requires MSSQL_* and an external SQL Server instance"]
 async fn mssql_timeout_through_broker() {
     let (_env, table, client, broker) = setup_test("timeout").await;
 
@@ -778,7 +778,6 @@ async fn mssql_retry_through_outage() {
 
 /// Case 10: verifies rejection of duplicate v5 connector identifiers with ALREADY_EXISTS.
 #[tokio::test]
-#[ignore = "needs no server; v5 duplicate rejection runs in qualification"]
 async fn mssql_duplicate_through_broker() {
     let broker = TestBroker::start("").await;
     let body = json!({

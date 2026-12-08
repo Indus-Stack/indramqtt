@@ -1,19 +1,18 @@
 //! MQTT-over-WebSocket bridge for the dashboard test console.
 //!
-//! A minimal MQTT 3.1.1 packet engine over WebSocket binary frames: the
-//! browser console can CONNECT (with optional credentials), SUBSCRIBE,
-//! PUBLISH (QoS 0/1), PINGREQ and DISCONNECT. Anonymous CONNECT is
-//! rejected once MQTT users exist (same rule as the BrokerLink bind
-//! path). Subscriptions register in
-//! the shared router and mailboxes in the shared [`ConnTable`], so edge
-//! publishes fan out to console clients and console publishes fan out to
-//! edge clients through the same directory.
+//! This module bridges MQTT 3.1, 3.1.1, and 5.0 packets over WebSocket binary
+//! frames through [`broker_protocol::wire`]. The browser console can CONNECT
+//! (with optional credentials), SUBSCRIBE, PUBLISH (QoS 0/1), PINGREQ, and
+//! DISCONNECT. Anonymous CONNECT fails once MQTT users exist, matching the
+//! BrokerLink bind path. Subscriptions register in the shared router and
+//! mailboxes in the shared [`ConnTable`], so edge publishes fan out to console
+//! clients and console publishes fan out to edge clients through one directory.
 //!
-//! Deliberate test-console boundaries (documented, not bugs): no
-//! retained fetch/store, no rule execution, no cluster forwarding, no
-//! offline queue (online-only delivery), no `$delayed` publishes, no
-//! `$share` subscribes, no will execution. Production MQTT stays on the
-//! BEAM edge + BrokerLink path.
+//! Deliberate test-console boundaries (documented, not bugs): no retained
+//! fetch/store, no rule execution, no cluster forwarding, no offline queue
+//! (online-only delivery), no `$delayed` publishes, no `$share` subscribes,
+//! and no will execution. Production MQTT stays on the BEAM edge and
+//! BrokerLink path.
 
 use axum::{
     extract::{
@@ -23,7 +22,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use broker_auth::Authenticator;
-use broker_protocol::{QoS, Topic, TopicFilter};
+use broker_protocol::{
+    wire::{self, kind, FixedHeader, WireError},
+    QoS, Topic, TopicFilter,
+};
 use broker_router::Subscription;
 use brokerlink::{BrokerFrame, OpCode};
 use bytes::Bytes;
@@ -32,255 +34,57 @@ use tokio::sync::mpsc;
 use super::ApiState;
 
 // ---------------------------------------------------------------------------
-// Minimal MQTT 3.1.1 codec (fixed header + the five console packets).
+// Wire-codec bounds and MQTT status constants.
 // ---------------------------------------------------------------------------
 
 // Reason: caps pre-authentication incoming buffer to 64 KiB to prevent memory exhaustion.
 const PRE_AUTH_MAX_BYTES: usize = 65_536;
 
-// Reason: maximum MQTT packet size per protocol specification (4 continuation bytes).
+// Reason: maximum MQTT packet size per protocol specification (4 continuation bytes + 1 type byte).
 const MAX_PACKET_BYTES: usize = 268_435_460;
 
-fn encode_remaining_length(mut n: usize, out: &mut Vec<u8>) {
-    loop {
-        let mut byte = (n % 128) as u8;
-        n /= 128;
-        if n > 0 {
-            byte |= 0x80;
-        }
-        out.push(byte);
-        if n == 0 {
-            break;
-        }
+// Reason: MQTT 3.1 and 3.1.1 CONNACK return codes (MQTT 3.1.1 Table 3.1).
+const CONNACK_UNACCEPTABLE_PROTOCOL_V3: u8 = 0x01;
+const CONNACK_IDENTIFIER_REJECTED_V3: u8 = 0x02;
+const CONNACK_SERVER_UNAVAILABLE_V3: u8 = 0x03;
+const CONNACK_BAD_CREDENTIALS_V3: u8 = 0x04;
+const CONNACK_NOT_AUTHORIZED_V3: u8 = 0x05;
+
+// Reason: MQTT 5.0 CONNACK, SUBACK, and PUBACK reason codes (MQTT 5.0 Table 2-6).
+const CONNACK_CLIENT_ID_INVALID_V5: u8 = 0x85;
+const CONNACK_BAD_CREDENTIALS_V5: u8 = 0x86;
+const CONNACK_NOT_AUTHORIZED_V5: u8 = 0x87;
+const CONNACK_QUOTA_EXCEEDED_V5: u8 = 0x97;
+const SUBACK_FAILURE: u8 = 0x80;
+const SUBACK_NOT_AUTHORIZED_V5: u8 = 0x87;
+const PUBACK_NOT_AUTHORIZED_V5: u8 = 0x87;
+
+fn encode_connack_for_level(
+    level: u8,
+    session_present: bool,
+    v3_code: u8,
+    v5_reason: u8,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5);
+    if level == 5 {
+        wire::encode_connack_v5(
+            session_present,
+            v5_reason,
+            &wire::ConnackProperties::default(),
+            &mut out,
+        );
+    } else {
+        wire::encode_connack(session_present, v3_code, &mut out);
     }
-}
-
-/// Result of decoding an MQTT variable-length Remaining Length header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DecodeRemainingLength {
-    /// Complete remaining length and header byte count.
-    Complete(usize, usize),
-    /// Incomplete header: more bytes needed.
-    Incomplete,
-    /// Malformed header: exceeds four continuation bytes.
-    Malformed,
-}
-
-impl DecodeRemainingLength {
-    /// Return the decoded length and header bytes if complete.
-    #[cfg(test)]
-    pub fn ok(self) -> Option<(usize, usize)> {
-        match self {
-            Self::Complete(len, used) => Some((len, used)),
-            _ => None,
-        }
-    }
-}
-
-/// Decode the variable-length Remaining Length field of an MQTT packet.
-///
-/// Returns `Complete(length, header_bytes)` when valid, `Incomplete` when
-/// more bytes are needed, or `Malformed` when continuation bytes exceed 4.
-pub fn decode_remaining_length(buf: &[u8]) -> DecodeRemainingLength {
-    let mut multiplier = 1usize;
-    let mut length = 0usize;
-    for (i, &byte) in buf.iter().enumerate() {
-        if i >= 4 {
-            return DecodeRemainingLength::Malformed;
-        }
-        length += ((byte & 0x7F) as usize) * multiplier;
-        if byte & 0x80 == 0 {
-            return DecodeRemainingLength::Complete(length, i + 1);
-        }
-        multiplier *= 128;
-    }
-    DecodeRemainingLength::Incomplete
-}
-
-fn read_u16(buf: &[u8]) -> Option<(u16, &[u8])> {
-    if buf.len() < 2 {
-        return None;
-    }
-    Some((u16::from_be_bytes([buf[0], buf[1]]), &buf[2..]))
-}
-
-fn read_str(buf: &[u8]) -> Option<(&str, &[u8])> {
-    let (len, rest) = read_u16(buf)?;
-    if rest.len() < len as usize {
-        return None;
-    }
-    let (raw, tail) = rest.split_at(len as usize);
-    Some((std::str::from_utf8(raw).ok()?, tail))
-}
-
-fn encode_str(out: &mut Vec<u8>, s: &str) {
-    out.extend_from_slice(&(s.len() as u16).to_be_bytes());
-    out.extend_from_slice(s.as_bytes());
-}
-
-fn encode_connack(session_present: bool, return_code: u8) -> Vec<u8> {
-    vec![0x20, 0x02, u8::from(session_present), return_code]
-}
-
-fn encode_suback(packet_id: u16, codes: &[u8]) -> Vec<u8> {
-    let mut out = vec![0x90];
-    encode_remaining_length(2 + codes.len(), &mut out);
-    out.extend_from_slice(&packet_id.to_be_bytes());
-    out.extend_from_slice(codes);
     out
 }
 
-fn encode_publish(topic: &str, packet_id: u16, qos: QoS, payload: &[u8]) -> Vec<u8> {
-    let flags = (u8::from(qos) << 1) & 0x06;
-    let mut body = Vec::new();
-    encode_str(&mut body, topic);
-    if qos != QoS::AtMostOnce {
-        body.extend_from_slice(&packet_id.to_be_bytes());
-    }
-    body.extend_from_slice(payload);
-    let mut out = vec![0x30 | flags];
-    encode_remaining_length(body.len(), &mut out);
-    out.extend_from_slice(&body);
-    out
-}
-
-fn encode_puback(packet_id: u16) -> Vec<u8> {
-    vec![0x40, 0x02, (packet_id >> 8) as u8, (packet_id & 0xFF) as u8]
-}
-
-fn encode_pingresp() -> Vec<u8> {
-    vec![0xD0, 0x00]
-}
-
-#[derive(Debug)]
-struct Connect {
-    client_id: String,
-    clean_start: bool,
-    keepalive_secs: u16,
-    username: Option<String>,
-    password: Option<Vec<u8>>,
-}
-
-fn decode_connect(payload: &[u8], flags: u8) -> Option<Connect> {
-    if flags & 0x01 != 0 {
-        return None;
-    }
-    let (proto_name, rest) = read_str(payload)?;
-    if proto_name != "MQTT" {
-        return None;
-    }
-    let (&level, rest) = rest.split_first()?;
-    if level != 4 {
-        return None;
-    }
-    let (&conn_flags, rest) = rest.split_first()?;
-    if conn_flags & 0x01 != 0 {
-        return None;
-    }
-    if rest.len() < 2 {
-        return None;
-    }
-    let keepalive_secs = u16::from_be_bytes([rest[0], rest[1]]);
-    let mut rest = &rest[2..];
-    let username_flag = conn_flags & 0x80 != 0;
-    let password_flag = conn_flags & 0x40 != 0;
-    let will_flag = conn_flags & 0x04 != 0;
-    if password_flag && !username_flag {
-        return None;
-    }
-    let (client_id, tail) = read_str(rest)?;
-    if client_id.is_empty() {
-        return None;
-    }
-    rest = tail;
-    // Will topic + message are parsed past but never executed.
-    for _ in 0..(if will_flag { 2 } else { 0 }) {
-        let (_, tail) = read_str(rest)?;
-        rest = tail;
-    }
-    let username = if username_flag {
-        let (user, tail) = read_str(rest)?;
-        rest = tail;
-        Some(user.to_string())
+fn active_max_packet_bytes(state: &ApiState, authenticated: bool) -> usize {
+    if authenticated {
+        (state.sessions.max_packet_size() as usize).min(MAX_PACKET_BYTES)
     } else {
-        None
-    };
-    let password = if password_flag {
-        let (len, tail) = read_u16(rest)?;
-        if tail.len() < len as usize {
-            return None;
-        }
-        let (pass, _) = tail.split_at(len as usize);
-        Some(pass.to_vec())
-    } else {
-        None
-    };
-    Some(Connect {
-        client_id: client_id.to_string(),
-        clean_start: conn_flags & 0x02 != 0,
-        keepalive_secs,
-        username,
-        password,
-    })
-}
-
-#[derive(Debug)]
-struct SubscribeFilter {
-    filter: String,
-    qos: u8,
-}
-
-fn decode_subscribe(payload: &[u8]) -> Option<(u16, Vec<SubscribeFilter>)> {
-    let (packet_id, mut rest) = read_u16(payload)?;
-    if packet_id == 0 {
-        return None;
+        PRE_AUTH_MAX_BYTES
     }
-    let mut subs = Vec::new();
-    while !rest.is_empty() {
-        let (filter, tail) = read_str(rest)?;
-        let (&qos, tail) = tail.split_first()?;
-        subs.push(SubscribeFilter {
-            filter: filter.to_string(),
-            qos,
-        });
-        rest = tail;
-    }
-    if subs.is_empty() {
-        return None;
-    }
-    Some((packet_id, subs))
-}
-
-#[derive(Debug)]
-struct Publish {
-    topic: String,
-    packet_id: u16,
-    qos: QoS,
-    payload: Bytes,
-}
-
-fn decode_publish(payload: &[u8], flags: u8) -> Option<Publish> {
-    let qos = QoS::try_from((flags & 0x06) >> 1).ok()?;
-    let (topic, rest) = read_str(payload)?;
-    if topic.is_empty() {
-        return None;
-    }
-    let (packet_id, rest) = if qos == QoS::AtMostOnce {
-        (0u16, rest)
-    } else {
-        let (pid, rest) = read_u16(rest)?;
-        if pid == 0 {
-            return None;
-        }
-        (pid, rest)
-    };
-    Topic::new(topic).ok()?;
-    Some(Publish {
-        topic: topic.to_string(),
-        packet_id,
-        qos,
-        payload: Bytes::copy_from_slice(rest),
-    })
 }
 
 /// Decode the BrokerLink PublishMeta layout (mirrors the BEAM contract)
@@ -457,6 +261,7 @@ pub async fn ws_mqtt_handler(
 
 struct WsSession {
     client_id: String,
+    level: u8,
     username: Option<String>,
     subscriptions: Vec<TopicFilter>,
 }
@@ -482,11 +287,6 @@ async fn handle_socket(state: ApiState, mut socket: WebSocket) {
                     // Text frames are not MQTT: ignore, stay connected.
                     continue;
                 };
-                let max_buf = if session.is_none() {
-                    PRE_AUTH_MAX_BYTES
-                } else {
-                    (state.sessions.max_packet_size() as usize).min(MAX_PACKET_BYTES)
-                };
                 if drive_ws_binary_frame(
                     &state,
                     &mut socket,
@@ -496,7 +296,6 @@ async fn handle_socket(state: ApiState, mut socket: WebSocket) {
                     &waker,
                     &mut carry,
                     &bytes,
-                    max_buf,
                 )
                 .await
                 .is_err()
@@ -521,7 +320,7 @@ async fn handle_socket(state: ApiState, mut socket: WebSocket) {
                 frames.sort_by_key(|frame| frame.header.sequence_no);
                 let mut ok = true;
                 for frame in &frames {
-                    if !forward_to_browser(&mut socket, frame).await {
+                    if !forward_to_browser(&mut socket, frame, session.as_ref().map_or(4, |s| s.level)).await {
                         ok = false;
                         break;
                     }
@@ -547,7 +346,7 @@ async fn handle_socket(state: ApiState, mut socket: WebSocket) {
                     extra.sort_by_key(|frame| frame.header.sequence_no);
                     let mut ok = true;
                     for frame in &extra {
-                        if !forward_to_browser(&mut socket, frame).await {
+                        if !forward_to_browser(&mut socket, frame, session.as_ref().map_or(4, |s| s.level)).await {
                             ok = false;
                             break;
                         }
@@ -565,7 +364,7 @@ async fn handle_socket(state: ApiState, mut socket: WebSocket) {
                 frames.sort_by_key(|frame| frame.header.sequence_no);
                 let mut ok = true;
                 for frame in &frames {
-                    if !forward_to_browser(&mut socket, frame).await {
+                    if !forward_to_browser(&mut socket, frame, session.as_ref().map_or(4, |s| s.level)).await {
                         ok = false;
                         break;
                     }
@@ -583,7 +382,7 @@ async fn handle_socket(state: ApiState, mut socket: WebSocket) {
 /// Process one WebSocket binary frame without copying an entire large frame
 /// into `carry`. Coalesced complete MQTT packets are dispatched directly from
 /// `&bytes`; only an incomplete packet spanning frames uses `carry` (bounded by
-/// `max_buf`).
+/// the active packet limit).
 #[allow(clippy::too_many_arguments)]
 async fn drive_ws_binary_frame(
     state: &ApiState,
@@ -594,18 +393,17 @@ async fn drive_ws_binary_frame(
     waker: &std::sync::Arc<tokio::sync::Notify>,
     carry: &mut Vec<u8>,
     bytes: &[u8],
-    max_buf: usize,
 ) -> Result<(), ()> {
     let mut rest = bytes;
     if !carry.is_empty() {
+        let max_buf = active_max_packet_bytes(state, session.is_some());
         let room = max_buf.saturating_sub(carry.len());
         let take = rest.len().min(room);
         carry.extend_from_slice(&rest[..take]);
         rest = &rest[take..];
         drive_packets(state, socket, session, conn_id, tx, waker, carry).await?;
         if !carry.is_empty() {
-            // Incomplete packet still in carry; if any bytes remain uncopied,
-            // the single packet exceeded max_buf.
+            // Incomplete packet stays in carry; leftover bytes mean the packet exceeds max_buf.
             if !rest.is_empty() || carry.len() > max_buf {
                 return Err(());
             }
@@ -613,20 +411,19 @@ async fn drive_ws_binary_frame(
         }
     }
     while !rest.is_empty() {
-        let flags = rest[0] & 0x0F;
-        let packet_type = rest[0] >> 4;
-        let (remaining, header_len) = match decode_remaining_length(&rest[1..]) {
-            DecodeRemainingLength::Complete(rem, hlen) => (rem, hlen),
-            DecodeRemainingLength::Incomplete => {
+        let max_buf = active_max_packet_bytes(state, session.is_some());
+        let header = match wire::fixed_header(rest) {
+            Ok(Some(header)) => header,
+            Ok(None) => {
                 if rest.len() > max_buf {
                     return Err(());
                 }
                 carry.extend_from_slice(rest);
                 return Ok(());
             }
-            DecodeRemainingLength::Malformed => return Err(()),
+            Err(_) => return Err(()),
         };
-        let total = 1 + header_len + remaining;
+        let total = header.packet_len();
         if total > max_buf {
             return Err(());
         }
@@ -634,22 +431,9 @@ async fn drive_ws_binary_frame(
             carry.extend_from_slice(rest);
             return Ok(());
         }
-        let payload = &rest[1 + header_len..total];
+        let payload = &rest[header.header_len..total];
         rest = &rest[total..];
-        handle_packet(
-            state,
-            socket,
-            session,
-            conn_id,
-            tx,
-            waker,
-            WsPacket {
-                packet_type,
-                flags,
-                payload,
-            },
-        )
-        .await?;
+        handle_packet(state, socket, session, conn_id, tx, waker, header, payload).await?;
     }
     Ok(())
 }
@@ -669,15 +453,13 @@ async fn drive_packets(
         if carry.is_empty() {
             return Ok(());
         }
-        let max_packet = (state.sessions.max_packet_size() as usize).min(MAX_PACKET_BYTES);
-        let flags = carry[0] & 0x0F;
-        let packet_type = carry[0] >> 4;
-        let (remaining, header_len) = match decode_remaining_length(&carry[1..]) {
-            DecodeRemainingLength::Complete(rem, hlen) => (rem, hlen),
-            DecodeRemainingLength::Incomplete => return Ok(()),
-            DecodeRemainingLength::Malformed => return Err(()),
+        let max_packet = active_max_packet_bytes(state, session.is_some());
+        let header = match wire::fixed_header(carry) {
+            Ok(Some(header)) => header,
+            Ok(None) => return Ok(()),
+            Err(_) => return Err(()),
         };
-        let total = 1 + header_len + remaining;
+        let total = header.packet_len();
         if total > max_packet {
             return Err(());
         }
@@ -685,21 +467,8 @@ async fn drive_packets(
             return Ok(());
         }
         let packet: Vec<u8> = carry.drain(..total).collect();
-        let payload = &packet[1 + header_len..];
-        handle_packet(
-            state,
-            socket,
-            session,
-            conn_id,
-            tx,
-            waker,
-            WsPacket {
-                packet_type,
-                flags,
-                payload,
-            },
-        )
-        .await?;
+        let payload = &packet[header.header_len..];
+        handle_packet(state, socket, session, conn_id, tx, waker, header, payload).await?;
     }
 }
 
@@ -707,13 +476,7 @@ async fn send_bin(socket: &mut WebSocket, bytes: Vec<u8>) -> bool {
     socket.send(Message::Binary(bytes)).await.is_ok()
 }
 
-/// One decoded dashboard-console frame for [`handle_packet`].
-struct WsPacket<'a> {
-    packet_type: u8,
-    flags: u8,
-    payload: &'a [u8],
-}
-
+#[allow(clippy::too_many_arguments)]
 async fn handle_packet(
     state: &ApiState,
     socket: &mut WebSocket,
@@ -721,17 +484,35 @@ async fn handle_packet(
     conn_id: u64,
     tx: &mpsc::UnboundedSender<BrokerFrame>,
     waker: &std::sync::Arc<tokio::sync::Notify>,
-    packet: WsPacket<'_>,
+    header: FixedHeader,
+    payload: &[u8],
 ) -> Result<(), ()> {
-    let WsPacket {
-        packet_type,
-        flags,
-        payload,
-    } = packet;
-    match (session.is_none(), packet_type) {
+    match (session.is_none(), header.kind) {
         // First packet must be CONNECT.
-        (true, 1) => {
-            let conn = decode_connect(payload, flags).ok_or(())?;
+        (true, kind::CONNECT) => {
+            let conn = match wire::decode_connect(payload) {
+                Ok(conn) => conn,
+                Err(WireError::Unsupported("protocol level")) => {
+                    let mut out = Vec::with_capacity(4);
+                    wire::encode_connack(false, CONNACK_UNACCEPTABLE_PROTOCOL_V3, &mut out);
+                    send_bin(socket, out).await;
+                    return Err(());
+                }
+                Err(_) => return Err(()),
+            };
+            if conn.client_id.is_empty() {
+                send_bin(
+                    socket,
+                    encode_connack_for_level(
+                        conn.level,
+                        false,
+                        CONNACK_IDENTIFIER_REJECTED_V3,
+                        CONNACK_CLIENT_ID_INVALID_V5,
+                    ),
+                )
+                .await;
+                return Err(());
+            }
             // W2-02: authenticator-chain consult. Loads one lock-free
             // snapshot per connect and never takes the chain write lock;
             // publish and deliver never touch this store. A non-empty
@@ -742,7 +523,16 @@ async fn handle_packet(
                 // first entry so status shows the outage. CONNECT-only;
                 // publish and deliver never touch these counters.
                 state.authn_chain.record_first_failed();
-                send_bin(socket, encode_connack(false, 0x04)).await;
+                send_bin(
+                    socket,
+                    encode_connack_for_level(
+                        conn.level,
+                        false,
+                        CONNACK_BAD_CREDENTIALS_V3,
+                        CONNACK_BAD_CREDENTIALS_V5,
+                    ),
+                )
+                .await;
                 return Err(());
             }
             // W2-05: authentication-settings consult. Loads one lock-free
@@ -759,15 +549,24 @@ async fn handle_packet(
                 );
             }
             // A non-empty user store always wins: unauthenticated console
-            // clients are rejected whenever users exist, exactly like the
-            // BrokerLink bind path (MQTT 3.1.1 code 0x05, not authorized).
+            // clients are rejected whenever users exist, matching the
+            // BrokerLink bind path (0x05 in v3.1/v3.1.1, 0x87 in v5.0).
             if conn.username.is_none() && state.auth.user_count() > 0 {
                 // W2-08: anonymous refusal is a failed verdict on the
                 // first enabled built-in entry when one exists.
                 // CONNECT-only; publish and deliver never touch these
                 // counters.
                 state.authn_chain.record_built_in_failed();
-                send_bin(socket, encode_connack(false, 0x05)).await;
+                send_bin(
+                    socket,
+                    encode_connack_for_level(
+                        conn.level,
+                        false,
+                        CONNACK_NOT_AUTHORIZED_V3,
+                        CONNACK_NOT_AUTHORIZED_V5,
+                    ),
+                )
+                .await;
                 return Err(());
             }
             if let Some(username) = conn.username.as_deref() {
@@ -781,7 +580,16 @@ async fn handle_packet(
                     // W2-08: failed credential verdict. CONNECT-only;
                     // publish and deliver never touch these counters.
                     state.authn_chain.record_built_in_failed();
-                    send_bin(socket, encode_connack(false, 0x04)).await;
+                    send_bin(
+                        socket,
+                        encode_connack_for_level(
+                            conn.level,
+                            false,
+                            CONNACK_BAD_CREDENTIALS_V3,
+                            CONNACK_BAD_CREDENTIALS_V5,
+                        ),
+                    )
+                    .await;
                     return Err(());
                 }
                 // W2-03: record the successful credentialed CONNECT in the
@@ -811,7 +619,16 @@ async fn handle_packet(
                     .get_quotas(username)
                     .and_then(|quotas| quotas.max_connections);
                 if !state.sessions.acquire_connection_slot(username, max) {
-                    send_bin(socket, encode_connack(false, 0x03)).await;
+                    send_bin(
+                        socket,
+                        encode_connack_for_level(
+                            conn.level,
+                            false,
+                            CONNACK_SERVER_UNAVAILABLE_V3,
+                            CONNACK_QUOTA_EXCEEDED_V5,
+                        ),
+                    )
+                    .await;
                     return Err(());
                 }
             }
@@ -840,8 +657,9 @@ async fn handle_packet(
                 .sessions
                 .get_or_create(&conn.client_id, conn.clean_start || principal_mismatch);
             *stored.conn_id.write() = Some(conn_id);
-            *stored.keepalive_secs.write() = conn.keepalive_secs;
+            *stored.keepalive_secs.write() = conn.keepalive;
             *stored.username.write() = conn.username.clone();
+            stored.set_protocol_version(conn.level);
             stored.set_verified_identity(verified_username.clone(), verified_is_superuser);
             state.metrics.inc_connections();
             state.conns.register(conn_id, tx.clone());
@@ -849,35 +667,52 @@ async fn handle_packet(
             // point it at this socket's directed wakeup.
             state.conns.set_client_label(conn_id, &conn.client_id);
             state.conns.set_waker(conn_id, waker);
+            let session_present = conn.level != 3 && present;
+            let level = conn.level;
             *session = Some(WsSession {
                 client_id: conn.client_id,
+                level,
                 username: verified_username,
                 subscriptions: Vec::new(),
             });
-            if !send_bin(socket, encode_connack(present, 0)).await {
+            if !send_bin(
+                socket,
+                encode_connack_for_level(level, session_present, 0, 0),
+            )
+            .await
+            {
                 return Err(());
             }
             Ok(())
         }
         (true, _) => Err(()),
-        (false, 8) => handle_subscribe(state, socket, session, conn_id, flags, payload).await,
-        (false, 3) => handle_publish(state, socket, session, flags, payload).await,
-        (false, 12) => {
-            if flags != 0 || !payload.is_empty() {
+        (false, kind::SUBSCRIBE) => {
+            handle_subscribe(state, socket, session, conn_id, payload).await
+        }
+        (false, kind::PUBLISH) => {
+            handle_publish(state, socket, session, header.flags, payload).await
+        }
+        (false, kind::PINGREQ) => {
+            if !payload.is_empty() {
                 return Err(());
             }
-            if !send_bin(socket, encode_pingresp()).await {
+            let mut out = Vec::with_capacity(2);
+            wire::encode_pingresp(&mut out);
+            if !send_bin(socket, out).await {
                 return Err(());
             }
             Ok(())
         }
-        (false, 14) => {
-            if flags != 0 || !payload.is_empty() {
-                return Err(());
-            }
+        (false, kind::DISCONNECT) => {
+            let sess = session.as_ref().ok_or(())?;
+            let _ = wire::decode_disconnect(payload, sess.level).map_err(|_| ())?;
             Err(())
         }
-        (false, 4) => Ok(()),
+        (false, kind::PUBACK) => {
+            let sess = session.as_ref().ok_or(())?;
+            let _ = wire::decode_ack(kind::PUBACK, payload, sess.level).map_err(|_| ())?;
+            Ok(())
+        }
         _ => Err(()),
     }
 }
@@ -887,20 +722,24 @@ async fn handle_subscribe(
     socket: &mut WebSocket,
     session: &mut Option<WsSession>,
     conn_id: u64,
-    flags: u8,
     payload: &[u8],
 ) -> Result<(), ()> {
-    if flags != 0x02 {
-        return Err(());
-    }
-    let (packet_id, subs) = decode_subscribe(payload).ok_or(())?;
     let sess = session.as_mut().ok_or(())?;
-    let mut codes = Vec::with_capacity(subs.len());
-    for sub in subs {
-        let code = match TopicFilter::new(sub.filter.clone()) {
-            Ok(filter) if sub.qos <= 2 => {
+    let sub_pkt = wire::decode_subscribe(payload, sess.level).map_err(|_| ())?;
+    let mut codes = Vec::with_capacity(sub_pkt.filters.len());
+    for (filter_str, options) in sub_pkt.filters {
+        if sess.level == 5 && ((options & 0xC0) != 0 || ((options >> 4) & 0x03) == 3) {
+            return Err(());
+        }
+        let requested_qos = if sess.level == 5 {
+            options & 0x03
+        } else {
+            options
+        };
+        let code = match (TopicFilter::new(filter_str), QoS::try_from(requested_qos)) {
+            (Ok(filter), Ok(qos)) => {
                 if filter.as_str().starts_with("$delayed/") {
-                    0x80
+                    SUBACK_FAILURE
                 } else if state
                     .auth
                     .authorize_subscribe_in_tenant_as(
@@ -919,19 +758,20 @@ async fn handle_subscribe(
                         session.record_authz_decision(
                             "subscribe",
                             filter.as_str(),
-                            sub.qos,
+                            requested_qos,
                             false,
                             false,
                         );
                     }
-                    0x80
+                    if sess.level == 5 {
+                        SUBACK_NOT_AUTHORIZED_V5
+                    } else {
+                        SUBACK_FAILURE
+                    }
                 } else {
-                    // INVARIANT: sub.qos <= 2 validated in enclosing match guard.
-                    #[allow(clippy::expect_used)]
-                    let qos = QoS::try_from(sub.qos).expect("validated above");
                     // B4-08 bound: a new entry past the subscription-table
-                    // cap is denied fail closed with 0x80 Failure in MQTT 3.1.1,
-                    // registering nothing and changing no session state.
+                    // cap is denied fail closed with 0x80, registering
+                    // nothing and changing no session state.
                     // Tenant scope (MT-02): console subscriptions carry
                     // the session's tenant. Console connects never run
                     // tenant assignment, so this is the default tenant
@@ -959,7 +799,7 @@ async fn handle_subscribe(
                         },
                     );
                     if !stored {
-                        0x80
+                        SUBACK_FAILURE
                     } else {
                         // Per-client decision cache (W2-01): record the
                         // grant alongside the session mirror below. Same
@@ -970,7 +810,7 @@ async fn handle_subscribe(
                             session.record_authz_decision(
                                 "subscribe",
                                 filter.as_str(),
-                                sub.qos,
+                                requested_qos,
                                 false,
                                 true,
                             );
@@ -979,15 +819,17 @@ async fn handle_subscribe(
                             .sessions
                             .add_subscription(&sess.client_id, filter.clone(), qos);
                         sess.subscriptions.push(filter);
-                        sub.qos
+                        requested_qos
                     }
                 }
             }
-            _ => 0x80,
+            _ => SUBACK_FAILURE,
         };
         codes.push(code);
     }
-    if !send_bin(socket, encode_suback(packet_id, &codes)).await {
+    let mut out = Vec::with_capacity(5 + codes.len());
+    wire::encode_suback(sub_pkt.packet_id, &codes, sess.level, &mut out);
+    if !send_bin(socket, out).await {
         return Err(());
     }
     Ok(())
@@ -1000,26 +842,20 @@ async fn handle_publish(
     flags: u8,
     payload: &[u8],
 ) -> Result<(), ()> {
-    let publish = decode_publish(payload, flags).ok_or(())?;
     let sess = session.as_ref().ok_or(())?;
+    let publish = wire::decode_publish(flags, payload, sess.level).map_err(|_| ())?;
+    let qos = QoS::try_from(publish.qos).map_err(|_| ())?;
     if publish.topic.starts_with("$delayed/") {
         // Console boundary: delayed markers are dropped, never stored.
         tracing::warn!("WS console dropped $delayed publish (unsupported here)");
-        if publish.qos == QoS::AtLeastOnce {
-            send_bin(
-                socket,
-                vec![
-                    0x40,
-                    0x02,
-                    (publish.packet_id >> 8) as u8,
-                    (publish.packet_id & 0xFF) as u8,
-                ],
-            )
-            .await;
+        if qos == QoS::AtLeastOnce {
+            let mut out = Vec::with_capacity(5);
+            wire::encode_ack(kind::PUBACK, publish.packet_id, 0, sess.level, &mut out);
+            send_bin(socket, out).await;
         }
         return Ok(());
     }
-    let topic = Topic::new(publish.topic.clone()).map_err(|_| ())?;
+    let topic = Topic::new(publish.topic).map_err(|_| ())?;
     // Per-client decision cache (W2-01): record the console publish
     // decision for the management read. One bounded per-session insert
     // on the console publish event only; delivery never touches it.
@@ -1039,14 +875,27 @@ async fn handle_publish(
         session.record_authz_decision(
             "publish",
             topic.as_str(),
-            u8::from(publish.qos),
+            u8::from(qos),
             false,
             publish_allowed,
         );
     }
     if !publish_allowed {
-        if publish.qos == QoS::AtLeastOnce {
-            send_bin(socket, encode_puback(publish.packet_id)).await;
+        if qos == QoS::AtLeastOnce {
+            let mut out = Vec::with_capacity(5);
+            let reason = if sess.level == 5 {
+                PUBACK_NOT_AUTHORIZED_V5
+            } else {
+                0
+            };
+            wire::encode_ack(
+                kind::PUBACK,
+                publish.packet_id,
+                reason,
+                sess.level,
+                &mut out,
+            );
+            send_bin(socket, out).await;
         }
         return Ok(());
     }
@@ -1067,6 +916,7 @@ async fn handle_publish(
     if tenant_skipped > 0 {
         state.metrics.inc_tenant_mismatch_dropped_by(tenant_skipped);
     }
+    let payload_bytes = Bytes::copy_from_slice(publish.payload);
     for sub in matched {
         let Some(target) = state.sessions.get_in_tenant(
             broker_session::tenant::DEFAULT_TENANT_ID,
@@ -1083,19 +933,19 @@ async fn handle_publish(
         let Some(dest) = *target.conn_id.read() else {
             continue;
         };
-        let effective = std::cmp::min(u8::from(publish.qos), u8::from(sub.qos));
+        let effective = std::cmp::min(u8::from(qos), u8::from(sub.qos));
         let downlink_id = if effective == 0 {
             0u16
         } else {
             target.next_packet_id()
         };
-        let meta = publish_meta_bytes(&publish.topic, downlink_id, effective);
+        let meta = publish_meta_bytes(publish.topic, downlink_id, effective);
         if let Ok(frame) = BrokerFrame::new(
             OpCode::PublishOut,
             dest,
             0,
             Bytes::from(meta),
-            publish.payload.clone(),
+            payload_bytes.clone(),
         ) {
             // Outcome counting: dead mailboxes are already counted
             // inside `ConnTable::route`, never as deliveries.
@@ -1105,8 +955,10 @@ async fn handle_publish(
         }
     }
     state.metrics.inc_messages_forwarded_by(delivered);
-    if publish.qos == QoS::AtLeastOnce {
-        send_bin(socket, encode_puback(publish.packet_id)).await;
+    if qos == QoS::AtLeastOnce {
+        let mut out = Vec::with_capacity(5);
+        wire::encode_ack(kind::PUBACK, publish.packet_id, 0, sess.level, &mut out);
+        send_bin(socket, out).await;
     }
     Ok(())
 }
@@ -1125,18 +977,35 @@ fn publish_meta_bytes(topic: &str, packet_id: u16, qos: u8) -> Vec<u8> {
 }
 
 /// Re-encode an edge `PublishOut` frame as MQTT for the browser.
-async fn forward_to_browser(socket: &mut WebSocket, frame: &BrokerFrame) -> bool {
+async fn forward_to_browser(socket: &mut WebSocket, frame: &BrokerFrame, level: u8) -> bool {
     if frame.header.opcode != OpCode::PublishOut {
         return true;
     }
     let Some((topic, packet_id, qos, _retain)) = decode_publish_meta(&frame.metadata) else {
         return true;
     };
-    send_bin(
-        socket,
-        encode_publish(&topic, packet_id, qos, &frame.payload),
-    )
-    .await
+    let mut out = Vec::new();
+    let publish = wire::PublishOut {
+        dup: false,
+        qos: u8::from(qos),
+        retain: false,
+        topic: &topic,
+        packet_id,
+        alias: 0,
+        subscription_id: 0,
+        subscription_ids: &[],
+        payload_format: 0,
+        message_expiry: None,
+        content_type: None,
+        response_topic: None,
+        correlation_data: None,
+        user_properties: &[],
+        payload: &frame.payload,
+    };
+    if wire::encode_publish(&publish, level, &mut out).is_err() {
+        return true;
+    }
+    send_bin(socket, out).await
 }
 
 /// Unwind one WS session: detach, forget the mailbox, drop metrics and
@@ -1164,150 +1033,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_remaining_length_roundtrip() {
-        for n in [
-            0usize, 1, 127, 128, 321, 16383, 16384, 2097151, 2097152, 268435455,
-        ] {
-            let mut out = Vec::new();
-            encode_remaining_length(n, &mut out);
-            assert_eq!(
-                decode_remaining_length(&out),
-                DecodeRemainingLength::Complete(n, out.len())
-            );
-        }
+    fn test_encode_connack_for_level_versions() {
         assert_eq!(
-            decode_remaining_length(&[]),
-            DecodeRemainingLength::Incomplete
+            encode_connack_for_level(
+                3,
+                false,
+                CONNACK_IDENTIFIER_REJECTED_V3,
+                CONNACK_CLIENT_ID_INVALID_V5
+            ),
+            vec![0x20, 0x02, 0x00, 0x02]
         );
         assert_eq!(
-            decode_remaining_length(&[0x80]),
-            DecodeRemainingLength::Incomplete
+            encode_connack_for_level(4, true, 0x00, 0x00),
+            vec![0x20, 0x02, 0x01, 0x00]
         );
         assert_eq!(
-            decode_remaining_length(&[0x80, 0x80]),
-            DecodeRemainingLength::Incomplete
+            encode_connack_for_level(
+                5,
+                false,
+                CONNACK_IDENTIFIER_REJECTED_V3,
+                CONNACK_CLIENT_ID_INVALID_V5
+            ),
+            vec![0x20, 0x03, 0x00, 0x85, 0x00]
         );
         assert_eq!(
-            decode_remaining_length(&[0x80, 0x80, 0x80, 0x80]),
-            DecodeRemainingLength::Incomplete
-        );
-        assert_eq!(
-            decode_remaining_length(&[0x80, 0x80, 0x80, 0x80, 0x80]),
-            DecodeRemainingLength::Malformed
-        );
-    }
-
-    fn connect_bytes(client_id: &str, username: Option<&str>, password: Option<&[u8]>) -> Vec<u8> {
-        let mut body = vec![0, 4, b'M', b'Q', b'T', b'T', 4];
-        let mut flags = 0x02u8;
-        if username.is_some() {
-            flags |= 0x80;
-        }
-        if password.is_some() {
-            flags |= 0x40;
-        }
-        body.push(flags);
-        body.extend_from_slice(&60u16.to_be_bytes());
-        encode_str(&mut body, client_id);
-        if let Some(user) = username {
-            encode_str(&mut body, user);
-        }
-        if let Some(pass) = password {
-            body.extend_from_slice(&(pass.len() as u16).to_be_bytes());
-            body.extend_from_slice(pass);
-        }
-        let mut packet = vec![0x10];
-        encode_remaining_length(body.len(), &mut packet);
-        packet.extend_from_slice(&body);
-        packet
-    }
-
-    fn connect_payload(packet: &[u8]) -> (&[u8], u8) {
-        let flags = packet[0] & 0x0F;
-        let (len, header) = decode_remaining_length(&packet[1..])
-            .ok()
-            .expect("valid test connect remaining length");
-        (&packet[1 + header..1 + header + len], flags)
-    }
-
-    #[test]
-    fn test_decode_connect_vectors() {
-        let packet = connect_bytes("ws-1", Some("alice"), Some(b"s3cret"));
-        let (payload, flags) = connect_payload(&packet);
-        let conn = decode_connect(payload, flags).expect("decodes");
-        assert_eq!(conn.client_id, "ws-1");
-        assert!(conn.clean_start);
-        assert_eq!(conn.keepalive_secs, 60);
-        assert_eq!(conn.username.as_deref(), Some("alice"));
-        assert_eq!(conn.password, Some(b"s3cret".to_vec()));
-
-        let packet = connect_bytes("anon", None, None);
-        let (payload, flags) = connect_payload(&packet);
-        let conn = decode_connect(payload, flags).expect("decodes");
-        assert!(conn.username.is_none());
-        assert!(conn.password.is_none());
-
-        // Reserved flag set: rejected.
-        let mut bad = connect_bytes("x", None, None);
-        bad[0] |= 0x01;
-        let (payload, flags) = connect_payload(&bad);
-        assert!(decode_connect(payload, flags).is_none());
-
-        // Empty client id: rejected.
-        let packet = connect_bytes("", None, None);
-        let (payload, flags) = connect_payload(&packet);
-        assert!(decode_connect(payload, flags).is_none());
-    }
-
-    #[test]
-    fn test_decode_subscribe_vectors() {
-        let mut body = vec![0x00, 0x07, 0x00, 0x05];
-        body.extend_from_slice(b"sport");
-        body.push(0x01);
-        let (pid, subs) = decode_subscribe(&body).expect("decodes");
-        assert_eq!(pid, 7);
-        assert_eq!(subs.len(), 1);
-        assert_eq!(subs[0].filter, "sport");
-        assert_eq!(subs[0].qos, 1);
-
-        assert!(decode_subscribe(&[0x00, 0x00]).is_none());
-        assert!(decode_subscribe(&[0x00, 0x07]).is_none());
-    }
-
-    #[test]
-    fn test_decode_publish_vectors() {
-        // QoS 0: topic "t", payload "hi".
-        let body = b"\x00\x01thi";
-        let publish = decode_publish(body, 0x00).expect("decodes");
-        assert_eq!(publish.topic, "t");
-        assert_eq!(publish.packet_id, 0);
-        assert_eq!(publish.qos, QoS::AtMostOnce);
-        assert_eq!(publish.payload, Bytes::from_static(b"hi"));
-
-        // QoS 1 with packet id.
-        let body = b"\x00\x02ab\x00\x10Z";
-        let publish = decode_publish(body, 0x02).expect("decodes");
-        assert_eq!(publish.packet_id, 16);
-        assert_eq!(publish.qos, QoS::AtLeastOnce);
-
-        // Wildcard and empty topics rejected.
-        assert!(decode_publish(b"\x00\x03a/#x", 0x00).is_none());
-        assert!(decode_publish(b"\x00\x00", 0x00).is_none());
-        // QoS 3 rejected.
-        assert!(decode_publish(b"\x00\x01t", 0x06).is_none());
-    }
-
-    #[test]
-    fn test_encode_vectors() {
-        assert_eq!(encode_connack(false, 0), vec![0x20, 0x02, 0x00, 0x00]);
-        assert_eq!(encode_connack(true, 0), vec![0x20, 0x02, 0x01, 0x00]);
-        assert_eq!(
-            encode_suback(9, &[0, 1]),
-            vec![0x90, 0x04, 0x00, 0x09, 0x00, 0x01]
-        );
-        assert_eq!(
-            encode_publish("t", 0, QoS::AtMostOnce, b"hi"),
-            vec![0x30, 0x05, 0x00, 0x01, b't', b'h', b'i']
+            encode_connack_for_level(5, true, 0x00, 0x00),
+            vec![0x20, 0x03, 0x01, 0x00, 0x00]
         );
     }
 

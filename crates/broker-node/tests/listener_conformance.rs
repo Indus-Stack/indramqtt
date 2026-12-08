@@ -23,6 +23,9 @@ const BOOT: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_millis(1200);
 /// API key for the management API. Long enough for the minimum length.
 const API_KEY: &str = "lc-conformance-test-key-0001";
+/// Read buffer size for socket-close checks.
+/// Captures unexpected trailing bytes or a WebSocket close frame.
+const CLOSE_READ_BUF_BYTES: usize = 64;
 
 /// One booted kernel for a test.
 struct Kernel {
@@ -812,9 +815,8 @@ async fn lc_connect_levels_3_4_5_accept() {
     kernel.finish().await;
 }
 
-/// An empty client id connects. The CONNACK carries no assigned id.
-/// TODO(parity): the rulebook does not decide whether an empty id gets
-/// an assigned identifier; today every empty id shares one session.
+/// Concurrent empty client ids get distinct server-assigned identifiers
+/// without session takeover, and v5 CONNACK carries property 0x12.
 #[tokio::test]
 async fn lc_empty_client_id_documents_shared_session() {
     let kernel = spawn_kernel("empty-id", None).await;
@@ -830,13 +832,22 @@ async fn lc_empty_client_id_documents_shared_session() {
     assert_eq!(head, 0x20);
     assert_eq!(parse_connack311(&body), (false, 0));
 
+    // Verify first client was not taken over by second client.
+    send(&mut first, &[0xC0, 0x00]).await;
+    let (head, body) = recv(&mut first).await;
+    assert_eq!(head, 0xD0);
+    assert!(body.is_empty());
+
     let mut fifth = dial(kernel.mqtt_port).await;
     send(&mut fifth, &connect5("", true, 60, 0)).await;
     let (head, body) = recv(&mut fifth).await;
     assert_eq!(head & 0xF0, 0x20);
     let (_, reason, _) = parse_connack5(&body);
     assert_eq!(reason, 0);
-    assert!(!connack5_has(&body, 18), "no assigned client id is sent");
+    assert!(
+        connack5_has(&body, 18),
+        "v5 CONNACK must carry assigned client id"
+    );
     kernel.finish().await;
 }
 
@@ -881,6 +892,22 @@ async fn lc_connect_timeout_closes_silent_socket() {
     kernel.finish().await;
 }
 
+/// Asserts that the peer closes the TCP socket without timing out.
+async fn assert_socket_closed(sock: &mut tokio::net::TcpStream, context: &str) {
+    let mut buf = [0u8; CLOSE_READ_BUF_BYTES];
+    match tokio::time::timeout(STEP, tokio::io::AsyncReadExt::read(sock, &mut buf)).await {
+        Ok(Ok(0)) => {}
+        Ok(Err(err))
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+            ) => {}
+        Ok(Ok(n)) => panic!("{context}: read {n} unexpected bytes: {:?}", &buf[..n]),
+        Ok(Err(err)) => panic!("{context}: unexpected read error: {err}"),
+        Err(_) => panic!("{context}: timed out waiting for socket close"),
+    }
+}
+
 /// The listener refuses connections beyond `max_connections`.
 #[tokio::test]
 async fn lc_max_connections_refuses_beyond_limit() {
@@ -894,11 +921,7 @@ async fn lc_max_connections_refuses_beyond_limit() {
     assert!(!connect_client(&mut second, "lc-max-2", true, 60).await);
     let mut third = dial(kernel.mqtt_port).await;
     let _ = tokio::time::timeout(STEP, third.write_all(&connect311("lc-max-3", true, 60))).await;
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut third)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "third socket closes"
-    );
+    assert_socket_closed(&mut third, "third socket closes").await;
     kernel.finish().await;
 }
 
@@ -1050,20 +1073,34 @@ async fn lc_will_fires_on_drop_not_on_disconnect() {
     kernel.finish().await;
 }
 
-/// A second CONNECT with the same client id resumes the durable session.
-/// TODO(parity): the rulebook does not decide whether the old socket gets
-/// DISCONNECT 0x8E; today only the new side is observed here.
+/// A second CONNECT with the same client id resumes the durable session
+/// and disconnects the old MQTT 5 socket with 0x8E before closing it.
 #[tokio::test]
 async fn lc_takeover_resumes_session() {
     let kernel = spawn_kernel("takeover", None).await;
     let topic = "lc/takeover/live";
     let mut first = dial(kernel.mqtt_port).await;
-    assert!(!connect_client(&mut first, "lc-takeover-id", false, 60).await);
+    send(&mut first, &connect5("lc-takeover-id", false, 60, 0)).await;
+    let (head, body) = recv(&mut first).await;
+    assert_eq!(head & 0xF0, 0x20);
+    let (present, reason, _) = parse_connack5(&body);
+    assert!(!present);
+    assert_eq!(reason, 0);
+
     let mut second = dial(kernel.mqtt_port).await;
     send(&mut second, &connect311("lc-takeover-id", false, 60)).await;
     let (head, body) = recv(&mut second).await;
     assert_eq!(head, 0x20);
     assert_eq!(parse_connack311(&body), (true, 0));
+
+    let (head, body) = recv(&mut first).await;
+    assert_eq!(head, 0xE0, "takeover sends DISCONNECT to MQTT 5 incumbent");
+    assert_eq!(
+        body.first().copied(),
+        Some(0x8E),
+        "takeover DISCONNECT reason code must be 0x8E"
+    );
+    assert_socket_closed(&mut first, "old takeover socket closes after DISCONNECT").await;
     send(&mut second, &subscribe(1, &[(topic, 0)])).await;
     let (head, _) = recv(&mut second).await;
     assert_eq!(head, 0x90);
@@ -1121,29 +1158,17 @@ async fn lc_malformed_packet_closes_only_that_client() {
     packet.extend_from_slice(&rl(rest.len()));
     packet.extend_from_slice(&rest);
     send(&mut bad_flags, &packet).await;
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut bad_flags)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "bad flags close"
-    );
+    assert_socket_closed(&mut bad_flags, "bad flags close").await;
 
     let mut twice = dial(kernel.mqtt_port).await;
     assert!(!connect_client(&mut twice, "lc-mal-twice", true, 60).await);
     send(&mut twice, &connect311("lc-mal-twice-2", true, 60)).await;
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut twice)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "second CONNECT closes"
-    );
+    assert_socket_closed(&mut twice, "second CONNECT closes").await;
 
     let mut qos3 = dial(kernel.mqtt_port).await;
     assert!(!connect_client(&mut qos3, "lc-mal-qos3", true, 60).await);
     send(&mut qos3, &publish311("lc/mal/qos3", 0, 3, false, b"x")).await;
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut qos3)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "QoS 3 closes"
-    );
+    assert_socket_closed(&mut qos3, "QoS 3 closes").await;
 
     send(&mut good, &subscribe(1, &[("lc/mal/alive", 0)])).await;
     let (head, _) = recv(&mut good).await;
@@ -1246,8 +1271,13 @@ async fn lc_receive_maximum_sheds_above_window() {
         "second downlink sheds above receive-maximum 1"
     );
     send(&mut sub, &ack(0x40, first.packet_id)).await;
-    let quiet = tokio::time::timeout(QUIET, read_mqtt_packet(&mut sub)).await;
-    assert!(quiet.is_err(), "shed frame never arrives after the ack");
+    let (head, body) = recv(&mut sub).await;
+    let second = parse_publish5(head, &body);
+    assert_eq!(
+        second.payload, b"pace-2",
+        "buffered frame delivers after ack"
+    );
+    send(&mut sub, &ack(0x40, second.packet_id)).await;
     kernel.finish().await;
 }
 
@@ -1443,11 +1473,7 @@ async fn lc_ban_and_kick_through_api() {
     .expect("kick in time")
     .expect("kick send");
     assert_eq!(res.status().as_u16(), 204);
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut kicked)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "kick closes the socket"
-    );
+    assert_socket_closed(&mut kicked, "kick closes the socket").await;
 
     let res = tokio::time::timeout(
         STEP,
@@ -1564,11 +1590,38 @@ async fn lc_websocket_keepalive_and_ping() {
     ws_send(&mut idle, 0x2, &connect311("lc-ws-idle", true, 2)).await;
     let (opcode, _) = ws_recv(&mut idle).await;
     assert_eq!(opcode, 0x2);
-    let closed = tokio::time::timeout(Duration::from_secs(10), ws_recv(&mut idle)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok((0x8, _))),
-        "idle WS socket closes"
-    );
+    let mut received = Vec::new();
+    let mut buf = [0u8; CLOSE_READ_BUF_BYTES];
+    loop {
+        match tokio::time::timeout(STEP, tokio::io::AsyncReadExt::read(&mut idle, &mut buf)).await {
+            Ok(Ok(0)) => break,
+            Ok(Err(err))
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                break;
+            }
+            Ok(Ok(n)) => {
+                received.extend_from_slice(&buf[..n]);
+                assert!(
+                    received.len() <= CLOSE_READ_BUF_BYTES,
+                    "idle WS socket sent too much data before closing: {:?}",
+                    received
+                );
+            }
+            Ok(Err(err)) => panic!("idle WS socket read error: {err}"),
+            Err(_) => panic!("idle WS socket timed out instead of closing"),
+        }
+    }
+    if !received.is_empty() {
+        assert!(
+            received.len() >= 2 && (received[0] & 0x0F) == 0x8,
+            "idle WS socket did not send a close frame before closing: {:?}",
+            received
+        );
+    }
     kernel.finish().await;
 }
 
@@ -1591,20 +1644,12 @@ async fn lc_sa08_second_connect_refused() {
     let (head, body) = recv(&mut v5).await;
     assert_eq!(head, 0xE0, "v5 protocol error gets DISCONNECT");
     assert_eq!(body, vec![0x82], "reason is 0x82");
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut v5)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "socket closes after DISCONNECT"
-    );
+    assert_socket_closed(&mut v5, "socket closes after DISCONNECT").await;
 
     let mut v4 = dial(kernel.mqtt_port).await;
     assert!(!connect_client(&mut v4, "lc-sa08-twice4", true, 60).await);
     send(&mut v4, &connect311("lc-sa08-twice4-again", true, 60)).await;
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut v4)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "second CONNECT closes the 3.1.1 socket"
-    );
+    assert_socket_closed(&mut v4, "second CONNECT closes the 3.1.1 socket").await;
 
     send(&mut sibling, &subscribe(1, &[("lc/sa08/alive", 0)])).await;
     let (head, _) = recv(&mut sibling).await;
@@ -1633,29 +1678,17 @@ async fn lc_sa08_publish_protocol_errors_close_only_that_client() {
     let (head, body) = recv(&mut dup).await;
     assert_eq!(head, 0xE0, "DUP with QoS 0 gets DISCONNECT");
     assert_eq!(body, vec![0x82], "reason is 0x82");
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut dup)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "socket closes after DISCONNECT"
-    );
+    assert_socket_closed(&mut dup, "socket closes after DISCONNECT").await;
 
     let mut zero = dial(kernel.mqtt_port).await;
     assert!(!connect_client(&mut zero, "lc-sa08-zero", true, 60).await);
     send(&mut zero, &publish311("lc/sa08/zero", 0, 1, false, b"x")).await;
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut zero)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "packet id 0 closes"
-    );
+    assert_socket_closed(&mut zero, "packet id 0 closes").await;
 
     let mut wild = dial(kernel.mqtt_port).await;
     assert!(!connect_client(&mut wild, "lc-sa08-wild", true, 60).await);
     send(&mut wild, &publish311("lc/sa08/#", 0, 0, false, b"x")).await;
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut wild)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "wildcard topic name closes"
-    );
+    assert_socket_closed(&mut wild, "wildcard topic name closes").await;
 
     send(&mut sibling, &subscribe(1, &[("lc/sa08/alive", 0)])).await;
     let (head, _) = recv(&mut sibling).await;
@@ -1712,11 +1745,7 @@ async fn lc_sa08_receive_maximum_zero_refused() {
 
     let mut refused = dial(kernel.mqtt_port).await;
     send(&mut refused, &connect5_recvmax("lc-sa08-r0", 60, 0)).await;
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut refused)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "receive maximum 0 closes with no CONNACK"
-    );
+    assert_socket_closed(&mut refused, "receive maximum 0 closes with no CONNACK").await;
 
     send(&mut sibling, &subscribe(1, &[("lc/sa08/r0-alive", 0)])).await;
     let (head, _) = recv(&mut sibling).await;
@@ -2198,5 +2227,335 @@ async fn sa10_metrics_come_from_counters() {
         text.contains("not available"),
         "unavailable stays unavailable: {text}"
     );
+    kernel.finish().await;
+}
+
+/// DF-20: `retainer.enable = false` skips retained store/clear (including
+/// empty-payload clears) and skips retained delivery on subscribe, while
+/// delivering live to active subscribers and persisting across restart.
+#[tokio::test]
+async fn df20_retainer_disable_blocks_store_and_delivery_across_restart() {
+    let mut kernel = boot_kernel("df20-ret-dis", None, "").await;
+    let http = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{}", kernel.api_port);
+
+    // Seed one retained topic while enabled.
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    assert!(!connect_client(&mut pub_sock, "df20-pub-1", true, 60).await);
+    send(
+        &mut pub_sock,
+        &publish311("df20/ret/before", 1, 1, true, b"kept-before"),
+    )
+    .await;
+    let (head, _) = recv(&mut pub_sock).await;
+    assert_eq!(head, 0x40);
+
+    // Disable retainer via management API.
+    let res = http
+        .put(format!("{base}/api/v5/mqtt/retainer"))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({ "enable": false }))
+        .send()
+        .await
+        .expect("put retainer disable");
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    let body: serde_json::Value = res.json().await.expect("retainer json");
+    assert_eq!(body["enable"], serde_json::json!(false));
+
+    // Active subscriber still receives live delivery of a retain=1 publish.
+    let mut active_sub = dial(kernel.mqtt_port).await;
+    assert!(!connect_client(&mut active_sub, "df20-active-sub", true, 60).await);
+    send(&mut active_sub, &subscribe(1, &[("df20/ret/after", 1)])).await;
+    let (head, _) = recv(&mut active_sub).await;
+    assert_eq!(head, 0x90);
+
+    send(
+        &mut pub_sock,
+        &publish311("df20/ret/after", 2, 1, true, b"live-only"),
+    )
+    .await;
+    let (head, _) = recv(&mut pub_sock).await;
+    assert_eq!(head, 0x40);
+    let (dhead, dbody) = recv(&mut active_sub).await;
+    let live = parse_publish(dhead, &dbody);
+    assert_eq!(live.payload, b"live-only");
+
+    // Empty-payload retained clear must also skip retained-store mutation.
+    send(
+        &mut pub_sock,
+        &publish311("df20/ret/before", 3, 1, true, b""),
+    )
+    .await;
+    let (head, _) = recv(&mut pub_sock).await;
+    assert_eq!(head, 0x40);
+
+    // Fresh subscriber receives zero stored retained messages while disabled.
+    let mut sub_disabled = dial(kernel.mqtt_port).await;
+    assert!(!connect_client(&mut sub_disabled, "df20-sub-dis", true, 60).await);
+    send(&mut sub_disabled, &subscribe(1, &[("df20/ret/#", 1)])).await;
+    let (head, _) = recv(&mut sub_disabled).await;
+    assert_eq!(head, 0x90);
+    let quiet = tokio::time::timeout(QUIET, read_mqtt_packet(&mut sub_disabled)).await;
+    assert!(quiet.is_err(), "disabled retainer delivers no retained");
+
+    // Re-enable before restart: `before` is still in RAM (clear was skipped) and `after` is absent.
+    let res = http
+        .put(format!("{base}/api/v5/mqtt/retainer"))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({ "enable": true }))
+        .send()
+        .await
+        .expect("put retainer enable");
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+
+    let mut sub_reenabled = dial(kernel.mqtt_port).await;
+    assert!(!connect_client(&mut sub_reenabled, "df20-sub-on", true, 60).await);
+    send(&mut sub_reenabled, &subscribe(1, &[("df20/ret/#", 1)])).await;
+    let (head, _) = recv(&mut sub_reenabled).await;
+    assert_eq!(head, 0x90);
+    let (rhead, rbody) = recv(&mut sub_reenabled).await;
+    let replayed = parse_publish(rhead, &rbody);
+    assert_eq!(replayed.topic, "df20/ret/before");
+    assert_eq!(replayed.payload, b"kept-before");
+    let quiet = tokio::time::timeout(QUIET, read_mqtt_packet(&mut sub_reenabled)).await;
+    assert!(quiet.is_err(), "after topic was never stored");
+
+    // Disable again, restart kernel, and verify `enable: false` persisted.
+    let res = http
+        .put(format!("{base}/api/v5/mqtt/retainer"))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({ "enable": false }))
+        .send()
+        .await
+        .expect("put retainer disable before restart");
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+
+    restart_kernel(&mut kernel).await;
+    let (status, cfg_after_raw) = api_get(kernel.api_port, "/api/v5/mqtt/retainer").await;
+    assert_eq!(status, 200);
+    let cfg_after: serde_json::Value =
+        serde_json::from_str(&cfg_after_raw).expect("parse retainer json");
+    assert_eq!(cfg_after["enable"], serde_json::json!(false));
+
+    let mut pub_after_restart = dial(kernel.mqtt_port).await;
+    assert!(!connect_client(&mut pub_after_restart, "df20-pub-rst", true, 60).await);
+    send(
+        &mut pub_after_restart,
+        &publish311(
+            "df20/ret/after-restart",
+            1,
+            1,
+            true,
+            b"blocked-after-restart",
+        ),
+    )
+    .await;
+    let (head, _) = recv(&mut pub_after_restart).await;
+    assert_eq!(head, 0x40);
+
+    let mut sub_after_restart = dial(kernel.mqtt_port).await;
+    assert!(!connect_client(&mut sub_after_restart, "df20-sub-rst", true, 60).await);
+    send(&mut sub_after_restart, &subscribe(1, &[("df20/ret/#", 1)])).await;
+    let (head, _) = recv(&mut sub_after_restart).await;
+    assert_eq!(head, 0x90);
+    let quiet = tokio::time::timeout(QUIET, read_mqtt_packet(&mut sub_after_restart)).await;
+    assert!(
+        quiet.is_err(),
+        "persisted disable still blocks retained store and delivery"
+    );
+
+    kernel.finish().await;
+}
+
+/// DF-20: `PUT /api/v5/mqtt/retainer` rejects unknown keys and `storage_type != "ram"`.
+#[tokio::test]
+async fn df20_retainer_rejects_unknown_keys_and_disc_storage() {
+    let kernel = boot_kernel("df20-ret-val", None, "").await;
+    let http = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{}", kernel.api_port);
+
+    for bad in [
+        serde_json::json!({ "unknown_key": true }),
+        serde_json::json!({ "flow_control": { "unknown_nested": 1 } }),
+        serde_json::json!({ "backend": { "storage_type": "disc" } }),
+        serde_json::json!({ "backend": { "unknown_nested": 1 } }),
+    ] {
+        let res = http
+            .put(format!("{base}/api/v5/mqtt/retainer"))
+            .bearer_auth(API_KEY)
+            .json(&bad)
+            .send()
+            .await
+            .expect("put bad retainer");
+        assert_eq!(res.status(), reqwest::StatusCode::BAD_REQUEST, "bad={bad}");
+        let body: serde_json::Value = res.json().await.expect("error json");
+        assert_eq!(body["code"], serde_json::json!("UPDATE_FAILED"));
+    }
+
+    let (status, cfg_raw) = api_get(kernel.api_port, "/api/v5/mqtt/retainer").await;
+    assert_eq!(status, 200);
+    let cfg: serde_json::Value = serde_json::from_str(&cfg_raw).expect("parse retainer json");
+    assert_eq!(cfg["enable"], serde_json::json!(true));
+    assert_eq!(cfg["backend"]["storage_type"], serde_json::json!("ram"));
+
+    kernel.finish().await;
+}
+
+/// DF-20: `wss:default` loads `record.cert_file`/`record.key_file` on
+/// restart after `PUT /api/v5/listeners/wss:default`.
+#[tokio::test]
+async fn df20_wss_default_cert_reload_takes_effect_on_restart() {
+    let cert_dir = std::env::temp_dir().join(format!("indramqtt-{}-certs", tag("df20-wss")));
+    std::fs::create_dir_all(&cert_dir).expect("create cert dir");
+
+    let pair_a =
+        rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).expect("generate cert A");
+    let cert_a_pem = pair_a.cert.pem();
+    let key_a_pem = pair_a.key_pair.serialize_pem();
+    let cert_a_path = cert_dir.join("cert-a.pem");
+    let key_a_path = cert_dir.join("key-a.pem");
+    std::fs::write(&cert_a_path, &cert_a_pem).expect("write cert A");
+    std::fs::write(&key_a_path, &key_a_pem).expect("write key A");
+
+    let pair_b =
+        rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).expect("generate cert B");
+    let cert_b_pem = pair_b.cert.pem();
+    let key_b_pem = pair_b.key_pair.serialize_pem();
+    let cert_b_path = cert_dir.join("cert-b.pem");
+    let key_b_path = cert_dir.join("key-b.pem");
+    std::fs::write(&cert_b_path, &cert_b_pem).expect("write cert B");
+    std::fs::write(&key_b_path, &key_b_pem).expect("write key B");
+
+    let wss_port = ephemeral_port();
+    let extra = format!(
+        r#"[listeners.wss]
+bind = "127.0.0.1:{wss_port}"
+enabled = true
+native = true
+cert_file = "{}"
+key_file = "{}"
+"#,
+        cert_a_path.display(),
+        key_a_path.display()
+    );
+    let kernel = boot_kernel("df20-wss", None, &extra).await;
+
+    async fn tls_accepts(port: u16, cert_pem: &str) -> bool {
+        use rustls::pki_types::pem::PemObject as _;
+        let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
+            rustls::pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes())
+                .collect::<Result<Vec<_>, _>>()
+                .expect("parse cert");
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in certs {
+            roots.add(cert).expect("add root");
+        }
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let client = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(client));
+        let Ok(Ok(tcp)) =
+            tokio::time::timeout(STEP, tokio::net::TcpStream::connect(("127.0.0.1", port))).await
+        else {
+            return false;
+        };
+        let name = rustls::pki_types::ServerName::try_from("127.0.0.1".to_string()).expect("name");
+        tokio::time::timeout(STEP, connector.connect(name, tcp))
+            .await
+            .is_ok_and(|res| res.is_ok())
+    }
+
+    assert!(
+        tls_accepts(wss_port, &cert_a_pem).await,
+        "initial cert A works"
+    );
+    assert!(
+        !tls_accepts(wss_port, &cert_b_pem).await,
+        "cert B rejected initially"
+    );
+
+    let http = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{}", kernel.api_port);
+    let res = http
+        .put(format!("{base}/api/v5/listeners/wss:default"))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({
+            "ssl_options": {
+                "certfile": cert_b_path.display().to_string(),
+                "keyfile": key_b_path.display().to_string(),
+            }
+        }))
+        .send()
+        .await
+        .expect("put wss:default");
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+
+    let res = http
+        .post(format!("{base}/api/v5/listeners/wss:default/restart"))
+        .bearer_auth(API_KEY)
+        .send()
+        .await
+        .expect("restart wss:default");
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+
+    assert!(
+        tls_accepts(wss_port, &cert_b_pem).await,
+        "reloaded cert B works"
+    );
+    assert!(
+        !tls_accepts(wss_port, &cert_a_pem).await,
+        "old cert A rejected after reload"
+    );
+
+    kernel.finish().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// DF-20: `POST /api/v5/listeners` and `POST /api/v5/listeners/{id}` refuse
+/// creating dead non-kernel listener rows with `400 BAD_REQUEST`.
+#[tokio::test]
+async fn df20_post_listeners_refuses_dead_rows() {
+    let kernel = boot_kernel("df20-post-lst", None, "").await;
+    let http = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{}", kernel.api_port);
+    let port = ephemeral_port();
+
+    let res = http
+        .post(format!("{base}/api/v5/listeners"))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({
+            "name": "deadrow",
+            "type": "tcp",
+            "bind": format!("127.0.0.1:{port}"),
+        }))
+        .send()
+        .await
+        .expect("post /listeners");
+    assert_eq!(res.status(), reqwest::StatusCode::BAD_REQUEST);
+    let body: serde_json::Value = res.json().await.expect("json");
+    assert_eq!(body["code"], serde_json::json!("BAD_REQUEST"));
+
+    let res = http
+        .post(format!("{base}/api/v5/listeners/tcp:deadrow"))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({
+            "id": "tcp:deadrow",
+            "name": "deadrow",
+            "type": "tcp",
+            "bind": format!("127.0.0.1:{port}"),
+        }))
+        .send()
+        .await
+        .expect("post /listeners/{id}");
+    assert_eq!(res.status(), reqwest::StatusCode::BAD_REQUEST);
+    let body: serde_json::Value = res.json().await.expect("json");
+    assert_eq!(body["code"], serde_json::json!("BAD_REQUEST"));
+
+    let (status, _) = api_get(kernel.api_port, "/api/v5/listeners/tcp:deadrow").await;
+    assert_eq!(status, 404);
+
     kernel.finish().await;
 }

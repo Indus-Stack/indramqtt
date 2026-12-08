@@ -957,3 +957,129 @@ async fn ta_016_publish_topic_alias() {
 
     kernel.finish().await;
 }
+
+/// Extracts QoS, all Subscription-Identifier (0x0B) properties, and payload from an MQTT 5.0 PUBLISH.
+fn extract_publish5_qos_and_sub_ids(header: u8, body: &[u8]) -> (u8, Vec<u32>, Vec<u8>) {
+    let qos = (header >> 1) & 0x03;
+    let topic_len = u16::from_be_bytes([body[0], body[1]]) as usize;
+    let mut rest = &body[2 + topic_len..];
+    if qos > 0 {
+        rest = &rest[2..];
+    }
+    let (prop_len, used) = decode_varint(rest).expect("publish prop len");
+    let mut props = &rest[used..][..prop_len];
+    let mut sub_ids = Vec::new();
+    while !props.is_empty() {
+        let (id, id_used) = decode_varint(props).expect("prop id");
+        props = &props[id_used..];
+        match id {
+            1 => props = &props[1..],
+            2 => props = &props[4..],
+            11 => {
+                let (v, v_used) = decode_varint(props).expect("sub id");
+                sub_ids.push(v as u32);
+                props = &props[v_used..];
+            }
+            35 => props = &props[2..],
+            38 => {
+                for _ in 0..2 {
+                    let len = u16::from_be_bytes([props[0], props[1]]) as usize;
+                    props = &props[2 + len..];
+                }
+            }
+            _ => break,
+        }
+    }
+    let payload = rest[used + prop_len..].to_vec();
+    (qos, sub_ids, payload)
+}
+
+/// Overlapping subscriptions for one client deliver a single PUBLISH with max QoS and all Subscription Identifiers.
+/// When the broker delivers duplicate PUBLISH packets for overlapping filters,
+/// `assert!(dup_check.is_err(), "overlapping subscriptions must deliver exactly one PUBLISH")` is the assertion that fails.
+#[tokio::test]
+async fn ta_016_publish_overlapping_subscriptions() {
+    let kernel = spawn_kernel("ta-016-overlap-subs", None).await;
+
+    let mut sub_sock = dial(kernel.mqtt_port).await;
+    send(&mut sub_sock, &connect5("ta16-overlap-sub", true, 60, 0)).await;
+    let (ch, _) = recv(&mut sub_sock).await;
+    assert_eq!(ch & 0xF0, 0x20);
+
+    // Subscribe to '#' at QoS 0 (no sub_id), 'ta16/overlap/+' at QoS 1 (sub_id 2333),
+    // and 'ta16/overlap/a' at QoS 2 (sub_id 4444).
+    send(&mut sub_sock, &subscribe_v5(1, &[("#", 0)], 0)).await;
+    let (sh1, _) = recv(&mut sub_sock).await;
+    assert_eq!(sh1, 0x90);
+
+    send(
+        &mut sub_sock,
+        &subscribe_v5(2, &[("ta16/overlap/+", 1)], 2333),
+    )
+    .await;
+    let (sh2, _) = recv(&mut sub_sock).await;
+    assert_eq!(sh2, 0x90);
+
+    send(
+        &mut sub_sock,
+        &subscribe_v5(3, &[("ta16/overlap/a", 2)], 4444),
+    )
+    .await;
+    let (sh3, _) = recv(&mut sub_sock).await;
+    assert_eq!(sh3, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta16-overlap-pub", true, 60, 0)).await;
+    let (ph, _) = recv(&mut pub_sock).await;
+    assert_eq!(ph & 0xF0, 0x20);
+
+    send(
+        &mut pub_sock,
+        &publish5("ta16/overlap/a", 1, 2, false, None, b"overlap-payload"),
+    )
+    .await;
+
+    let (pubrec_h, pubrec_b) = recv(&mut pub_sock).await;
+    assert_eq!(pubrec_h, 0x50);
+    let pub_pid = u16::from_be_bytes([pubrec_b[0], pubrec_b[1]]);
+    assert_eq!(pub_pid, 1);
+    send(&mut pub_sock, &ack(0x62, pub_pid)).await;
+    let (pubcomp_h, pubcomp_b) = recv(&mut pub_sock).await;
+    assert_eq!(pubcomp_h, 0x70);
+    assert_eq!(u16::from_be_bytes([pubcomp_b[0], pubcomp_b[1]]), pub_pid);
+
+    let (dhead, dbody) = recv(&mut sub_sock).await;
+    assert_eq!(dhead & 0xF0, 0x30);
+    let (qos, mut sub_ids, payload) = extract_publish5_qos_and_sub_ids(dhead, &dbody);
+    if qos == 2 {
+        let tlen = u16::from_be_bytes([dbody[0], dbody[1]]) as usize;
+        let sub_pid = u16::from_be_bytes([dbody[2 + tlen], dbody[3 + tlen]]);
+        send(&mut sub_sock, &ack(0x50, sub_pid)).await;
+        let (rel_h, rel_b) = recv(&mut sub_sock).await;
+        assert_eq!(rel_h, 0x62);
+        send(
+            &mut sub_sock,
+            &ack(0x70, u16::from_be_bytes([rel_b[0], rel_b[1]])),
+        )
+        .await;
+    }
+    sub_ids.sort_unstable();
+    assert_eq!(
+        qos, 2,
+        "overlapping subscriptions deliver with max granted QoS"
+    );
+    assert_eq!(
+        sub_ids,
+        vec![2333, 4444],
+        "single PUBLISH carries all matching Subscription-Identifiers"
+    );
+    assert_eq!(payload, b"overlap-payload");
+
+    let dup_check = tokio::time::timeout(QUIET, recv(&mut sub_sock)).await;
+    assert!(
+        dup_check.is_err(),
+        "overlapping subscriptions must deliver exactly one PUBLISH"
+    );
+
+    kernel.finish().await;
+}

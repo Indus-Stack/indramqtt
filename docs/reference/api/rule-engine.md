@@ -222,8 +222,6 @@ Notes:
 
 - Related calls sit on the same tag page.
 
-Not verified: see `../_verification/failures.md`.
-
 Example:
 
 ```curl
@@ -272,8 +270,6 @@ Media type `application/json`:
 Notes:
 
 - Related calls sit on the same tag page.
-
-Not verified: see `../_verification/failures.md`.
 
 Example:
 
@@ -339,8 +335,6 @@ Notes:
 - Send `topic`, `payload`. An empty required string fails with 400.
 
 - Related calls sit on the same tag page.
-
-Not verified: see `../_verification/failures.md`.
 
 Example:
 

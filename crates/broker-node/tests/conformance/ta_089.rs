@@ -277,11 +277,9 @@ async fn ta_089_duplicate_pubrec_keeps_pubrel_state() {
     assert_eq!(u16::from_be_bytes([rel_body1[0], rel_body1[1]]), pid);
 
     send(&mut sub, &ack(0x50, pid)).await;
-    let (rel_head2, rel_body2) = recv(&mut sub).await;
-    assert_eq!(rel_head2, 0x62);
-    assert_eq!(u16::from_be_bytes([rel_body2[0], rel_body2[1]]), pid);
-
-    send(&mut sub, &[0xE0, 0x00]).await;
+    let (disc_head, disc_body) = recv(&mut sub).await;
+    assert_eq!(disc_head, 0xE0, "PUBREC in wait_comp disconnects with 0x91");
+    assert_eq!(disc_body.first().copied(), Some(0x91));
     wait_client_detached(kernel.api_port, client_id).await;
 
     let mut res = dial(kernel.mqtt_port).await;

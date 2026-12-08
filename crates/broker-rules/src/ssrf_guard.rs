@@ -26,6 +26,13 @@ use std::net::{IpAddr, ToSocketAddrs};
 ///   denied with fail-closed when the name does not resolve or the
 ///   lookup fails.
 pub fn is_target_allowed(host: &str, ssrf: &SsrfConf) -> bool {
+    is_target_allowed_with_resolver(host, ssrf, resolve_host)
+}
+
+fn is_target_allowed_with_resolver<F>(host: &str, ssrf: &SsrfConf, resolve: F) -> bool
+where
+    F: FnOnce(&str) -> Option<Vec<IpAddr>>,
+{
     if !ssrf.enable {
         return true;
     }
@@ -35,7 +42,7 @@ pub fn is_target_allowed(host: &str, ssrf: &SsrfConf) -> bool {
     match host.parse::<IpAddr>() {
         Ok(ip) => ip_allowed(ip, ssrf),
         Err(_) => {
-            let Some(addrs) = resolve_host(host) else {
+            let Some(addrs) = resolve(host) else {
                 // Fail closed: an unresolvable name or a DNS error
                 // denies the target.
                 return false;
@@ -336,6 +343,10 @@ mod tests {
         assert!(validate_probe_target_list("192.0.2.1:9092,192.0.2.2:9092", &conf).is_ok());
     }
 
+    fn public_ip_resolver(_host: &str) -> Option<Vec<IpAddr>> {
+        Some(vec![IpAddr::V4(std::net::Ipv4Addr::new(93, 184, 216, 34))])
+    }
+
     #[test]
     fn deny_hosts_blocks_named_host() {
         let conf = conf(
@@ -344,9 +355,26 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
-        assert!(!is_target_allowed("blocked.internal", &conf));
-        assert!(!is_target_allowed("Blocked.Internal", &conf));
-        assert!(!is_target_allowed("blocked.internal.", &conf));
+        assert!(!is_target_allowed_with_resolver(
+            "blocked.internal",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(!is_target_allowed_with_resolver(
+            "Blocked.Internal",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(!is_target_allowed_with_resolver(
+            "blocked.internal.",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(is_target_allowed_with_resolver(
+            "allowed.example",
+            &conf,
+            public_ip_resolver
+        ));
     }
 
     #[test]
@@ -357,8 +385,21 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
-        assert!(!is_target_allowed("blocked.internal", &conf));
-        assert!(!is_target_allowed("blocked.internal.", &conf));
+        assert!(!is_target_allowed_with_resolver(
+            "blocked.internal",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(!is_target_allowed_with_resolver(
+            "blocked.internal.",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(is_target_allowed_with_resolver(
+            "allowed.example.",
+            &conf,
+            public_ip_resolver
+        ));
     }
 
     #[test]
@@ -369,13 +410,37 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
-        assert!(!is_target_allowed("sub.blocked.internal", &conf));
-        assert!(!is_target_allowed("a.b.blocked.internal", &conf));
-        assert!(!is_target_allowed("SUB.Blocked.Internal", &conf));
-        assert!(!is_target_allowed("blocked.internal.", &conf));
-        // A name the wildcard does not match, and a bare IP literal, are
-        // not denied by the host list.
-        assert!(is_target_allowed("1.2.3.4", &conf));
+        assert!(!is_target_allowed_with_resolver(
+            "sub.blocked.internal",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(!is_target_allowed_with_resolver(
+            "a.b.blocked.internal",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(!is_target_allowed_with_resolver(
+            "SUB.Blocked.Internal",
+            &conf,
+            public_ip_resolver
+        ));
+        // A wildcard matches subdomains only, never the apex name or a bare IP literal.
+        assert!(is_target_allowed_with_resolver(
+            "blocked.internal.",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(is_target_allowed_with_resolver(
+            "blocked.internal",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(is_target_allowed_with_resolver(
+            "1.2.3.4",
+            &conf,
+            public_ip_resolver
+        ));
     }
 
     #[test]
@@ -386,10 +451,36 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
-        assert!(!is_target_allowed("blocked.internal", &conf));
-        assert!(!is_target_allowed("BLOCKED.INTERNAL", &conf));
-        assert!(!is_target_allowed("blocked.internal.", &conf));
-        assert!(is_target_allowed("1.2.3.4", &conf));
+        assert!(!is_target_allowed_with_resolver(
+            "blocked.internal",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(!is_target_allowed_with_resolver(
+            "BLOCKED.INTERNAL",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(!is_target_allowed_with_resolver(
+            "blocked.internal.",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(is_target_allowed_with_resolver(
+            "sub.blocked.internal",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(is_target_allowed_with_resolver(
+            "other.internal",
+            &conf,
+            public_ip_resolver
+        ));
+        assert!(is_target_allowed_with_resolver(
+            "1.2.3.4",
+            &conf,
+            public_ip_resolver
+        ));
     }
 
     #[test]

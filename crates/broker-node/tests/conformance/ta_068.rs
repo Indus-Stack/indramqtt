@@ -99,8 +99,8 @@ async fn assert_v5_protocol_error_disconnect_and_close(
             assert_eq!(head, 0xE0, "{label}: expected DISCONNECT");
             assert_eq!(
                 body.first().copied(),
-                Some(0x82),
-                "{label}: expected DISCONNECT reason 0x82"
+                Some(0x81),
+                "{label}: expected DISCONNECT reason 0x81"
             );
             let closed = tokio::time::timeout(STEP, read_mqtt_packet(sock)).await;
             assert!(

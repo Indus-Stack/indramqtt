@@ -38,7 +38,70 @@ async fn reauth_rejects_success_reason_and_method_change() {
         &auth_packet(0x19, Some("JWT"), Some(b"token")),
     )
     .await;
-    expect_disconnect(&mut wrong_method, 0x82).await;
+    expect_disconnect(&mut wrong_method, 0x8C).await;
+
+    let mut unknown_method = connect_scram_ok(
+        kernel.mqtt_port,
+        "client-unknown-method",
+        SCRAM_PASSWORD,
+        None,
+    )
+    .await;
+    send(
+        &mut unknown_method,
+        &auth_packet(0x19, Some("UNKNOWN-MECH"), Some(b"data")),
+    )
+    .await;
+    expect_disconnect(&mut unknown_method, 0x8C).await;
+
+    let mut missing_method = connect_scram_ok(
+        kernel.mqtt_port,
+        "client-missing-method",
+        SCRAM_PASSWORD,
+        None,
+    )
+    .await;
+    send(&mut missing_method, &auth_packet(0x19, None, Some(b"data"))).await;
+    expect_disconnect(&mut missing_method, 0x82).await;
+
+    let client_first = format!("n={SCRAM_USER},r=rOprNGfwEbeRWgbNEkqO");
+    let mut continue_wrong_method =
+        connect_scram_ok(kernel.mqtt_port, "client-cont-method", SCRAM_PASSWORD, None).await;
+    send(
+        &mut continue_wrong_method,
+        &auth_packet(0x19, Some("SCRAM-SHA-256"), Some(client_first.as_bytes())),
+    )
+    .await;
+    let (head, _) = recv(&mut continue_wrong_method).await;
+    assert_eq!(head & 0xF0, 0xF0, "server continues SCRAM re-auth");
+    send(
+        &mut continue_wrong_method,
+        &auth_packet(0x18, Some("JWT"), Some(b"data")),
+    )
+    .await;
+    expect_disconnect(&mut continue_wrong_method, 0x8C).await;
+
+    let mut continue_missing_method = connect_scram_ok(
+        kernel.mqtt_port,
+        "client-cont-missing",
+        SCRAM_PASSWORD,
+        None,
+    )
+    .await;
+    send(
+        &mut continue_missing_method,
+        &auth_packet(0x19, Some("SCRAM-SHA-256"), Some(client_first.as_bytes())),
+    )
+    .await;
+    let (head, _) = recv(&mut continue_missing_method).await;
+    assert_eq!(head & 0xF0, 0xF0, "server continues SCRAM re-auth");
+    send(
+        &mut continue_missing_method,
+        &auth_packet(0x18, None, Some(b"data")),
+    )
+    .await;
+    expect_disconnect(&mut continue_missing_method, 0x82).await;
+
     kernel.finish().await;
 }
 

@@ -257,10 +257,13 @@ pub fn handle_connect_auth_step(
         };
     }
 
-    if let (Some(expected), Some(actual)) =
-        (negotiated_method, auth.properties.auth_method.as_deref())
-    {
-        if !expected.eq_ignore_ascii_case(actual) {
+    if let Some(expected) = negotiated_method {
+        if !auth
+            .properties
+            .auth_method
+            .as_deref()
+            .is_some_and(|actual| expected.eq_ignore_ascii_case(actual))
+        {
             pending_table().remove(conn_id);
             return StepAuthOutcome::Reject {
                 reason: RC_PROTOCOL_ERROR,

@@ -1,5 +1,25 @@
 use super::support::*;
 
+/// Read buffer size for socket-close checks.
+/// Captures any unexpected trailing bytes on closed sockets.
+const CLOSE_READ_BUF_BYTES: usize = 64;
+
+/// Asserts that the peer closes the TCP socket without timing out.
+async fn assert_socket_closed(sock: &mut tokio::net::TcpStream, context: &str) {
+    let mut buf = [0u8; CLOSE_READ_BUF_BYTES];
+    match tokio::time::timeout(STEP, tokio::io::AsyncReadExt::read(sock, &mut buf)).await {
+        Ok(Ok(0)) => {}
+        Ok(Err(err))
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+            ) => {}
+        Ok(Ok(n)) => panic!("{context}: read {n} unexpected bytes: {:?}", &buf[..n]),
+        Ok(Err(err)) => panic!("{context}: unexpected read error: {err}"),
+        Err(_) => panic!("{context}: timed out waiting for socket close"),
+    }
+}
+
 /// An oversize MQTT 3.1.1 CONNECT exceeds the 64 KB connect cap and
 /// the socket closes with no CONNACK.
 #[tokio::test]
@@ -14,11 +34,7 @@ async fn ta_044_oversize_connect_311_closes() {
     packet.extend_from_slice(&vec![b'A'; 65535]);
     send(&mut sock, &packet).await;
 
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "oversize 3.1.1 CONNECT closes"
-    );
+    assert_socket_closed(&mut sock, "oversize 3.1.1 CONNECT closes").await;
     kernel.finish().await;
 }
 
@@ -38,15 +54,14 @@ async fn ta_044_oversize_connect_5_closes() {
 
     let refused = match tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await {
         Ok(packet) => packet.expect("refusal reads"),
-        Err(_) => panic!("oversize MQTT 5 CONNECT: no DISCONNECT arrived in time"),
+        Err(_) => panic!("oversize MQTT 5 CONNECT: no CONNACK arrived in time"),
     };
-    assert_eq!(refused.0, 0xE0, "oversize MQTT 5 CONNECT gets DISCONNECT");
-    assert_eq!(refused.1, vec![0x95], "reason is 0x95");
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "socket closes after DISCONNECT"
+    assert_eq!(
+        refused.0, 0x20,
+        "oversize MQTT 5 CONNECT gets CONNACK, never DISCONNECT"
     );
+    assert_eq!(refused.1, vec![0x00, 0x95, 0x00], "CONNACK reason is 0x95");
+    assert_socket_closed(&mut sock, "socket closes after CONNACK 0x95").await;
     kernel.finish().await;
 }
 
@@ -62,11 +77,7 @@ async fn ta_044_client_sent_connack_closes() {
 
     send(&mut sock, &[0x20, 0x02, 0x00, 0x00]).await;
 
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "client-sent CONNACK closes"
-    );
+    assert_socket_closed(&mut sock, "client-sent CONNACK closes").await;
     kernel.finish().await;
 }
 
@@ -84,11 +95,7 @@ async fn ta_044_oversize_publish_31_closes() {
     packet.extend_from_slice(&rl(1_048_577));
     send(&mut sock, &packet).await;
 
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "oversize 3.1 PUBLISH closes"
-    );
+    assert_socket_closed(&mut sock, "oversize 3.1 PUBLISH closes").await;
     kernel.finish().await;
 }
 
@@ -106,11 +113,7 @@ async fn ta_044_oversize_publish_311_closes() {
     packet.extend_from_slice(&rl(1_048_577));
     send(&mut sock, &packet).await;
 
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "oversize 3.1.1 PUBLISH closes"
-    );
+    assert_socket_closed(&mut sock, "oversize 3.1.1 PUBLISH closes").await;
     kernel.finish().await;
 }
 

@@ -344,3 +344,45 @@ async fn ta_007_connect_silent_idle_timeout() {
 
     kernel.finish().await;
 }
+
+/// A subscriber to '+/+' does not receive messages published to '$TopicA/B' per MQTT-4.7.2-1.
+/// When the broker delivers '$TopicA/B' to the '+/+' wildcard subscriber,
+/// `assert!(quiet.is_err(), "+/+ wildcard must not receive $TopicA/B")` is the assertion that fails.
+#[tokio::test]
+async fn ta_007_dollar_topics() {
+    let kernel = spawn_kernel("ta-007-dollar-topics", None).await;
+
+    let mut wild_sock = dial(kernel.mqtt_port).await;
+    send(&mut wild_sock, &connect5("ta07-dollar-wild", true, 60, 0)).await;
+    assert_eq!(recv(&mut wild_sock).await.0 & 0xF0, 0x20);
+    send(&mut wild_sock, &subscribe_v5(1, &[("+/+", 0)], 0)).await;
+    assert_eq!(recv(&mut wild_sock).await.0, 0x90);
+
+    let mut explicit_sock = dial(kernel.mqtt_port).await;
+    send(
+        &mut explicit_sock,
+        &connect5("ta07-dollar-exp", true, 60, 0),
+    )
+    .await;
+    assert_eq!(recv(&mut explicit_sock).await.0 & 0xF0, 0x20);
+    send(&mut explicit_sock, &subscribe_v5(1, &[("$TopicA/+", 0)], 0)).await;
+    assert_eq!(recv(&mut explicit_sock).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta07-dollar-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+    send(
+        &mut pub_sock,
+        &publish5("$TopicA/B", 0, 0, false, None, b"dollar-payload"),
+    )
+    .await;
+
+    let (eh, eb) = recv(&mut explicit_sock).await;
+    assert_eq!(eh & 0xF0, 0x30);
+    assert_eq!(parse_publish5(eh, &eb).payload, b"dollar-payload");
+
+    let quiet = tokio::time::timeout(QUIET, recv(&mut wild_sock)).await;
+    assert!(quiet.is_err(), "+/+ wildcard must not receive $TopicA/B");
+
+    kernel.finish().await;
+}

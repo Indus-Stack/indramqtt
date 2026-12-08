@@ -423,12 +423,6 @@ async fn ta_022_pubrec_advances_delivery_to_pubrel() {
     let rel_pid = u16::from_be_bytes([rel_body[0], rel_body[1]]);
     assert_eq!(rel_pid, p.packet_id, "PUBREL carries matching packet id");
 
-    send(&mut sub, &ack(0x50, p.packet_id)).await;
-    let (rel2_head, rel2_body) = recv(&mut sub).await;
-    assert_eq!(rel2_head & 0xF0, 0x60, "duplicate PUBREC resends PUBREL");
-    let rel2_pid = u16::from_be_bytes([rel2_body[0], rel2_body[1]]);
-    assert_eq!(rel2_pid, p.packet_id);
-
     send(&mut sub, &ack(0x70, p.packet_id)).await;
     kernel.finish().await;
 }
@@ -507,5 +501,334 @@ async fn ta_022_pubrel_releases_qos2_message_for_delivery() {
     );
     send(&mut sub, &ack(0x40, p.packet_id)).await;
 
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_puback_error_packet_id_in_use() {
+    let kernel = spawn_kernel("ta-022-puback-in-use", None).await;
+    let mut sub = dial(kernel.mqtt_port).await;
+    send(&mut sub, &connect5("ta22-pa-inuse-sub", true, 60, 0)).await;
+    let (head, _) = recv(&mut sub).await;
+    assert_eq!(head & 0xF0, 0x20);
+    send(&mut sub, &subscribe_v5(1, &[("ta22/pa/inuse", 2)], 0)).await;
+    assert_eq!(recv(&mut sub).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta22-pa-inuse-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+    send(
+        &mut pub_sock,
+        &publish5("ta22/pa/inuse", 1, 2, false, None, b"q2"),
+    )
+    .await;
+    let (_, abody) = recv(&mut pub_sock).await;
+    send(
+        &mut pub_sock,
+        &ack(0x62, u16::from_be_bytes([abody[0], abody[1]])),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x70);
+
+    let (dh, db) = recv(&mut sub).await;
+    let p = parse_publish5(dh, &db);
+    // Send PUBACK for an outbound QoS 2 packet id -> DISCONNECT 0x91.
+    send(&mut sub, &ack(0x40, p.packet_id)).await;
+    let (disc_h, disc_b) = recv(&mut sub).await;
+    assert_eq!(disc_h, 0xE0);
+    assert_eq!(disc_b.first().copied(), Some(0x91));
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_puback_inflight_over_receive_maximum() {
+    let kernel = spawn_kernel("ta-022-pa-over-rmax", None).await;
+    let cid = "ta22-over-rmax-sub";
+    let mut sub1 = dial(kernel.mqtt_port).await;
+    send(
+        &mut sub1,
+        &connect5_with_props(cid, false, 60, &[17, 0, 0, 1, 0x2C, 33, 0, 4]),
+    )
+    .await;
+    assert_eq!(recv(&mut sub1).await.0 & 0xF0, 0x20);
+    send(&mut sub1, &subscribe_v5(1, &[("ta22/overrmax", 1)], 0)).await;
+    assert_eq!(recv(&mut sub1).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta22-over-rmax-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+    for i in 1..=3u16 {
+        let pay = format!("m{i}");
+        send(
+            &mut pub_sock,
+            &publish5("ta22/overrmax", i, 1, false, None, pay.as_bytes()),
+        )
+        .await;
+        assert_eq!(recv(&mut pub_sock).await.0, 0x40);
+        let _ = recv(&mut sub1).await;
+    }
+    // Disconnect without acking 3 inflight messages, then queue a 4th while offline.
+    send(&mut sub1, &[0xE0, 0x00]).await;
+    wait_client_detached(kernel.api_port, cid).await;
+    send(
+        &mut pub_sock,
+        &publish5("ta22/overrmax", 4, 1, false, None, b"m4"),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x40);
+
+    // Resume with Receive-Maximum = 2 (< 3 inflight).
+    let mut sub2 = dial(kernel.mqtt_port).await;
+    send(
+        &mut sub2,
+        &connect5_with_props(cid, false, 60, &[17, 0, 0, 1, 0x2C, 33, 0, 2]),
+    )
+    .await;
+    assert_eq!(recv(&mut sub2).await.0 & 0xF0, 0x20);
+    let (rh1, rb1) = recv(&mut sub2).await;
+    let rp1 = parse_publish5(rh1, &rb1);
+    let (rh2, rb2) = recv(&mut sub2).await;
+    let rp2 = parse_publish5(rh2, &rb2);
+    // Ack 1 -> unacked drops to 2 (not strictly < 2), so m4 must NOT dequeue yet.
+    send(&mut sub2, &ack(0x40, rp1.packet_id)).await;
+    let (rh3, rb3) = recv(&mut sub2).await;
+    let rp3 = parse_publish5(rh3, &rb3);
+    assert_eq!(rp3.payload, b"m3");
+    assert!(tokio::time::timeout(QUIET, read_mqtt_packet(&mut sub2))
+        .await
+        .is_err());
+    // Ack 2nd -> unacked drops strictly below 2 -> m4 dequeues.
+    send(&mut sub2, &ack(0x40, rp2.packet_id)).await;
+    let (rh4, rb4) = recv(&mut sub2).await;
+    let rp4 = parse_publish5(rh4, &rb4);
+    assert_eq!(rp4.payload, b"m4");
+    send(&mut sub2, &ack(0x40, rp3.packet_id)).await;
+    send(&mut sub2, &ack(0x40, rp4.packet_id)).await;
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_puback_with_dequeue() {
+    let kernel = spawn_kernel("ta-022-pa-dequeue", None).await;
+    let mut sub = dial(kernel.mqtt_port).await;
+    send(&mut sub, &connect5_recvmax("ta22-deq-sub", 60, 1)).await;
+    assert_eq!(recv(&mut sub).await.0 & 0xF0, 0x20);
+    send(&mut sub, &subscribe_v5(1, &[("ta22/deq", 1)], 0)).await;
+    assert_eq!(recv(&mut sub).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta22-deq-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+    send(
+        &mut pub_sock,
+        &publish5("ta22/deq", 1, 1, false, None, b"first"),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x40);
+    send(
+        &mut pub_sock,
+        &publish5("ta22/deq", 2, 1, false, None, b"second"),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x40);
+
+    let (dh1, db1) = recv(&mut sub).await;
+    let p1 = parse_publish5(dh1, &db1);
+    assert_eq!(p1.payload, b"first");
+    send(&mut sub, &ack(0x40, p1.packet_id)).await;
+
+    let (dh2, db2) = recv(&mut sub).await;
+    let p2 = parse_publish5(dh2, &db2);
+    assert_eq!(p2.payload, b"second");
+    assert_ne!(p2.packet_id, 0);
+    send(&mut sub, &ack(0x40, p2.packet_id)).await;
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_pubcomp_error_packetid_in_use() {
+    let kernel = spawn_kernel("ta-022-pc-inuse", None).await;
+    let mut sub = dial(kernel.mqtt_port).await;
+    send(&mut sub, &connect5("ta22-pc-inuse-sub", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub).await.0 & 0xF0, 0x20);
+    send(&mut sub, &subscribe_v5(1, &[("ta22/pc/inuse", 2)], 0)).await;
+    assert_eq!(recv(&mut sub).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta22-pc-inuse-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+    send(
+        &mut pub_sock,
+        &publish5("ta22/pc/inuse", 1, 2, false, None, b"q2"),
+    )
+    .await;
+    let (_, abody) = recv(&mut pub_sock).await;
+    send(
+        &mut pub_sock,
+        &ack(0x62, u16::from_be_bytes([abody[0], abody[1]])),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x70);
+
+    let (dh, db) = recv(&mut sub).await;
+    let p = parse_publish5(dh, &db);
+    // Send PUBCOMP while still awaiting PUBREC -> DISCONNECT 0x91.
+    send(&mut sub, &ack(0x70, p.packet_id)).await;
+    let (disc_h, disc_b) = recv(&mut sub).await;
+    assert_eq!(disc_h, 0xE0);
+    assert_eq!(disc_b.first().copied(), Some(0x91));
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_pubcomp_qos1_protocol_error() {
+    let kernel = spawn_kernel("ta-022-pc-q1-err", None).await;
+    let mut sub = dial(kernel.mqtt_port).await;
+    send(&mut sub, &connect5("ta22-pc-q1-sub", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub).await.0 & 0xF0, 0x20);
+    send(&mut sub, &subscribe_v5(1, &[("ta22/pc/q1", 1)], 0)).await;
+    assert_eq!(recv(&mut sub).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta22-pc-q1-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+    send(
+        &mut pub_sock,
+        &publish5("ta22/pc/q1", 1, 1, false, None, b"q1"),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x40);
+
+    let (dh, db) = recv(&mut sub).await;
+    let p = parse_publish5(dh, &db);
+    send(&mut sub, &ack(0x70, p.packet_id)).await;
+    let (disc_h, disc_b) = recv(&mut sub).await;
+    assert_eq!(disc_h, 0xE0);
+    assert_eq!(disc_b.first().copied(), Some(0x82));
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_publish_qos2_with_error_return() {
+    let kernel = spawn_kernel("ta-022-q2-err-ret", None).await;
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta22-q2-err-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+
+    // First QoS 2 PUBLISH with pid=42 -> PUBREC 0x00.
+    send(
+        &mut pub_sock,
+        &publish5("ta22/q2/err", 42, 2, false, None, b"one"),
+    )
+    .await;
+    let (h1, b1) = recv(&mut pub_sock).await;
+    assert_eq!(h1, 0x50);
+    assert_eq!(b1.get(2).copied().unwrap_or(0), 0x00);
+
+    // Second QoS 2 PUBLISH with DUP=0 and same pid=42 -> PUBREC 0x91.
+    send(
+        &mut pub_sock,
+        &publish5("ta22/q2/err", 42, 2, false, None, b"two"),
+    )
+    .await;
+    let (h2, b2) = recv(&mut pub_sock).await;
+    assert_eq!(h2, 0x50);
+    assert_eq!(b2.get(2).copied(), Some(0x91));
+
+    // Complete pid=42, then exceed default max_awaiting_rel (100) -> PUBREC 0x93.
+    send(&mut pub_sock, &ack(0x62, 42)).await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x70);
+    for pid in 1..=100u16 {
+        send(
+            &mut pub_sock,
+            &publish5("ta22/q2/err", pid, 2, false, None, b"fill"),
+        )
+        .await;
+        let (rh, rb) = recv(&mut pub_sock).await;
+        assert_eq!(rh, 0x50);
+        assert_eq!(rb.get(2).copied().unwrap_or(0), 0x00);
+    }
+    send(
+        &mut pub_sock,
+        &publish5("ta22/q2/err", 101, 2, false, None, b"over"),
+    )
+    .await;
+    let (rh_over, rb_over) = recv(&mut pub_sock).await;
+    assert_eq!(
+        rh_over, 0xE0,
+        "exceeding Receive Maximum sends DISCONNECT, never PUBREC"
+    );
+    assert_eq!(rb_over.first().copied(), Some(0x93));
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut pub_sock)).await;
+    assert!(
+        matches!(closed, Ok(Err(_))),
+        "socket closes after DISCONNECT 0x93"
+    );
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_pubrec_packet_id_in_use_error() {
+    let kernel = spawn_kernel("ta-022-pr-inuse", None).await;
+    let mut sub = dial(kernel.mqtt_port).await;
+    send(&mut sub, &connect5("ta22-pr-inuse-sub", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub).await.0 & 0xF0, 0x20);
+    send(&mut sub, &subscribe_v5(1, &[("ta22/pr/inuse", 2)], 0)).await;
+    assert_eq!(recv(&mut sub).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta22-pr-inuse-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+    send(
+        &mut pub_sock,
+        &publish5("ta22/pr/inuse", 1, 2, false, None, b"q2"),
+    )
+    .await;
+    let (_, abody) = recv(&mut pub_sock).await;
+    send(
+        &mut pub_sock,
+        &ack(0x62, u16::from_be_bytes([abody[0], abody[1]])),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x70);
+
+    let (dh, db) = recv(&mut sub).await;
+    let p = parse_publish5(dh, &db);
+    send(&mut sub, &ack(0x50, p.packet_id)).await;
+    assert_eq!(recv(&mut sub).await.0 & 0xF0, 0x60);
+
+    // Second PUBREC while in wait_comp -> DISCONNECT 0x91.
+    send(&mut sub, &ack(0x50, p.packet_id)).await;
+    let (disc_h, disc_b) = recv(&mut sub).await;
+    assert_eq!(disc_h, 0xE0);
+    assert_eq!(disc_b.first().copied(), Some(0x91));
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_pubrec_qos1_protocol_error() {
+    let kernel = spawn_kernel("ta-022-pr-q1-err", None).await;
+    let mut sub = dial(kernel.mqtt_port).await;
+    send(&mut sub, &connect5("ta22-pr-q1-sub", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub).await.0 & 0xF0, 0x20);
+    send(&mut sub, &subscribe_v5(1, &[("ta22/pr/q1", 1)], 0)).await;
+    assert_eq!(recv(&mut sub).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta22-pr-q1-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+    send(
+        &mut pub_sock,
+        &publish5("ta22/pr/q1", 1, 1, false, None, b"q1"),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x40);
+
+    let (dh, db) = recv(&mut sub).await;
+    let p = parse_publish5(dh, &db);
+    send(&mut sub, &ack(0x50, p.packet_id)).await;
+    let (disc_h, disc_b) = recv(&mut sub).await;
+    assert_eq!(disc_h, 0xE0);
+    assert_eq!(disc_b.first().copied(), Some(0x82));
     kernel.finish().await;
 }

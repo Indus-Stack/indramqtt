@@ -128,6 +128,7 @@ fn downlink_offline_eviction_counts_drop_only() {
             payload: Bytes::from(format!("seed-{i}")),
             publish_at_ms: None,
             message_expiry_interval: None,
+            v5_props: broker_storage::StoredV5Props::default(),
         });
     }
     assert_eq!(session.offline_len(), MAX_OFFLINE_QUEUE);
@@ -297,7 +298,10 @@ fn bind_connection_v5_section_decodes_and_replies() {
     // echoed user properties; the session stores the CONNECT caps.
     let v5 = decode_session_binding_v5(&reply.metadata).expect("v5 section present");
     assert_eq!(v5.granted_expiry, 3600);
-    assert_eq!(v5.server_recv_max, SERVER_V5_RECEIVE_MAXIMUM);
+    assert_eq!(
+        v5.server_recv_max,
+        crate::v5_props::advertised_receive_maximum(sessions.max_awaiting_rel())
+    );
     assert_eq!(v5.server_max_pkt, sessions.max_packet_size());
     assert!(v5.reason.is_empty(), "success carries no reason string");
     assert!(
@@ -507,9 +511,9 @@ async fn v5_session_expiry_caps_at_configured_maximum() {
         .get("v5-expiry-capped")
         .expect("session stored");
     assert_eq!(session.session_expiry(), 86_400);
-    // Zero cap opts into no cap.
+    // Infinity cap (>= u32::MAX) opts into no cap.
     // Large values store verbatim.
-    shared.sessions.set_max_session_expiry_secs(0);
+    shared.sessions.set_max_session_expiry_secs(u64::MAX);
     let io = tokio::net::TcpStream::connect(addr).await.expect("connect");
     let client = FramedTransport::new(io);
     let meta = encode_bind_meta_v5(V5BindParams {
@@ -583,6 +587,7 @@ fn v5_receive_maximum_caps_inflight_qos1() {
     assert_eq!(first.len(), 1, "first downlink fits the window");
     let session = sessions.get("v5-capped-rx").expect("session");
     assert_eq!(session.inflight_total_len(), 1);
+    sessions.set_max_offline_queue(Some(1));
     let second = build_downlink_frames(
         &router,
         &sessions,
@@ -596,8 +601,25 @@ fn v5_receive_maximum_caps_inflight_qos1() {
     );
     assert!(
         second.is_empty(),
-        "second downlink must shed above receive-maximum 1"
+        "second downlink queues above receive-maximum 1"
     );
+    assert_eq!(
+        session.offline_len(),
+        1,
+        "second downlink buffered in mqueue"
+    );
+    let third = build_downlink_frames(
+        &router,
+        &sessions,
+        &metrics,
+        &topic,
+        QoS::AtLeastOnce,
+        false,
+        &Bytes::from_static(b"three"),
+        broker_session::tenant::DEFAULT_TENANT_ID,
+        None,
+    );
+    assert!(third.is_empty(), "third downlink sheds when mqueue is full");
     assert_eq!(metrics.inflight_dropped(), 1, "a counter must move");
     assert_eq!(
         session.inflight_total_len(),
@@ -638,11 +660,22 @@ fn v5_max_packet_size_sheds_oversize_publish() {
         Subscription::new("v5-capped-size", 71, QoS::AtLeastOnce),
     );
     let session = sessions.get("v5-capped-size").expect("session");
-    let refused = crate::v5_egress_refused(&session, 1, "v5/capped/size".len(), 100);
-    assert_eq!(
-        refused,
-        Some(crate::V5_RC_PACKET_TOO_LARGE),
-        "oversize frame must refuse with packet-too-large"
+    let probe = crate::v5_props::encode_publish_out_full_with_props_and_sub_ids(
+        71,
+        "v5/capped/size",
+        1,
+        1,
+        false,
+        false,
+        0,
+        &[],
+        &Bytes::from(vec![0x41; 100]),
+        &crate::v5_props::PublishV5Props::default(),
+    )
+    .expect("probe frame");
+    assert!(
+        crate::v5_encoded_packet_too_large(&session, &probe),
+        "oversize frame must be rejected by true encoded length check"
     );
     let topic = Topic::new("v5/capped/size").unwrap();
     let deliveries = build_downlink_frames(
@@ -722,7 +755,13 @@ fn v5_failure_reason_strings_and_user_echo() {
         user_properties: &[("b", "2"), ("a", "1")],
     });
     let req = decode_bind_meta(&meta).expect("v5 bind decodes");
-    let v5 = crate::failure_binding_v5(&req, 0x86, broker_session::DEFAULT_MAX_PACKET_SIZE);
+    let v5 = crate::v5_props::failure_binding_v5(
+        &req,
+        0x86,
+        SERVER_V5_RECEIVE_MAXIMUM,
+        broker_session::DEFAULT_MAX_PACKET_SIZE,
+        0,
+    );
     assert!(!v5.reason.is_empty());
     assert_eq!(
         v5.user_properties,
@@ -1430,6 +1469,12 @@ async fn disconnect_v5_with_will_reason_publishes_will() {
         retain: false,
         payload: Bytes::from_static(b"bye"),
         will_delay_interval: 0,
+        payload_format: 0,
+        message_expiry: None,
+        content_type: None,
+        response_topic: None,
+        correlation_data: None,
+        user_properties: Vec::new(),
     }));
     // DISCONNECT with 0x04 arrives as an unbind with reason.
     let mut meta = Vec::new();
@@ -1543,4 +1588,106 @@ async fn publish_qos1_fans_out_with_qos_downshift() {
     let (_, pid_b, qos_b, _) = decode_publish_meta_parts(&for_b.metadata);
     assert_eq!(qos_b, 0, "delivery downshifted to min(pub, sub)");
     assert_eq!(pid_b, 0, "QoS 0 downlink carries no packet id");
+}
+
+#[test]
+fn v5_failure_binding_trims_user_properties_then_reason_for_client_max_packet_size() {
+    let meta = encode_bind_meta_v5(V5BindParams {
+        client_id: "v5-tiny-refusal",
+        clean_start: true,
+        keepalive: 60,
+        alias_max: 0,
+        session_expiry: 0,
+        receive_max: 10,
+        max_packet_size: 20,
+        user_properties: &[("trace", "0123456789abcdef0123456789abcdef")],
+    });
+    let req = decode_bind_meta(&meta).expect("v5 bind decodes");
+    let v5 = crate::v5_props::failure_binding_v5(
+        &req,
+        0x86,
+        100,
+        broker_session::DEFAULT_MAX_PACKET_SIZE,
+        10,
+    );
+    assert!(
+        v5.user_properties.is_empty(),
+        "user properties must be omitted first when CONNACK exceeds client max_packet_size"
+    );
+    assert!(
+        v5.reason.is_empty(),
+        "reason string must be omitted when CONNACK still exceeds 20-byte client max_packet_size"
+    );
+    let props = broker_protocol::wire::ConnackProperties {
+        receive_maximum: (v5.server_recv_max >= 1).then_some(v5.server_recv_max),
+        maximum_packet_size: (v5.server_max_pkt >= 1).then_some(v5.server_max_pkt),
+        topic_alias_maximum: Some(10),
+        reason_string: (!v5.reason.is_empty()).then_some(v5.reason.as_str()),
+        user_properties: &v5.user_properties,
+        ..broker_protocol::wire::ConnackProperties::default()
+    };
+    let mut encoded = Vec::new();
+    broker_protocol::wire::encode_connack_v5(false, 0x86, &props, &mut encoded);
+    assert!(
+        encoded.len() <= 20,
+        "encoded failure CONNACK ({} bytes) must fit within client max_packet_size=20",
+        encoded.len()
+    );
+}
+
+#[test]
+fn v5_live_publish_user_properties_exceeding_max_packet_size_drops_without_inflight_leak() {
+    let sessions = SessionManager::new();
+    let router = Router::new();
+    let metrics = Metrics::new();
+    let filter = TopicFilter::new("df31/props/cap").unwrap();
+    let bind = bind_frame(
+        77,
+        1,
+        encode_bind_meta_v5(V5BindParams {
+            client_id: "v5-props-cap",
+            clean_start: true,
+            keepalive: 60,
+            alias_max: 0,
+            session_expiry: 0,
+            receive_max: 1,
+            max_packet_size: 40,
+            user_properties: &[],
+        }),
+    );
+    let reply = reply_for_frame(&bind, &sessions).expect("v5 bind replies");
+    assert_eq!(decode_session_binding_meta(&reply.metadata).2, 0);
+    router.subscribe(
+        &filter,
+        Subscription::new("v5-props-cap", 77, QoS::AtLeastOnce),
+    );
+    let topic = Topic::new("df31/props/cap").unwrap();
+    let mut props = crate::v5_props::PublishV5Props::default();
+    props
+        .users
+        .push((b"trace".to_vec(), b"0123456789abcdefghij".to_vec()));
+    let deliveries = crate::build_downlink_frames_with_publisher_and_props(
+        &router,
+        &sessions,
+        &metrics,
+        &topic,
+        QoS::AtLeastOnce,
+        false,
+        &Bytes::from_static(b"ok"),
+        None,
+        broker_session::tenant::DEFAULT_TENANT_ID,
+        &props,
+        None,
+    );
+    assert!(
+        deliveries.is_empty(),
+        "publish pushed over max_packet_size by User Properties must be discarded"
+    );
+    assert_eq!(metrics.messages_dropped(), 1);
+    let session = sessions.get("v5-props-cap").expect("session");
+    assert_eq!(
+        session.inflight_total_len(),
+        0,
+        "discarded oversize QoS 1 publish must not leak inflight state"
+    );
 }

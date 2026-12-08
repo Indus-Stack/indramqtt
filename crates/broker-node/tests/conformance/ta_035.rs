@@ -204,3 +204,202 @@ async fn ta_035_publish_last_will_denied_topic() {
 
     kernel.finish().await;
 }
+
+/// Builds an MQTT 5.0 CONNECT packet with a Last Will Testament.
+fn connect5_will(
+    client_id: &str,
+    keepalive: u16,
+    will_topic: &str,
+    will_payload: &[u8],
+) -> Vec<u8> {
+    let mut rest = vec![0x00, 0x04, b'M', b'Q', b'T', b'T', 0x05];
+    rest.push(0x06); // clean_start + will_flag
+    rest.extend_from_slice(&keepalive.to_be_bytes());
+    rest.push(0x00); // connect properties length
+    rest.extend_from_slice(&mqtt_str(client_id));
+    rest.push(0x00); // will properties length
+    rest.extend_from_slice(&mqtt_str(will_topic));
+    rest.extend_from_slice(&(will_payload.len() as u16).to_be_bytes());
+    rest.extend_from_slice(will_payload);
+    let mut packet = vec![0x10];
+    packet.extend_from_slice(&rl(rest.len()));
+    packet.extend_from_slice(&rest);
+    packet
+}
+
+/// Unauthorized MQTT PUBLISH under deny_action = "disconnect" closes the publisher and delivers its LWT payload to a subscriber.
+/// On pre-fix trunk, `assert_eq!(pub_msg.payload, b"pub-deny-lwt")` fails with timeout because ConnClose triggered Stop::Clean.
+#[tokio::test]
+async fn t_publish_deny_disconnect_publishes_last_will_testament() {
+    let kernel = spawn_kernel("ta-035-pub-deny-lwt", None).await;
+    let http = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{}", kernel.api_port);
+
+    let res = http
+        .put(format!("{base}/api/v5/authorization/settings"))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({
+            "no_match": "allow",
+            "deny_action": "disconnect"
+        }))
+        .send()
+        .await
+        .expect("update authz settings");
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+
+    let res = http
+        .post(format!(
+            "{base}/api/v5/authorization/sources/built_in_database/rules/all"
+        ))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({
+            "rules": [
+                { "action": "publish", "permission": "deny", "topic": "ta35/forbidden/pub" }
+            ]
+        }))
+        .send()
+        .await
+        .expect("update authz rules");
+    assert_eq!(res.status(), reqwest::StatusCode::NO_CONTENT);
+
+    // Watcher subscribes to LWT topic.
+    let mut watcher = dial(kernel.mqtt_port).await;
+    send(&mut watcher, &connect5("ta35-pub-lwt-watcher", true, 60, 0)).await;
+    assert_eq!(recv(&mut watcher).await.0, 0x20);
+    send(
+        &mut watcher,
+        &subscribe_v5(1, &[("ta35/lwt/pubdeny", 0)], 0),
+    )
+    .await;
+    assert_eq!(recv(&mut watcher).await.0, 0x90);
+
+    // Publisher connects with LWT, then publishes to forbidden topic.
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(
+        &mut pub_sock,
+        &connect5_will("ta35-pub-deny-cli", 60, "ta35/lwt/pubdeny", b"pub-deny-lwt"),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x20);
+
+    send(
+        &mut pub_sock,
+        &publish5("ta35/forbidden/pub", 1, 1, false, None, b"denied"),
+    )
+    .await;
+
+    // Publisher receives PUBACK(0x87) + DISCONNECT(0x87) or DISCONNECT(0x87) and socket closes.
+    let mut got_disconnect_0x87 = false;
+    for _ in 0..3 {
+        match tokio::time::timeout(STEP, read_mqtt_packet(&mut pub_sock)).await {
+            Ok(Ok((0xE0, body))) => {
+                if body.first() == Some(&0x87) {
+                    got_disconnect_0x87 = true;
+                }
+            }
+            Ok(Ok(_)) => continue,
+            Ok(Err(_)) | Err(_) => break,
+        }
+    }
+    assert!(
+        got_disconnect_0x87,
+        "publisher must receive DISCONNECT 0x87"
+    );
+
+    // Watcher receives LWT payload.
+    let (wh, wb) = recv(&mut watcher).await;
+    assert_eq!(wh & 0xF0, 0x30);
+    let pub_msg = parse_publish5(wh, &wb);
+    assert_eq!(pub_msg.payload, b"pub-deny-lwt");
+
+    send(&mut watcher, &[0xE0, 0x00]).await;
+    kernel.finish().await;
+}
+
+/// Unauthorized MQTT SUBSCRIBE under deny_action = "disconnect" closes the subscriber and delivers its LWT payload to a watcher.
+/// On pre-fix trunk, `assert_eq!(pub_msg.payload, b"sub-deny-lwt")` fails with timeout because ConnClose triggered Stop::Clean.
+#[tokio::test]
+async fn t_subscribe_deny_disconnect_publishes_last_will_testament() {
+    let kernel = spawn_kernel("ta-035-sub-deny-lwt", None).await;
+    let http = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{}", kernel.api_port);
+
+    let res = http
+        .put(format!("{base}/api/v5/authorization/settings"))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({
+            "no_match": "allow",
+            "deny_action": "disconnect"
+        }))
+        .send()
+        .await
+        .expect("update authz settings");
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+
+    let res = http
+        .post(format!(
+            "{base}/api/v5/authorization/sources/built_in_database/rules/all"
+        ))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({
+            "rules": [
+                { "action": "subscribe", "permission": "deny", "topic": "ta35/forbidden/sub" }
+            ]
+        }))
+        .send()
+        .await
+        .expect("update authz rules");
+    assert_eq!(res.status(), reqwest::StatusCode::NO_CONTENT);
+
+    // Watcher subscribes to LWT topic.
+    let mut watcher = dial(kernel.mqtt_port).await;
+    send(&mut watcher, &connect5("ta35-sub-lwt-watcher", true, 60, 0)).await;
+    assert_eq!(recv(&mut watcher).await.0, 0x20);
+    send(
+        &mut watcher,
+        &subscribe_v5(1, &[("ta35/lwt/subdeny", 0)], 0),
+    )
+    .await;
+    assert_eq!(recv(&mut watcher).await.0, 0x90);
+
+    // Subscriber connects with LWT, then subscribes to forbidden topic.
+    let mut sub_sock = dial(kernel.mqtt_port).await;
+    send(
+        &mut sub_sock,
+        &connect5_will("ta35-sub-deny-cli", 60, "ta35/lwt/subdeny", b"sub-deny-lwt"),
+    )
+    .await;
+    assert_eq!(recv(&mut sub_sock).await.0, 0x20);
+
+    send(
+        &mut sub_sock,
+        &subscribe_v5(1, &[("ta35/forbidden/sub", 0)], 0),
+    )
+    .await;
+
+    let mut got_disconnect_0x87 = false;
+    for _ in 0..3 {
+        match tokio::time::timeout(STEP, read_mqtt_packet(&mut sub_sock)).await {
+            Ok(Ok((0xE0, body))) => {
+                if body.first() == Some(&0x87) {
+                    got_disconnect_0x87 = true;
+                }
+            }
+            Ok(Ok(_)) => continue,
+            Ok(Err(_)) | Err(_) => break,
+        }
+    }
+    assert!(
+        got_disconnect_0x87,
+        "subscriber must receive DISCONNECT 0x87"
+    );
+
+    // Watcher receives LWT payload.
+    let (wh, wb) = recv(&mut watcher).await;
+    assert_eq!(wh & 0xF0, 0x30);
+    let pub_msg = parse_publish5(wh, &wb);
+    assert_eq!(pub_msg.payload, b"sub-deny-lwt");
+
+    send(&mut watcher, &[0xE0, 0x00]).await;
+    kernel.finish().await;
+}

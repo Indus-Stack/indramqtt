@@ -117,8 +117,8 @@ async fn ta_072_subscribe_user_property_malformed_closes_socket() {
         );
         assert_eq!(
             d_body,
-            vec![0x82],
-            "{label}: DISCONNECT carries protocol error 0x82"
+            vec![0x81],
+            "{label}: DISCONNECT carries malformed packet 0x81"
         );
         let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
         assert!(

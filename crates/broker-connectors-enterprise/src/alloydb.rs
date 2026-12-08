@@ -714,9 +714,13 @@ fn alloydb_root_store(config: &AlloydbConfig) -> Result<rustls::RootCertStore> {
 fn build_alloydb_tls_config(config: &AlloydbConfig) -> Result<rustls::ClientConfig> {
     install_alloydb_tls_provider();
     let roots = alloydb_root_store(config)?;
-    Ok(rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth())
+    Ok(rustls::ClientConfig::builder_with_provider(
+        broker_connectors::cloud_tls::default_crypto_provider(),
+    )
+    .with_safe_default_protocol_versions()
+    .map_err(|e| ConnectorError::Dispatch(format!("TLS setup failed: {e}")))?
+    .with_root_certificates(roots)
+    .with_no_client_auth())
 }
 
 /// TLS connector for the `tokio-postgres` driver built from the system

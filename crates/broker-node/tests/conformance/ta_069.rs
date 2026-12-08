@@ -369,16 +369,17 @@ async fn ta_069_ack_incomplete_table_driven() {
         let cases: Vec<(&str, Vec<u8>)> = vec![
             ("not enough bytes for packet id", vec![first, 2, 0]),
             (
-                "unterminated remaining length 0xFF",
+                "incomplete 128-byte remaining length",
                 vec![
-                    first, 0xFF, 0, 5, 0, 10, 0x1F, 0, 7, b's', b'u', b'c', b'c', b'e', b's', b's',
+                    first, 0x80, 0x01, 0, 5, 0, 10, 0x1F, 0, 7, b's', b'u', b'c', b'c', b'e', b's',
+                    b's',
                 ],
             ),
             (
-                "unterminated remaining length 0xFF and property length 0xFD",
+                "incomplete 128-byte remaining length and multi-byte property length",
                 vec![
-                    first, 0xFF, 0, 5, 0, 0xFD, 0x1F, 0, 7, b's', b'u', b'c', b'c', b'e', b's',
-                    b's',
+                    first, 0x80, 0x01, 0, 5, 0, 0xFD, 0x01, 0x1F, 0, 7, b's', b'u', b'c', b'c',
+                    b'e', b's', b's',
                 ],
             ),
         ];

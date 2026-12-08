@@ -319,16 +319,15 @@ async fn pulsar_forward_through_broker() {
 ///
 /// Known limit: standalone server has no auth enabled.
 #[tokio::test]
-#[ignore = "needs no server; token API check runs in qualification"]
 async fn pulsar_auth_token_through_api() {
-    let env = PulsarEnv::load();
+    let service_url = "pulsar://127.0.0.1:6650";
     let broker = TestBroker::start("").await;
     broker
         .create_connector(
             "ce2-pulsar-token",
             "pulsar",
             json!({
-                "service_url": env.service_url,
+                "service_url": service_url,
                 "topic": "token-check",
                 "auth": {"type": "token", "token": "sample-jwt-token"},
             }),
@@ -338,7 +337,7 @@ async fn pulsar_auth_token_through_api() {
         &broker,
         "ce2-pulsar-token-blank",
         json!({
-            "service_url": env.service_url,
+            "service_url": service_url,
             "topic": "token-check",
             "auth": {"type": "token", "token": "  "},
         }),
@@ -550,9 +549,7 @@ async fn pulsar_linger_through_broker() {
 
 /// Case 7: bounds retries to `max_retries` + 1 attempts on connection failure.
 #[tokio::test]
-#[ignore = "needs no server; retry check runs in qualification"]
 async fn pulsar_retry_through_broker() {
-    let _env = PulsarEnv::load();
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let attempts = Arc::new(AtomicUsize::new(0));
@@ -597,9 +594,7 @@ async fn pulsar_retry_through_broker() {
 
 /// Case 8: fails within 3 s when the server accepts and never replies.
 #[tokio::test]
-#[ignore = "needs no server; timeout check runs in qualification"]
 async fn pulsar_timeout_through_broker() {
-    let _env = PulsarEnv::load();
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let accept_task = tokio::spawn(async move {
@@ -635,9 +630,7 @@ async fn pulsar_timeout_through_broker() {
 
 /// Case 9: rejects duplicate v5 connector creation with 400 ALREADY_EXISTS.
 #[tokio::test]
-#[ignore = "needs no server; duplicate check runs in qualification"]
 async fn pulsar_duplicate_through_broker() {
-    let _env = PulsarEnv::load();
     let broker = TestBroker::start("").await;
     let body = json!({
         "name": "ce2-pulsar-dup",

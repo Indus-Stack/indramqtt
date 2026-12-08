@@ -652,6 +652,10 @@ pub fn parse_publish5(header: u8, body: &[u8]) -> Publish5 {
             }
             1 => props = &props[1..],
             2 => props = &props[4..],
+            3 | 8 | 9 => {
+                let len = u16::from_be_bytes([props[0], props[1]]) as usize;
+                props = &props[2 + len..];
+            }
             38 => {
                 for _ in 0..2 {
                     let len = u16::from_be_bytes([props[0], props[1]]) as usize;

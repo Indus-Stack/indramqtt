@@ -423,7 +423,6 @@ async fn oracle_end_to_end_through_broker() {
 
 /// Case 2: verifies v1 Oracle configuration fields and validation errors via HTTP API.
 #[tokio::test]
-#[ignore = "needs no server; v1 API validation runs in qualification"]
 async fn oracle_settings_through_api() {
     let broker = TestBroker::start("").await;
     let valid = json!({
@@ -492,7 +491,6 @@ async fn oracle_settings_through_api() {
 
 /// Case 3: verifies v1 batch_size holds 9 messages and flushes all 10 on the 10th.
 #[tokio::test]
-#[ignore = "needs no server; local HTTP listener measures batch_size"]
 async fn oracle_batch_size_through_broker() {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -571,7 +569,6 @@ async fn oracle_batch_size_through_broker() {
 
 /// Case 4: verifies v1 buffer_capacity is accepted and listed by the HTTP API.
 #[tokio::test]
-#[ignore = "needs no server; v1 buffer_capacity API check runs in qualification"]
 async fn oracle_buffer_capacity_through_api() {
     let broker = TestBroker::start("").await;
     let cfg = json!({
@@ -604,7 +601,6 @@ async fn oracle_buffer_capacity_through_api() {
 
 /// Case 5: verifies v1 timeout_ms fails within 3 seconds on a silent TCP listener.
 #[tokio::test]
-#[ignore = "needs no server; local TCP listener measures timeout_ms"]
 async fn oracle_timeout_through_broker() {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -660,7 +656,6 @@ async fn oracle_timeout_through_broker() {
 
 /// Case 6: verifies v5 duplicate Oracle connector creation returns 400 ALREADY_EXISTS.
 #[tokio::test]
-#[ignore = "needs no server; v5 duplicate rejection runs in qualification"]
 async fn oracle_duplicate_through_broker() {
     let broker = TestBroker::start("").await;
     let body = json!({

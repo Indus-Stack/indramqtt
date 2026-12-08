@@ -5,8 +5,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-// Bound per-packet and CLI waits so hung brokers fail fast.
+// Bound per-packet waits so hung brokers fail fast.
 const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+// Bound CLI subprocess waits while tolerating parallel test load.
+const CLI_TIMEOUT: Duration = Duration::from_secs(20);
 // Bound kernel startup so failed boots do not stall the suite.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 // Loopback operator API key for `indra ctl` requests.
@@ -218,7 +220,7 @@ async fn create_acl_rule(
         cmd.arg("--allow");
     }
 
-    let output = tokio::time::timeout(STEP_TIMEOUT, cmd.output())
+    let output = tokio::time::timeout(CLI_TIMEOUT, cmd.output())
         .await
         .expect("indra ctl acls create finishes within timeout")
         .expect("indra ctl acls create executes");

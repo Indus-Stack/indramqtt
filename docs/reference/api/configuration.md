@@ -81,8 +81,6 @@ Notes:
 
 - Related calls sit on the same tag page.
 
-Not verified: see `../_verification/failures.md`.
-
 Example:
 
 ```curl
@@ -138,8 +136,6 @@ Notes:
 - An unknown id fails with 404.
 
 - Related calls sit on the same tag page.
-
-Not verified: see `../_verification/failures.md`.
 
 Example:
 
@@ -272,8 +268,6 @@ Notes:
 
 - Related calls sit on the same tag page.
 
-Not verified: see `../_verification/failures.md`.
-
 Example:
 
 ```curl
@@ -321,8 +315,6 @@ Notes:
 - An unknown id fails with 404.
 
 - Related calls sit on the same tag page.
-
-Not verified: see `../_verification/failures.md`.
 
 Example:
 
@@ -404,8 +396,6 @@ Notes:
 
 - Related calls sit on the same tag page.
 
-Not verified: see `../_verification/failures.md`.
-
 Example:
 
 ```curl
@@ -473,8 +463,6 @@ Notes:
 - Send `snapshot`. An invalid snapshot fails with 400 naming each offending setting.
 
 - Related calls sit on the same tag page.
-
-Not verified: see `../_verification/failures.md`.
 
 Example:
 

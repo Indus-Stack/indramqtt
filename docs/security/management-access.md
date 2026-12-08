@@ -148,7 +148,6 @@ curl -sf -X POST http://127.0.0.1:18083/api/v5/users/ops-01/mfa -H "Authorizatio
 
 Dashboard login uses SCRAM challenge and verify. MQTT clients cannot use SCRAM. Use `POST /api/v5/login/challenge` and `POST /api/v5/login/verify`.
 
-<!-- screenshot: dashboard login with username, password and MFA code fields -->
 
 ## Limits
 

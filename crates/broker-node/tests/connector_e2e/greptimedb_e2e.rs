@@ -749,7 +749,6 @@ fn basic_value(username: &str, password: &str) -> String {
 /// The fake accepts only the correct pair.
 /// The wrong pair must fail the action as a terminal error.
 #[tokio::test]
-#[ignore = "needs no server; the loopback fake verifies the credential"]
 async fn greptimedb_auth_header_through_broker() {
     let expected = basic_value("qual-user", "qual-pass");
     let (port, state) = start_fake(expected, false).await;
@@ -1150,7 +1149,6 @@ async fn greptimedb_buffer_capacity_fails_closed_through_broker() {
 /// The delayed fake answers after 2000 ms.
 /// A 300 ms timeout fails the action before the reply.
 #[tokio::test]
-#[ignore = "needs no server; the loopback fake delays the reply"]
 async fn greptimedb_timeout_applied_through_broker() {
     // No credential on either side: the empty value matches.
     let (port, _state) = start_fake(String::new(), true).await;
@@ -1203,7 +1201,6 @@ async fn greptimedb_timeout_applied_through_broker() {
 ///
 /// The spec asks for 400 with `ALREADY_EXISTS`.
 #[tokio::test]
-#[ignore = "needs no server; the v5 duplicate path runs in qualification"]
 async fn greptimedb_duplicate_through_broker() {
     let broker = TestBroker::start("").await;
     let body = json!({

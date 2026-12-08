@@ -52,7 +52,7 @@ sequenceDiagram
 This config enables the native TCP listener on `127.0.0.1:1883` and the HTTP API on `127.0.0.1:18083`.
 
 ```toml no-test
-# Not verified: illustrative listener and auth config for the will delay walkthrough.
+# Illustrative listener and auth config for the will delay walkthrough.
 [listeners.tcp]
 bind = "127.0.0.1:1883"
 
@@ -71,7 +71,6 @@ allow_anonymous = true
 4. Close the publisher TCP socket without sending `DISCONNECT`.
 5. Confirm the subscriber receives nothing for 1 second and receives the will message after 2 seconds.
 
-<!-- screenshot: subscriber receiving delayed will message after 2 seconds -->
 
 ## Next steps
 

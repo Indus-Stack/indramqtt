@@ -254,3 +254,146 @@ async fn ta_058_will_response_topic_truncated_closes_socket() {
     );
     kernel.finish().await;
 }
+
+/// CONNECT with duplicate Message Expiry Interval (0x02) in Will Properties closes socket.
+/// Assertion that fails without the fix: `assert!(matches!(closed, Ok(Err(_))), "duplicate will message expiry closes socket")`.
+#[tokio::test]
+#[allow(non_snake_case)]
+async fn decode_will_failed_by_property_message_expiry_interval_moreThanOnce() {
+    let kernel = spawn_kernel("ta058-will-mei-dup", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    let mut wp = Vec::new();
+    wp.push(2);
+    wp.extend_from_slice(&10u32.to_be_bytes());
+    wp.push(2);
+    wp.extend_from_slice(&20u32.to_be_bytes());
+    send(&mut sock, &connect5_with_will_props("ta58-mei", &wp)).await;
+
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(
+        matches!(closed, Ok(Err(_))),
+        "duplicate will message expiry closes socket"
+    );
+    kernel.finish().await;
+}
+
+/// CONNECT with Payload Format Indicator (0x01) not in {0, 1} in Will Properties closes socket.
+/// Assertion that fails without the fix: `assert!(matches!(closed, Ok(Err(_))), "illegal will payload format closes socket")`.
+#[tokio::test]
+async fn decode_will_failed_by_property_payload_format_indicator_illegal() {
+    let kernel = spawn_kernel("ta058-will-pfi-bad", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    let wp = vec![1, 2];
+    send(&mut sock, &connect5_with_will_props("ta58-pfi-bad", &wp)).await;
+
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(
+        matches!(closed, Ok(Err(_))),
+        "illegal will payload format closes socket"
+    );
+    kernel.finish().await;
+}
+
+/// CONNECT with duplicate Payload Format Indicator (0x01) in Will Properties closes socket.
+/// Assertion that fails without the fix: `assert!(matches!(closed, Ok(Err(_))), "duplicate will payload format closes socket")`.
+#[tokio::test]
+#[allow(non_snake_case)]
+async fn decode_will_failed_by_property_payload_format_indicator_moreThanOnce() {
+    let kernel = spawn_kernel("ta058-will-pfi-dup", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    let wp = vec![1, 1, 1, 1];
+    send(&mut sock, &connect5_with_will_props("ta58-pfi-dup", &wp)).await;
+
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(
+        matches!(closed, Ok(Err(_))),
+        "duplicate will payload format closes socket"
+    );
+    kernel.finish().await;
+}
+
+/// CONNECT with empty Response Topic (0x08) in Will Properties closes socket.
+/// Assertion that fails without the fix: `assert!(matches!(closed, Ok(Err(_))), "empty will response topic closes socket")`.
+#[tokio::test]
+async fn decode_will_failed_by_property_response_topic_empty() {
+    let kernel = spawn_kernel("ta058-will-rt-empty", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    let mut wp = Vec::new();
+    wp.push(8);
+    wp.extend_from_slice(&mqtt_str(""));
+    send(&mut sock, &connect5_with_will_props("ta58-rt-empty", &wp)).await;
+
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(
+        matches!(closed, Ok(Err(_))),
+        "empty will response topic closes socket"
+    );
+    kernel.finish().await;
+}
+
+/// CONNECT with duplicate Response Topic (0x08) in Will Properties closes socket.
+/// Assertion that fails without the fix: `assert!(matches!(closed, Ok(Err(_))), "duplicate will response topic closes socket")`.
+#[tokio::test]
+#[allow(non_snake_case)]
+async fn decode_will_failed_by_property_response_topic_moreThanOnce() {
+    let kernel = spawn_kernel("ta058-will-rt-dup", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    let mut wp = Vec::new();
+    wp.push(8);
+    wp.extend_from_slice(&mqtt_str("resp/a"));
+    wp.push(8);
+    wp.extend_from_slice(&mqtt_str("resp/b"));
+    send(&mut sock, &connect5_with_will_props("ta58-rt-dup", &wp)).await;
+
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(
+        matches!(closed, Ok(Err(_))),
+        "duplicate will response topic closes socket"
+    );
+    kernel.finish().await;
+}
+
+/// CONNECT with `#` wildcard in Response Topic (0x08) in Will Properties closes socket.
+/// Assertion that fails without the fix: `assert!(matches!(closed, Ok(Err(_))), "wildcard # in will response topic closes socket")`.
+#[tokio::test]
+async fn decode_will_failed_by_property_response_topic_wild_card_hash() {
+    let kernel = spawn_kernel("ta058-will-rt-hash", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    let mut wp = Vec::new();
+    wp.push(8);
+    wp.extend_from_slice(&mqtt_str("resp/#"));
+    send(&mut sock, &connect5_with_will_props("ta58-rt-hash", &wp)).await;
+
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(
+        matches!(closed, Ok(Err(_))),
+        "wildcard # in will response topic closes socket"
+    );
+    kernel.finish().await;
+}
+
+/// CONNECT with `+` wildcard in Response Topic (0x08) in Will Properties closes socket.
+/// Assertion that fails without the fix: `assert!(matches!(closed, Ok(Err(_))), "wildcard + in will response topic closes socket")`.
+#[tokio::test]
+async fn decode_will_failed_by_property_response_topic_wild_card_plus() {
+    let kernel = spawn_kernel("ta058-will-rt-plus", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    let mut wp = Vec::new();
+    wp.push(8);
+    wp.extend_from_slice(&mqtt_str("resp/+/out"));
+    send(&mut sock, &connect5_with_will_props("ta58-rt-plus", &wp)).await;
+
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(
+        matches!(closed, Ok(Err(_))),
+        "wildcard + in will response topic closes socket"
+    );
+    kernel.finish().await;
+}

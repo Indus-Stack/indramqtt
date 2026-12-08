@@ -695,7 +695,6 @@ fn now_millis() -> i64 {
 ///
 /// The spec asks for 400 with `ALREADY_EXISTS`.
 #[tokio::test]
-#[ignore = "needs no server; the v5 duplicate path runs in qualification"]
 async fn influxdb_duplicate_through_broker() {
     let broker = TestBroker::start("").await;
     let body = json!({
