@@ -52,7 +52,6 @@ Create the connector first, then the action, then the rule. A created action rea
 | `sqlserver` | `sqlserver` is the console name for the `mssql` runtime. |
 | `tablestore` | `tablestore` sends each result row to Alibaba Tablestore. |
 | `tdengine` | `tdengine` sends each result row to TDengine. |
-| `test` | `test` names the unit-test helper. |
 | `timescale` | `timescale` is the console name for the `timescaledb` runtime. |
 | `timescaledb` | `timescaledb` sends each result row to TimescaleDB. |
 | `timestream` | `timestream` sends each result row to AWS Timestream. |
@@ -553,23 +552,6 @@ Notes:
 - The type catalogue lists this name.
 - The connector config names `url`, `database` and `table`.
 - The tier is enterprise.
-- The docs run verifies creation only. No external server runs, so no rows reach the backend.
-- Repeat the check with the same call against a live broker.
-
-### `test`
-
-`test` names the unit-test helper.
-
-It has no send path. The action store rejects this name. Use `console` for the log path.
-
-Signature: `POST /api/v5/actions` with `{"type": "test", "name": "<id>"}`.
-
-> **Not verified: see `../_verification/failures.md`.**
-
-Notes:
-
-- The type catalogue omits this name. The action store rejects it.
-- It is a unit-test helper with no send path. Use `console` for the log path.
 - The docs run verifies creation only. No external server runs, so no rows reach the backend.
 - Repeat the check with the same call against a live broker.
 

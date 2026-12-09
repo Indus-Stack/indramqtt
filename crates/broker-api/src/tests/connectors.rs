@@ -1439,7 +1439,7 @@ async fn connector_unknown_is_404() {
 #[tokio::test]
 async fn ap05_connectors_typed_round_trip() {
     // AP-05/KC-00: ready kinds (webhook and pgsql) round trip through
-    // both id forms. Pending timescaledb and removed s3_tables are refused and store
+    // both id forms. Pending oci_streaming and removed s3_tables are refused and store
     // nothing. MV-03a sets mqtt and kafka ready, so they no longer
     // prove the pending refusal here.
     let (server, _state) = TestServer::start().await;
@@ -1485,13 +1485,13 @@ async fn ap05_connectors_typed_round_trip() {
         assert_eq!(status, 204);
     }
     for (name, kind) in [
-        ("ap05-conn-ts", "timescaledb"),
+        ("ap05-conn-rmq", "rocketmq"),
         ("ap05-conn-s3t", "s3_tables"),
     ] {
         let (status, refused) = server
             .post_auth(
                 "/api/v5/connectors",
-                json!({"type": kind, "name": name}),
+                json!({"type": kind, "name": name, "servers": "127.0.0.1:9876"}),
                 &token,
             )
             .await;

@@ -43,20 +43,9 @@ Name the source in `FROM`. The kernel fires the source on the publish-path drain
 | `$events/message_acked` | `$events/message_acked` is one row per client acknowledgement. |
 | `$events/message_delivered` | `$events/message_delivered` is one row per delivery to a subscriber mailbox. |
 | `$events/message_dropped` | `$events/message_dropped` is one row per dropped message. |
+| `$events/schema_validation_failed` | $events/schema_validation_failed fires one row when a message fails schema validation at ingress. |
 | `$events/session_subscribed` | `$events/session_subscribed` is one row per subscribe. |
 | `$events/session_unsubscribed` | `$events/session_unsubscribed` is one row per unsubscribe. |
-
-## Names that select no event
-
-These inventory names select no event. A `$events/...` name here has no producer. A bare name here is a stream and constrains nothing.
-
-| Name | What it does |
-|---|---|
-| `$events/message_publish` | `$events/message_publish` is not an event of this broker. |
-| `$events/no_such_event` | `$events/no_such_event` is not an event of this broker. |
-| `description` | `description` alone is not an event source. |
-| `event` | `event` alone is not an event source. |
-| `message_publish` | `message_publish` alone is not an event source. |
 
 ## Events in detail
 
@@ -284,6 +273,18 @@ Notes:
 - The kernel fires it at quota shed and at detached clean sessions.
 - Repeat the check with the same call against a live broker.
 
+### `event $events/schema_validation_failed`
+
+$events/schema_validation_failed fires one row when a message fails schema validation at ingress.
+
+Syntax: `FROM "$events/schema_validation_failed"`.
+
+Notes:
+
+- `GET /api/v1/rules/sources` lists this name.
+- The kernel fires it at ingress before message routing when schema validation fails.
+- Repeat the check with the same call against a live broker.
+
 ### `event $events/session_subscribed`
 
 `$events/session_subscribed` is one row per subscribe.
@@ -338,148 +339,6 @@ Notes:
 
 - `GET /api/v1/rules/sources` lists this name.
 - The row carries the filter in `topic`.
-- Repeat the check with the same call against a live broker.
-
-## Names that select no event in detail
-
-### `event $events/message_publish`
-
-`$events/message_publish` is not an event of this broker.
-
-The event catalogue omits this name. No kernel producer fires it. A rule that names it never runs in production.
-
-Match MQTT publishes with a quoted topic source instead. See `clause FROM`.
-
-Syntax: `FROM "$events/message_publish"` (no producer fires it).
-
-Example (verified through `POST /api/v1/rules/test`):
-
-```sql no-test
--- Comment: illustrative query. The verifier runs each case.
-SELECT reason FROM "$events/message_publish"
-```
-
-Input topic `sensors/kitchen`, payload `{"reason": "x"}`. The broker answered `matched: false` with `projected: null`.
-Another run on topic `$events/client_connected` with payload `{"reason": "x"}` answered `matched: false`.
-
-Verified: `POST /api/v1/rules/test` exits 0. See `../_verified/rules/event-events-message_publish.json`.
-
-Notes:
-
-- `GET /api/v1/rules/sources` omits this name.
-- No kernel producer fires it. A rule that names it never runs in production.
-- Repeat the check with the same call against a live broker.
-
-### `event $events/no_such_event`
-
-`$events/no_such_event` is not an event of this broker.
-
-The event catalogue omits this name. No kernel producer fires it. A rule that names it never runs in production.
-
-Pick a listed `$events/...` name instead. See the table above.
-
-Syntax: `FROM "$events/no_such_event"` (no producer fires it).
-
-Example (verified through `POST /api/v1/rules/test`):
-
-```sql no-test
--- Comment: illustrative query. The verifier runs each case.
-SELECT reason FROM "$events/no_such_event"
-```
-
-Input topic `sensors/kitchen`, payload `{"reason": "x"}`. The broker answered `matched: false` with `projected: null`.
-Another run on topic `$events/client_connected` with payload `{"reason": "x"}` answered `matched: false`.
-
-Verified: `POST /api/v1/rules/test` exits 0. See `../_verified/rules/event-events-no_such_event.json`.
-
-Notes:
-
-- `GET /api/v1/rules/sources` omits this name.
-- No kernel producer fires it. A rule that names it never runs in production.
-- Repeat the check with the same call against a live broker.
-
-### `event description`
-
-`description` alone is not an event source.
-
-It is a field name of the event catalogue entry. As a bare `FROM` name it is a stream. A stream constrains nothing. The rule matches every message.
-
-Select events only with a full `$events/...` name.
-
-Syntax: `FROM description` (a bare stream name, not an event).
-
-Example (verified through `POST /api/v1/rules/test`):
-
-```sql no-test
--- Comment: illustrative query. The verifier runs each case.
-SELECT temp FROM description
-```
-
-Input topic `sensors/kitchen`, payload `{"temp": 21.5}`. The broker answered `matched: true` with `projected: {"temp": 21.5}`.
-Another run on topic `factory/line1` with payload `{"temp": 21.5}` answered `matched: true`.
-
-Verified: `POST /api/v1/rules/test` exits 0. See `../_verified/rules/event-description.json`.
-
-Notes:
-
-- This name selects no event.
-- As a bare stream name it constrains nothing. The rule matches every message.
-- Repeat the check with the same call against a live broker.
-
-### `event event`
-
-`event` alone is not an event source.
-
-It is a field name of the event catalogue entry. As a bare `FROM` name it is a stream. A stream constrains nothing. The rule matches every message.
-
-Select events only with a full `$events/...` name.
-
-Syntax: `FROM event` (a bare stream name, not an event).
-
-Example (verified through `POST /api/v1/rules/test`):
-
-```sql no-test
--- Comment: illustrative query. The verifier runs each case.
-SELECT temp FROM event
-```
-
-Input topic `sensors/kitchen`, payload `{"temp": 21.5}`. The broker answered `matched: true` with `projected: {"temp": 21.5}`.
-Another run on topic `factory/line1` with payload `{"temp": 21.5}` answered `matched: true`.
-
-Verified: `POST /api/v1/rules/test` exits 0. See `../_verified/rules/event-event.json`.
-
-Notes:
-
-- This name selects no event.
-- As a bare stream name it constrains nothing. The rule matches every message.
-- Repeat the check with the same call against a live broker.
-
-### `event message_publish`
-
-`message_publish` alone is not an event source.
-
-Only a full `$events/...` name selects events. As a bare `FROM` name it is a stream. A stream constrains nothing. The rule matches every message.
-
-Match MQTT publishes with a quoted topic source instead. See `clause FROM`.
-
-Syntax: `FROM message_publish` (a bare stream name, not an event).
-
-Example (verified through `POST /api/v1/rules/test`):
-
-```sql no-test
--- Comment: illustrative query. The verifier runs each case.
-SELECT temp FROM message_publish
-```
-
-Input topic `sensors/kitchen`, payload `{"temp": 21.5}`. The broker answered `matched: true` with `projected: {"temp": 21.5}`.
-Another run on topic `factory/line1` with payload `{"temp": 21.5}` answered `matched: true`.
-
-Verified: `POST /api/v1/rules/test` exits 0. See `../_verified/rules/event-message_publish.json`.
-
-Notes:
-
-- This name selects no event.
-- As a bare stream name it constrains nothing. The rule matches every message.
 - Repeat the check with the same call against a live broker.
 
 ## Check that it works

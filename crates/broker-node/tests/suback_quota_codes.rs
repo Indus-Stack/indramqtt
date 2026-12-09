@@ -93,7 +93,10 @@ async fn boot() -> Kernel {
              bind = \"127.0.0.1:{api_port}\"\n\
              \n\
              [auth]\n\
-             allow_anonymous = true\n",
+             allow_anonymous = true\n\
+             \n\
+             [session]\n\
+             max_subscriptions = 0\n",
             scratch.display()
         ),
     )

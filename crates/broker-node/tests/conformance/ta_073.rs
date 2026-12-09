@@ -4,7 +4,7 @@ use super::support::*;
 
 /// Sends a malformed SUBSCRIBE packet on an MQTT 5 session and verifies
 /// that the broker responds with DISCONNECT 0x82 and closes the socket.
-async fn assert_subscribe_malformed(name: &str, packet: &[u8]) {
+async fn assert_subscribe_rejected(name: &str, packet: &[u8], expected_reason: u8) {
     let kernel = spawn_kernel(name, None).await;
     let mut sock = dial(kernel.mqtt_port).await;
     send(&mut sock, &connect5(&format!("{name}-cli"), true, 60, 0)).await;
@@ -17,9 +17,13 @@ async fn assert_subscribe_malformed(name: &str, packet: &[u8]) {
     let (d_head, d_body) = recv(&mut sock).await;
     assert_eq!(
         d_head, 0xE0,
-        "{name}: malformed SUBSCRIBE triggers DISCONNECT"
+        "{name}: invalid SUBSCRIBE triggers DISCONNECT"
     );
-    assert_eq!(d_body, vec![0x82], "{name}: DISCONNECT reason code is 0x82");
+    assert_eq!(
+        d_body,
+        vec![expected_reason],
+        "{name}: DISCONNECT reason code is {expected_reason:#04x}"
+    );
 
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
     assert!(
@@ -66,28 +70,28 @@ fn subscribe_v5_with_user_props(
 #[tokio::test]
 async fn ta_073_subscribe_invalid_property_id_disconnects() {
     let packet = [0x82, 0x05, 0x00, 0x01, 0x02, 0xBB, 0x00];
-    assert_subscribe_malformed("ta073-bad-prop", &packet).await;
+    assert_subscribe_rejected("ta073-bad-prop", &packet, 0x81).await;
 }
 
 /// An MQTT 5 SUBSCRIBE whose topic filter lacks an options byte triggers DISCONNECT 0x82.
 #[tokio::test]
 async fn ta_073_subscribe_missing_options_byte_disconnects() {
     let packet = [0x82, 0x06, 0x00, 0x01, 0x00, 0x00, 0x01, b't'];
-    assert_subscribe_malformed("ta073-no-opts", &packet).await;
+    assert_subscribe_rejected("ta073-no-opts", &packet, 0x81).await;
 }
 
 /// An MQTT 5 SUBSCRIBE with zero topic filters triggers DISCONNECT 0x82.
 #[tokio::test]
 async fn ta_073_subscribe_no_topic_filters_disconnects() {
     let packet = [0x82, 0x05, 0x00, 0x01, 0x02, 0x0B, 0x01];
-    assert_subscribe_malformed("ta073-no-subs", &packet).await;
+    assert_subscribe_rejected("ta073-no-subs", &packet, 0x82).await;
 }
 
 /// An MQTT 5 SUBSCRIBE with a property section shorter than its property triggers DISCONNECT 0x82.
 #[tokio::test]
 async fn ta_073_subscribe_properties_length_too_short_disconnects() {
     let packet = [0x82, 0x05, 0x00, 0x01, 0x01, 0x0B, 0x01];
-    assert_subscribe_malformed("ta073-short-props", &packet).await;
+    assert_subscribe_rejected("ta073-short-props", &packet, 0x81).await;
 }
 
 /// An MQTT 5 SUBSCRIBE with two subscription identifier properties triggers DISCONNECT 0x82.
@@ -96,7 +100,7 @@ async fn ta_073_subscribe_duplicate_subscription_id_disconnects() {
     let packet = [
         0x82, 0x0B, 0x00, 0x01, 0x04, 0x0B, 123, 0x0B, 123, 0x00, 0x01, b't', 0x00,
     ];
-    assert_subscribe_malformed("ta073-dup-subid", &packet).await;
+    assert_subscribe_rejected("ta073-dup-subid", &packet, 0x82).await;
 }
 
 /// An MQTT 5 SUBSCRIBE with subscription identifier 0 triggers DISCONNECT 0x82.
@@ -105,21 +109,21 @@ async fn ta_073_subscribe_zero_subscription_id_disconnects() {
     let packet = [
         0x82, 0x09, 0x00, 0x01, 0x02, 0x0B, 0x00, 0x00, 0x01, b't', 0x00,
     ];
-    assert_subscribe_malformed("ta073-zero-subid", &packet).await;
+    assert_subscribe_rejected("ta073-zero-subid", &packet, 0x82).await;
 }
 
 /// An MQTT 5 SUBSCRIBE whose topic filter length exceeds the remaining bytes triggers DISCONNECT 0x82.
 #[tokio::test]
 async fn ta_073_subscribe_topic_length_exceeds_packet_disconnects() {
     let packet = [0x82, 0x06, 0x00, 0x01, 0x00, 0x00, 0x02, b't'];
-    assert_subscribe_malformed("ta073-short-topic", &packet).await;
+    assert_subscribe_rejected("ta073-short-topic", &packet, 0x81).await;
 }
 
 /// An MQTT 5 SUBSCRIBE with packet identifier 0 triggers DISCONNECT 0x82.
 #[tokio::test]
 async fn ta_073_subscribe_packet_id_zero_disconnects() {
     let packet = [0x82, 0x07, 0x00, 0x00, 0x00, 0x00, 0x01, b't', 0x00];
-    assert_subscribe_malformed("ta073-id-zero", &packet).await;
+    assert_subscribe_rejected("ta073-id-zero", &packet, 0x81).await;
 }
 
 /// An MQTT 5 SUBSCRIBE with a truncated user property value triggers DISCONNECT 0x82.
@@ -129,7 +133,7 @@ async fn ta_073_subscribe_user_property_value_too_short_disconnects() {
         0x82, 0x10, 0x00, 0x01, 0x0D, 0x26, 0x00, 0x04, b't', b'e', b's', b't', 0x00, 0x05, b'v',
         b'a', b'l', b'u',
     ];
-    assert_subscribe_malformed("ta073-short-uval", &packet).await;
+    assert_subscribe_rejected("ta073-short-uval", &packet, 0x81).await;
 }
 
 /// An MQTT 5 SUBSCRIBE with multiple user properties, a subscription identifier,

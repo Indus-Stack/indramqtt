@@ -623,3 +623,308 @@ async fn ta_021_dequeue_mixed_qos_delivers_without_packet_id_for_qos0() {
 
     kernel.finish().await;
 }
+
+#[tokio::test]
+async fn t_deliver_qos0_with_qos12_queued() {
+    let kernel = spawn_kernel("ta-021-q0-q12-queued", None).await;
+    let mut sub = dial(kernel.mqtt_port).await;
+    send(&mut sub, &connect5_recvmax("ta21-q0-queued-sub", 60, 1)).await;
+    let (head, _) = recv(&mut sub).await;
+    assert_eq!(head & 0xF0, 0x20);
+
+    send(
+        &mut sub,
+        &subscribe_v5(1, &[("ta21/q0q12/q1", 1), ("ta21/q0q12/q0", 0)], 0),
+    )
+    .await;
+    let (shead, _) = recv(&mut sub).await;
+    assert_eq!(shead, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta21-q0-queued-pub", true, 60, 0)).await;
+    let (phead, _) = recv(&mut pub_sock).await;
+    assert_eq!(phead & 0xF0, 0x20);
+
+    // Fill inflight (1) and queue a second QoS 1 message.
+    send(
+        &mut pub_sock,
+        &publish5("ta21/q0q12/q1", 10, 1, false, None, b"q1-1"),
+    )
+    .await;
+    let (a1, _) = recv(&mut pub_sock).await;
+    assert_eq!(a1, 0x40);
+    let (dhead1, dbody1) = recv(&mut sub).await;
+    let parsed1 = parse_publish5(dhead1, &dbody1);
+    assert_eq!(parsed1.payload, b"q1-1");
+
+    send(
+        &mut pub_sock,
+        &publish5("ta21/q0q12/q1", 11, 1, false, None, b"q1-2-queued"),
+    )
+    .await;
+    let (a2, _) = recv(&mut pub_sock).await;
+    assert_eq!(a2, 0x40);
+
+    // Subsequent QoS 0 must deliver immediately without waiting for PUBACK.
+    send(
+        &mut pub_sock,
+        &publish5("ta21/q0q12/q0", 0, 0, false, None, b"q0-now"),
+    )
+    .await;
+    let (dhead0, dbody0) = recv(&mut sub).await;
+    let parsed0 = parse_publish5(dhead0, &dbody0);
+    assert_eq!(parsed0.topic, "ta21/q0q12/q0");
+    assert_eq!(parsed0.payload, b"q0-now");
+
+    send(&mut sub, &ack(0x40, parsed1.packet_id)).await;
+    let (dhead2, dbody2) = recv(&mut sub).await;
+    let parsed2 = parse_publish5(dhead2, &dbody2);
+    assert_eq!(parsed2.payload, b"q1-2-queued");
+    send(&mut sub, &ack(0x40, parsed2.packet_id)).await;
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_deliver_when_inflight_is_full() {
+    let kernel = spawn_kernel("ta-021-inflight-full", None).await;
+    let mut sub = dial(kernel.mqtt_port).await;
+    send(&mut sub, &connect5_recvmax("ta21-full-sub", 60, 1)).await;
+    let (head, _) = recv(&mut sub).await;
+    assert_eq!(head & 0xF0, 0x20);
+
+    send(&mut sub, &subscribe_v5(1, &[("ta21/fullq/#", 2)], 0)).await;
+    let (shead, _) = recv(&mut sub).await;
+    assert_eq!(shead, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta21-full-pub", true, 60, 0)).await;
+    let (phead, _) = recv(&mut pub_sock).await;
+    assert_eq!(phead & 0xF0, 0x20);
+
+    // Publish 3 QoS 1 messages while Receive-Maximum = 1.
+    for i in 1..=3u16 {
+        let payload = format!("msg-{i}");
+        send(
+            &mut pub_sock,
+            &publish5("ta21/fullq/t", i, 1, false, None, payload.as_bytes()),
+        )
+        .await;
+        let (ah, _) = recv(&mut pub_sock).await;
+        assert_eq!(ah, 0x40);
+    }
+
+    // Only msg-1 arrives initially.
+    let (dh1, db1) = recv(&mut sub).await;
+    let p1 = parse_publish5(dh1, &db1);
+    assert_eq!(p1.payload, b"msg-1");
+    assert!(tokio::time::timeout(QUIET, read_mqtt_packet(&mut sub))
+        .await
+        .is_err());
+
+    // Ack msg-1 -> msg-2 dequeues and delivers.
+    send(&mut sub, &ack(0x40, p1.packet_id)).await;
+    let (dh2, db2) = recv(&mut sub).await;
+    let p2 = parse_publish5(dh2, &db2);
+    assert_eq!(p2.payload, b"msg-2");
+
+    send(&mut sub, &ack(0x40, p2.packet_id)).await;
+    let (dh3, db3) = recv(&mut sub).await;
+    let p3 = parse_publish5(dh3, &db3);
+    assert_eq!(p3.payload, b"msg-3");
+    send(&mut sub, &ack(0x40, p3.packet_id)).await;
+    kernel.finish().await;
+}
+
+/// Builds an MQTT 5 DISCONNECT packet with Session-Expiry-Interval.
+fn disconnect5_with_expiry(expiry: u32) -> Vec<u8> {
+    let mut pkt = vec![0xE0, 0x07, 0x00, 0x05, 17];
+    pkt.extend_from_slice(&expiry.to_be_bytes());
+    pkt
+}
+
+#[tokio::test]
+async fn t_disconnect_infinity_unchanged() {
+    let kernel = boot_kernel(
+        "ta-021-disc-inf",
+        None,
+        "\n[session]\nmax_session_expiry_secs = 4294967295\n",
+    )
+    .await;
+    let client_id = "ta21-disc-inf-cli";
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock,
+        &connect5_with_props(client_id, true, 60, &[17, 0, 0, 0, 1]),
+    )
+    .await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head & 0xF0, 0x20);
+
+    send(&mut sock, &disconnect5_with_expiry(86_400)).await;
+    let _ = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    wait_client_detached(kernel.api_port, client_id).await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(1400)).await;
+
+    let mut sock2 = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock2,
+        &connect5_with_props(client_id, false, 60, &[17, 0, 0, 0, 10]),
+    )
+    .await;
+    let (_, body2) = recv(&mut sock2).await;
+    let (present2, rc2, _) = parse_connack5(&body2);
+    assert_eq!(rc2, 0);
+    assert!(
+        present2,
+        "DISCONNECT updated session expiry to 86400s under infinity cap"
+    );
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_disconnect_nonzero_after_zero_protocol_error() {
+    let kernel = spawn_kernel("ta-021-disc-0-to-nz", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(&mut sock, &connect5("ta21-disc-0nz", true, 60, 0)).await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head & 0xF0, 0x20);
+
+    send(&mut sock, &disconnect5_with_expiry(5)).await;
+    let (dh, dbody) = recv(&mut sock).await;
+    assert_eq!(dh, 0xE0, "server sends DISCONNECT on protocol error");
+    assert_eq!(
+        dbody[0], 0x82,
+        "DISCONNECT non-zero expiry after CONNECT 0 returns 0x82"
+    );
+    assert!(
+        tokio::time::timeout(STEP, read_mqtt_packet(&mut sock))
+            .await
+            .expect("eof")
+            .is_err(),
+        "connection closes after 0x82"
+    );
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_disconnect_zero_destroys_session() {
+    let kernel = boot_kernel(
+        "ta-021-disc-zero",
+        None,
+        "\n[session]\nmax_session_expiry_secs = 3600\n",
+    )
+    .await;
+    let client_id = "ta21-disc-zero-cli";
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock,
+        &connect5_with_props(client_id, true, 60, &[17, 0, 0, 0, 60]),
+    )
+    .await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head & 0xF0, 0x20);
+
+    send(&mut sock, &subscribe_v5(1, &[("ta21/zero/t", 1)], 0)).await;
+    let (sh, _) = recv(&mut sock).await;
+    assert_eq!(sh, 0x90);
+
+    send(&mut sock, &disconnect5_with_expiry(0)).await;
+    let _ = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    wait_client_detached(kernel.api_port, client_id).await;
+
+    let mut sock2 = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock2,
+        &connect5_with_props(client_id, false, 60, &[17, 0, 0, 0, 60]),
+    )
+    .await;
+    let (_, body2) = recv(&mut sock2).await;
+    let (present2, rc2, _) = parse_connack5(&body2);
+    assert_eq!(rc2, 0);
+    assert!(
+        !present2,
+        "DISCONNECT with Session-Expiry-Interval 0 destroys session immediately"
+    );
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_max_zero_clamps_all_v5() {
+    let kernel = boot_kernel(
+        "ta-021-max-zero",
+        None,
+        "\n[session]\nmax_session_expiry_secs = 0\n",
+    )
+    .await;
+
+    // Client requesting non-zero expiry gets clamped to 0 and CONNACK includes 0.
+    let client_id = "ta21-max-zero-cli";
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock,
+        &connect5_with_props(client_id, true, 60, &[17, 0, 0, 0, 60]),
+    )
+    .await;
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(head & 0xF0, 0x20);
+    let (_, rc, _) = parse_connack5(&body);
+    assert_eq!(rc, 0);
+    assert_eq!(
+        connack5_expiry(&body),
+        Some(0),
+        "CONNACK returns Session-Expiry-Interval = 0 when clamped from non-zero"
+    );
+    send(&mut sock, &[0xE0, 0x00]).await;
+    let _ = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    wait_client_detached(kernel.api_port, client_id).await;
+
+    // Session was clamped to 0, so reconnecting sees present = false.
+    let mut sock2 = dial(kernel.mqtt_port).await;
+    send(&mut sock2, &connect5(client_id, false, 60, 0)).await;
+    let (_, body2) = recv(&mut sock2).await;
+    let (present2, rc2, _) = parse_connack5(&body2);
+    assert_eq!(rc2, 0);
+    assert!(!present2, "clamped-to-0 session does not persist");
+    assert!(
+        !connack5_has(&body2, 17),
+        "CONNACK omits Session-Expiry-Interval when client requested 0"
+    );
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_v5_request_within_cap_not_clamped() {
+    let kernel = boot_kernel(
+        "ta-021-within-cap",
+        None,
+        "\n[session]\nmax_session_expiry_secs = 3600\n",
+    )
+    .await;
+    let client_id = "ta21-within-cap-cli";
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock,
+        &connect5_with_props(client_id, true, 60, &[17, 0, 0, 0, 60]),
+    )
+    .await;
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(head & 0xF0, 0x20);
+    let (_, rc, _) = parse_connack5(&body);
+    assert_eq!(rc, 0);
+    assert!(
+        !connack5_has(&body, 17),
+        "CONNACK omits Session-Expiry-Interval when requested <= cap"
+    );
+    send(&mut sock, &[0xE0, 0x00]).await;
+    let _ = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    wait_client_detached(kernel.api_port, client_id).await;
+
+    let mut sock2 = dial(kernel.mqtt_port).await;
+    send(&mut sock2, &connect5(client_id, false, 60, 0)).await;
+    let (_, body2) = recv(&mut sock2).await;
+    let (present2, rc2, _) = parse_connack5(&body2);
+    assert_eq!(rc2, 0);
+    assert!(present2, "unclamped session persists across reconnect");
+    kernel.finish().await;
+}

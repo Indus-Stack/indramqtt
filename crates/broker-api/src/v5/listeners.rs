@@ -8,9 +8,9 @@
 //!
 //! Rows report the stored configuration plus live state. `running` is
 //! always present: true only while the kernel holds the socket open.
-//! `current_connections` is the live per-listener count on built-in rows
-//! and zero on created rows. The kernel holds no socket for a created
-//! row, so it reports `running: false` and a zero count for it.
+//! `current_connections` is the live per-listener count for kernel-owned
+//! rows. `POST /listeners` and `POST /listeners/{id}` refuse runtime
+//! listener creation with 400 `BAD_REQUEST` instead of storing inert rows.
 //! Unsupported write fields answer 400 `BAD_REQUEST`: the broker never
 //! stores a value it does not apply or echo.
 //!
@@ -65,10 +65,9 @@ pub enum ListenerMaxConnections {
 
 /// One listener row: stored configuration plus live state.
 ///
-/// `kernel_owned` is true for the four built-in listeners the kernel
-/// serves. Rows created through the API are stored only, and lifecycle
-/// calls on them fail closed with 400. `running` is true only while
-/// the kernel holds the socket open.
+/// `kernel_owned` is true for built-in listeners the kernel serves.
+/// Runtime API creation is refused with 400 `BAD_REQUEST`. `running`
+/// is true only while the kernel holds the socket open.
 #[derive(Debug, Clone)]
 pub struct ListenerRecord {
     /// Row id in the `{type}:{name}` form.
@@ -83,8 +82,8 @@ pub struct ListenerRecord {
     pub enable: bool,
     /// Whether the kernel holds the socket open now.
     pub running: bool,
-    /// Whether the kernel serves the socket now. True for built-in
-    /// rows, false for rows created through the API.
+    /// Whether the kernel owns and serves this listener socket.
+    /// Built-in listeners set this to true; lifecycle calls refuse false rows.
     pub kernel_owned: bool,
     /// Configured connection limit, when the configuration sets one.
     pub max_connections: Option<ListenerMaxConnections>,
@@ -262,8 +261,8 @@ impl ListenerStore {
                 max_connections: Some(ListenerMaxConnections::Finite(conf.tcp.max_connections)),
                 acceptors: None,
                 backlog: 0,
-                cert_file: String::new(),
-                key_file: String::new(),
+                cert_file: conf.wss.cert_file.clone(),
+                key_file: conf.wss.key_file.clone(),
                 zone: "default".to_string(),
                 mountpoint: String::new(),
                 tcp_options: None,
@@ -975,33 +974,13 @@ pub async fn get_listener(State(state): State<ApiState>, Path(id): Path<String>)
     (StatusCode::OK, Json(detail_json(&record, current))).into_response()
 }
 
-/// Body fields shared by the create routes. `name`, `type` and `bind`
-/// are required; `enable` defaults to true.
-struct CreateFields {
-    name: String,
-    kind: String,
-    bind: String,
-    enable: bool,
-    max_connections: Option<ListenerMaxConnections>,
-    acceptors: Option<u32>,
-    zone: String,
-    mountpoint: String,
-    backlog: Option<u32>,
-    tcp_options: Option<serde_json::Value>,
-    ssl_options: Option<serde_json::Value>,
-    websocket: Option<serde_json::Value>,
-    cert_file: String,
-    key_file: String,
-}
-
-/// Read and validate the create fields of `body` for the listener `id`.
-/// `None` keeps a field the body does not set.
-fn create_fields(
+/// Validate the create fields of `body` for the listener `id`.
+fn validate_create_fields(
     id: &str,
     kind: &str,
     name: &str,
     body: &serde_json::Value,
-) -> Result<CreateFields, Box<Response>> {
+) -> Result<(), Box<Response>> {
     if let Some(body_id) = body.get("id").and_then(|v| v.as_str()) {
         if body_id != id {
             return Err(Box::new(
@@ -1033,7 +1012,6 @@ fn create_fields(
         }
     }
     let bind = read_bind(body)?;
-    let enable = body.get("enable").and_then(|v| v.as_bool()).unwrap_or(true);
     let max_connections =
         parse_max_connections(body.get("max_connections")).map_err(|()| {
             Box::new(
@@ -1051,71 +1029,31 @@ fn create_fields(
             .into_response(),
         )
     })?;
-    let zone = read_zone(body)?;
-    let mountpoint = read_mountpoint(body)?;
+    let _ = (bind, max_connections, acceptors);
+    let _ = read_zone(body)?;
+    let _ = read_mountpoint(body)?;
     check_rate_limits(body)?;
     check_ciphers(body)?;
-    let (tcp_options, backlog) = read_tcp_options(body)?;
-    let (ssl_options, cert_file, key_file) = read_ssl_options(body)?;
-    let websocket = read_websocket(body)?;
-    Ok(CreateFields {
-        name: name.to_string(),
-        kind: kind.to_string(),
-        bind,
-        enable,
-        max_connections,
-        acceptors,
-        zone,
-        mountpoint,
-        backlog,
-        tcp_options,
-        ssl_options,
-        websocket,
-        cert_file: cert_file.unwrap_or_default(),
-        key_file: key_file.unwrap_or_default(),
-    })
+    let _ = read_tcp_options(body)?;
+    let _ = read_ssl_options(body)?;
+    let _ = read_websocket(body)?;
+    Ok(())
 }
 
-/// Store one validated create and answer its detail. Created rows
-/// stay stored only: the kernel cannot bind them. To serve a listener,
-/// set it in `indra.toml`.
-fn store_created(store: &ListenerStore, id: &str, fields: CreateFields) -> Response {
-    let record = ListenerRecord {
-        id: id.to_string(),
-        name: fields.name,
-        kind: fields.kind,
-        bind: fields.bind,
-        enable: fields.enable,
-        running: false,
-        kernel_owned: false,
-        max_connections: fields.max_connections,
-        acceptors: fields.acceptors,
-        backlog: fields.backlog.unwrap_or(0),
-        cert_file: fields.cert_file,
-        key_file: fields.key_file,
-        zone: fields.zone,
-        mountpoint: fields.mountpoint,
-        tcp_options: fields.tcp_options,
-        ssl_options: fields.ssl_options,
-        websocket: fields.websocket,
-    };
-    match store.insert(record.clone()) {
-        Ok(()) => (StatusCode::OK, Json(detail_json(&record, 0))).into_response(),
-        Err(InsertError::Duplicate) => {
-            ApiError::BadRequest(format!("listener {id:?} already exists (field `id`)"))
-                .into_response()
-        }
-        Err(InsertError::Full) => ApiError::BadRequest(format!(
-            "listener limit of {MAX_LISTENERS} reached: delete one first"
-        ))
-        .into_response(),
-    }
+/// Refuse runtime listener creation: non-kernel listener rows would sit
+/// inert with `running: false`. Built-in listeners are configured in
+/// `indra.toml`.
+fn refuse_runtime_create(id: &str) -> Response {
+    ApiError::BadRequest(format!(
+        "listener {id:?} cannot be created at runtime: set it in `indra.toml` (field `id`)"
+    ))
+    .into_response()
 }
 
-/// `POST /listeners`: create one listener from a body with `name`,
-/// `type` and `bind`.
+/// `POST /listeners`: validate request fields and refuse runtime listener
+/// creation with 400 `BAD_REQUEST`.
 pub async fn create_listener(
-    State(state): State<ApiState>,
+    State(_state): State<ApiState>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
     let Some(name) = body.get("name").and_then(|v| v.as_str()) else {
@@ -1145,17 +1083,16 @@ pub async fn create_listener(
         ));
     }
     let id = format!("{kind}:{name}");
-    let fields = match create_fields(&id, kind, name, &body) {
-        Ok(fields) => fields,
-        Err(response) => return *response,
-    };
-    store_created(&state.listener_store, &id, fields)
+    if let Err(response) = validate_create_fields(&id, kind, name, &body) {
+        return *response;
+    }
+    refuse_runtime_create(&id)
 }
 
-/// `POST /listeners/{id}`: the create call the console sends. The body
-/// id, name and type must match the path id when present.
+/// `POST /listeners/{id}`: validate path id and body fields, then refuse
+/// runtime listener creation with 400 `BAD_REQUEST`.
 pub async fn create_listener_with_id(
-    State(state): State<ApiState>,
+    State(_state): State<ApiState>,
     Path(id): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
@@ -1164,11 +1101,10 @@ pub async fn create_listener_with_id(
             "id {id:?} is invalid: set `{{type}}:{{name}}` with a known type (field `id`)"
         ));
     };
-    let fields = match create_fields(&id, &kind, &name, &body) {
-        Ok(fields) => fields,
-        Err(response) => return *response,
-    };
-    store_created(&state.listener_store, &id, fields)
+    if let Err(response) = validate_create_fields(&id, &kind, &name, &body) {
+        return *response;
+    }
+    refuse_runtime_create(&id)
 }
 
 /// `PUT /listeners/{id}`: replace the mutable fields of one listener.
@@ -1897,7 +1833,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_update_delete_round_trip_over_http() {
+    async fn create_refuses_dead_rows_and_update_validates_builtin() {
         let state = standalone_state();
         let server = HttpServer::start(state).await;
         let body = serde_json::json!({
@@ -1907,60 +1843,44 @@ mod tests {
             "max_connections": 100,
             "acceptors": 8,
         });
-        let (status, created) = server.call("POST", "/listeners", Some(body)).await;
-        assert_eq!(status, 200, "create answers 200: {created}");
-        assert_eq!(created["id"], serde_json::json!("tcp:extra"));
-        assert_eq!(created["bind"], serde_json::json!("127.0.0.1:11884"));
-        assert_eq!(created["max_connections"], serde_json::json!(100));
-        // Duplicate create fails closed.
-        let (status, dup) = server
-            .call(
-                "POST",
-                "/listeners",
-                Some(serde_json::json!({
-                    "name": "extra", "type": "tcp", "bind": "127.0.0.1:11885",
-                })),
-            )
-            .await;
-        assert_eq!(status, 400, "duplicate create fails: {dup}");
-        // Update changes the stored bind.
+        let (status, refused) = server.call("POST", "/listeners", Some(body)).await;
+        assert_eq!(status, 400, "POST /listeners refuses dead row: {refused}");
+        assert_eq!(refused["code"], serde_json::json!("BAD_REQUEST"));
+        let (status, missing) = server.call("GET", "/listeners/tcp:extra", None).await;
+        assert_eq!(status, 404, "refused row is not stored: {missing}");
+        // Update changes the built-in row's bind and rejects a bad bind.
         let (status, updated) = server
             .call(
                 "PUT",
-                "/listeners/tcp:extra",
+                "/listeners/tcp:default",
                 Some(serde_json::json!({ "bind": "127.0.0.1:11886" })),
             )
             .await;
         assert_eq!(status, 200, "update answers 200: {updated}");
         assert_eq!(updated["bind"], serde_json::json!("127.0.0.1:11886"));
-        // Bad bind fails closed and keeps the old value.
         let (status, _) = server
             .call(
                 "PUT",
-                "/listeners/tcp:extra",
+                "/listeners/tcp:default",
                 Some(serde_json::json!({ "bind": "not-a-bind" })),
             )
             .await;
         assert_eq!(status, 400);
-        let (status, kept) = server.call("GET", "/listeners/tcp:extra", None).await;
+        let (status, kept) = server.call("GET", "/listeners/tcp:default", None).await;
         assert_eq!(status, 200);
         assert_eq!(kept["bind"], serde_json::json!("127.0.0.1:11886"));
-        // Delete removes the row.
-        let (status, _) = server.call("DELETE", "/listeners/tcp:extra", None).await;
-        assert_eq!(status, 204);
-        let (status, gone) = server.call("GET", "/listeners/tcp:extra", None).await;
-        assert_eq!(status, 404, "deleted row is gone: {gone}");
         // Delete of a missing row is 404.
         let (status, _) = server.call("DELETE", "/listeners/tcp:extra", None).await;
         assert_eq!(status, 404);
     }
 
     #[tokio::test]
-    async fn console_create_with_id_matches_path_and_body() {
+    async fn console_create_with_id_refuses_dead_rows() {
         let state = standalone_state();
         let server = HttpServer::start(state).await;
-        // The console posts the full form to `/listeners/{id}`.
-        let (status, created) = server
+        // The console posts the full form to `/listeners/{id}`; runtime
+        // creation of non-kernel rows is refused with 400 BAD_REQUEST.
+        let (status, refused) = server
             .call(
                 "POST",
                 "/listeners/tcp:console",
@@ -1975,9 +1895,11 @@ mod tests {
                 })),
             )
             .await;
-        assert_eq!(status, 200, "console create answers 200: {created}");
-        assert_eq!(created["id"], serde_json::json!("tcp:console"));
-        // Body id that differs from the path id fails closed.
+        assert_eq!(status, 400, "console create refuses dead row: {refused}");
+        assert_eq!(refused["code"], serde_json::json!("BAD_REQUEST"));
+        let (status, missing) = server.call("GET", "/listeners/tcp:console", None).await;
+        assert_eq!(status, 404, "refused row is not stored: {missing}");
+        // Body id that differs from the path id also fails closed.
         let (status, _) = server
             .call(
                 "POST",
@@ -1991,8 +1913,6 @@ mod tests {
             )
             .await;
         assert_eq!(status, 400);
-        let (status, _) = server.call("DELETE", "/listeners/tcp:console", None).await;
-        assert_eq!(status, 204);
     }
 
     #[tokio::test]
@@ -2011,23 +1931,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lifecycle_on_created_listener_answers_400() {
+    async fn lifecycle_on_non_kernel_listener_answers_400() {
         let state = standalone_state();
+        state
+            .listener_store
+            .insert(ListenerRecord {
+                id: "tcp:stored".to_string(),
+                name: "stored".to_string(),
+                kind: "tcp".to_string(),
+                bind: "127.0.0.1:11887".to_string(),
+                enable: true,
+                running: false,
+                kernel_owned: false,
+                max_connections: None,
+                acceptors: None,
+                backlog: 0,
+                cert_file: String::new(),
+                key_file: String::new(),
+                zone: "default".to_string(),
+                mountpoint: String::new(),
+                tcp_options: None,
+                ssl_options: None,
+                websocket: None,
+            })
+            .expect("insert non-kernel test row");
         let server = HttpServer::start(state).await;
-        // Rows created through the API stay stored only.
-        let (status, created) = server
-            .call(
-                "POST",
-                "/listeners",
-                Some(serde_json::json!({
-                    "name": "stored",
-                    "type": "tcp",
-                    "bind": "127.0.0.1:11887",
-                })),
-            )
-            .await;
-        assert_eq!(status, 200, "create answers 200: {created}");
-        // Lifecycle calls on the stored row fail with the file path.
+        // Lifecycle calls on a non-kernel row fail with the file path.
         for action in ["start", "stop", "restart"] {
             let path = format!("/listeners/tcp:stored/{action}");
             let (status, body) = server.call("POST", &path, None).await;
@@ -2273,8 +2202,8 @@ mod tests {
             assert_eq!(status, 400, "{field} fails closed: {body}");
             assert_eq!(body["code"], serde_json::json!("BAD_REQUEST"));
         }
-        // Documented defaults and empty states succeed and round-trip.
-        let (status, created) = server
+        // Documented defaults and empty states still refuse runtime creation.
+        let (status, refused) = server
             .call(
                 "POST",
                 "/listeners",
@@ -2291,44 +2220,50 @@ mod tests {
                 })),
             )
             .await;
-        assert_eq!(status, 200, "defaults succeed: {created}");
-        assert_eq!(created["zone"], serde_json::json!("default"));
-        assert_eq!(created["mountpoint"], serde_json::json!(""));
-        assert_eq!(created["tcp_options"]["backlog"], serde_json::json!(2048));
-        // The backlog applies to the stored row for the next bind.
-        assert_eq!(store.get("tcp:opts-ok").expect("stored row").backlog, 2048);
-        let (status, _) = server.call("DELETE", "/listeners/tcp:opts-ok", None).await;
-        assert_eq!(status, 204);
+        assert_eq!(status, 400, "create refused: {refused}");
+        assert_eq!(refused["code"], serde_json::json!("BAD_REQUEST"));
+        // Updating the built-in row applies and persists backlog.
+        let (status, updated) = server
+            .call(
+                "PUT",
+                "/listeners/tcp:default",
+                Some(serde_json::json!({
+                    "zone": "default",
+                    "mountpoint": "",
+                    "tcp_options": { "backlog": 2048, "nodelay": true },
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "defaults update succeeds: {updated}");
+        assert_eq!(updated["zone"], serde_json::json!("default"));
+        assert_eq!(updated["mountpoint"], serde_json::json!(""));
+        assert_eq!(updated["tcp_options"]["backlog"], serde_json::json!(2048));
+        assert_eq!(store.get("tcp:default").expect("stored row").backlog, 2048);
     }
 
     #[tokio::test]
-    async fn create_stores_ssl_paths_and_numeric_bind() {
+    async fn update_stores_ssl_paths_and_numeric_bind() {
         let state = standalone_state();
         let server = HttpServer::start(state).await;
         // The console sends a bare port as a number.
         let port = free_port().await;
-        let (status, created) = server
+        let (status, updated) = server
             .call(
-                "POST",
-                "/listeners",
+                "PUT",
+                "/listeners/tcp:default",
                 Some(serde_json::json!({
-                    "name": "num-bind",
-                    "type": "tcp",
                     "bind": port,
                 })),
             )
             .await;
-        assert_eq!(status, 200, "numeric bind succeeds: {created}");
-        assert_eq!(created["bind"], serde_json::json!(port.to_string()));
-        // Certificate paths round-trip into the stored row.
-        let (status, created) = server
+        assert_eq!(status, 200, "numeric bind succeeds: {updated}");
+        assert_eq!(updated["bind"], serde_json::json!(port.to_string()));
+        // Certificate paths round-trip into the built-in ssl row.
+        let (status, updated) = server
             .call(
-                "POST",
-                "/listeners",
+                "PUT",
+                "/listeners/ssl:default",
                 Some(serde_json::json!({
-                    "name": "cert-ok",
-                    "type": "ssl",
-                    "bind": "127.0.0.1:11895",
                     "ssl_options": {
                         "certfile": "/tmp/listener-cert.pem",
                         "keyfile": "/tmp/listener-key.pem",
@@ -2336,8 +2271,8 @@ mod tests {
                 })),
             )
             .await;
-        assert_eq!(status, 200, "certificate paths succeed: {created}");
-        let (status, detail) = server.call("GET", "/listeners/ssl:cert-ok", None).await;
+        assert_eq!(status, 200, "certificate paths succeed: {updated}");
+        let (status, detail) = server.call("GET", "/listeners/ssl:default", None).await;
         assert_eq!(status, 200);
         assert_eq!(
             detail["ssl_options"]["certfile"],
@@ -2349,23 +2284,11 @@ mod tests {
     async fn update_validates_new_fields_and_keeps_old_on_error() {
         let state = standalone_state();
         let server = HttpServer::start(state).await;
-        let (status, _) = server
-            .call(
-                "POST",
-                "/listeners",
-                Some(serde_json::json!({
-                    "name": "put-opts",
-                    "type": "tcp",
-                    "bind": "127.0.0.1:11896",
-                })),
-            )
-            .await;
-        assert_eq!(status, 200);
         // Supported values apply and round-trip.
         let (status, updated) = server
             .call(
                 "PUT",
-                "/listeners/tcp:put-opts",
+                "/listeners/tcp:default",
                 Some(serde_json::json!({
                     "zone": "default",
                     "mountpoint": "",
@@ -2379,7 +2302,7 @@ mod tests {
         let (status, denied) = server
             .call(
                 "PUT",
-                "/listeners/tcp:put-opts",
+                "/listeners/tcp:default",
                 Some(serde_json::json!({ "zone": "east" })),
             )
             .await;
@@ -2387,12 +2310,12 @@ mod tests {
         let (status, denied) = server
             .call(
                 "PUT",
-                "/listeners/tcp:put-opts",
+                "/listeners/tcp:default",
                 Some(serde_json::json!({ "bytes_rate": "1KB/s" })),
             )
             .await;
         assert_eq!(status, 400, "limiter fails: {denied}");
-        let (status, kept) = server.call("GET", "/listeners/tcp:put-opts", None).await;
+        let (status, kept) = server.call("GET", "/listeners/tcp:default", None).await;
         assert_eq!(status, 200);
         assert_eq!(kept["zone"], serde_json::json!("default"));
         assert_eq!(kept["tcp_options"]["backlog"], serde_json::json!(4096));

@@ -8,7 +8,7 @@ use super::*;
 #[tokio::test]
 async fn mn12_subscription_quota_codes_by_protocol_version() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
-        let kernel = spawn_kernel("").await;
+        let kernel = spawn_kernel("[session]\nmax_subscriptions = 0\n").await;
         let mut v4 = dial_mqtt(kernel.mqtt_port).await;
         send_mqtt(&mut v4, &mqtt_connect_packet("mn12-v4-fill")).await;
         let (head, body) = recv_mqtt(&mut v4).await;

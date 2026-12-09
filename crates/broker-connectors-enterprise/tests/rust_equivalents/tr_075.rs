@@ -150,3 +150,113 @@ async fn tr_075_mssql_update_reconnect() {
     assert_eq!(sink.sent_records(), 1);
     assert_eq!(sink.buffered_rows(), 0);
 }
+
+#[tokio::test]
+async fn tr_075_mssql_update_invalid_sql_template_rejected() {
+    let (base_url, state) = start_server().await;
+    let token = mint_admin_key(&state);
+    let client = http_client();
+
+    let create_conn = client
+        .post(format!("{base_url}/api/v5/connectors"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "type": "mssql",
+            "name": "tr075-upd-conn",
+            "server": "127.0.0.1:1433",
+            "database": "telemetry",
+            "username": "sa",
+            "password": "secret"
+        }))
+        .send()
+        .await
+        .expect("create mssql connector");
+    assert_eq!(create_conn.status(), StatusCode::CREATED);
+
+    let valid_sql = "UPDATE t_mqtt_msg SET payload = $5 WHERE topic = $2";
+    let create_action = client
+        .post(format!("{base_url}/api/v5/actions"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "type": "mssql",
+            "name": "tr075-upd-act",
+            "connector": "tr075-upd-conn",
+            "parameters": {
+                "sql": valid_sql
+            }
+        }))
+        .send()
+        .await
+        .expect("create mssql action");
+    assert_eq!(create_action.status(), StatusCode::CREATED);
+
+    let invalid_templates = [
+        "UPDATE t_mqtt_msg SET payload = $5 WHERE topic = $2; DROP TABLE t_mqtt_msg",
+        "UPDATE t_mqtt_msg SET payload = $5 WHERE topic = $2 -- trailing comment",
+        "UPDATE t_mqtt_msg SET payload = $5 /* block comment */ WHERE topic = $2",
+        "UPDATE t_mqtt_msg SET payload = $5\0 WHERE topic = $2",
+    ];
+
+    for (idx, bad_sql) in invalid_templates.iter().enumerate() {
+        let put_res = client
+            .put(format!("{base_url}/api/v5/actions/mssql:tr075-upd-act"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "type": "mssql",
+                "connector": "tr075-upd-conn",
+                "parameters": {
+                    "sql": bad_sql
+                }
+            }))
+            .send()
+            .await
+            .expect("send invalid mssql action update");
+        assert_eq!(
+            put_res.status(),
+            StatusCode::BAD_REQUEST,
+            "PUT /api/v5/actions must reject invalid UPDATE SQL template #{idx}: {bad_sql:?}"
+        );
+
+        let v1_res = client
+            .post(format!("{base_url}/api/v1/connectors"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "id": format!("tr075-bad-upd-{idx}"),
+                "kind": "mssql",
+                "config": {
+                    "host": "127.0.0.1",
+                    "port": 1433,
+                    "database": "telemetry",
+                    "table_template": "dbo.SensorEvents",
+                    "auth": {
+                        "type": "sql_password",
+                        "username": "sa",
+                        "password": "secret"
+                    },
+                    "query_mode": {
+                        "mode": "customupsert",
+                        "sql_template": bad_sql
+                    }
+                }
+            }))
+            .send()
+            .await
+            .expect("send invalid v1 mssql connector");
+        assert_eq!(
+            v1_res.status(),
+            StatusCode::BAD_REQUEST,
+            "POST /api/v1/connectors must reject invalid UPDATE SQL template #{idx}: {bad_sql:?}"
+        );
+    }
+
+    // Stored action keeps its original valid SQL template after rejected updates.
+    let get_res = client
+        .get(format!("{base_url}/api/v5/actions/mssql:tr075-upd-act"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("get stored mssql action");
+    assert_eq!(get_res.status(), StatusCode::OK);
+    let body: serde_json::Value = get_res.json().await.expect("stored action json");
+    assert_eq!(body["parameters"]["sql"], json!(valid_sql));
+}

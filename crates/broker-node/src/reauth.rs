@@ -31,8 +31,10 @@ pub const RC_REAUTHENTICATE: u8 = 0x19;
 pub const RC_CONTINUE_AUTHENTICATION: u8 = 0x18;
 /// Reason code that reports success.
 pub const RC_SUCCESS: u8 = 0x00;
+/// Reason code for a protocol error.
+pub const RC_PROTOCOL_ERROR: u8 = 0x82;
 /// Reason code for a bad authentication method.
-pub const RC_BAD_AUTH_METHOD: u8 = 0x82;
+pub const RC_BAD_AUTH_METHOD: u8 = 0x8C;
 /// Reason code for a failed credential or a deadline.
 pub const RC_NOT_AUTHORIZED: u8 = 0x87;
 
@@ -94,17 +96,17 @@ pub async fn handle(
         RC_REAUTHENTICATE => {
             if session.is_some() {
                 return Outcome::Reject {
-                    reason: RC_BAD_AUTH_METHOD,
+                    reason: RC_PROTOCOL_ERROR,
                 };
             }
             let Some(negotiated) = method_at_connect else {
                 return Outcome::Reject {
-                    reason: RC_BAD_AUTH_METHOD,
+                    reason: RC_PROTOCOL_ERROR,
                 };
             };
             let Some(method) = auth.properties.auth_method.as_deref() else {
                 return Outcome::Reject {
-                    reason: RC_BAD_AUTH_METHOD,
+                    reason: RC_PROTOCOL_ERROR,
                 };
             };
             if !same_method(method, negotiated) {
@@ -137,12 +139,12 @@ pub async fn handle(
         RC_CONTINUE_AUTHENTICATION => {
             let Some(negotiated) = method_at_connect else {
                 return Outcome::Reject {
-                    reason: RC_BAD_AUTH_METHOD,
+                    reason: RC_PROTOCOL_ERROR,
                 };
             };
             let Some(method) = auth.properties.auth_method.as_deref() else {
                 return Outcome::Reject {
-                    reason: RC_BAD_AUTH_METHOD,
+                    reason: RC_PROTOCOL_ERROR,
                 };
             };
             if !same_method(method, SCRAM_METHOD) || !same_method(method, negotiated) {
@@ -152,7 +154,7 @@ pub async fn handle(
             }
             let Some(pending) = session.take() else {
                 return Outcome::Reject {
-                    reason: RC_BAD_AUTH_METHOD,
+                    reason: RC_PROTOCOL_ERROR,
                 };
             };
             let State::Scram(state) = pending.state;
@@ -167,7 +169,7 @@ pub async fn handle(
             .await
         }
         _ => Outcome::Reject {
-            reason: RC_BAD_AUTH_METHOD,
+            reason: RC_PROTOCOL_ERROR,
         },
     }
 }

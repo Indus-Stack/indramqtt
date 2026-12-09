@@ -2,10 +2,11 @@ use super::support::*;
 
 const KEEP_ALIVE_SECS: u16 = 60;
 
-async fn assert_v5_malformed_packet_rejected(
+async fn assert_v5_packet_rejected(
     kernel_tag: &str,
     client_id: &str,
     packets: &[&[u8]],
+    expected_reason: u8,
     label: &str,
 ) {
     let kernel = spawn_kernel(kernel_tag, None).await;
@@ -26,8 +27,8 @@ async fn assert_v5_malformed_packet_rejected(
         );
         assert_eq!(
             d_body,
-            vec![0x82],
-            "{label}: DISCONNECT reason code must be 0x82 Protocol Error"
+            vec![expected_reason],
+            "{label}: DISCONNECT reason code must be {expected_reason:#04x}"
         );
 
         let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
@@ -56,10 +57,11 @@ async fn ta_074_subscribe_invalid_fixed_header_flags() {
     let p3: &[u8] = &[
         0x88, 13, 0, 1, 0, 0, 7, b't', b'o', b'p', b'i', b'd', b'/', b'#', 0x1D,
     ];
-    assert_v5_malformed_packet_rejected(
+    assert_v5_packet_rejected(
         "ta074-sub-flags",
         "ta074-sub-flags-c",
         &[p0, p1, p2, p3],
+        0x82,
         "subscribe-invalid-fixed-header-flags",
     )
     .await;
@@ -71,10 +73,11 @@ async fn ta_074_subscribe_invalid_fixed_header_flags() {
 #[tokio::test]
 async fn ta_074_subscribe_missing_property_length() {
     let packet: &[u8] = &[0x82, 2, 0, 1];
-    assert_v5_malformed_packet_rejected(
+    assert_v5_packet_rejected(
         "ta074-sub-prop-miss",
         "ta074-sub-prop-miss-c",
         &[packet],
+        0x81,
         "subscribe-missing-property-length",
     )
     .await;
@@ -86,10 +89,11 @@ async fn ta_074_subscribe_missing_property_length() {
 #[tokio::test]
 async fn ta_074_subscribe_negative_property_length() {
     let packet: &[u8] = &[0x82, 3, 0, 1, 0xFF];
-    assert_v5_malformed_packet_rejected(
+    assert_v5_packet_rejected(
         "ta074-sub-prop-neg",
         "ta074-sub-prop-neg-c",
         &[packet],
+        0x81,
         "subscribe-negative-property-length",
     )
     .await;
@@ -101,10 +105,11 @@ async fn ta_074_subscribe_negative_property_length() {
 #[tokio::test]
 async fn ta_074_subscribe_property_length_exceeds_remaining() {
     let packet: &[u8] = &[0x82, 3, 0, 1, 5];
-    assert_v5_malformed_packet_rejected(
+    assert_v5_packet_rejected(
         "ta074-sub-prop-short",
         "ta074-sub-prop-short-c",
         &[packet],
+        0x81,
         "subscribe-property-length-exceeds-remaining",
     )
     .await;
@@ -116,10 +121,11 @@ async fn ta_074_subscribe_property_length_exceeds_remaining() {
 #[tokio::test]
 async fn ta_074_subscribe_remaining_length_too_short() {
     let packet: &[u8] = &[0x82, 1, 0];
-    assert_v5_malformed_packet_rejected(
+    assert_v5_packet_rejected(
         "ta074-sub-rem-short",
         "ta074-sub-rem-short-c",
         &[packet],
+        0x81,
         "subscribe-remaining-length-too-short",
     )
     .await;
@@ -133,10 +139,11 @@ async fn ta_074_unsubscribe_user_property_key_invalid_utf8() {
     let packet: &[u8] = &[
         0xA2, 17, 0, 1, 14, 0x26, 0, 4, b't', b'e', b's', 0xFF, 0, 5, b'v', b'a', b'l', b'u', b'e',
     ];
-    assert_v5_malformed_packet_rejected(
+    assert_v5_packet_rejected(
         "ta074-unsub-k-utf8",
         "ta074-unsub-k-utf8-c",
         &[packet],
+        0x81,
         "unsubscribe-user-property-key-invalid-utf8",
     )
     .await;
@@ -150,10 +157,11 @@ async fn ta_074_unsubscribe_user_property_key_too_short() {
     let packet: &[u8] = &[
         0xA2, 16, 0, 1, 13, 0x26, 0, 4, b't', b'e', b's', 0, 5, b'v', b'a', b'l', b'u', b'e',
     ];
-    assert_v5_malformed_packet_rejected(
+    assert_v5_packet_rejected(
         "ta074-unsub-k-short",
         "ta074-unsub-k-short-c",
         &[packet],
+        0x81,
         "unsubscribe-user-property-key-too-short",
     )
     .await;
@@ -165,10 +173,11 @@ async fn ta_074_unsubscribe_user_property_key_too_short() {
 #[tokio::test]
 async fn ta_074_unsubscribe_user_property_truncated_header() {
     let packet: &[u8] = &[0xA2, 5, 0, 1, 2, 0x26, 0];
-    assert_v5_malformed_packet_rejected(
+    assert_v5_packet_rejected(
         "ta074-unsub-prop-short",
         "ta074-unsub-prop-short-c",
         &[packet],
+        0x81,
         "unsubscribe-user-property-truncated-header",
     )
     .await;
@@ -182,10 +191,11 @@ async fn ta_074_unsubscribe_user_property_value_invalid_utf8() {
     let packet: &[u8] = &[
         0xA2, 17, 0, 1, 14, 0x26, 0, 4, b't', b'e', b's', b't', 0, 5, b'v', b'a', b'l', b'u', 0xFF,
     ];
-    assert_v5_malformed_packet_rejected(
+    assert_v5_packet_rejected(
         "ta074-unsub-v-utf8",
         "ta074-unsub-v-utf8-c",
         &[packet],
+        0x81,
         "unsubscribe-user-property-value-invalid-utf8",
     )
     .await;
@@ -199,10 +209,11 @@ async fn ta_074_unsubscribe_user_property_value_too_short() {
     let packet: &[u8] = &[
         0xA2, 16, 0, 1, 13, 0x26, 0, 4, b't', b'e', b's', b't', 0, 5, b'v', b'a', b'l', b'u',
     ];
-    assert_v5_malformed_packet_rejected(
+    assert_v5_packet_rejected(
         "ta074-unsub-v-short",
         "ta074-unsub-v-short-c",
         &[packet],
+        0x81,
         "unsubscribe-user-property-value-too-short",
     )
     .await;

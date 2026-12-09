@@ -610,3 +610,186 @@ async fn ta_024_recv_packet_sizes_individual_batched_chunked() {
 
     kernel.finish().await;
 }
+
+#[tokio::test]
+async fn t_redispatch_qos1_no_ack() {
+    let kernel = spawn_kernel("ta-024-redisp-noack", None).await;
+    let share = "$share/ta24noackgrp/ta24/sh/noack";
+
+    let mut sub1 = dial(kernel.mqtt_port).await;
+    send(&mut sub1, &connect5("ta24-na-s1", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub1).await.0 & 0xF0, 0x20);
+    send(&mut sub1, &subscribe_v5(1, &[(share, 1)], 0)).await;
+    assert_eq!(recv(&mut sub1).await.0, 0x90);
+
+    let mut sub2 = dial(kernel.mqtt_port).await;
+    send(&mut sub2, &connect5("ta24-na-s2", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub2).await.0 & 0xF0, 0x20);
+    send(&mut sub2, &subscribe_v5(1, &[(share, 1)], 0)).await;
+    assert_eq!(recv(&mut sub2).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta24-na-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+
+    send(
+        &mut pub_sock,
+        &publish5("ta24/sh/noack", 1, 1, false, None, b"q1-unacked"),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x40);
+
+    let got1 = tokio::time::timeout(Duration::from_millis(400), read_mqtt_packet(&mut sub1)).await;
+    if let Ok(Ok((dh, db))) = got1 {
+        assert_eq!(parse_publish5(dh, &db).payload, b"q1-unacked");
+        drop(sub1);
+        let (dh2, db2) = recv(&mut sub2).await;
+        let p2 = parse_publish5(dh2, &db2);
+        assert_eq!(p2.payload, b"q1-unacked");
+        send(&mut sub2, &ack(0x40, p2.packet_id)).await;
+    } else {
+        let (dh, db) = recv(&mut sub2).await;
+        assert_eq!(parse_publish5(dh, &db).payload, b"q1-unacked");
+        drop(sub2);
+        let (dh1, db1) = recv(&mut sub1).await;
+        let p1 = parse_publish5(dh1, &db1);
+        assert_eq!(p1.payload, b"q1-unacked");
+        send(&mut sub1, &ack(0x40, p1.packet_id)).await;
+    }
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_redispatch_qos1_with_ack() {
+    let kernel = spawn_kernel("ta-024-redisp-ack", None).await;
+    let share = "$share/ta24ackgrp/ta24/sh/withack";
+
+    let mut sub1 = dial(kernel.mqtt_port).await;
+    send(
+        &mut sub1,
+        &connect5_with_props("ta24-wa-s1", false, 60, &[17, 0, 0, 1, 0x2C]),
+    )
+    .await;
+    assert_eq!(recv(&mut sub1).await.0 & 0xF0, 0x20);
+    send(&mut sub1, &subscribe_v5(1, &[(share, 1)], 0)).await;
+    assert_eq!(recv(&mut sub1).await.0, 0x90);
+
+    let mut sub2 = dial(kernel.mqtt_port).await;
+    send(
+        &mut sub2,
+        &connect5_with_props("ta24-wa-s2", false, 60, &[17, 0, 0, 1, 0x2C]),
+    )
+    .await;
+    assert_eq!(recv(&mut sub2).await.0 & 0xF0, 0x20);
+    send(&mut sub2, &subscribe_v5(1, &[(share, 1)], 0)).await;
+    assert_eq!(recv(&mut sub2).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta24-wa-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+
+    send(
+        &mut pub_sock,
+        &publish5("ta24/sh/withack", 1, 1, false, None, b"sticky-unacked"),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x40);
+
+    let got1 = tokio::time::timeout(Duration::from_millis(400), read_mqtt_packet(&mut sub1)).await;
+    if let Ok(Ok((dh, db))) = got1 {
+        assert_eq!(parse_publish5(dh, &db).payload, b"sticky-unacked");
+        send(&mut sub1, &[0xE0, 0x00]).await;
+        let (dh2, db2) = recv(&mut sub2).await;
+        let p2 = parse_publish5(dh2, &db2);
+        assert_eq!(p2.payload, b"sticky-unacked");
+        send(&mut sub2, &ack(0x40, p2.packet_id)).await;
+    } else {
+        let (dh, db) = recv(&mut sub2).await;
+        assert_eq!(parse_publish5(dh, &db).payload, b"sticky-unacked");
+        send(&mut sub2, &[0xE0, 0x00]).await;
+        let (dh1, db1) = recv(&mut sub1).await;
+        let p1 = parse_publish5(dh1, &db1);
+        assert_eq!(p1.payload, b"sticky-unacked");
+        send(&mut sub1, &ack(0x40, p1.packet_id)).await;
+    }
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_session_kicked() {
+    let kernel = boot_kernel("ta-024-kicked", None, "[session]\nmax_qos1_inflight = 1\n").await;
+    let share = "$share/ta24kickgrp/ta24/sh/kick";
+
+    let mut sub1 = dial(kernel.mqtt_port).await;
+    send(&mut sub1, &connect5("ta24-kick-s1", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub1).await.0 & 0xF0, 0x20);
+    send(&mut sub1, &subscribe_v5(1, &[(share, 2)], 0)).await;
+    assert_eq!(recv(&mut sub1).await.0, 0x90);
+
+    let mut sub2 = dial(kernel.mqtt_port).await;
+    send(&mut sub2, &connect5("ta24-kick-s2", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub2).await.0 & 0xF0, 0x20);
+    send(&mut sub2, &subscribe_v5(1, &[(share, 2)], 0)).await;
+    assert_eq!(recv(&mut sub2).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta24-kick-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+
+    send(
+        &mut pub_sock,
+        &publish5("ta24/sh/kick", 1, 2, false, None, b"kick-q2-1"),
+    )
+    .await;
+    let (_, ab1) = recv(&mut pub_sock).await;
+    send(
+        &mut pub_sock,
+        &ack(0x62, u16::from_be_bytes([ab1[0], ab1[1]])),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x70);
+
+    let http = reqwest::Client::new();
+    let got1 = tokio::time::timeout(Duration::from_millis(400), read_mqtt_packet(&mut sub1)).await;
+    let (kicked_id, survivor) = if let Ok(Ok((dh, db))) = got1 {
+        assert_eq!(parse_publish5(dh, &db).payload, b"kick-q2-1");
+        ("ta24-kick-s1", &mut sub2)
+    } else {
+        let (dh, db) = recv(&mut sub2).await;
+        assert_eq!(parse_publish5(dh, &db).payload, b"kick-q2-1");
+        ("ta24-kick-s2", &mut sub1)
+    };
+
+    let resp = http
+        .delete(format!(
+            "http://127.0.0.1:{}/api/v5/clients/{kicked_id}",
+            kernel.api_port
+        ))
+        .bearer_auth(API_KEY)
+        .send()
+        .await
+        .expect("kick request");
+    assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
+
+    // Subsequent QoS 2 message delivers cleanly to the remaining group member.
+    send(
+        &mut pub_sock,
+        &publish5("ta24/sh/kick", 2, 2, false, None, b"kick-q2-2"),
+    )
+    .await;
+    let (_, ab2) = recv(&mut pub_sock).await;
+    send(
+        &mut pub_sock,
+        &ack(0x62, u16::from_be_bytes([ab2[0], ab2[1]])),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x70);
+
+    let (dh_surv, db_surv) = recv(survivor).await;
+    let p_surv = parse_publish5(dh_surv, &db_surv);
+    assert_eq!(p_surv.payload, b"kick-q2-2");
+    send(survivor, &ack(0x50, p_surv.packet_id)).await;
+    assert_eq!(recv(survivor).await.0 & 0xF0, 0x60);
+    send(survivor, &ack(0x70, p_surv.packet_id)).await;
+    kernel.finish().await;
+}

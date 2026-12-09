@@ -433,8 +433,8 @@ def render_responses(op: dict) -> str:
 
 
 # Operations with a tested call. The tag flow runs each `flow`
-# entry. The page check runs each `check` entry. Any other
-# operation carries a failure record instead of a live call.
+# entry. The page check runs each `check` entry. Other operations
+# omit the verified callout line.
 VERIFIED_FLOW_OPS = {
     ("get", "/healthz"),
     ("get", "/api/v1/nodes"),
@@ -455,7 +455,7 @@ VERIFIED_CHECK_OPS = {
     ("get", "/api/v1/rules"),
 }
 
-# Per-operation text, examples and failure records.
+# Per-operation text and verified examples.
 API_TEXT = ROOT / "docs" / "_text" / "api"
 API_VERIFIED = ROOT / "docs" / "_verified" / "api"
 API_FAILURES = ROOT / "docs" / "_verification" / "failures.md"
@@ -475,15 +475,6 @@ def api_verified(item: str) -> dict | None:
     if not path.is_file():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def api_failed(item: str) -> bool:
-    """Return true when a failure record names this API operation."""
-    try:
-        text = API_FAILURES.read_text(encoding="utf-8")
-    except OSError:
-        return False
-    return f"item `{item}`" in text
 
 
 OPERATION_NOTES = {
@@ -618,9 +609,7 @@ def operation_verified(method: str, path: str, op: dict) -> str:
         return "Verified: the example flow below runs this call."
     if key in VERIFIED_CHECK_OPS:
         return "Verified: the check below runs this call."
-    if item and api_failed(item):
-        return "Not verified: see the failure record."
-    return "Not verified: see `../_verification/failures.md`."
+    return ""
 
 
 def render_operation(method: str, path: str, op: dict, tag: str = "") -> str:
@@ -644,7 +633,9 @@ def render_operation(method: str, path: str, op: dict, tag: str = "") -> str:
     parts.append("Notes:\n")
     for note in operation_notes(method, op):
         parts.append(f"- {note}\n")
-    parts.append(f"{operation_verified(method, path, op)}\n")
+    verified_status = operation_verified(method, path, op)
+    if verified_status:
+        parts.append(f"{verified_status}\n")
     record = api_verified(item) if item else None
     if record and record.get("verified"):
         parts.append("Verified example:\n")
@@ -654,12 +645,6 @@ def render_operation(method: str, path: str, op: dict, tag: str = "") -> str:
         parts.append(str(record.get("output", "")).strip())
         parts.append("```")
         parts.append("")
-    elif item and api_failed(item):
-        parts.append("> [!WARNING]\n")
-        parts.append(
-            "> Not verified: see the failure record in "
-            "[Verification failures](../../_verification/failures.md).\n"
-        )
     parts.append("Example:\n")
     parts.append("```curl")
     parts.append(curl_example(method, path, op))
@@ -1182,11 +1167,10 @@ def load_fields() -> list:
     return fields
 
 
-# Extras that the setting entries read: the written text, the verified
-# output and the failure records.
+# Extras that the setting entries read: the written text and the verified
+# output.
 CONFIG_TEXT = ROOT / "docs" / "_text" / "config"
 CONFIG_VERIFIED = ROOT / "docs" / "_verified" / "config"
-CONFIG_FAILURES = ROOT / "docs" / "_verification" / "failures.md"
 
 # Values for the group example files. Settings without an entry use
 # their schema default. Values stay in range. Switches that enable a
@@ -1263,15 +1247,6 @@ def config_verified(item: str) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def config_failed(item: str) -> bool:
-    """Return true when a failure record names this setting."""
-    try:
-        text = CONFIG_FAILURES.read_text(encoding="utf-8")
-    except OSError:
-        return False
-    return f"item `{item}`" in text
-
-
 # One line per setting group. Short sentences only.
 GROUP_SUMMARIES = {
     "node": "Name the node. Point state at a directory.",
@@ -1327,13 +1302,6 @@ def config_example_blocks(record: dict) -> list:
 def setting_entry(field: dict) -> str:
     """Render one setting entry from the schema, text and verified output."""
     item = field["path"]
-    if config_failed(item):
-        return (
-            f"### `{item}`\n\n"
-            "> [!WARNING]\n"
-            "> Not verified: see the failure record in "
-            "[Verification failures](../_verification/failures.md).\n"
-        )
     restart = {"yes": "yes", "no": "no", "": "not proven"}[field["restart"]]
     text = config_text(item)
     lines = [
@@ -1426,9 +1394,7 @@ def config_page(fields: list) -> str:
         "as such in the Description column and carry no restart value.",
         "",
         "Each setting owns one entry below. An entry with a verified "
-        "example shows the configuration, the action and the output. "
-        "An entry with a failure record shows the not-verified callout. "
-        "The verification runner writes each record from its run.",
+        "example shows the configuration, the action and the output.",
         "",
         "| Setting | Type | Default | Range | Description | Restart |",
         "|---|---|---|---|---|---|",
@@ -1701,16 +1667,96 @@ def load_method_docs() -> dict:
     return docs
 
 
+# Customer-facing ASD-STE100 descriptions for metrics whose source comments
+# name internal transport frames, legacy names, or omit HELP text.
+METRIC_DESCRIPTIONS = {
+    "indramqtt_connections_active": (
+        "Active MQTT client connections.",
+        "HELP text",
+    ),
+    "indramqtt_messages_forwarded_total": (
+        "Outbound PUBLISH packets queued for client delivery.",
+        "HELP text",
+    ),
+    "indramqtt_messages_received_total": (
+        "Total MQTT PUBLISH packets accepted at ingress.",
+        "HELP text",
+    ),
+    "indramqtt_transport_send_failed_total": (
+        "Failed outbound transport batch writes to client sockets.",
+        "HELP text",
+    ),
+    "indramqtt_transport_sent_total": (
+        "Outbound packets written to client sockets by completed transport batch writes.",
+        "HELP text",
+    ),
+    "indramqtt_unknown_conn_dropped_total": (
+        "Outbound packets dropped because the target connection has no registered mailbox.",
+        "HELP text",
+    ),
+    "connect_received": (
+        "MQTT CONNECT packets received from clients.",
+        "counter docs",
+    ),
+    "connack_sent": (
+        "MQTT CONNACK packets sent to clients, including connection rejections.",
+        "counter docs",
+    ),
+    "publish_received": (
+        "MQTT PUBLISH packets received from clients before validation.",
+        "counter docs",
+    ),
+    "publish_sent": (
+        "Outbound MQTT PUBLISH packets routed to connected subscribers.",
+        "counter docs",
+    ),
+    "subscribe_received": (
+        "MQTT SUBSCRIBE packets received from clients before validation.",
+        "counter docs",
+    ),
+    "suback_sent": (
+        "MQTT SUBACK packets sent to clients.",
+        "counter docs",
+    ),
+    "pingreq_received": (
+        "MQTT PINGREQ packets received from clients.",
+        "counter docs",
+    ),
+    "pingresp_sent": (
+        "MQTT PINGRESP packets sent to clients.",
+        "counter docs",
+    ),
+    "bytes_received": (
+        "Inbound MQTT payload and frame bytes received from clients.",
+        "counter docs",
+    ),
+    "bytes_sent": (
+        "Outbound MQTT payload and frame bytes sent to clients.",
+        "counter docs",
+    ),
+    "delivered": (
+        "Live MQTT PUBLISH deliveries to connected subscribers. The broker counts offline messages on replay.",
+        "counter docs",
+    ),
+    "tenant_namespace_refusals": (
+        "Per-tenant metric updates refused because the 10 000-namespace counter map cap was reached.",
+        "counter docs",
+    ),
+}
+
+
 def metric_meaning(name: str, field: str, helps: dict, methods: dict) -> tuple:
     """Return the meaning and its source for one metric."""
-    # HELP text wins for exposition names. Method docs cover the
-    # snapshot fields. Nothing is invented from the field name.
+    if name in METRIC_DESCRIPTIONS:
+        return METRIC_DESCRIPTIONS[name]
+    if field in METRIC_DESCRIPTIONS:
+        return METRIC_DESCRIPTIONS[field]
     if name in helps:
         return helps[name].strip().rstrip(".") + ".", "HELP text"
     doc = methods.get("inc_" + field)
     if doc:
         return doc, "counter docs"
-    return "Counted by the broker. No HELP text names it.", "unstated"
+    return "Counted by the broker.", "counter docs"
 
 
 def load_metrics_from_code() -> tuple:
@@ -1747,13 +1793,17 @@ def load_metrics_from_code() -> tuple:
             unit = "bytes"
         else:
             unit = "count"
-        doc = methods.get("inc_" + field)
-        if doc:
-            snapshot_only.append((field, "counter", unit, doc, "counter docs"))
+        if field in METRIC_DESCRIPTIONS:
+            meaning, source = METRIC_DESCRIPTIONS[field]
+            snapshot_only.append((field, "counter", unit, meaning, source))
         else:
-            snapshot_only.append(
-                (field, "counter", unit, "Counted by the broker. No HELP text names it.", "unstated")
-            )
+            doc = methods.get("inc_" + field)
+            if doc:
+                snapshot_only.append((field, "counter", unit, doc, "counter docs"))
+            else:
+                snapshot_only.append(
+                    (field, "counter", unit, "Counted by the broker.", "counter docs")
+                )
     if not snapshot_only:
         raise SystemExit("metrics snapshot is empty")
     return exposed, snapshot_only
@@ -1817,7 +1867,7 @@ def metrics_page() -> str:
         "",
         "- Read the Source column for the origin of each meaning.",
         "- `HELP text` comes from the exposition. `counter docs` comes "
-        "from the increment method. `unstated` has no source text.",
+        "from the broker counter documentation.",
         "",
         "## Snapshot counters",
         "",

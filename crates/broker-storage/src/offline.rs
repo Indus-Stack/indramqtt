@@ -139,6 +139,8 @@ pub struct OfflineRecord {
     /// MQTT 5.0 Message Expiry Interval in seconds. `None` means the
     /// message never expires.
     pub message_expiry_interval: Option<u32>,
+    /// MQTT 5.0 PUBLISH properties persisted across offline replay.
+    pub v5_props: crate::StoredV5Props,
 }
 
 /// Durable per-session offline queue backing.
@@ -662,6 +664,33 @@ fn encode_record(record: &OfflineRecord) -> Vec<u8> {
     out.extend_from_slice(topic);
     out.extend_from_slice(&(record.payload.len() as u32).to_le_bytes());
     out.extend_from_slice(&record.payload);
+    if !record.v5_props.is_empty() {
+        out.push(record.v5_props.payload_format);
+        let push_opt = |dst: &mut Vec<u8>, opt: Option<&[u8]>| match opt {
+            Some(b) => {
+                dst.push(1u8);
+                dst.extend_from_slice(&(b.len() as u32).to_le_bytes());
+                dst.extend_from_slice(b);
+            }
+            None => dst.push(0u8),
+        };
+        push_opt(
+            &mut out,
+            record.v5_props.content_type.as_deref().map(str::as_bytes),
+        );
+        push_opt(
+            &mut out,
+            record.v5_props.response_topic.as_deref().map(str::as_bytes),
+        );
+        push_opt(&mut out, record.v5_props.correlation_data.as_deref());
+        out.extend_from_slice(&(record.v5_props.user_properties.len() as u32).to_le_bytes());
+        for (k, v) in &record.v5_props.user_properties {
+            out.extend_from_slice(&(k.len() as u32).to_le_bytes());
+            out.extend_from_slice(k.as_bytes());
+            out.extend_from_slice(&(v.len() as u32).to_le_bytes());
+            out.extend_from_slice(v.as_bytes());
+        }
+    }
     out
 }
 
@@ -695,6 +724,58 @@ fn decode_record(bytes: &[u8]) -> Option<OfflineRecord> {
         return None;
     }
     let payload_bytes = take(&mut pos, payload_len)?;
+    let v5_props = if pos < bytes.len() {
+        let payload_format = *take(&mut pos, 1)?.first()?;
+        if payload_format > 1 {
+            return None;
+        }
+        let read_opt = |pos: &mut usize| -> Option<Option<Vec<u8>>> {
+            let present = *take(pos, 1)?.first()?;
+            match present {
+                0 => Some(None),
+                1 => {
+                    let len = u32::from_le_bytes(take(pos, 4)?.try_into().ok()?) as usize;
+                    let data = take(pos, len)?;
+                    Some(Some(data.to_vec()))
+                }
+                _ => None,
+            }
+        };
+        let content_type = match read_opt(&mut pos)? {
+            Some(b) => Some(String::from_utf8(b).ok()?),
+            None => None,
+        };
+        let response_topic = match read_opt(&mut pos)? {
+            Some(b) => Some(String::from_utf8(b).ok()?),
+            None => None,
+        };
+        let correlation_data = read_opt(&mut pos)?;
+        let user_count = u32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?) as usize;
+        if user_count > bytes.len().saturating_sub(pos) / 8 {
+            return None;
+        }
+        let mut user_properties = Vec::with_capacity(user_count);
+        for _ in 0..user_count {
+            let k_len = u32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?) as usize;
+            let k = std::str::from_utf8(take(&mut pos, k_len)?)
+                .ok()?
+                .to_string();
+            let v_len = u32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?) as usize;
+            let v = std::str::from_utf8(take(&mut pos, v_len)?)
+                .ok()?
+                .to_string();
+            user_properties.push((k, v));
+        }
+        crate::StoredV5Props {
+            payload_format,
+            content_type,
+            response_topic,
+            correlation_data,
+            user_properties,
+        }
+    } else {
+        crate::StoredV5Props::default()
+    };
     if pos != bytes.len() {
         return None;
     }
@@ -713,6 +794,7 @@ fn decode_record(bytes: &[u8]) -> Option<OfflineRecord> {
         } else {
             Some(expiry)
         },
+        v5_props,
     })
 }
 
@@ -805,6 +887,7 @@ mod tests {
             payload: Bytes::from(vec![i]),
             publish_at_ms: Some(1_700_000_000_000 + u64::from(i)),
             message_expiry_interval: None,
+            v5_props: crate::StoredV5Props::default(),
         }
     }
 
@@ -946,6 +1029,38 @@ mod tests {
                 ("tenant-b".to_string(), "dup".to_string()),
             ]
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn offline_record_round_trips_v5_props_in_order() {
+        let dir = unique_dir("v5-props");
+        let store = OfflineQueueStore::open(&dir).expect("open");
+        let props = crate::StoredV5Props {
+            payload_format: 1,
+            content_type: Some("application/json".to_string()),
+            response_topic: Some("reply/offline".to_string()),
+            correlation_data: Some(vec![1, 2, 3, 4]),
+            user_properties: vec![
+                ("k".to_string(), "first".to_string()),
+                ("k".to_string(), "second".to_string()),
+                ("trace".to_string(), "xyz".to_string()),
+            ],
+        };
+        let rec = OfflineRecord {
+            topic: Topic::new("offline/v5").unwrap(),
+            qos: QoS::AtLeastOnce,
+            retain: false,
+            payload: Bytes::from_static(b"hello"),
+            publish_at_ms: Some(1_700_000_000_000),
+            message_expiry_interval: Some(300),
+            v5_props: props.clone(),
+        };
+        store.append("c-v5", &rec).expect("append");
+        let (loaded, torn) = store.load("c-v5");
+        assert_eq!(torn, 0);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].v5_props, props);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

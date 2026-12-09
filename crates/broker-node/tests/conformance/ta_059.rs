@@ -1,8 +1,9 @@
 use super::support::*;
 
-fn raw_connect5_with_will(
+fn raw_connect5_with_will_props(
     client_id: &str,
     connect_flags: u8,
+    connect_props: &[u8],
     will_props: &[u8],
     will_tail: &[u8],
 ) -> Vec<u8> {
@@ -17,8 +18,9 @@ fn raw_connect5_with_will(
         connect_flags,
         0x00,
         0x00,
-        0x00,
     ];
+    rest.extend_from_slice(&varint(connect_props.len() as u32));
+    rest.extend_from_slice(connect_props);
     rest.extend_from_slice(&mqtt_str(client_id));
     rest.extend_from_slice(will_props);
     rest.extend_from_slice(will_tail);
@@ -26,6 +28,15 @@ fn raw_connect5_with_will(
     packet.extend_from_slice(&rl(rest.len()));
     packet.extend_from_slice(&rest);
     packet
+}
+
+fn raw_connect5_with_will(
+    client_id: &str,
+    connect_flags: u8,
+    will_props: &[u8],
+    will_tail: &[u8],
+) -> Vec<u8> {
+    raw_connect5_with_will_props(client_id, connect_flags, &[], will_props, will_tail)
 }
 
 /// A client sends an MQTT 5 CONNECT whose will properties length exceeds the remaining packet bytes.
@@ -428,7 +439,13 @@ async fn ta_059_disconnect_big_packet_accepted() {
     let mut client = dial(kernel.mqtt_port).await;
     let mut will_tail = mqtt_str("ta59/big-disc");
     will_tail.extend_from_slice(&mqtt_str("should-not-publish"));
-    let conn = raw_connect5_with_will("ta59-disc-big-cli", 0x0E, &[0x00], &will_tail);
+    let conn = raw_connect5_with_will_props(
+        "ta59-disc-big-cli",
+        0x0E,
+        &[0x11, 0, 0, 0, 60],
+        &[0x00],
+        &will_tail,
+    );
     send(&mut client, &conn).await;
     let (head, body) = recv(&mut client).await;
     assert_eq!(head & 0xF0, 0x20);
@@ -446,9 +463,11 @@ async fn ta_059_disconnect_big_packet_accepted() {
         props.extend_from_slice(&mqtt_str(&format!("test{i}")));
         props.extend_from_slice(&mqtt_str("value"));
     }
-    // Server Reference (0x1C) = "reference"
-    props.push(0x1C);
+    // Extra User Property so the property section remains >128 bytes without
+    // using Server Reference (0x1C), which is server-to-client only.
+    props.push(0x26);
     props.extend_from_slice(&mqtt_str("reference"));
+    props.extend_from_slice(&mqtt_str("client-tag"));
 
     let mut disc_body = vec![0x00];
     disc_body.extend_from_slice(&varint(props.len() as u32));
@@ -499,14 +518,14 @@ async fn ta_059_disconnect_user_property_key_invalid_utf8_closes_socket() {
     );
     assert_eq!(
         body.first().copied(),
-        Some(0x82),
-        "DISCONNECT with invalid UTF-8 in user property key must be rejected with 0x82"
+        Some(0x81),
+        "DISCONNECT with invalid UTF-8 in user property key must be rejected with 0x81"
     );
 
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
     assert!(
         matches!(closed, Ok(Err(_))),
-        "socket must close after DISCONNECT 0x82"
+        "socket must close after DISCONNECT 0x81"
     );
     kernel.finish().await;
 }

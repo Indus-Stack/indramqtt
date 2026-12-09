@@ -1785,7 +1785,7 @@ async fn ap05_http_action_typed_round_trip() {
 
 #[tokio::test]
 async fn ap05_mqtt_kafka_actions_typed_round_trip() {
-    // AP-05/KC-00: timescaledb, cassandra and s3_tables are not ready. Each create
+    // AP-05/KC-00: rocketmq, cassandra and s3_tables are not ready. Each create
     // is refused with 400 ALREADY_EXISTS and stores nothing. MV-03a
     // sets mqtt, kafka and mqtt_bridge ready, so they no longer
     // prove the pending refusal here. A ready console action keeps
@@ -1793,7 +1793,7 @@ async fn ap05_mqtt_kafka_actions_typed_round_trip() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
     for (name, kind) in [
-        ("ap05-ts", "timescaledb"),
+        ("ap05-rmq", "rocketmq"),
         ("ap05-cass", "cassandra"),
         ("ap05-legacy", "s3_tables"),
     ] {

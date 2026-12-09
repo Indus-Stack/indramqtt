@@ -1,77 +1,100 @@
 ---
 title: "Tenant quotas and administration"
-description: "Bound each tenant and manage it through the API."
+description: "Set per-tenant and per-user bounds, and manage tenant namespaces through the API."
 sidebar:
   order: 62
 ---
 
 # Tenant quotas and administration
 
-Quotas bound what one tenant holds: connections, sessions, retained topics, and publish rate. Tenant administration scopes users, access rules, and rules to one tenant through the management API.
+Tenant quotas set limits on the connections, sessions, and retained messages that one tenant can hold. Per-user quotas set limits on connections and publish rates for one MQTT user. Tenant administration creates namespaces and scopes users, access rules, and SQL rules to one tenant through the management API.
 
-Use this page to cap tenants and to operate them. You get the settings, the bounds, and the exact calls.
+Use this page to cap tenant resource use and operate tenant namespaces. You get the enforced settings, the stored-only settings, the fixed limits, and the management API calls.
 
 ```mermaid
 flowchart LR
-    Ops["operator"] -- "POST mt ns id" --> Ns["namespace"]
-    Ops -- "users acls rules ?tenant=id" --> Rows["tenant rows"]
-    Rows -- "bound" --> Q["quotas"]
-    Q -- "over bound" --> Deny["deny + log"]
+    Ops["operator"] -- "POST /api/v5/mt/ns/{id}" --> Ns["tenant namespace"]
+    Ops -- "users, ACLs, rules (?tenant=id)" --> Scope["tenant scope"]
+    Scope -- "enforced per-tenant + per-user bounds" --> Enforced["active quota check"]
+    Enforced -- "within bound" --> Allow["accept"]
+    Enforced -- "over bound" --> Deny["refuse + count"]
+    Cfg["quotas.default_* + burst_multiplier"] -- "validated and stored only" --> Store["config store"]
 ```
 
 ## Before you start
 
-- Read [Multi-tenancy](./index.md) for the model.
-- Create the namespace before its rows.
-- There is no separate tenant-admin role. One operator credential set manages all tenants; each call names its tenant.
+- Read [Multi-tenancy](./index.md) for the tenant model and namespace assignment rules.
+- Create the tenant namespace before you add users, access rules, or SQL rules for that tenant.
+- Use a global role (`administrator`, `viewer`), a tenant role (`ns:<tenant>::administrator`, `ns:<tenant>::viewer`), or an API key. Tenant roles and tenant-scoped API keys limit access to one namespace.
 
-## Quota settings
+## Enforced quota settings
 
-| Setting | Default | Meaning |
+The broker enforces per-tenant limits from `[quotas]` and per-user limits from each user record.
+
+### Per-tenant bounds (`[quotas]`)
+
+| Setting | Default | Runtime effect |
 |---|---|---|
-| `quotas.default_max_connections` | 10000 | The broker parses the value but applies no bound from it. |
-| `quotas.default_max_publish_rate` | 50000 | The broker parses the value but applies no bound from it. |
-| `quotas.burst_multiplier` | 2.0 | The broker parses the value but applies no bound from it. |
-| `quotas.max_connections_per_tenant` | 0 (unlimited) | Max live connections per tenant. |
-| `quotas.max_sessions_per_tenant` | 0 (unlimited) | Max sessions per tenant. |
-| `quotas.max_retained_per_tenant` | 0 (unlimited) | Max retained topics per tenant. |
-
-Per-user quotas ride on user creation: `max_connections`, `max_publish_rate`, `max_publish_burst`. Omitted fields stay unlimited.
+| `quotas.max_connections_per_tenant` | `0` (unlimited) | Enforced. Refuses new `CONNECT` packets when a tenant reaches the live connection limit. |
+| `quotas.max_sessions_per_tenant` | `0` (unlimited) | Enforced. Refuses new `CONNECT` packets when a tenant reaches the active and detached session limit. |
+| `quotas.max_retained_per_tenant` | `0` (unlimited) | Enforced. Drops new retained message writes when a tenant reaches the retained topic limit. |
 
 > [!WARNING]
-> The three `default_*` and `burst_multiplier` values have no effect. Set the per-user fields or the per-tenant bounds instead.
+> Each per-tenant bound defaults to `0`, which means unlimited. Set explicit positive values in production so one tenant cannot exhaust broker capacity.
 
-> [!WARNING]
-> Tenant quotas default to 0, which means unlimited. Set an explicit bound in production, or one tenant starves the rest.
+### Per-user bounds (user record)
+
+Set per-user limits when you create or update a user through `/api/v1/auth/users`:
+
+| Field | Default | Runtime effect |
+|---|---|---|
+| `max_connections` | omitted (unlimited) | Enforced. Limits concurrent live connections for that user. |
+| `max_publish_rate` | omitted (unlimited) | Enforced. Limits sustained publish rate in messages per second for that user. |
+| `max_publish_burst` | omitted (unlimited) | Enforced. Sets the token-bucket burst allowance for that user. |
+
+## Stored-only quota settings
+
+The configuration schema parses, validates, and stores the three fields below, but the broker does not apply runtime limits from them:
+
+| Setting | Default | Runtime effect |
+|---|---|---|
+| `quotas.default_max_connections` | `10000` | Stored only. Does not enforce a connection limit. |
+| `quotas.default_max_publish_rate` | `50000` | Stored only. Does not enforce a publish rate limit. |
+| `quotas.burst_multiplier` | `2.0` | Stored only. Does not modify burst sizing. |
+
+> [!NOTE]
+> Set `quotas.max_connections_per_tenant`, `quotas.max_sessions_per_tenant`, and `quotas.max_retained_per_tenant` for tenant limits. Set the per-user `quotas` object on user creation for publish rate limits.
 
 ## Fixed bounds
 
-| Bound | Value | Reason |
+The broker enforces these fixed bounds to protect connect-time evaluation and memory use:
+
+| Bound | Limit | Purpose |
 |---|---|---|
-| Tenant rules per registry | 32 | Caps connect-time evaluation. |
-| Rule expression length | 1024 characters | Caps per-connect rendering. |
-| Rendered tenant id | 128 characters, no control characters | Caps map-key memory. |
-| Managed namespaces | 1024 | Caps management-plane memory. |
+| Tenant rules per registry | `32` | Bounds rule evaluation time on `CONNECT`. |
+| Rule expression length | `1024` characters | Bounds per-connection template expansion. |
+| Rendered tenant id | `128` characters, no control characters | Bounds namespace map key memory. |
+| Managed namespaces | `1024` | Bounds management-plane namespace storage. |
 
-## Namespace management
+## Tenant management API calls
 
-A global administrator manages the namespaces. A namespace operation acts on the whole organization, so a tenant role cannot create, list or delete namespaces.
+A global administrator manages the namespaces. A namespace operation acts on the whole organization, so a tenant role cannot create, list, or delete namespaces.
 
-| Task | Call | Answer |
+| Task | Request | Success status |
 |---|---|---|
-| Create a namespace | `POST /api/v5/mt/ns/{id}` with `{}` | 204 |
-| List namespaces | `GET /api/v5/mt/ns_list` | 200 with the id array |
-| List clients | `GET /api/v5/mt/ns/{id}/client_list` | 200 |
-| Count clients | `GET /api/v5/mt/ns/{id}/client_count` | 200 |
-| Read metrics | `GET /api/v5/mt/ns/{id}/metrics` | 200 |
-| Read or write config | `GET`, `PUT /api/v5/mt/ns/{id}/config` | 200 |
-| Kick every client | `POST /api/v5/mt/ns/{id}/kick_all_clients` | 204 |
-| Delete the namespace | `DELETE /api/v5/mt/ns/{id}` | 204 |
-| Create a user | `POST /api/v1/auth/users?tenant={id}` | 201 |
-| Create an access rule | `POST /api/v1/auth/acls?tenant={id}` | 201 |
-| Create a rule | `POST /api/v1/rules` with `"tenant": "{id}"` | 201 |
+| Create a namespace | `POST /api/v5/mt/ns/{id}` with `{}` | `204` |
+| List namespaces | `GET /api/v5/mt/ns_list` | `200` (JSON id array) |
+| List tenant clients | `GET /api/v5/mt/ns/{id}/client_list` | `200` |
+| Count tenant clients | `GET /api/v5/mt/ns/{id}/client_count` | `200` |
+| Read tenant metrics | `GET /api/v5/mt/ns/{id}/metrics` | `200` |
+| Read or update namespace config | `GET` or `PUT /api/v5/mt/ns/{id}/config` | `200` |
+| Disconnect all tenant clients | `POST /api/v5/mt/ns/{id}/kick_all_clients` | `204` |
+| Delete a namespace | `DELETE /api/v5/mt/ns/{id}` | `204` |
+| Create a tenant user | `POST /api/v1/auth/users?tenant={id}` | `201` |
+| Create a tenant access rule | `POST /api/v1/auth/acls?tenant={id}` | `201` |
+| Create a tenant SQL rule | `POST /api/v1/rules` with `"tenant": "{id}"` | `201` |
 
-Delete kicks each connected client first, then drops the tenant users, access rules, rule rows, and retained messages. A deleted tenant denies instead of serving stale rows.
+When you delete a namespace, the broker disconnects all clients in that namespace first, then removes its users, access rules, SQL rules, and retained messages. The broker denies subsequent requests for that deleted tenant.
 
 ### What a tenant role can do
 
@@ -88,11 +111,11 @@ A tenant administrator or tenant viewer reaches only these routes, and only for 
 A tenant role cannot change the namespace configuration, because it holds the quotas of the tenant. The schema registry and the schema validations are global, because a validation runs on the publishes of every tenant. Only a global role manages them.
 
 > [!NOTE]
-> API keys are global. The broker holds no per-tenant credential. Scope each call with the tenant parameter instead.
+> API keys support global access or one tenant namespace through `namespace` or a `ns:<tenant>::` role. With a global role or API key, pass `?tenant={id}` or `"tenant"` to target one namespace.
 
 ## Check that it works
 
-Start the broker with a per-tenant connection bound. Create a namespaced user with a per-user rate bound. Both calls answer as documented.
+Start the broker with an enforced per-tenant connection bound. Create a namespace and a namespaced user with per-user connection and publish-rate bounds.
 
 ```toml test
 [node]
@@ -149,5 +172,6 @@ ok
 
 ## Next steps
 
-- Prove isolation with [Multi-tenancy](./index.md).
-- See every setting in the [settings reference](../reference/settings.md).
+- Review tenant assignment rules in [Multi-tenancy](./index.md).
+- Inspect all `[quotas]` settings in the [Configuration reference](../reference/configuration.md).
+- Monitor per-tenant refusal counters in the [Metrics reference](../reference/metrics.md).

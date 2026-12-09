@@ -329,13 +329,13 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
     let _connector_guard = CONNECTOR_TEST_SERIAL.lock().await;
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    let message = "connector type timescaledb is not available in this broker";
+    let message = "connector type rocketmq is not available in this broker";
 
     // Create of a pending kind stores nothing.
     let (status, body) = server
         .post_auth(
             "/api/v5/connectors",
-            json!({"id": "pending-conn", "type": "timescaledb"}),
+            json!({"id": "pending-conn", "type": "rocketmq", "servers": "127.0.0.1:9876"}),
             &token,
         )
         .await;
@@ -375,7 +375,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
     let (status, body) = server
         .put_auth(
             "/api/v5/connectors/pending-keep-conn",
-            json!({"type": "timescaledb"}),
+            json!({"type": "rocketmq", "servers": "127.0.0.1:9876"}),
             &token,
         )
         .await;
@@ -392,7 +392,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
     let (status, body) = server
         .put_auth(
             "/api/v5/actions/pending-keep-action",
-            json!({"type": "timescaledb"}),
+            json!({"type": "rocketmq"}),
             &token,
         )
         .await;
@@ -408,7 +408,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
     let (status, body) = server
         .put_auth(
             "/api/v5/sources/pending-keep-source",
-            json!({"type": "timescaledb"}),
+            json!({"type": "rocketmq"}),
             &token,
         )
         .await;
@@ -427,7 +427,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
         ("/api/v5/sources", "pending-source"),
     ] {
         let (status, body) = server
-            .post_auth(path, json!({"id": id, "type": "timescaledb"}), &token)
+            .post_auth(path, json!({"id": id, "type": "rocketmq"}), &token)
             .await;
         assert_eq!(status, 400, "{path} create");
         assert_eq!(body["code"], json!("ALREADY_EXISTS"), "{path}");
@@ -441,7 +441,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
         "/api/v5/sources_probe",
     ] {
         let (status, body) = server
-            .post_auth(path, json!({"type": "timescaledb"}), &token)
+            .post_auth(path, json!({"type": "rocketmq"}), &token)
             .await;
         assert_eq!(status, 400, "{path}");
         assert_eq!(body["code"], json!("TEST_FAILED"), "{path}");
@@ -453,27 +453,19 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
     for row in connectors.as_array().expect("connector list") {
         assert_ne!(
             row["type"],
-            json!("timescaledb"),
+            json!("rocketmq"),
             "pending connector not stored"
         );
     }
     let (status, actions) = server.get_auth("/api/v5/actions", &token).await;
     assert_eq!(status, 200);
     for row in actions.as_array().expect("action list") {
-        assert_ne!(
-            row["type"],
-            json!("timescaledb"),
-            "pending action not stored"
-        );
+        assert_ne!(row["type"], json!("rocketmq"), "pending action not stored");
     }
     let (status, sources) = server.get_auth("/api/v5/sources", &token).await;
     assert_eq!(status, 200);
     for row in sources.as_array().expect("source list") {
-        assert_ne!(
-            row["type"],
-            json!("timescaledb"),
-            "pending source not stored"
-        );
+        assert_ne!(row["type"], json!("rocketmq"), "pending source not stored");
     }
 
     let _ = server
@@ -639,12 +631,11 @@ async fn schema_and_type_listings_hide_every_non_ready_kind() {
             "source_types lists no kind without ingress {unsupported}: {source_kinds:?}"
         );
     }
-    for pending in ["timescaledb", "oci_streaming"] {
-        assert!(
-            !source_kinds.contains(&pending),
-            "source_types lists no pending kind {pending}: {source_kinds:?}"
-        );
-    }
+    let pending = "oci_streaming";
+    assert!(
+        !source_kinds.contains(&pending),
+        "source_types lists no pending kind {pending}: {source_kinds:?}"
+    );
 }
 
 #[tokio::test]
@@ -898,8 +889,8 @@ async fn pending_kind_state_boots_reports_and_counts_failure() {
     std::fs::create_dir_all(&dir).expect("create data dir");
     let pending = r#"
 [[connectors.connectors]]
-id = "pending-timescaledb"
-connector_type = "timescaledb"
+id = "pending-oci"
+connector_type = "oci_streaming"
 enable = true
 config = '{}'
 
@@ -910,10 +901,10 @@ enable = true
 config = '{}'
 
 [[actions.actions]]
-id = "pending-timescaledb"
-action_type = "timescaledb"
+id = "pending-oci"
+action_type = "oci_streaming"
 enable = true
-config = '{"connector":"pending-timescaledb"}'
+config = '{"connector":"pending-oci"}'
 
 [[actions.actions]]
 id = "pending-good"
@@ -926,7 +917,7 @@ id = "pending-rule"
 name = "pending rule"
 tenant = "default"
 topic_filter = "pending/#"
-sql_query = 'SELECT * FROM "pending/+" INTO connector("pending-timescaledb")'
+sql_query = 'SELECT * FROM "pending/+" INTO connector("pending-oci")'
 enabled = true
 
 [[rules.rules.actions]]
@@ -940,7 +931,7 @@ connector_id = "pending-good"
         Arc::new(ConfigRegistry::load_for_boot(&dir).expect("pending state loads for boot"));
     let (server, _state) = TestServer::start_with_registry(registry).await;
     let token = server.login_as_admin().await;
-    let reason = "connector type timescaledb is not available in this broker";
+    let reason = "connector type oci_streaming is not available in this broker";
 
     let (status, connectors) = server.get_auth("/api/v5/connectors", &token).await;
     assert_eq!(status, 200);
@@ -948,7 +939,7 @@ connector_id = "pending-good"
         .as_array()
         .expect("connector list")
         .iter()
-        .find(|row| row["id"] == json!("pending-timescaledb"))
+        .find(|row| row["id"] == json!("pending-oci"))
         .expect("pending connector kept and listed");
     assert_eq!(pending_connector["status"], json!("disconnected"));
     assert_eq!(pending_connector["status_reason"], json!(reason));
@@ -967,7 +958,7 @@ connector_id = "pending-good"
         .as_array()
         .expect("action list")
         .iter()
-        .find(|row| row["id"] == json!("pending-timescaledb"))
+        .find(|row| row["id"] == json!("pending-oci"))
         .expect("pending action kept and listed");
     assert_eq!(pending_action["status"], json!("disconnected"));
     assert_eq!(pending_action["status_reason"], json!(reason));
@@ -985,11 +976,11 @@ connector_id = "pending-good"
         .filter_map(|row| row["name"].as_str())
         .collect();
     assert!(
-        names.contains(&"connector_unavailable:pending-timescaledb"),
+        names.contains(&"connector_unavailable:pending-oci"),
         "{names:?}"
     );
     assert!(
-        names.contains(&"action_unavailable:pending-timescaledb"),
+        names.contains(&"action_unavailable:pending-oci"),
         "{names:?}"
     );
 
@@ -1004,7 +995,7 @@ connector_id = "pending-good"
     assert_eq!(status, 202, "no subscriber: accepted for the rule path");
 
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/pending-timescaledb/metrics", &token)
+        .get_auth("/api/v5/actions/pending-oci/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["total"], json!(1));
@@ -1023,4 +1014,84 @@ connector_id = "pending-good"
     assert_eq!(metrics["metrics"]["actions.success"], json!(1));
 
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn mn24_v1_aliases_and_accepted_family_tickets_through_api() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let databricks_msg = "connector type databricks is not available in this broker";
+
+    for (index, alias) in ["delta", "databricks_sql"].iter().enumerate() {
+        let id = format!("mn24-db-{index}");
+        let (status, body) = server
+            .post_auth(
+                "/api/v5/connectors",
+                json!({"id": id, "type": alias, "config": {}}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 400, "{alias} v5 connector create");
+        assert_eq!(body["code"], json!("ALREADY_EXISTS"), "{alias} code");
+        assert_eq!(body["message"], json!(databricks_msg), "{alias} message");
+
+        let (status, body) = server
+            .post_auth(
+                "/api/v5/connectors_probe",
+                json!({"type": alias, "config": {}}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 400, "{alias} v5 connector probe");
+        assert_eq!(body["code"], json!("TEST_FAILED"), "{alias} probe code");
+        assert_eq!(
+            body["message"],
+            json!(databricks_msg),
+            "{alias} probe message"
+        );
+    }
+
+    let (status, connectors) = server.get_auth("/api/v5/connectors", &token).await;
+    assert_eq!(status, 200);
+    assert_eq!(connectors.as_array().expect("connector list").len(), 0);
+
+    for (alias, expected_prefix) in [
+        ("taos", "invalid tdengine config"),
+        ("td", "invalid tdengine config"),
+        ("ts", "invalid timestream config"),
+        ("snow", "invalid snowflake config"),
+        ("sf", "invalid snowflake config"),
+    ] {
+        let (status, body) = server
+            .post_auth(
+                "/api/v1/connectors",
+                json!({"id": format!("v1-{alias}"), "kind": alias, "config": {}}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 400, "{alias} v1 create");
+        let err = body["error"].as_str().expect("v1 error string");
+        assert!(
+            err.starts_with(expected_prefix),
+            "{alias} should reach build_connector ({expected_prefix}), got {err}"
+        );
+    }
+
+    let (status, schema) = server.get_auth("/schemas/connectors", &token).await;
+    assert_eq!(status, 200);
+    let schema: serde_json::Value =
+        serde_json::from_str(schema.as_str().expect("schema body is a JSON string"))
+            .expect("schema string holds JSON");
+    for value in schema.as_object().expect("schema object").values() {
+        let kind = value["properties"]["type"]["default"]
+            .as_str()
+            .expect("schema names its kind");
+        let row = broker_config::kind_row(kind).expect("schema kind has a capability row");
+        assert_eq!(row.state, broker_config::KindState::Ready);
+        assert!(
+            broker_config::ACCEPTED_FAMILY_TICKETS.contains(&row.owner),
+            "ready schema kind {kind} owner {} must be in ACCEPTED_FAMILY_TICKETS",
+            row.owner
+        );
+    }
 }

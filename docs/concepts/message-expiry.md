@@ -44,15 +44,20 @@ flowchart TD
 
 ## Minimal example
 
-This config enables the native TCP listener on `127.0.0.1:1883` with default settings, where expiry is enforced.
+This config enables the native TCP listener on `0.0.0.0:1883` with default settings so the broker enforces message expiry.
 
-```toml no-test
-# Fixed ports 1883 and 18083; the docs test remaps only 0.0.0.0 binds.
-listeners = [
-  { bind = "127.0.0.1:1883", kind = "mqtt", native = true }
-]
-api_bind = "127.0.0.1:18083"
-data_dir = "/data/indra"
+```toml test
+[node]
+id = "docs-message-expiry"
+
+[listeners.tcp]
+bind = "0.0.0.0:1883"
+
+[listeners.api]
+bind = "0.0.0.0:18083"
+
+[logging]
+level = "warn"
 ```
 
 ## Check that it works
@@ -65,7 +70,6 @@ data_dir = "/data/indra"
 6. The subscriber must not receive `expired-payload`.
 7. Call `GET /api/v5/metrics` and confirm `delivery.dropped.expired` increased by one.
 
-<!-- screenshot: metrics page showing delivery.dropped.expired counter -->
 
 ## Next steps
 

@@ -64,6 +64,9 @@
       "name": "indramqtt_tenant_mismatch_dropped_total"
     },
     {
+      "name": "indramqtt_tls_handshakes_total"
+    },
+    {
       "name": "indramqtt_transport_send_failed_total"
     },
     {

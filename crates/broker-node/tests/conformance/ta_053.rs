@@ -282,7 +282,7 @@ async fn ta_053_connack_encodes_all_properties() {
     // CONNECT with session expiry (17) and topic alias maximum (34) props.
     let mut props = Vec::new();
     props.push(17);
-    props.extend_from_slice(&3600u32.to_be_bytes());
+    props.extend_from_slice(&100_000u32.to_be_bytes());
     props.push(34);
     props.extend_from_slice(&10u16.to_be_bytes());
     send(

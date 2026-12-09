@@ -513,3 +513,94 @@ async fn ta_052_subscribe_received_grants_subscriptions() {
     );
     kernel.finish().await;
 }
+
+/// A client sends SUBSCRIBE with a 65535-byte topic filter.
+/// The broker accepts it and returns SUBACK with granted QoS.
+/// Assertion that fails without the fix: `assert_eq!(head, 0x90, "broker responds with SUBACK for 65535-byte filter")`.
+#[tokio::test]
+async fn test_subscribe_topic_length_max() {
+    let kernel = spawn_kernel("ta052-max-filter", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    send(&mut sock, &connect5("ta52-max-filter-cli", true, 60, 0)).await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head, 0x20);
+
+    let filter = "f".repeat(65535);
+    send(&mut sock, &subscribe_v5(7, &[(&filter, 1)], 0)).await;
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(
+        head, 0x90,
+        "broker responds with SUBACK for 65535-byte filter"
+    );
+    assert_eq!(u16::from_be_bytes([body[0], body[1]]), 7);
+    assert_eq!(body[3], 1);
+    kernel.finish().await;
+}
+
+/// An MQTT 5.0 client sends SUBSCRIBE whose topic filter contains a null character.
+/// The broker sends DISCONNECT 0x82 and closes the connection.
+/// Assertion that fails without the fix: `assert_eq!(head, 0xE0, "broker sends DISCONNECT for null byte in topic filter")`.
+#[tokio::test]
+async fn test_subscription_has_null_byte_received() {
+    let kernel = spawn_kernel("ta052-null-filter", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    send(&mut sock, &connect5("ta52-null-filter-cli", true, 60, 0)).await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head, 0x20);
+
+    let filter = "a b";
+    send(&mut sock, &subscribe_v5(8, &[(filter, 0)], 0)).await;
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(
+        head, 0xE0,
+        "broker sends DISCONNECT for null byte in topic filter"
+    );
+    assert_eq!(body, vec![0x81]);
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(matches!(closed, Ok(Err(_))));
+    kernel.finish().await;
+}
+
+/// An MQTT 3.1.1 client sends SUBSCRIBE with requested QoS 3.
+/// The broker closes the connection without sending SUBACK.
+/// Assertion that fails without the fix: `assert!(matches!(closed, Ok(Err(_))), "broker closes socket on QoS > 2")`.
+#[tokio::test]
+async fn test_subscription_qos_higher_than_2_received() {
+    let kernel = spawn_kernel("ta052-qos-gt2", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    send(&mut sock, &connect311("ta52-qos-gt2-cli", true, 60)).await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head, 0x20);
+
+    send(&mut sock, &subscribe(9, &[("ta52/bad/qos", 3)])).await;
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(
+        matches!(closed, Ok(Err(_))),
+        "broker closes socket on QoS > 2"
+    );
+    kernel.finish().await;
+}
+
+/// An MQTT 3.1.1 client sends SUBSCRIBE with an options byte outside 0..=2.
+/// The broker closes the connection without sending SUBACK.
+/// Assertion that fails without the fix: `assert!(matches!(closed, Ok(Err(_))), "broker closes socket on invalid QoS byte")`.
+#[tokio::test]
+async fn test_subscription_qos_lower_than_0_received() {
+    let kernel = spawn_kernel("ta052-qos-oob", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    send(&mut sock, &connect311("ta52-qos-oob-cli", true, 60)).await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head, 0x20);
+
+    send(&mut sock, &subscribe(10, &[("ta52/bad/opts", 0xFF)])).await;
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(
+        matches!(closed, Ok(Err(_))),
+        "broker closes socket on invalid QoS byte"
+    );
+    kernel.finish().await;
+}

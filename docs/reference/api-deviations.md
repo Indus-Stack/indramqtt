@@ -20,7 +20,6 @@ flowchart LR
 
 ## Connector aliases
 
-CTO ruling 2026-11-15 and CEO decision 2026-11-15 permit connector type aliases.
 The broker accepts short alias names on `POST /api/v5/connectors` and returns HTTP 201 Created.
 The stored connector record keeps the canonical type name.
 
@@ -33,10 +32,10 @@ See the [Reference index](./index.md) for other API documentation.
 
 ## Pending connector kinds
 
-A connector kind that is not yet ready in the MVP is pending until its owning ticket sets it `ready`.
+A connector kind that is not yet available in this release stays in the `pending` state until implementation is complete.
 Create and update answer `400 ALREADY_EXISTS` and carry `connector type <kind> is not available in this broker`.
 Nothing is stored. Pending kinds are omitted from `action_types` and connector listings.
 
-| Kind | Ticket | State | Refusal |
-| --- | --- | --- | --- |
-| `rocketmq` | RM-01 | pending RM-01 | `connector type rocketmq is not available in this broker` |
+| Kind | State | Refusal |
+| --- | --- | --- |
+| `rocketmq` | pending | `connector type rocketmq is not available in this broker` |

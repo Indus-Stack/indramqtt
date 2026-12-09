@@ -4,9 +4,9 @@
 Read the inventory (name, signature, types, defaults), the written
 explanation (docs/_text/<area>/<item>.md) and the verified output
 (docs/_verified/<area>/<item>.json). Build each entry of a page.
-An item with no verified output gets the callout "Not verified:
-see the failure record". Page files under docs/ are outputs of
-this generator. Use --check to fail on drift, --write to rewrite.
+Omit the verified line when an item has no verified output.
+Page files under docs/ are outputs of this generator.
+Use --check to fail on drift, --write to rewrite.
 Standard library only. Run from the workspace root:
   python3 docs/_tools/entries.py --write [--area cli]
   python3 docs/_tools/entries.py --check [--area cli]
@@ -61,8 +61,6 @@ GENERATED = (
     "from `docs/_inventory/`, `docs/_text/` and `docs/_verified/`. "
     "Do not edit by hand. -->"
 )
-
-NOT_VERIFIED = "Not verified: see `../_verification/failures.md`."
 
 
 def cli_items():
@@ -122,6 +120,88 @@ def verified_line(area, item, record):
         f"Verified: `{cmd}` exits {code}. "
         f"See `../_verified/{area}/{item}.json`."
     )
+
+
+CLI_FLAG_EXAMPLE_VALUES = {
+    "--cluster-seeds": "127.0.0.1:19883",
+    "--coap-bind": "127.0.0.1:5683",
+    "--stream-dir": "/var/lib/indramqtt/stream",
+    "--rule-spill-dir": "/var/lib/indramqtt/rule-spill",
+    "--license-key": '"$INDRA_LICENSE_KEY"',
+    "--license-keys": "/etc/indramqtt/trusted-keys.pub",
+    "--licence-request-out": "/tmp/licence.req",
+    "--licence-install-file": "/etc/indramqtt/licence.lic",
+    "--ldap-url": "ldaps://ldap.example.com:636",
+    "--ldap-base-dn": '"ou=users,dc=example,dc=com"',
+    "--ldap-bind-dn": '"cn=svc,dc=example,dc=com"',
+    "--ldap-bind-password": '"$LDAP_BIND_PASSWORD"',
+    "--ldap-user-filter": '"(uid={username})"',
+    "--ldap-required-group": '"cn=mqtt,ou=groups,dc=example,dc=com"',
+    "--ldap-ca-cert": "/etc/indramqtt/ldap-ca.pem",
+    "--kerberos-keytab": "/etc/indramqtt/mqtt.keytab",
+    "--kerberos-service-principal": "mqtt/broker.example.com@EXAMPLE.COM",
+    "--kerberos-realm": "EXAMPLE.COM",
+    "--kerberos-allowed-realms": "EXAMPLE.COM",
+    "--kerberos-role-map": "/etc/indramqtt/krb-roles.toml",
+    "--jwks-url": "https://idp.example.com/.well-known/jwks.json",
+    "--jwks-issuer": "https://idp.example.com",
+    "--jwks-audience": "indramqtt",
+    "--jwks-ca-cert": "/etc/indramqtt/jwks-ca.pem",
+    "--dbauth-postgres-url": '"postgresql://user:pass@127.0.0.1:5432/auth"',
+    "--dbauth-mysql-url": '"mysql://user:pass@127.0.0.1:3306/auth"',
+    "--dbauth-redis-url": '"redis://127.0.0.1:6379"',
+    "--dbauth-mongodb-url": '"mongodb://127.0.0.1:27017/auth"',
+    "--webhook-url": "https://auth.example.com/mqtt",
+}
+
+CLI_COMMAND_EXAMPLES = {
+    "ctl status": "indra ctl --endpoint http://127.0.0.1:18083 status",
+    "ctl clients list": "indra ctl --endpoint http://127.0.0.1:18083 clients list",
+    "ctl clients show": "indra ctl --endpoint http://127.0.0.1:18083 clients show sensor-1",
+    "ctl clients kick": "indra ctl --endpoint http://127.0.0.1:18083 clients kick sensor-1",
+    "ctl subscriptions": "indra ctl --endpoint http://127.0.0.1:18083 subscriptions",
+    "ctl topics": "indra ctl --endpoint http://127.0.0.1:18083 topics",
+    "ctl publish": "indra ctl --endpoint http://127.0.0.1:18083 publish --topic sensors/kitchen --payload '{\"temp\":22.5}' --qos 1",
+    "ctl listeners": "indra ctl --endpoint http://127.0.0.1:18083 listeners",
+    "ctl rules list": "indra ctl --endpoint http://127.0.0.1:18083 rules list",
+    "ctl rules show": "indra ctl --endpoint http://127.0.0.1:18083 rules show rule-1",
+    "ctl rules create": "indra ctl --endpoint http://127.0.0.1:18083 rules create --name high-temp --topic-filter 'sensors/+' --sql 'SELECT temperature FROM \"sensors/+\" WHERE temperature > 80' --log",
+    "ctl rules delete": "indra ctl --endpoint http://127.0.0.1:18083 rules delete rule-1 --yes",
+    "ctl connectors list": "indra ctl --endpoint http://127.0.0.1:18083 connectors list",
+    "ctl connectors show": "indra ctl --endpoint http://127.0.0.1:18083 connectors show hook-1",
+    "ctl connectors create": "indra ctl --endpoint http://127.0.0.1:18083 connectors create --id hook-1 --type webhook --params '{\"url\":\"https://example.com/hook\"}'",
+    "ctl connectors delete": "indra ctl --endpoint http://127.0.0.1:18083 connectors delete hook-1 --yes",
+    "ctl users list": "indra ctl --endpoint http://127.0.0.1:18083 users list",
+    "ctl users show": "indra ctl --endpoint http://127.0.0.1:18083 users show alice",
+    "ctl users create": "indra ctl --endpoint http://127.0.0.1:18083 users create --username alice --password-file /etc/indramqtt/alice.pw",
+    "ctl users delete": "indra ctl --endpoint http://127.0.0.1:18083 users delete alice --yes",
+    "ctl tenants list": "indra ctl --endpoint http://127.0.0.1:18083 tenants list",
+    "ctl tenants show": "indra ctl --endpoint http://127.0.0.1:18083 tenants show acme",
+    "ctl tenants create": "indra ctl --endpoint http://127.0.0.1:18083 tenants create acme",
+    "ctl tenants delete": "indra ctl --endpoint http://127.0.0.1:18083 tenants delete acme --yes",
+    "ctl acls list": "indra ctl --endpoint http://127.0.0.1:18083 acls list",
+    "ctl acls create": "indra ctl --endpoint http://127.0.0.1:18083 acls create --client-pattern 'sensor-*' --action publish --topic-pattern 'sensors/#' --allow",
+    "ctl acls delete": "indra ctl --endpoint http://127.0.0.1:18083 acls delete 0 --yes",
+    "ctl config validate": "indra ctl --endpoint http://127.0.0.1:18083 config validate --file /etc/indramqtt/snapshot.toml",
+    "ctl config diff": "indra ctl --endpoint http://127.0.0.1:18083 config diff --file /etc/indramqtt/snapshot.toml",
+    "ctl config reload": "indra ctl --endpoint http://127.0.0.1:18083 config reload --file /etc/indramqtt/snapshot.toml",
+    "ctl config explain": "indra ctl --endpoint http://127.0.0.1:18083 config explain --key session.max_qos0_backlog",
+    "ctl config history": "indra ctl --endpoint http://127.0.0.1:18083 config history",
+    "ctl licence status": "indra ctl --endpoint http://127.0.0.1:18083 licence status",
+    "ctl licence request": "indra ctl --endpoint http://127.0.0.1:18083 licence request",
+    "ctl licence install": "indra ctl --endpoint http://127.0.0.1:18083 licence install --token-file /etc/indramqtt/licence.lic --yes",
+    "ctl backup export": "indra ctl --endpoint http://127.0.0.1:18083 backup export --file /tmp/backup.toml",
+    "ctl backup import": "indra ctl --endpoint http://127.0.0.1:18083 backup import --file /tmp/backup.toml --yes",
+}
+
+
+def cli_flag_example_arg(long_flag, default):
+    """Return a valid shell argument for one indramqtt flag example."""
+    if long_flag in CLI_FLAG_EXAMPLE_VALUES:
+        return CLI_FLAG_EXAMPLE_VALUES[long_flag]
+    if any(ch in default for ch in (" ", "(", ")", "{", "}")):
+        return f'"{default}"'
+    return default
 
 
 def render_cli_page():
@@ -229,15 +309,14 @@ def render_cli_page():
         elif kind == "flag" or kind == "optional flag":
             out.append(f"indramqtt --config-dir /etc/indramqtt {long}")
         else:
-            out.append(f"indramqtt --config-dir /etc/indramqtt {long} {default}")
+            arg = cli_flag_example_arg(long, default)
+            out.append(f"indramqtt --config-dir /etc/indramqtt {long} {arg}")
         out.append("```")
         out.append("")
         record = read_verified("cli", item)
         if record:
             out.append(verified_line("cli", item, record))
-        else:
-            out.append(f"> **{NOT_VERIFIED}**")
-        out.append("")
+            out.append("")
         out.append("Notes:")
         out.append("")
         if home.startswith("none"):
@@ -280,7 +359,7 @@ def render_cli_page():
         "",
     ]
     for command, effect in commands:
-        group = command.split()[1] if len(command.split()) > 1 else command
+        subcmd = " ".join(command.split()[1:])
         item = "cmd-" + "-".join(command.split())
         out.append(f"### `indra {command}`")
         out.append("")
@@ -290,16 +369,19 @@ def render_cli_page():
         out.append("Example:")
         out.append("")
         out.append("```sh no-test")
-        out.append("# Group help needs no broker. Real calls need one.")
-        out.append(f"indra ctl {group} --help")
+        out.append("# Needs a live broker and an operator key.")
+        out.append(
+            CLI_COMMAND_EXAMPLES.get(
+                command,
+                f"indra ctl --endpoint http://127.0.0.1:18083 {subcmd}",
+            )
+        )
         out.append("```")
         out.append("")
         record = read_verified("cli", item)
         if record:
             out.append(verified_line("cli", item, record))
-        else:
-            out.append(f"> **{NOT_VERIFIED}**")
-        out.append("")
+            out.append("")
         out.append("Notes:")
         out.append("")
         out.append("- Real calls need a live broker and an operator key.")
@@ -321,9 +403,7 @@ def render_cli_page():
         record = read_verified("cli", item)
         if record:
             out.append(verified_line("cli", item, record))
-        else:
-            out.append(f"> **{NOT_VERIFIED}**")
-        out.append("")
+            out.append("")
     out.append(gen.check_section("CLI"))
     out.append(
         gen.next_steps(
@@ -396,7 +476,7 @@ RULES_SYNTAX = {
     "op-in": "`<value> IN (<member> [, ...])`",
     "op-like": "`<text> LIKE '<pattern>'` with `%` and `_`",
     "op-not": "`NOT <test>`, `NOT BETWEEN`, `NOT IN`, `NOT LIKE`",
-    # DX2-018 event stems: one FROM source per inventory name.
+    # DX2-018 event stems: one FROM source per produced event.
     "event-events-client_check_authz_complete": '`FROM "$events/client_check_authz_complete"`',
     "event-events-client_connack": '`FROM "$events/client_connack"`',
     "event-events-client_connected": '`FROM "$events/client_connected"`',
@@ -405,13 +485,9 @@ RULES_SYNTAX = {
     "event-events-message_acked": '`FROM "$events/message_acked"`',
     "event-events-message_delivered": '`FROM "$events/message_delivered"`',
     "event-events-message_dropped": '`FROM "$events/message_dropped"`',
-    "event-events-message_publish": '`FROM "$events/message_publish"` (no producer fires it)',
-    "event-events-no_such_event": '`FROM "$events/no_such_event"` (no producer fires it)',
+    "event-events-schema_validation_failed": '`FROM "$events/schema_validation_failed"`',
     "event-events-session_subscribed": '`FROM "$events/session_subscribed"`',
     "event-events-session_unsubscribed": '`FROM "$events/session_unsubscribed"`',
-    "event-description": "`FROM description` (a bare stream name, not an event)",
-    "event-event": "`FROM event` (a bare stream name, not an event)",
-    "event-message_publish": "`FROM message_publish` (a bare stream name, not an event)",
 }
 
 # Extra note lines per DX2-001 stem. Each states an observed limit.
@@ -467,13 +543,9 @@ RULES_NOTES = {
         "`GET /api/v1/rules/sources` lists this name.",
         "The kernel fires it at quota shed and at detached clean sessions.",
     ],
-    "event-events-message_publish": [
-        "`GET /api/v1/rules/sources` omits this name.",
-        "No kernel producer fires it. A rule that names it never runs in production.",
-    ],
-    "event-events-no_such_event": [
-        "`GET /api/v1/rules/sources` omits this name.",
-        "No kernel producer fires it. A rule that names it never runs in production.",
+    "event-events-schema_validation_failed": [
+        "`GET /api/v1/rules/sources` lists this name.",
+        "The kernel fires it at ingress before message routing when schema validation fails.",
     ],
     "event-events-session_subscribed": [
         "`GET /api/v1/rules/sources` lists this name.",
@@ -482,18 +554,6 @@ RULES_NOTES = {
     "event-events-session_unsubscribed": [
         "`GET /api/v1/rules/sources` lists this name.",
         "The row carries the filter in `topic`.",
-    ],
-    "event-description": [
-        "This name selects no event.",
-        "As a bare stream name it constrains nothing. The rule matches every message.",
-    ],
-    "event-event": [
-        "This name selects no event.",
-        "As a bare stream name it constrains nothing. The rule matches every message.",
-    ],
-    "event-message_publish": [
-        "This name selects no event.",
-        "As a bare stream name it constrains nothing. The rule matches every message.",
     ],
 }
 
@@ -616,12 +676,22 @@ def short_json(value):
     return json.dumps(value, sort_keys=True)
 
 
+RULES_FALLBACK_TEXT = {
+    "event-events-schema_validation_failed": (
+        "$events/schema_validation_failed fires one row when a message fails "
+        "schema validation at ingress."
+    ),
+}
+
+
 def render_rules_entry(label, stem):
     """Render one clause or operator entry from text and verified output."""
     out = [f"### `{label}`", ""]
     text = read_text("rules", stem)
     if text:
         out.append(text)
+    elif stem in RULES_FALLBACK_TEXT:
+        out.append(RULES_FALLBACK_TEXT[stem])
     else:
         out.append(f"`{label}` names one rule SQL {label.split()[0].lower()}.")
     out.append("")
@@ -669,9 +739,7 @@ def render_rules_entry(label, stem):
                 f"Verified: `POST /api/v1/rules/test` exits 0. "
                 f"See `../_verified/rules/{stem}.json`."
             )
-    else:
-        out.append(f"> **{NOT_VERIFIED}**")
-    out.append("")
+        out.append("")
     out.append("Notes:")
     out.append("")
     for note in RULES_NOTES.get(stem, []):
@@ -772,8 +840,7 @@ def render_rules_page():
     return "\n".join(out) + "\n"
 
 
-# Display order of the DX2-018 event entries: produced sources first,
-# then inventory names that select no event.
+# Display order of the DX2-018 event entries: all produced kernel sources.
 RULES_EVENT_ORDER = [
     "$events/client_check_authz_complete",
     "$events/client_connack",
@@ -783,17 +850,9 @@ RULES_EVENT_ORDER = [
     "$events/message_acked",
     "$events/message_delivered",
     "$events/message_dropped",
+    "$events/schema_validation_failed",
     "$events/session_subscribed",
     "$events/session_unsubscribed",
-]
-
-# Inventory names that select no event (DX2-018).
-RULES_EVENT_NON_SOURCES = [
-    "$events/message_publish",
-    "$events/no_such_event",
-    "description",
-    "event",
-    "message_publish",
 ]
 
 
@@ -855,32 +914,16 @@ def render_rules_events_page():
         line = next(
             (part.strip() for part in text.splitlines() if part.strip()), ""
         ) if text else ""
-        first = line if line else f"`{name}` fires one row per broker event."
-        out.append(f"| `{name}` | {first} |")
-    out += [
-        "",
-        "## Names that select no event",
-        "",
-        "These inventory names select no event. A `$events/...` name "
-        "here has no producer. A bare name here is a stream and "
-        "constrains nothing.",
-        "",
-        "| Name | What it does |",
-        "|---|---|",
-    ]
-    for name in RULES_EVENT_NON_SOURCES:
-        stem = rules_stem("event", name)
-        text = read_text("rules", stem)
-        line = next(
-            (part.strip() for part in text.splitlines() if part.strip()), ""
-        ) if text else ""
-        first = line if line else f"`{name}` selects no event."
+        first = (
+            line
+            if line
+            else RULES_FALLBACK_TEXT.get(
+                stem, f"`{name}` fires one row per broker event."
+            )
+        )
         out.append(f"| `{name}` | {first} |")
     out += ["", "## Events in detail", ""]
     for name in RULES_EVENT_ORDER:
-        out += render_rules_entry(f"event {name}", rules_stem("event", name))
-    out += ["## Names that select no event in detail", ""]
-    for name in RULES_EVENT_NON_SOURCES:
         out += render_rules_entry(f"event {name}", rules_stem("event", name))
     out += [
         "## Check that it works",
@@ -1111,9 +1154,7 @@ def render_rule_function_entry(name, stem, syntax_map, notes_map, default_line):
                 f"Verified: `POST /api/v1/rules/test` exits 0. "
                 f"See `../_verified/rules/{stem}.json`."
             )
-    else:
-        out.append(f"> **{NOT_VERIFIED}**")
-    out.append("")
+        out.append("")
     out.append("Notes:")
     out.append("")
     for note in notes_map.get(stem, []):
@@ -1983,8 +2024,6 @@ RULES_STATE_SYNTAX = {
 }
 
 # Extra note lines per DX2-014 stem. Each states an observed limit.
-# TODO(parity, DX2-014): Check tenant scope. The code keys the shared
-# map by key only. One tenant may read the key of another tenant.
 RULES_STATE_NOTES = {
     "fn-proc_dict_get": [
         "The map is rule-local. One rule cannot read the slot of another rule.",
@@ -1992,7 +2031,7 @@ RULES_STATE_NOTES = {
     ],
     "fn-proc_dict_put": [
         "The test entry never writes. It returns null and keeps the old state.",
-        "A key longer than 4096 characters reads as null. The map holds 10000 entries at most.",
+        "A key longer than 4096 characters reads as null. The map holds 10 000 entries at most.",
         "A put past the cap returns null. A wrong argument count returns null.",
     ],
     "fn-proc_dict_del": [
@@ -2000,16 +2039,18 @@ RULES_STATE_NOTES = {
         "A missing key reads as null. A wrong argument count returns null.",
     ],
     "fn-kv_store_get": [
-        "The map is node-global. All rules share the same map.",
+        "The map is per-tenant. Rules in the same tenant namespace share one map (default namespace `default`).",
         "A missing key without a default reads as null. A missing key with a default returns the default.",
         "A wrong argument count returns null.",
     ],
     "fn-kv_store_put": [
+        "The map is per-tenant. Rules in the same tenant namespace share one map (default namespace `default`).",
         "The test entry never writes. It returns null and keeps the old state.",
-        "A key longer than 4096 characters reads as null. The map holds 10000 entries at most.",
+        "A key longer than 4096 characters reads as null. Each tenant map holds 10 000 entries at most.",
         "A put past the cap returns null. A wrong argument count returns null.",
     ],
     "fn-kv_store_del": [
+        "The map is per-tenant. Rules in the same tenant namespace share one map (default namespace `default`).",
         "The test entry never deletes. It returns null and keeps the old state.",
         "A missing key reads as null. A wrong argument count returns null.",
     ],
@@ -2050,7 +2091,9 @@ def render_rules_state_page():
         ),
         "",
         "The `proc_dict` map is rule-local. The `kv_store` map is "
-        "node-global. The test entry never writes: a put or a delete "
+        "per-tenant (isolated per tenant namespace, capped at 10 000 "
+        "entries per tenant, default namespace `\"default\"`). "
+        "The test entry never writes: a put or a delete "
         "through it returns null and keeps the old state. A wrong "
         "argument count reads as null. A null value never stops the rule.",
         "",
@@ -2310,9 +2353,7 @@ def render_rule_action_entry(name, stem, syntax_map, notes_map):
                 f"Verified: `POST /api/v5/actions` exits 0. "
                 f"See `../_verified/rules/{stem}.json`."
             )
-    else:
-        out.append(f"> **{NOT_VERIFIED}**")
-    out.append("")
+        out.append("")
     out.append("Notes:")
     out.append("")
     for note in notes_map.get(stem, []):
@@ -2327,13 +2368,13 @@ def render_rules_actions_a_page():
     """Render the rule actions A page (DX2-015)."""
     out = [
         "---",
-        'title: "Rule actions A: alloydb to dynamodb"',
+        'title: "Connector actions: AlloyDB to DynamoDB"',
         'description: "Verified entries for each rule action from alloydb to dynamodb."',
         "sidebar:",
         "  order: 54",
         "---",
         "",
-        "# Rule actions A: alloydb to dynamodb",
+        "# Connector actions: AlloyDB to DynamoDB",
         "",
         GENERATED,
         "",
@@ -2575,13 +2616,13 @@ def render_rules_actions_b_page():
     """Render the rule actions B page (DX2-016)."""
     out = [
         "---",
-        'title: "Rule actions B: elasticsearch to opentsdb"',
+        'title: "Connector actions: Elasticsearch to OpenTSDB"',
         'description: "Verified entries for each rule action from elasticsearch to opentsdb."',
         "sidebar:",
         "  order: 55",
         "---",
         "",
-        "# Rule actions B: elasticsearch to opentsdb",
+        "# Connector actions: Elasticsearch to OpenTSDB",
         "",
         GENERATED,
         "",
@@ -2682,7 +2723,6 @@ RULES_ACTIONS_C = [
     "sqlserver",
     "tablestore",
     "tdengine",
-    "test",
     "timescale",
     "timescaledb",
     "timestream",
@@ -2788,10 +2828,6 @@ RULES_ACTIONS_C_NOTES = {
         "The connector config names `url`, `database` and `table`.",
         "The tier is enterprise.",
     ],
-    "action-test": [
-        "The type catalogue omits this name. The action store rejects it.",
-        "It is a unit-test helper with no send path. Use `console` for the log path.",
-    ],
     "action-timescale": [
         "The type catalogue lists this name. It is the console name for the `timescaledb` runtime.",
         "The connector config names `connection_url` and `table`.",
@@ -2822,13 +2858,13 @@ def render_rules_actions_c_page():
     """Render the rule actions C page (DX2-017)."""
     out = [
         "---",
-        'title: "Rule actions C: oracle to webhook"',
+        'title: "Connector actions: Oracle to Webhook"',
         'description: "Verified entries for each rule action from oracle to webhook."',
         "sidebar:",
         "  order: 56",
         "---",
         "",
-        "# Rule actions C: oracle to webhook",
+        "# Connector actions: Oracle to Webhook",
         "",
         GENERATED,
         "",

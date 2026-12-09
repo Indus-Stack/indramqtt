@@ -327,10 +327,9 @@ async fn test_ws_fragmented_remaining_length_header_assembles_cleanly() {
     // Length 200 = [0xC8, 0x01].
     // Fixed header = 0x10.
     let mut connect_body = vec![0, 4, b'M', b'Q', b'T', b'T', 4, 0x02, 0, 60];
-    encode_str(&mut connect_body, "frag-client");
-    // Pad client body to exactly 200 bytes
-    let pad_len = 200usize.saturating_sub(connect_body.len());
-    connect_body.extend(std::iter::repeat_n(b'a', pad_len));
+    // 10-byte variable header + 2-byte length prefix + 188-byte client ID = 200 bytes.
+    let client_id = format!("frag-client-{}", "a".repeat(176));
+    encode_str(&mut connect_body, &client_id);
     assert_eq!(connect_body.len(), 200);
 
     // Frame 1: 0x10 followed by only the FIRST byte of the 2-byte remaining length (0xC8).
@@ -437,4 +436,275 @@ async fn test_ws_mqtt311_error_codes_connack_and_suback() {
         suback[4], 0x80,
         "subscribe quota refusal must receive SUBACK 0x80"
     );
+}
+
+fn assert_ws_closed(msg: Option<Vec<u8>>, context: &str) {
+    assert!(
+        msg.as_deref().is_none_or(<[u8]>::is_empty),
+        "{context}: expected connection close without MQTT reply, got {msg:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_ws_mqtt31_mqisdp_connect_subscribe_publish_and_binary_will() {
+    let (port, _state) = start_test_server().await;
+    let mut client = TestWsClient::connect(port).await;
+
+    // MQTT 3.1 ("MQIsdp", level 3), clean session + will QoS 1 + non-UTF-8 binary will payload.
+    let mut body = vec![0, 6, b'M', b'Q', b'I', b's', b'd', b'p', 3, 0x0E, 0, 60];
+    encode_str(&mut body, "v31-cli");
+    encode_str(&mut body, "will/v31");
+    let binary_will = [0xFFu8, 0xFE, 0x00, 0x80];
+    body.extend_from_slice(&(binary_will.len() as u16).to_be_bytes());
+    body.extend_from_slice(&binary_will);
+    let mut connect_pkt = vec![0x10];
+    encode_remaining(body.len(), &mut connect_pkt);
+    connect_pkt.extend_from_slice(&body);
+
+    client.send_bin(&connect_pkt).await;
+    let connack = client.recv_msg().await.expect("v3.1 CONNACK");
+    assert_eq!(connack, vec![0x20, 0x02, 0x00, 0x00]);
+
+    // SUBSCRIBE QoS 1.
+    client
+        .send_bin(&build_subscribe(1, &[("v31/topic", 1)]))
+        .await;
+    let suback = client.recv_msg().await.expect("v3.1 SUBACK");
+    assert_eq!(suback, vec![0x90, 0x03, 0x00, 0x01, 0x01]);
+
+    // PUBLISH QoS 1 and verify both PUBACK and delivered PUBLISH.
+    client
+        .send_bin(&build_publish("v31/topic", 7, 1, b"hello-v31"))
+        .await;
+    let mut got_puback = false;
+    let mut got_publish = false;
+    for _ in 0..2 {
+        let msg = client.recv_msg().await.expect("v3.1 reply packet");
+        match msg[0] >> 4 {
+            4 => {
+                assert_eq!(msg, vec![0x40, 0x02, 0x00, 0x07]);
+                got_puback = true;
+            }
+            3 => {
+                assert!(msg.ends_with(b"hello-v31"));
+                got_publish = true;
+            }
+            other => panic!("unexpected packet type {other}: {msg:?}"),
+        }
+    }
+    assert!(got_puback && got_publish);
+}
+
+#[tokio::test]
+async fn test_ws_mqtt5_connect_subscribe_publish_roundtrip() {
+    let (port, _state) = start_test_server().await;
+    let mut client = TestWsClient::connect(port).await;
+
+    // MQTT 5.0 CONNECT with zero-length properties.
+    let mut body = vec![0, 4, b'M', b'Q', b'T', b'T', 5, 0x02, 0, 60, 0];
+    encode_str(&mut body, "v5-cli");
+    let mut connect_pkt = vec![0x10];
+    encode_remaining(body.len(), &mut connect_pkt);
+    connect_pkt.extend_from_slice(&body);
+
+    client.send_bin(&connect_pkt).await;
+    let connack = client.recv_msg().await.expect("v5 CONNACK");
+    assert_eq!(connack, vec![0x20, 0x03, 0x00, 0x00, 0x00]);
+
+    // MQTT 5.0 SUBSCRIBE (packet_id=2, properties_len=0, filter="v5/topic", options=0x01).
+    let mut sub_body = vec![0x00, 0x02, 0x00];
+    encode_str(&mut sub_body, "v5/topic");
+    sub_body.push(0x01);
+    let mut sub_pkt = vec![0x82];
+    encode_remaining(sub_body.len(), &mut sub_pkt);
+    sub_pkt.extend_from_slice(&sub_body);
+    client.send_bin(&sub_pkt).await;
+    let suback = client.recv_msg().await.expect("v5 SUBACK");
+    assert_eq!(suback, vec![0x90, 0x04, 0x00, 0x02, 0x00, 0x01]);
+
+    // MQTT 5.0 PUBLISH QoS 1 (topic="v5/topic", packet_id=9, properties_len=0, payload="ok5").
+    let mut pub_body = Vec::new();
+    encode_str(&mut pub_body, "v5/topic");
+    pub_body.extend_from_slice(&9u16.to_be_bytes());
+    pub_body.push(0x00);
+    pub_body.extend_from_slice(b"ok5");
+    let mut pub_pkt = vec![0x32];
+    encode_remaining(pub_body.len(), &mut pub_pkt);
+    pub_pkt.extend_from_slice(&pub_body);
+    client.send_bin(&pub_pkt).await;
+
+    let mut got_puback = false;
+    let mut got_publish = false;
+    for _ in 0..2 {
+        let msg = client.recv_msg().await.expect("v5 reply packet");
+        match msg[0] >> 4 {
+            4 => {
+                assert_eq!(msg, vec![0x40, 0x02, 0x00, 0x09]);
+                got_puback = true;
+            }
+            3 => {
+                // v5 QoS 1 PUBLISH carries 0-length property byte before payload.
+                assert!(
+                    msg.ends_with(b"\x00ok5"),
+                    "expected v5 publish format: {msg:?}"
+                );
+                got_publish = true;
+            }
+            other => panic!("unexpected packet type {other}: {msg:?}"),
+        }
+    }
+    assert!(got_puback && got_publish);
+}
+
+#[tokio::test]
+async fn test_ws_unsupported_protocol_level_returns_connack_0x01() {
+    let (port, _state) = start_test_server().await;
+
+    for (proto, level) in [(&b"MQTT"[..], 6u8), (&b"MQIsdp"[..], 4u8)] {
+        let mut client = TestWsClient::connect(port).await;
+        let mut body = Vec::new();
+        body.extend_from_slice(&(proto.len() as u16).to_be_bytes());
+        body.extend_from_slice(proto);
+        body.push(level);
+        body.push(0x02);
+        body.extend_from_slice(&60u16.to_be_bytes());
+        encode_str(&mut body, "bad-level-cli");
+        let mut pkt = vec![0x10];
+        encode_remaining(body.len(), &mut pkt);
+        pkt.extend_from_slice(&body);
+
+        client.send_bin(&pkt).await;
+        let connack = client.recv_msg().await.expect("CONNACK 0x01");
+        assert_eq!(
+            connack,
+            vec![0x20, 0x02, 0x00, 0x01],
+            "expected CONNACK 0x01 for ({proto:?}, {level})"
+        );
+        assert_ws_closed(client.recv_msg().await, "socket closes after CONNACK 0x01");
+    }
+}
+
+#[tokio::test]
+async fn test_ws_empty_client_id_returns_connack_0x02_and_v5_0x85() {
+    let (port, _state) = start_test_server().await;
+
+    // MQTT 3.1.1 empty client_id with clean_session=0 returns CONNACK 0x02 ([MQTT-3.1.3-8]).
+    let mut c311 = TestWsClient::connect(port).await;
+    let body311 = vec![0, 4, b'M', b'Q', b'T', b'T', 4, 0x00, 0, 60, 0, 0];
+    let mut pkt311 = vec![0x10, body311.len() as u8];
+    pkt311.extend_from_slice(&body311);
+    c311.send_bin(&pkt311).await;
+    assert_eq!(
+        c311.recv_msg().await.expect("v3.1.1 CONNACK 0x02"),
+        vec![0x20, 0x02, 0x00, 0x02]
+    );
+    assert_ws_closed(c311.recv_msg().await, "v3.1.1 closes after CONNACK 0x02");
+
+    // MQTT 3.1 empty client_id returns CONNACK 0x02.
+    let mut c31 = TestWsClient::connect(port).await;
+    let body31 = vec![
+        0, 6, b'M', b'Q', b'I', b's', b'd', b'p', 3, 0x02, 0, 60, 0, 0,
+    ];
+    let mut pkt31 = vec![0x10, body31.len() as u8];
+    pkt31.extend_from_slice(&body31);
+    c31.send_bin(&pkt31).await;
+    assert_eq!(
+        c31.recv_msg().await.expect("v3.1 CONNACK 0x02"),
+        vec![0x20, 0x02, 0x00, 0x02]
+    );
+    assert_ws_closed(c31.recv_msg().await, "v3.1 closes after CONNACK 0x02");
+
+    // MQTT 5.0 empty client_id returns CONNACK 0x85.
+    let mut c5 = TestWsClient::connect(port).await;
+    let body5 = vec![0, 4, b'M', b'Q', b'T', b'T', 5, 0x00, 0, 60, 0, 0, 0];
+    let mut pkt5 = vec![0x10, body5.len() as u8];
+    pkt5.extend_from_slice(&body5);
+    c5.send_bin(&pkt5).await;
+    assert_eq!(
+        c5.recv_msg().await.expect("v5 CONNACK 0x85"),
+        vec![0x20, 0x03, 0x00, 0x85, 0x00]
+    );
+    assert_ws_closed(c5.recv_msg().await, "v5 closes after CONNACK 0x85");
+}
+
+#[tokio::test]
+async fn test_ws_codec_rejects_null_chars_dup_qos0_bad_flags_and_will_invariants() {
+    let (port, _state) = start_test_server().await;
+
+    // 1. CONNECT with U+0000 in client_id is rejected ([MQTT-1.5.3-2]).
+    let mut c_null = TestWsClient::connect(port).await;
+    c_null.send_bin(&build_connect("bad\0id", None, None)).await;
+    assert_ws_closed(c_null.recv_msg().await, "CONNECT with U+0000 in client_id");
+
+    // 2. CONNECT with non-zero reserved fixed-header flag (0x12) is rejected ([MQTT-2.2.2-1]).
+    let mut c_flag = TestWsClient::connect(port).await;
+    let mut bad_connect_flags = build_connect("bad-hdr", None, None);
+    bad_connect_flags[0] = 0x12;
+    c_flag.send_bin(&bad_connect_flags).await;
+    assert_ws_closed(
+        c_flag.recv_msg().await,
+        "CONNECT with fixed-header flags 0x02",
+    );
+
+    // 3. CONNECT violating Will flag invariant (will_flag=0, will_qos=1) is rejected.
+    let mut c_will = TestWsClient::connect(port).await;
+    let body_will = vec![0, 4, b'M', b'Q', b'T', b'T', 4, 0x0A, 0, 60, 0, 1, b'w'];
+    let mut pkt_will = vec![0x10, body_will.len() as u8];
+    pkt_will.extend_from_slice(&body_will);
+    c_will.send_bin(&pkt_will).await;
+    assert_ws_closed(c_will.recv_msg().await, "CONNECT with invalid will flags");
+
+    // 4. PUBLISH with DUP=1 on QoS 0 is rejected ([MQTT-3.3.1-2]).
+    let mut c_dup = TestWsClient::connect(port).await;
+    c_dup.send_bin(&build_connect("dup-cli", None, None)).await;
+    assert_eq!(
+        c_dup.recv_msg().await.expect("CONNACK"),
+        vec![0x20, 0x02, 0x00, 0x00]
+    );
+    let mut dup_qos0 = build_publish("dup/topic", 0, 0, b"hi");
+    dup_qos0[0] |= 0x08;
+    c_dup.send_bin(&dup_qos0).await;
+    assert_ws_closed(c_dup.recv_msg().await, "PUBLISH DUP=1 QoS 0");
+
+    // 5. PUBLISH with U+0000 in topic is rejected ([MQTT-1.5.3-2]).
+    let mut c_pub_null = TestWsClient::connect(port).await;
+    c_pub_null
+        .send_bin(&build_connect("pub-null-cli", None, None))
+        .await;
+    assert_eq!(
+        c_pub_null.recv_msg().await.expect("CONNACK"),
+        vec![0x20, 0x02, 0x00, 0x00]
+    );
+    c_pub_null
+        .send_bin(&build_publish("bad\0topic", 0, 0, b"hi"))
+        .await;
+    assert_ws_closed(c_pub_null.recv_msg().await, "PUBLISH with U+0000 topic");
+
+    // 6. SUBSCRIBE with bad fixed-header flags (0x80 instead of 0x82) is rejected ([MQTT-3.8.1-1]).
+    let mut c_sub_flag = TestWsClient::connect(port).await;
+    c_sub_flag
+        .send_bin(&build_connect("sub-flag-cli", None, None))
+        .await;
+    assert_eq!(
+        c_sub_flag.recv_msg().await.expect("CONNACK"),
+        vec![0x20, 0x02, 0x00, 0x00]
+    );
+    let mut bad_sub = build_subscribe(1, &[("ok/topic", 0)]);
+    bad_sub[0] = 0x80;
+    c_sub_flag.send_bin(&bad_sub).await;
+    assert_ws_closed(c_sub_flag.recv_msg().await, "SUBSCRIBE with flags 0x00");
+
+    // 7. SUBSCRIBE with U+0000 in filter is rejected ([MQTT-1.5.3-2]).
+    let mut c_sub_null = TestWsClient::connect(port).await;
+    c_sub_null
+        .send_bin(&build_connect("sub-null-cli", None, None))
+        .await;
+    assert_eq!(
+        c_sub_null.recv_msg().await.expect("CONNACK"),
+        vec![0x20, 0x02, 0x00, 0x00]
+    );
+    c_sub_null
+        .send_bin(&build_subscribe(2, &[("bad/\0", 0)]))
+        .await;
+    assert_ws_closed(c_sub_null.recv_msg().await, "SUBSCRIBE with U+0000 filter");
 }

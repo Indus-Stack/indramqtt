@@ -125,6 +125,9 @@ async fn ta_051_publish_encoder_qos0_retain_delivery() {
         &publish311(topic, 0, 0, true, b"q0-retained"),
     )
     .await;
+    send(&mut pub_sock, &[0xC0, 0x00]).await;
+    let (ping_head, _) = recv(&mut pub_sock).await;
+    assert_eq!(ping_head, 0xD0, "PINGRESP confirms retained QoS 0 stored");
 
     let mut sub = dial(kernel.mqtt_port).await;
     send(&mut sub, &connect311("ta51-enc-q0r-sub", true, 60)).await;

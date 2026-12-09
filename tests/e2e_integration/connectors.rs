@@ -1371,8 +1371,8 @@ async fn mn06_v1_pending_kind_is_refused() {
         ("mn06-azure-iot", "azure_iot", "azure_iot"),
         ("mn06-oci", "oci_streaming", "oci_streaming"),
         ("mn06-cass", "cassandra", "cassandra"),
-        ("mn06-ts", "timescaledb", "timescaledb"),
-        ("mn06-ts-alias", "timescale", "timescaledb"),
+        ("mn06-rmq", "rocketmq", "rocketmq"),
+        ("mn06-cass-alias", "scylla", "cassandra"),
     ] {
         let (status, body) = mv00_api(
             &kernel,

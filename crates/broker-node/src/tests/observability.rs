@@ -515,16 +515,16 @@ async fn stored_pending_kind_alarms_survive_serve_api() {
     std::fs::create_dir_all(&dir).expect("create data dir");
     let pending = r#"
 [[connectors.connectors]]
-id = "pending-timescaledb"
-connector_type = "timescaledb"
+id = "pending-cassandra"
+connector_type = "cassandra"
 enable = true
 config = '{}'
 
 [[actions.actions]]
-id = "pending-timescaledb"
-action_type = "timescaledb"
+id = "pending-cassandra"
+action_type = "cassandra"
 enable = true
-config = '{"connector":"pending-timescaledb"}'
+config = '{"connector":"pending-cassandra"}'
 "#;
     std::fs::write(dir.join("state.toml"), pending).expect("write pending state");
 
@@ -555,11 +555,11 @@ config = '{"connector":"pending-timescaledb"}'
         .filter_map(|row| row["name"].as_str())
         .collect();
     assert!(
-        names.contains(&"connector_unavailable:pending-timescaledb"),
+        names.contains(&"connector_unavailable:pending-cassandra"),
         "{names:?}"
     );
     assert!(
-        names.contains(&"action_unavailable:pending-timescaledb"),
+        names.contains(&"action_unavailable:pending-cassandra"),
         "{names:?}"
     );
 

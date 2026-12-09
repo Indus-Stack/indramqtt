@@ -640,5 +640,12 @@ pub async fn connect_jwt_ok(
         0x00,
         "CONNECT is accepted"
     );
+    let (_reason, method, data) = parse_auth(&body[1..]);
+    assert_eq!(
+        method.as_deref(),
+        Some("JWT"),
+        "CONNACK carries negotiated Authentication Method"
+    );
+    assert!(data.is_none(), "JWT CONNACK carries no Authentication Data");
     sock
 }

@@ -2,8 +2,10 @@
 
 pub mod offline;
 pub mod stream;
+pub mod subscriptions;
 pub use offline::{OfflineConfig, OfflineQueueStore, OfflineRecord};
 pub use stream::{DurableStreamStore, FsyncPolicy, StreamConfig, StreamRecord};
+pub use subscriptions::{SubscriptionConfig, SubscriptionRecord, SubscriptionStore};
 
 use async_trait::async_trait;
 use broker_protocol::{QoS, Topic, TopicFilter};
@@ -24,6 +26,27 @@ pub enum StorageError {
 
 pub type Result<T> = std::result::Result<T, StorageError>;
 
+/// MQTT 5.0 PUBLISH / Will properties persisted alongside retained, queued,
+/// and inflight messages so replays preserve them unaltered.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredV5Props {
+    pub payload_format: u8,
+    pub content_type: Option<String>,
+    pub response_topic: Option<String>,
+    pub correlation_data: Option<Vec<u8>>,
+    pub user_properties: Vec<(String, String)>,
+}
+
+impl StoredV5Props {
+    pub fn is_empty(&self) -> bool {
+        self.payload_format == 0
+            && self.content_type.is_none()
+            && self.response_topic.is_none()
+            && self.correlation_data.is_none()
+            && self.user_properties.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredMessage {
     pub offset: u64,
@@ -40,6 +63,8 @@ pub struct StoredMessage {
     /// message never expires. Recorded where the message is already being
     /// written (retained store / offline queue / inflight).
     pub message_expiry_interval: Option<u32>,
+    /// MQTT 5.0 PUBLISH properties preserved across retained replay.
+    pub v5_props: StoredV5Props,
 }
 
 impl StoredMessage {
@@ -152,6 +177,20 @@ pub trait RetainedStore: Send + Sync {
         self.set_retained_in_tenant(topic, qos, payload, message_expiry_interval, tenant)
             .await
             .map(|()| RetainedWriteOutcome::Stored)
+    }
+    /// Store one tenant retained topic with MQTT 5.0 properties and report the outcome.
+    async fn set_retained_in_tenant_checked_with_props(
+        &self,
+        topic: Topic,
+        qos: QoS,
+        payload: Bytes,
+        message_expiry_interval: Option<u32>,
+        v5_props: StoredV5Props,
+        tenant: &str,
+    ) -> Result<RetainedWriteOutcome> {
+        let _ = v5_props;
+        self.set_retained_in_tenant_checked(topic, qos, payload, message_expiry_interval, tenant)
+            .await
     }
     async fn get_retained_in_tenant(
         &self,
@@ -392,6 +431,7 @@ impl MessageStore for MemoryStore {
             payload,
             publish_at_ms: Some(now_ms()),
             message_expiry_interval: None,
+            v5_props: StoredV5Props::default(),
         });
         Ok(offset)
     }
@@ -458,6 +498,26 @@ impl RetainedStore for MemoryStore {
         message_expiry_interval: Option<u32>,
         tenant: &str,
     ) -> Result<RetainedWriteOutcome> {
+        self.set_retained_in_tenant_checked_with_props(
+            topic,
+            qos,
+            payload,
+            message_expiry_interval,
+            StoredV5Props::default(),
+            tenant,
+        )
+        .await
+    }
+
+    async fn set_retained_in_tenant_checked_with_props(
+        &self,
+        topic: Topic,
+        qos: QoS,
+        payload: Bytes,
+        message_expiry_interval: Option<u32>,
+        v5_props: StoredV5Props,
+        tenant: &str,
+    ) -> Result<RetainedWriteOutcome> {
         let scope = normalize_tenant_key(tenant);
         let mut inner = self.retained.write();
         let is_new = !inner
@@ -488,6 +548,7 @@ impl RetainedStore for MemoryStore {
             payload,
             publish_at_ms: Some(now_ms()),
             message_expiry_interval,
+            v5_props,
         };
         inner
             .by_tenant

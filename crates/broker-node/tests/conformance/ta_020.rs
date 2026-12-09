@@ -209,10 +209,43 @@ async fn ta_020_mixed_qos_subscription_mode_switch() {
     kernel.finish().await;
 }
 
+/// Extracts all Subscription-Identifier (0x0B) properties from an MQTT 5.0 PUBLISH packet body.
+fn extract_publish5_sub_ids(qos: u8, body: &[u8]) -> Vec<u32> {
+    let topic_len = u16::from_be_bytes([body[0], body[1]]) as usize;
+    let mut rest = &body[2 + topic_len..];
+    if qos > 0 {
+        rest = &rest[2..];
+    }
+    let (prop_len, used) = decode_varint(rest).expect("publish prop len");
+    let mut props = &rest[used..][..prop_len];
+    let mut sub_ids = Vec::new();
+    while !props.is_empty() {
+        let (id, id_used) = decode_varint(props).expect("prop id");
+        props = &props[id_used..];
+        match id {
+            1 => props = &props[1..],
+            2 => props = &props[4..],
+            11 => {
+                let (v, v_used) = decode_varint(props).expect("sub id");
+                sub_ids.push(v as u32);
+                props = &props[v_used..];
+            }
+            35 => props = &props[2..],
+            38 => {
+                for _ in 0..2 {
+                    let len = u16::from_be_bytes([props[0], props[1]]) as usize;
+                    props = &props[2 + len..];
+                }
+            }
+            _ => break,
+        }
+    }
+    sub_ids
+}
+
 /// A client subscribes to overlapping topic filters with QoS 1 and QoS 0.
-/// Messages matching both filters deliver duplicate copies with granted QoS levels.
-/// When the broker fails to deliver both matching subscription copies,
-/// `assert_eq!(received.len(), 2, "both overlapping subscriptions deliver copies")` is the assertion that fails.
+/// Messages matching both filters deliver a single deduplicated PUBLISH at max granted QoS (1)
+/// carrying all matching Subscription Identifiers ([1, 2]).
 #[tokio::test]
 async fn ta_020_mixed_qos_subscriptions() {
     let kernel = spawn_kernel("ta-020-mixed-subs", None).await;
@@ -253,35 +286,29 @@ async fn ta_020_mixed_qos_subscriptions() {
     let (head, _) = recv(&mut pub_sock).await;
     assert_eq!(head, 0x70);
 
-    let mut received = Vec::new();
-    for _ in 0..2 {
-        let (head, body) = recv(&mut sub_sock).await;
-        let qos = (head >> 1) & 0x03;
-        let msg = parse_publish5(head, &body);
-        if qos == 1 {
-            send(&mut sub_sock, &ack(0x40, msg.packet_id)).await;
-        }
-        received.push((qos, msg));
-    }
-
+    let (head, body) = recv(&mut sub_sock).await;
+    assert_eq!(head & 0xF0, 0x30);
+    let qos = (head >> 1) & 0x03;
+    let msg = parse_publish5(head, &body);
     assert_eq!(
-        received.len(),
-        2,
-        "both overlapping subscriptions deliver copies"
+        qos, 1,
+        "overlapping subscriptions deliver at max granted QoS 1"
     );
-    let has_sub1 = received
-        .iter()
-        .any(|(qos, msg)| *qos == 1 && msg.sub_id == 1 && msg.payload == payload);
-    let has_sub2 = received
-        .iter()
-        .any(|(qos, msg)| *qos == 0 && msg.sub_id == 2 && msg.payload == payload);
-    assert!(
-        has_sub1,
-        "copy delivered with granted QoS 1 and subscription identifier 1"
+    assert_eq!(msg.payload, payload);
+    send(&mut sub_sock, &ack(0x40, msg.packet_id)).await;
+
+    let mut sub_ids = extract_publish5_sub_ids(qos, &body);
+    sub_ids.sort_unstable();
+    assert_eq!(
+        sub_ids,
+        vec![1, 2],
+        "single PUBLISH carries all matching Subscription Identifiers [1, 2]"
     );
+
+    let dup_check = tokio::time::timeout(QUIET, recv(&mut sub_sock)).await;
     assert!(
-        has_sub2,
-        "copy delivered with granted QoS 0 and subscription identifier 2"
+        dup_check.is_err(),
+        "overlapping subscriptions deliver exactly 1 deduplicated PUBLISH"
     );
 
     send(&mut sub_sock, &[0xE0, 0x00]).await;
@@ -932,5 +959,249 @@ async fn ta_020_ingress_and_authorize_deny() {
     );
 
     send(&mut sock, &[0xE0, 0x00]).await;
+    kernel.finish().await;
+}
+
+/// Builds an MQTT 5 DISCONNECT packet with Session-Expiry-Interval.
+fn disconnect5_with_expiry(expiry: u32) -> Vec<u8> {
+    let mut pkt = vec![0xE0, 0x07, 0x00, 0x05, 17];
+    pkt.extend_from_slice(&expiry.to_be_bytes());
+    pkt
+}
+
+#[tokio::test]
+async fn t_frame_error() {
+    let kernel = boot_kernel(
+        "ta-020-frame-err",
+        None,
+        "\n[session]\nmax_packet_size = 128\n",
+    )
+    .await;
+
+    // 1. Oversize packet -> DISCONNECT 0x95.
+    let mut sock_big = dial(kernel.mqtt_port).await;
+    send(&mut sock_big, &connect5("ta20-frame-big", true, 60, 0)).await;
+    let (h, _) = recv(&mut sock_big).await;
+    assert_eq!(h & 0xF0, 0x20);
+    let big_payload = vec![b'x'; 200];
+    send(
+        &mut sock_big,
+        &publish5("ta20/big", 0, 0, false, None, &big_payload),
+    )
+    .await;
+    let (dh, dbody) = recv(&mut sock_big).await;
+    assert_eq!(dh, 0xE0, "oversize packet sends DISCONNECT");
+    assert_eq!(dbody[0], 0x95, "oversize packet reason code is 0x95");
+    assert!(
+        tokio::time::timeout(STEP, read_mqtt_packet(&mut sock_big))
+            .await
+            .expect("eof")
+            .is_err(),
+        "connection closes after 0x95"
+    );
+
+    // 2. Bad packet identifier 0 in SUBSCRIBE -> DISCONNECT 0x81.
+    let mut sock_pid = dial(kernel.mqtt_port).await;
+    send(&mut sock_pid, &connect5("ta20-frame-pid0", true, 60, 0)).await;
+    let (h, _) = recv(&mut sock_pid).await;
+    assert_eq!(h & 0xF0, 0x20);
+    send(&mut sock_pid, &subscribe_v5(0, &[("ta20/pid0", 0)], 0)).await;
+    let (dh, dbody) = recv(&mut sock_pid).await;
+    assert_eq!(dh, 0xE0, "bad packet id sends DISCONNECT");
+    assert_eq!(dbody[0], 0x81, "bad packet id reason code is 0x81");
+    assert!(
+        tokio::time::timeout(STEP, read_mqtt_packet(&mut sock_pid))
+            .await
+            .expect("eof")
+            .is_err(),
+        "connection closes after 0x81"
+    );
+
+    // 3. Bad QoS 3 in PUBLISH -> DISCONNECT 0x81.
+    let mut sock_qos = dial(kernel.mqtt_port).await;
+    send(&mut sock_qos, &connect5("ta20-frame-qos3", true, 60, 0)).await;
+    let (h, _) = recv(&mut sock_qos).await;
+    assert_eq!(h & 0xF0, 0x20);
+    // PUBLISH with QoS 3 (flags = 0x06), topic "a", packet_id 1, empty props.
+    send(
+        &mut sock_qos,
+        &[0x36, 0x06, 0x00, 0x01, b'a', 0x00, 0x01, 0x00],
+    )
+    .await;
+    let (dh, dbody) = recv(&mut sock_qos).await;
+    assert_eq!(dh, 0xE0, "bad QoS 3 PUBLISH sends DISCONNECT");
+    assert_eq!(dbody[0], 0x81, "bad QoS 3 reason code is 0x81");
+
+    // 4. Duplicate property in PUBLISH -> DISCONNECT 0x82 (Protocol Error).
+    let mut sock_dup = dial(kernel.mqtt_port).await;
+    send(&mut sock_dup, &connect5("ta20-frame-dup-prop", true, 60, 0)).await;
+    let (h, _) = recv(&mut sock_dup).await;
+    assert_eq!(h & 0xF0, 0x20);
+    // PUBLISH QoS 0, topic "a", props len 4, two Payload Format Indicator (0x01, 0x00) properties.
+    send(
+        &mut sock_dup,
+        &[0x30, 0x08, 0x00, 0x01, b'a', 0x04, 0x01, 0x00, 0x01, 0x00],
+    )
+    .await;
+    let (dh, dbody) = recv(&mut sock_dup).await;
+    assert_eq!(dh, 0xE0, "duplicate property PUBLISH sends DISCONNECT");
+    assert_eq!(dbody[0], 0x82, "duplicate property reason code is 0x82");
+    assert!(
+        tokio::time::timeout(STEP, read_mqtt_packet(&mut sock_dup))
+            .await
+            .expect("eof")
+            .is_err(),
+        "connection closes after 0x82"
+    );
+
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_default_infinity_preserves_behavior() {
+    let kernel = boot_kernel(
+        "ta-020-inf",
+        None,
+        "\n[session]\nmax_session_expiry_secs = 4294967295\n",
+    )
+    .await;
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock,
+        &connect5_with_props("ta20-inf-cli", true, 60, &[17, 0, 1, 0x51, 0x80]),
+    )
+    .await;
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(head & 0xF0, 0x20);
+    let (_, rc, _) = parse_connack5(&body);
+    assert_eq!(rc, 0);
+    assert!(
+        !connack5_has(&body, 17),
+        "CONNACK omits Session-Expiry-Interval under infinity cap"
+    );
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_disconnect_above_cap_is_clamped() {
+    let kernel = boot_kernel(
+        "ta-020-disc-clamp",
+        None,
+        "\n[session]\nmax_session_expiry_secs = 2\n",
+    )
+    .await;
+    let client_id = "ta20-disc-clamp-cli";
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock,
+        &connect5_with_props(client_id, true, 60, &[17, 0, 0, 0, 1]),
+    )
+    .await;
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(head & 0xF0, 0x20);
+    assert_eq!(parse_connack5(&body).1, 0);
+
+    // DISCONNECT requests 3600s, which must be clamped to 2s.
+    send(&mut sock, &disconnect5_with_expiry(3600)).await;
+    let _ = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    wait_client_detached(kernel.api_port, client_id).await;
+
+    // Wait > 2s so the clamped 2s expiry elapses (whereas 3600s would still be alive).
+    tokio::time::sleep(std::time::Duration::from_millis(2400)).await;
+
+    let mut sock2 = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock2,
+        &connect5_with_props(client_id, false, 60, &[17, 0, 0, 0, 10]),
+    )
+    .await;
+    let (_, body2) = recv(&mut sock2).await;
+    let (present2, rc2, _) = parse_connack5(&body2);
+    assert_eq!(rc2, 0);
+    assert!(
+        !present2,
+        "clamped DISCONNECT expiry of 2s expired after 2.4s"
+    );
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_disconnect_below_cap_unchanged() {
+    let kernel = boot_kernel(
+        "ta-020-disc-below",
+        None,
+        "\n[session]\nmax_session_expiry_secs = 3600\n",
+    )
+    .await;
+    let client_id = "ta20-disc-below-cli";
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock,
+        &connect5_with_props(client_id, true, 60, &[17, 0, 0, 0, 1]),
+    )
+    .await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head & 0xF0, 0x20);
+
+    // DISCONNECT updates expiry from 1s to 60s (below 3600s cap).
+    send(&mut sock, &disconnect5_with_expiry(60)).await;
+    let _ = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    wait_client_detached(kernel.api_port, client_id).await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(1400)).await;
+
+    let mut sock2 = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock2,
+        &connect5_with_props(client_id, false, 60, &[17, 0, 0, 0, 60]),
+    )
+    .await;
+    let (_, body2) = recv(&mut sock2).await;
+    let (present2, rc2, _) = parse_connack5(&body2);
+    assert_eq!(rc2, 0);
+    assert!(
+        present2,
+        "DISCONNECT extended session expiry to 60s without clamping"
+    );
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_session_expiration2() {
+    let kernel = spawn_kernel("ta-020-exp2", None).await;
+    let client_id = "ta20-exp2-cli";
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock,
+        &connect5_with_props(client_id, true, 60, &[17, 0, 0, 0, 30]),
+    )
+    .await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head & 0xF0, 0x20);
+
+    send(&mut sock, &subscribe_v5(1, &[("ta20/exp2/t", 1)], 0)).await;
+    let (sh, _) = recv(&mut sock).await;
+    assert_eq!(sh, 0x90);
+
+    // Shorten expiry from 30s to 1s via DISCONNECT.
+    send(&mut sock, &disconnect5_with_expiry(1)).await;
+    let _ = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    wait_client_detached(kernel.api_port, client_id).await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(1400)).await;
+
+    let mut sock2 = dial(kernel.mqtt_port).await;
+    send(
+        &mut sock2,
+        &connect5_with_props(client_id, false, 60, &[17, 0, 0, 0, 30]),
+    )
+    .await;
+    let (_, body2) = recv(&mut sock2).await;
+    let (present2, rc2, _) = parse_connack5(&body2);
+    assert_eq!(rc2, 0);
+    assert!(
+        !present2,
+        "session expired after DISCONNECT overrode expiry to 1s"
+    );
     kernel.finish().await;
 }

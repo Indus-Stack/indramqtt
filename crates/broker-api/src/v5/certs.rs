@@ -234,7 +234,7 @@ fn pair_matches(chain_der: Vec<Vec<u8>>, key: rustls::pki_types::PrivateKeyDer<'
     use rustls::pki_types::CertificateDer;
     let chain: Vec<CertificateDer<'static>> =
         chain_der.into_iter().map(CertificateDer::from).collect();
-    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = broker_config::build_crypto_provider(broker_config::PqcMode::Hybrid);
     // Any failure means the pair is unusable: a mismatch, a key the
     // provider cannot load or no usable suite. All fail the upload.
     let Ok(staged) =

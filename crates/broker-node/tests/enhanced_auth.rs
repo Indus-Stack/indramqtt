@@ -709,6 +709,91 @@ async fn connect_protocol_errors_and_pre_connack_packets() {
     .await;
     expect_closed(&mut s6).await;
 
+    // Pre-CONNACK AUTH 0x18 omitting Authentication Method -> CONNACK 0x82.
+    let mut s7 = dial(kernel.mqtt_port).await;
+    let bare_missing = "n=user1,r=noncemissing";
+    let first_missing = format!("n,,{bare_missing}");
+    send(
+        &mut s7,
+        &connect_v5(
+            "cid-auth-missing-method",
+            Some("SCRAM-SHA-256"),
+            Some(first_missing.as_bytes()),
+        ),
+    )
+    .await;
+    let (h, b) = recv(&mut s7).await;
+    assert_eq!(h & 0xF0, 0xF0);
+    let server_first = String::from_utf8(parse_props_auth(&b).2.expect("server-first")).unwrap();
+    let (valid_final, _) = scram_client_final(false, bare_missing, &server_first, "secretpass");
+    send(&mut s7, &auth_v5(0x18, None, Some(valid_final.as_bytes()))).await;
+    let (h, b) = recv(&mut s7).await;
+    assert_eq!(h & 0xF0, 0x20);
+    assert_eq!(b[1], 0x82);
+    expect_closed(&mut s7).await;
+
+    // Pre-CONNACK AUTH 0x18 with mismatched Authentication Method -> CONNACK 0x82.
+    let mut s8 = dial(kernel.mqtt_port).await;
+    let bare_mismatch = "n=user1,r=noncemismatch";
+    let first_mismatch = format!("n,,{bare_mismatch}");
+    send(
+        &mut s8,
+        &connect_v5(
+            "cid-auth-mismatch-method",
+            Some("SCRAM-SHA-256"),
+            Some(first_mismatch.as_bytes()),
+        ),
+    )
+    .await;
+    let (h, b) = recv(&mut s8).await;
+    assert_eq!(h & 0xF0, 0xF0);
+    let server_first = String::from_utf8(parse_props_auth(&b).2.expect("server-first")).unwrap();
+    let (valid_final, _) = scram_client_final(false, bare_mismatch, &server_first, "secretpass");
+    send(
+        &mut s8,
+        &auth_v5(0x18, Some("JWT"), Some(valid_final.as_bytes())),
+    )
+    .await;
+    let (h, b) = recv(&mut s8).await;
+    assert_eq!(h & 0xF0, 0x20);
+    assert_eq!(b[1], 0x82);
+    expect_closed(&mut s8).await;
+
+    // Re-authentication with unsupported method (SCRAM-SHA-512) -> DISCONNECT 0x8C.
+    let mut s9 = dial(kernel.mqtt_port).await;
+    let bare_512 = "n=user1,r=nonce512reauth";
+    let first_512 = format!("n,,{bare_512}");
+    send(
+        &mut s9,
+        &connect_v5(
+            "cid-reauth-512-unsupported",
+            Some("SCRAM-SHA-512"),
+            Some(first_512.as_bytes()),
+        ),
+    )
+    .await;
+    let (h, b) = recv(&mut s9).await;
+    assert_eq!(h & 0xF0, 0xF0);
+    let server_first = String::from_utf8(parse_props_auth(&b).2.expect("server-first")).unwrap();
+    let (valid_final, _) = scram_client_final(true, bare_512, &server_first, "secretpass");
+    send(
+        &mut s9,
+        &auth_v5(0x18, Some("SCRAM-SHA-512"), Some(valid_final.as_bytes())),
+    )
+    .await;
+    let (h, b) = recv(&mut s9).await;
+    assert_eq!(h & 0xF0, 0x20);
+    assert_eq!(b[1], 0x00);
+    send(
+        &mut s9,
+        &auth_v5(0x19, Some("SCRAM-SHA-512"), Some(first_512.as_bytes())),
+    )
+    .await;
+    let (h, b) = recv(&mut s9).await;
+    assert_eq!(h & 0xF0, 0xE0);
+    assert_eq!(b.first().copied().unwrap_or(0), 0x8C);
+    expect_closed(&mut s9).await;
+
     kernel.finish().await;
 }
 
@@ -730,7 +815,7 @@ async fn jwt_enhanced_auth_connect_and_reject() {
     let kernel = boot_kernel("jwt", &extra).await;
     let token = signing.mint("https://issuer.example", "indra-mqtt", 3600, false);
 
-    // Valid JWT -> CONNACK 0x00.
+    // Valid JWT -> CONNACK 0x00 echoing Authentication Method = "JWT" (0x15).
     let mut ok_sock = dial(kernel.mqtt_port).await;
     send(
         &mut ok_sock,
@@ -739,7 +824,14 @@ async fn jwt_enhanced_auth_connect_and_reject() {
     .await;
     let (h, b) = recv(&mut ok_sock).await;
     assert_eq!(h & 0xF0, 0x20);
-    assert_eq!(b[1], 0x00);
+    let (creason, cmethod, cdata) = parse_connack(&b);
+    assert_eq!(creason, 0x00);
+    assert_eq!(
+        cmethod.as_deref(),
+        Some("JWT"),
+        "JWT CONNACK echoes Authentication Method"
+    );
+    assert!(cdata.is_none(), "JWT CONNACK omits Authentication Data");
 
     // Invalid JWT -> CONNACK 0x86 and socket closed.
     let mut bad_sock = dial(kernel.mqtt_port).await;

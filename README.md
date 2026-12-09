@@ -76,7 +76,7 @@ At QoS 1, IndraMQTT delivered **79,353 messages/s** and EMQX Enterprise 6.3.0 de
 ### Limits at this time
 
 - The broker rejects a configuration that enables clustering. A broker restart closes client sockets. Durable sessions can resume on reconnect when their state is retained. [Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md)
-- SSO login, protocol gateways, message schema validation, and OpenTelemetry export are deferred. The schema registry can store and serve schemas. [Feature status](docs/index.md) · [Settings and runtime behavior](docs/reference/unapplied-settings.md)
+- SSO login, protocol gateways, message schema validation, and OpenTelemetry export are deferred. The schema registry can store and serve schemas. [Feature status](docs/index.md)
 
 ## Build from source
 

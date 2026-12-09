@@ -83,7 +83,6 @@ Target OPC-UA server address.
 - Range: URI starting with `opc.tcp://`
 - Default: none (required)
 - Missing-value behaviour: returns HTTP status 400 with a message naming `endpoint_url`
-- Code reference: `crates/broker-connectors-enterprise/src/opc_ua.rs:811, 851; crates/broker-api/src/v5/action_sinks.rs:3297-3308`
 
 The setting specifies the server URL. It must start with `opc.tcp://`. An absent setting returns HTTP status 400 naming `endpoint_url`.
 
@@ -131,7 +130,6 @@ Target OPC-UA node identifier for action writes.
 - Range: valid OPC-UA node identifier, for example `ns=1;i=1001`
 - Default: none (required action parameter in `NodeSubscriptionConfig` group)
 - Missing-value behaviour: returns HTTP status 400 with message `action "<id>" is missing required field: node_id (field parameters.node_id)`
-- Code reference: `crates/broker-connectors-enterprise/src/opc_ua.rs:795-797, 887; crates/broker-api/src/v5/action_sinks.rs:3329-3333`
 
 The setting specifies the target node. It must parse as a valid node identifier. A missing setting returns HTTP status 400 naming `node_id`.
 
@@ -194,7 +192,6 @@ Network connect / request timeout in ms.
 - Range: 0 or greater (0 is raised to 1 millisecond)
 - Default: 5000 milliseconds
 - Missing-value behaviour: defaults to 5000 milliseconds
-- Code reference: `crates/broker-connectors-enterprise/src/opc_ua.rs:832, 834, 846-848`
 
 The setting specifies the network connect and request timeout. An absent value defaults to 5000 milliseconds. A value of 0 is raised to 1 millisecond.
 

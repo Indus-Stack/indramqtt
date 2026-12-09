@@ -147,8 +147,8 @@ async fn ta_078_varint_too_large_disconnects() {
     assert_eq!(d_head, 0xE0, "oversize varint triggers DISCONNECT");
     assert_eq!(
         d_body,
-        vec![0x82],
-        "DISCONNECT reason code is Protocol Error"
+        vec![0x81],
+        "DISCONNECT reason code is Malformed Packet"
     );
 
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;

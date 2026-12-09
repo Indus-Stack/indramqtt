@@ -19,6 +19,10 @@ const MAX_CONNECT_PACKET_BYTES: usize = 64 * 1024;
 /// Allows kernel to receive partial data before next chunk arrives.
 const CHUNK_DELAY: Duration = Duration::from_millis(50);
 
+/// Read buffer size for socket-close checks.
+/// Captures any unexpected trailing bytes after DISCONNECT.
+const CLOSE_READ_BUF_BYTES: usize = 64;
+
 /// A CONNECT packet with client identifier length exceeding the remaining buffer closes the socket.
 /// When the broker accepts or fails to close on a truncated client identifier,
 /// `assert!(matches!(closed, Ok(Err(_))), "CONNECT with client ID length exceeding packet closes socket")` is the assertion that fails.
@@ -340,13 +344,23 @@ async fn ta_010_parse_bad_v5_publish_packet() {
 
     let (head, body) = recv(&mut sock).await;
     assert_eq!(head, 0xE0, "malformed v5 PUBLISH receives DISCONNECT");
-    assert_eq!(body[0], 0x82, "reason code is 0x82 protocol error");
+    assert_eq!(body[0], 0x81, "reason code is 0x81 malformed packet");
 
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "socket closes after DISCONNECT"
-    );
+    let mut buf = [0u8; CLOSE_READ_BUF_BYTES];
+    match tokio::time::timeout(STEP, tokio::io::AsyncReadExt::read(&mut sock, &mut buf)).await {
+        Ok(Ok(0)) => {}
+        Ok(Err(err))
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+            ) => {}
+        Ok(Ok(n)) => panic!(
+            "socket stayed open after DISCONNECT; read {n} bytes: {:?}",
+            &buf[..n]
+        ),
+        Ok(Err(err)) => panic!("socket close after DISCONNECT failed: {err}"),
+        Err(_) => panic!("socket timed out instead of closing after DISCONNECT"),
+    }
 
     kernel.finish().await;
 }

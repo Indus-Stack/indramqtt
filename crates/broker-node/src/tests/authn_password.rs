@@ -103,9 +103,11 @@ async fn bind_auth_accepts_enhanced_auth_verified_without_backend_when_allow_ano
         receive_maximum: u16::MAX,
         max_packet_size: 0,
         user_properties: None,
+        request_problem_info: true,
         listener: String::new(),
         enhanced_auth_verified: true,
         pending_acls: None,
+        client_id_assigned: false,
     };
 
     let frame = bind_frame(841, 1, Bytes::new());
@@ -214,6 +216,7 @@ async fn durable_authenticated_session_preserves_offline_queue_across_restart() 
             payload: Bytes::from_static(b"msg1"),
             publish_at_ms: None,
             message_expiry_interval: None,
+            v5_props: broker_storage::StoredV5Props::default(),
         });
         assert_eq!(sess.offline_len(), 1);
     }

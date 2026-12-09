@@ -375,7 +375,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --cluster-seeds unset
+indramqtt --config-dir /etc/indramqtt --cluster-seeds 127.0.0.1:19883
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--cluster-seeds`. See `../_verified/cli/flag-cluster-seeds.json`.
@@ -415,7 +415,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --coap-bind empty (disabled)
+indramqtt --config-dir /etc/indramqtt --coap-bind 127.0.0.1:5683
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--coap-bind`. See `../_verified/cli/flag-coap-bind.json`.
@@ -455,7 +455,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --stream-dir empty (disabled)
+indramqtt --config-dir /etc/indramqtt --stream-dir /var/lib/indramqtt/stream
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--stream-dir`. See `../_verified/cli/flag-stream-dir.json`.
@@ -475,7 +475,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --rule-spill-dir unset
+indramqtt --config-dir /etc/indramqtt --rule-spill-dir /var/lib/indramqtt/rule-spill
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--rule-spill-dir`. See `../_verified/cli/flag-rule-spill-dir.json`.
@@ -535,7 +535,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --license-key unset
+indramqtt --config-dir /etc/indramqtt --license-key "$INDRA_LICENSE_KEY"
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--license-key`. See `../_verified/cli/flag-license-key.json`.
@@ -555,7 +555,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --license-keys empty (trust nothing)
+indramqtt --config-dir /etc/indramqtt --license-keys /etc/indramqtt/trusted-keys.pub
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--license-keys`. See `../_verified/cli/flag-license-keys.json`.
@@ -575,7 +575,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --licence-request-out empty (disabled)
+indramqtt --config-dir /etc/indramqtt --licence-request-out /tmp/licence.req
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--licence-request-out`. See `../_verified/cli/flag-licence-request-out.json`.
@@ -595,7 +595,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --licence-install-file empty (disabled)
+indramqtt --config-dir /etc/indramqtt --licence-install-file /etc/indramqtt/licence.lic
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--licence-install-file`. See `../_verified/cli/flag-licence-install-file.json`.
@@ -635,7 +635,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --ldap-url empty (disabled)
+indramqtt --config-dir /etc/indramqtt --ldap-url ldaps://ldap.example.com:636
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--ldap-url`. See `../_verified/cli/flag-ldap-url.json`.
@@ -655,7 +655,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --ldap-base-dn empty
+indramqtt --config-dir /etc/indramqtt --ldap-base-dn "ou=users,dc=example,dc=com"
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--ldap-base-dn`. See `../_verified/cli/flag-ldap-base-dn.json`.
@@ -675,7 +675,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --ldap-bind-dn empty
+indramqtt --config-dir /etc/indramqtt --ldap-bind-dn "cn=svc,dc=example,dc=com"
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--ldap-bind-dn`. See `../_verified/cli/flag-ldap-bind-dn.json`.
@@ -695,7 +695,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --ldap-bind-password empty
+indramqtt --config-dir /etc/indramqtt --ldap-bind-password "$LDAP_BIND_PASSWORD"
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--ldap-bind-password`. See `../_verified/cli/flag-ldap-bind-password.json`.
@@ -715,7 +715,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --ldap-user-filter (uid={username})
+indramqtt --config-dir /etc/indramqtt --ldap-user-filter "(uid={username})"
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--ldap-user-filter`. See `../_verified/cli/flag-ldap-user-filter.json`.
@@ -755,7 +755,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --ldap-required-group empty (disabled)
+indramqtt --config-dir /etc/indramqtt --ldap-required-group "cn=mqtt,ou=groups,dc=example,dc=com"
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--ldap-required-group`. See `../_verified/cli/flag-ldap-required-group.json`.
@@ -775,7 +775,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --ldap-ca-cert empty (system roots)
+indramqtt --config-dir /etc/indramqtt --ldap-ca-cert /etc/indramqtt/ldap-ca.pem
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--ldap-ca-cert`. See `../_verified/cli/flag-ldap-ca-cert.json`.
@@ -795,7 +795,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --kerberos-keytab empty (disabled)
+indramqtt --config-dir /etc/indramqtt --kerberos-keytab /etc/indramqtt/mqtt.keytab
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--kerberos-keytab`. See `../_verified/cli/flag-kerberos-keytab.json`.
@@ -815,7 +815,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --kerberos-service-principal empty
+indramqtt --config-dir /etc/indramqtt --kerberos-service-principal mqtt/broker.example.com@EXAMPLE.COM
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--kerberos-service-principal`. See `../_verified/cli/flag-kerberos-service-principal.json`.
@@ -835,7 +835,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --kerberos-realm empty (no check)
+indramqtt --config-dir /etc/indramqtt --kerberos-realm EXAMPLE.COM
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--kerberos-realm`. See `../_verified/cli/flag-kerberos-realm.json`.
@@ -855,7 +855,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --kerberos-allowed-realms empty (any)
+indramqtt --config-dir /etc/indramqtt --kerberos-allowed-realms EXAMPLE.COM
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--kerberos-allowed-realms`. See `../_verified/cli/flag-kerberos-allowed-realms.json`.
@@ -895,7 +895,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --kerberos-role-map empty
+indramqtt --config-dir /etc/indramqtt --kerberos-role-map /etc/indramqtt/krb-roles.toml
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--kerberos-role-map`. See `../_verified/cli/flag-kerberos-role-map.json`.
@@ -935,7 +935,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --jwks-url unset (disabled)
+indramqtt --config-dir /etc/indramqtt --jwks-url https://idp.example.com/.well-known/jwks.json
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--jwks-url`. See `../_verified/cli/flag-jwks-url.json`.
@@ -955,7 +955,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --jwks-issuer unset (no check)
+indramqtt --config-dir /etc/indramqtt --jwks-issuer https://idp.example.com
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--jwks-issuer`. See `../_verified/cli/flag-jwks-issuer.json`.
@@ -975,7 +975,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --jwks-audience unset (no check)
+indramqtt --config-dir /etc/indramqtt --jwks-audience indramqtt
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--jwks-audience`. See `../_verified/cli/flag-jwks-audience.json`.
@@ -1115,7 +1115,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --jwks-ca-cert empty (system roots)
+indramqtt --config-dir /etc/indramqtt --jwks-ca-cert /etc/indramqtt/jwks-ca.pem
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--jwks-ca-cert`. See `../_verified/cli/flag-jwks-ca-cert.json`.
@@ -1155,7 +1155,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --dbauth-postgres-url empty (disabled)
+indramqtt --config-dir /etc/indramqtt --dbauth-postgres-url "postgresql://user:pass@127.0.0.1:5432/auth"
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--dbauth-postgres-url`. See `../_verified/cli/flag-dbauth-postgres-url.json`.
@@ -1175,7 +1175,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --dbauth-mysql-url empty (disabled)
+indramqtt --config-dir /etc/indramqtt --dbauth-mysql-url "mysql://user:pass@127.0.0.1:3306/auth"
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--dbauth-mysql-url`. See `../_verified/cli/flag-dbauth-mysql-url.json`.
@@ -1195,7 +1195,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --dbauth-redis-url empty (disabled)
+indramqtt --config-dir /etc/indramqtt --dbauth-redis-url "redis://127.0.0.1:6379"
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--dbauth-redis-url`. See `../_verified/cli/flag-dbauth-redis-url.json`.
@@ -1215,7 +1215,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --dbauth-mongodb-url empty (disabled)
+indramqtt --config-dir /etc/indramqtt --dbauth-mongodb-url "mongodb://127.0.0.1:27017/auth"
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--dbauth-mongodb-url`. See `../_verified/cli/flag-dbauth-mongodb-url.json`.
@@ -1335,7 +1335,7 @@ Example:
 
 ```sh no-test
 # Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --webhook-url empty (disabled)
+indramqtt --config-dir /etc/indramqtt --webhook-url https://auth.example.com/mqtt
 ```
 
 Verified: `indramqtt --help` exits 0 and shows `--webhook-url`. See `../_verified/cli/flag-webhook-url.json`.
@@ -1574,8 +1574,8 @@ Run it with `indra ctl status`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl status --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 status
 ```
 
 Verified: `indra ctl status --help` exits 0 and shows `status`. See `../_verified/cli/cmd-ctl-status.json`.
@@ -1594,8 +1594,8 @@ Run it with `indra ctl clients list`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl clients --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 clients list
 ```
 
 Verified: `indra ctl clients --help` exits 0 and shows `list`. See `../_verified/cli/cmd-ctl-clients-list.json`.
@@ -1614,8 +1614,8 @@ Run it with `indra ctl clients show`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl clients --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 clients show sensor-1
 ```
 
 Verified: `indra ctl clients --help` exits 0 and shows `show`. See `../_verified/cli/cmd-ctl-clients-show.json`.
@@ -1634,8 +1634,8 @@ Run it with `indra ctl clients kick`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl clients --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 clients kick sensor-1
 ```
 
 Verified: `indra ctl clients --help` exits 0 and shows `kick`. See `../_verified/cli/cmd-ctl-clients-kick.json`.
@@ -1654,8 +1654,8 @@ Run it with `indra ctl subscriptions`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl subscriptions --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 subscriptions
 ```
 
 Verified: `indra ctl subscriptions --help` exits 0 and shows `subscriptions`. See `../_verified/cli/cmd-ctl-subscriptions.json`.
@@ -1674,8 +1674,8 @@ Run it with `indra ctl topics`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl topics --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 topics
 ```
 
 Verified: `indra ctl topics --help` exits 0 and shows `topics`. See `../_verified/cli/cmd-ctl-topics.json`.
@@ -1694,8 +1694,8 @@ Run it with `indra ctl publish`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl publish --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 publish --topic sensors/kitchen --payload '{"temp":22.5}' --qos 1
 ```
 
 Verified: `indra ctl publish --help` exits 0 and shows `publish`. See `../_verified/cli/cmd-ctl-publish.json`.
@@ -1714,8 +1714,8 @@ Run it with `indra ctl listeners`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl listeners --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 listeners
 ```
 
 Verified: `indra ctl listeners --help` exits 0 and shows `listeners`. See `../_verified/cli/cmd-ctl-listeners.json`.
@@ -1734,8 +1734,8 @@ Run it with `indra ctl rules list`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl rules --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 rules list
 ```
 
 Verified: `indra ctl rules --help` exits 0 and shows `list`. See `../_verified/cli/cmd-ctl-rules-list.json`.
@@ -1754,8 +1754,8 @@ Run it with `indra ctl rules show`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl rules --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 rules show rule-1
 ```
 
 Verified: `indra ctl rules --help` exits 0 and shows `show`. See `../_verified/cli/cmd-ctl-rules-show.json`.
@@ -1774,8 +1774,8 @@ Run it with `indra ctl rules create`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl rules --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 rules create --name high-temp --topic-filter 'sensors/+' --sql 'SELECT temperature FROM "sensors/+" WHERE temperature > 80' --log
 ```
 
 Verified: `indra ctl rules --help` exits 0 and shows `create`. See `../_verified/cli/cmd-ctl-rules-create.json`.
@@ -1794,8 +1794,8 @@ Run it with `indra ctl rules delete`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl rules --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 rules delete rule-1 --yes
 ```
 
 Verified: `indra ctl rules --help` exits 0 and shows `delete`. See `../_verified/cli/cmd-ctl-rules-delete.json`.
@@ -1814,8 +1814,8 @@ Run it with `indra ctl connectors list`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl connectors --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 connectors list
 ```
 
 Verified: `indra ctl connectors --help` exits 0 and shows `list`. See `../_verified/cli/cmd-ctl-connectors-list.json`.
@@ -1834,8 +1834,8 @@ Run it with `indra ctl connectors show`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl connectors --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 connectors show hook-1
 ```
 
 Verified: `indra ctl connectors --help` exits 0 and shows `show`. See `../_verified/cli/cmd-ctl-connectors-show.json`.
@@ -1854,8 +1854,8 @@ Run it with `indra ctl connectors create`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl connectors --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 connectors create --id hook-1 --type webhook --params '{"url":"https://example.com/hook"}'
 ```
 
 Verified: `indra ctl connectors --help` exits 0 and shows `create`. See `../_verified/cli/cmd-ctl-connectors-create.json`.
@@ -1874,8 +1874,8 @@ Run it with `indra ctl connectors delete`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl connectors --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 connectors delete hook-1 --yes
 ```
 
 Verified: `indra ctl connectors --help` exits 0 and shows `delete`. See `../_verified/cli/cmd-ctl-connectors-delete.json`.
@@ -1894,8 +1894,8 @@ Run it with `indra ctl users list`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl users --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 users list
 ```
 
 Verified: `indra ctl users --help` exits 0 and shows `list`. See `../_verified/cli/cmd-ctl-users-list.json`.
@@ -1914,8 +1914,8 @@ Run it with `indra ctl users show`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl users --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 users show alice
 ```
 
 Verified: `indra ctl users --help` exits 0 and shows `show`. See `../_verified/cli/cmd-ctl-users-show.json`.
@@ -1934,8 +1934,8 @@ Run it with `indra ctl users create`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl users --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 users create --username alice --password-file /etc/indramqtt/alice.pw
 ```
 
 Verified: `indra ctl users --help` exits 0 and shows `create`. See `../_verified/cli/cmd-ctl-users-create.json`.
@@ -1954,8 +1954,8 @@ Run it with `indra ctl users delete`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl users --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 users delete alice --yes
 ```
 
 Verified: `indra ctl users --help` exits 0 and shows `delete`. See `../_verified/cli/cmd-ctl-users-delete.json`.
@@ -1974,8 +1974,8 @@ Run it with `indra ctl tenants list`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl tenants --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 tenants list
 ```
 
 Verified: `indra ctl tenants --help` exits 0 and shows `list`. See `../_verified/cli/cmd-ctl-tenants-list.json`.
@@ -1994,8 +1994,8 @@ Run it with `indra ctl tenants show`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl tenants --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 tenants show acme
 ```
 
 Verified: `indra ctl tenants --help` exits 0 and shows `show`. See `../_verified/cli/cmd-ctl-tenants-show.json`.
@@ -2014,8 +2014,8 @@ Run it with `indra ctl tenants create`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl tenants --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 tenants create acme
 ```
 
 Verified: `indra ctl tenants --help` exits 0 and shows `create`. See `../_verified/cli/cmd-ctl-tenants-create.json`.
@@ -2034,8 +2034,8 @@ Run it with `indra ctl tenants delete`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl tenants --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 tenants delete acme --yes
 ```
 
 Verified: `indra ctl tenants --help` exits 0 and shows `delete`. See `../_verified/cli/cmd-ctl-tenants-delete.json`.
@@ -2054,8 +2054,8 @@ Run it with `indra ctl acls list`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl acls --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 acls list
 ```
 
 Verified: `indra ctl acls --help` exits 0 and shows `list`. See `../_verified/cli/cmd-ctl-acls-list.json`.
@@ -2074,8 +2074,8 @@ Run it with `indra ctl acls create`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl acls --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 acls create --client-pattern 'sensor-*' --action publish --topic-pattern 'sensors/#' --allow
 ```
 
 Verified: `indra ctl acls --help` exits 0 and shows `create`. See `../_verified/cli/cmd-ctl-acls-create.json`.
@@ -2094,8 +2094,8 @@ Run it with `indra ctl acls delete`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl acls --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 acls delete 0 --yes
 ```
 
 Verified: `indra ctl acls --help` exits 0 and shows `delete`. See `../_verified/cli/cmd-ctl-acls-delete.json`.
@@ -2114,8 +2114,8 @@ Run it with `indra ctl config validate`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl config --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 config validate --file /etc/indramqtt/snapshot.toml
 ```
 
 Verified: `indra ctl config --help` exits 0 and shows `validate`. See `../_verified/cli/cmd-ctl-config-validate.json`.
@@ -2134,8 +2134,8 @@ Run it with `indra ctl config diff`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl config --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 config diff --file /etc/indramqtt/snapshot.toml
 ```
 
 Verified: `indra ctl config --help` exits 0 and shows `diff`. See `../_verified/cli/cmd-ctl-config-diff.json`.
@@ -2154,8 +2154,8 @@ Run it with `indra ctl config reload`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl config --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 config reload --file /etc/indramqtt/snapshot.toml
 ```
 
 Verified: `indra ctl config --help` exits 0 and shows `reload`. See `../_verified/cli/cmd-ctl-config-reload.json`.
@@ -2174,8 +2174,8 @@ Run it with `indra ctl config explain`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl config --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 config explain --key session.max_qos0_backlog
 ```
 
 Verified: `indra ctl config --help` exits 0 and shows `explain`. See `../_verified/cli/cmd-ctl-config-explain.json`.
@@ -2194,8 +2194,8 @@ Run it with `indra ctl config history`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl config --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 config history
 ```
 
 Verified: `indra ctl config --help` exits 0 and shows `history`. See `../_verified/cli/cmd-ctl-config-history.json`.
@@ -2214,8 +2214,8 @@ Run it with `indra ctl licence status`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl licence --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 licence status
 ```
 
 Verified: `indra ctl licence --help` exits 0 and shows `status`. See `../_verified/cli/cmd-ctl-licence-status.json`.
@@ -2234,8 +2234,8 @@ Run it with `indra ctl licence request`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl licence --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 licence request
 ```
 
 Verified: `indra ctl licence --help` exits 0 and shows `request`. See `../_verified/cli/cmd-ctl-licence-request.json`.
@@ -2254,8 +2254,8 @@ Run it with `indra ctl licence install`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl licence --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 licence install --token-file /etc/indramqtt/licence.lic --yes
 ```
 
 Verified: `indra ctl licence --help` exits 0 and shows `install`. See `../_verified/cli/cmd-ctl-licence-install.json`.
@@ -2276,8 +2276,8 @@ The export file holds the secrets as stored. The command reads them with `secret
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl backup --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 backup export --file /tmp/backup.toml
 ```
 
 Verified: `indra ctl backup --help` exits 0 and shows `export`. See `../_verified/cli/cmd-ctl-backup-export.json`.
@@ -2296,8 +2296,8 @@ Run it with `indra ctl backup import`.
 Example:
 
 ```sh no-test
-# Group help needs no broker. Real calls need one.
-indra ctl backup --help
+# Needs a live broker and an operator key.
+indra ctl --endpoint http://127.0.0.1:18083 backup import --file /tmp/backup.toml --yes
 ```
 
 Verified: `indra ctl backup --help` exits 0 and shows `import`. See `../_verified/cli/cmd-ctl-backup-import.json`.

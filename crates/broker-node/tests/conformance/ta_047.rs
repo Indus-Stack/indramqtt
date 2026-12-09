@@ -363,19 +363,10 @@ async fn ta_047_will_zero_length_topic_rejected() {
     packet.extend_from_slice(&rest);
     send(&mut sock, &packet).await;
 
-    let (head, body) = recv(&mut sock).await;
-    assert_eq!(head, 0x20, "broker sends CONNACK");
-    let (present, code) = parse_connack311(&body);
-    assert!(!present, "session present is false");
-    assert_eq!(
-        code, 2,
-        "CONNACK return code is 2 for zero-length will topic"
-    );
-
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
     assert!(
         matches!(closed, Ok(Err(_))),
-        "socket closes on zero-length will topic refusal"
+        "socket closes without CONNACK on zero-length will topic"
     );
     kernel.finish().await;
 }

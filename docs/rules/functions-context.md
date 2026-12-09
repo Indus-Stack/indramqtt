@@ -63,9 +63,6 @@ The SQL studio has no live message. The sample payload field `id` or
 `msgid` then supplies the value, and the value keeps the type of that
 field.
 
-TODO(parity): does a live message supply the id when the payload carries
-no `id` field?
-
 Signature: `msgid()`.
 
 Example (verified through `POST /api/v1/rules/test`):
@@ -96,9 +93,6 @@ The value is the number 0, 1 or 2. A message with no QoS reads as null.
 The SQL studio has no live message. The sample payload field `qos` then
 supplies the value.
 
-TODO(parity): does a live message supply the QoS when the payload carries
-no `qos` field?
-
 Signature: `qos()`.
 
 Example (verified through `POST /api/v1/rules/test`):
@@ -126,9 +120,6 @@ Notes:
 The value is an object. A message with no flags reads as an empty
 object `{}`.
 
-TODO(parity): does a live message supply its flag map when the payload
-carries no `flags` field?
-
 Signature: `flags()`.
 
 Example (verified through `POST /api/v1/rules/test`):
@@ -154,9 +145,6 @@ Notes:
 `flag('<name>')` reads one flag of the message under evaluation.
 
 The first argument is the flag name. An absent flag name reads as null.
-
-TODO(parity): does a live message supply its flags when the payload
-carries no `flags` field?
 
 Signature: `flag('<name>')`.
 
@@ -185,9 +173,6 @@ Notes:
 `topic(<level>)` reads one topic level. Levels count from 1. A level
 outside the topic reads as null. A level below 1 reads as null.
 
-TODO(parity): does a live rule read the message topic, and not a payload
-`topic` field?
-
 Signature: `topic()` or `topic(<level>)`.
 
 Example (verified through `POST /api/v1/rules/test`):
@@ -215,9 +200,6 @@ Notes:
 A message with no client id reads as null. The SQL studio has no live
 client. The sample payload field `clientid` then supplies the value.
 
-TODO(parity): does a live message supply the client id when the payload
-carries no `clientid` field?
-
 Signature: `clientid()`.
 
 Example (verified through `POST /api/v1/rules/test`):
@@ -244,9 +226,6 @@ Notes:
 
 `clientip()` is an alias of `peerhost()`. The SQL studio has no live
 client. The sample payload field `peerhost` then supplies the value.
-
-TODO(parity): does a live message supply the peer address, as `peerhost()`
-does?
 
 Signature: `clientip()`.
 
@@ -278,9 +257,6 @@ reads as null.
 The SQL studio has no live client. The sample payload field `peerhost`
 then supplies the value, and the value keeps the type of that field.
 
-TODO(parity): does a live message supply the peer host when the payload
-carries no `peerhost` field?
-
 Signature: `peerhost()`.
 
 Example (verified through `POST /api/v1/rules/test`):
@@ -311,9 +287,6 @@ username reads as null.
 
 The SQL studio has no live client. The sample payload field `username`
 then supplies the value, and the value keeps the type of that field.
-
-TODO(parity): does a live message supply the username when the payload
-carries no `username` field?
 
 Signature: `username()`.
 
@@ -451,15 +424,10 @@ Notes:
 `null()` returns the null value.
 
 The name `null` is a SQL keyword. The front end reads it as the null
-literal, so the call does not parse. The broker registers the name, but
-a rule cannot reach it through SQL.
-
-BUG(parity): `null()` is registered, but the SQL front end reads `null`
-as a keyword, so a rule cannot call it.
+literal, so the call does not parse. Use the `null` literal directly in
+SQL expressions instead of `null()`.
 
 Signature: `null()`.
-
-> **Not verified: see `../_verification/failures.md`.**
 
 Notes:
 

@@ -459,7 +459,7 @@ async fn retainer_config_recovers_after_lock_poisoning() {
     // 2. PUT /api/v5/mqtt/retainer recovers lock
     let update = json!({
         "max_payload_size": "2MB",
-        "backend": {"storage_type": "disc", "max_retained_messages": 10}
+        "backend": {"storage_type": "ram", "max_retained_messages": 10}
     });
     let resp = client
         .put(format!("{base}/api/v5/mqtt/retainer"))

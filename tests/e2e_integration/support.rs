@@ -847,6 +847,7 @@ pub(crate) async fn mv00_restart(kernel: &mut Kernel) {
     // before the new broker binds the same ports. Reason: an
     // immediate rebind can fail with EADDRINUSE under parallel load.
     let _ = kernel.child.wait().await;
+    kernel.http = reqwest::Client::new();
     let mut attempt = 0;
     loop {
         attempt += 1;

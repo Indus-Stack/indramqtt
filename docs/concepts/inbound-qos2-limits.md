@@ -52,10 +52,6 @@ flowchart TD
 - **MQTT 5.0**: broker replies with PUBREC carrying reason code `0x93` (`Maximum QoS 2 messages exceeded`) when `awaiting_rel_cnt` reaches `max_awaiting_rel`. The publisher retries with a new packet identifier.
 - **MQTT 3.1.1**: broker closes the TCP connection without sending PUBREC when `awaiting_rel_cnt` reaches `max_awaiting_rel`. The edge terminates the connection.
 
-## Link count reporting (R-DOCLINK, R-CLARIFY-1121)
-
-The page includes one mermaid diagram. Link resolution under R-DOCLINK should verify that all links from this page target published docs pages on the site. The page has YAML front matter with `title` and `description`, and one diagram in a mermaid block as required by the documentation standard.
-
 ## Next steps
 
 - Tune `mqtt.max_awaiting_rel` and `mqtt.await_rel_timeout` for the target deployment scenario.

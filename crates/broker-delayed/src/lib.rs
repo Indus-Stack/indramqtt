@@ -99,6 +99,10 @@ const L0_TICK_MS: u64 = 100;
 const L1_TICK_MS: u64 = 1_000;
 const L2_TICK_MS: u64 = 60_000;
 const L3_TICK_MS: u64 = 3_600_000;
+/// Maximum sequential wheel ticks per catch-up call (one full L1 rotation,
+/// 60 s at 100 ms per tick). Larger clock jumps fall back to one bucket scan
+/// so the wheel lock stays bounded.
+const MAX_CATCHUP_TICKS: u64 = (L0_SLOTS * L1_SLOTS) as u64;
 
 /// One deferred publish waiting on the wheel.
 #[derive(Debug, Clone)]
@@ -168,6 +172,9 @@ struct WheelInner {
     c1: usize,
     c2: usize,
     c3: usize,
+    /// Wall-clock timestamp (ms) of the last tick. Used to advance missed
+    /// ticks when the driver task wakes late under load.
+    last_tick_ms: Option<u64>,
 }
 
 impl WheelInner {
@@ -182,6 +189,7 @@ impl WheelInner {
             c1: 0,
             c2: 0,
             c3: 0,
+            last_tick_ms: None,
         }
     }
 
@@ -193,7 +201,22 @@ impl WheelInner {
             + self.overflow.len()
     }
 
+    fn is_empty(&self) -> bool {
+        self.l0.iter().all(Vec::is_empty)
+            && self.l1.iter().all(Vec::is_empty)
+            && self.l2.iter().all(Vec::is_empty)
+            && self.l3.iter().all(Vec::is_empty)
+            && self.overflow.is_empty()
+    }
+
     fn place(&mut self, entry: DelayedEntry, now: u64) {
+        if self.is_empty() {
+            self.last_tick_ms = Some(now);
+        }
+        self.place_entry(entry, now);
+    }
+
+    fn place_entry(&mut self, entry: DelayedEntry, now: u64) {
         let delay_ms = entry.deliver_at_ms.saturating_sub(now);
         if delay_ms <= L0_SLOTS as u64 * L0_TICK_MS {
             // Floor division alone maps any sub-tick delay to offset 0
@@ -272,63 +295,108 @@ impl WheelInner {
         out
     }
 
-    /// Advance one 100 ms tick, cascade wrapped levels down, and return
-    /// entries whose deadline has passed. Due-ness is re-checked per
-    /// entry (a slot can hold entries with slightly different deadlines)
-    /// and not-yet-due entries stay queued.
-    fn tick(&mut self, now: u64) -> Vec<DelayedEntry> {
-        let mut due = Vec::new();
+    /// Advance one 100 ms slot and cascade wrapped levels into `due` or `requeue`.
+    fn step_once(
+        &mut self,
+        now: u64,
+        due: &mut Vec<DelayedEntry>,
+        requeue: &mut Vec<DelayedEntry>,
+    ) {
         self.c0 = (self.c0 + 1) % L0_SLOTS;
-        let slot = std::mem::take(&mut self.l0[self.c0]);
-        for entry in slot {
+        for entry in std::mem::take(&mut self.l0[self.c0]) {
             if entry.deliver_at_ms <= now {
                 due.push(entry);
             } else {
-                self.place(entry, now);
+                requeue.push(entry);
             }
         }
         if self.c0 == 0 {
             self.c1 = (self.c1 + 1) % L1_SLOTS;
-            let cascade = std::mem::take(&mut self.l1[self.c1]);
-            for entry in cascade {
+            for entry in std::mem::take(&mut self.l1[self.c1]) {
                 if entry.deliver_at_ms <= now {
                     due.push(entry);
                 } else {
-                    self.place(entry, now);
+                    requeue.push(entry);
                 }
             }
             if self.c1 == 0 {
                 self.c2 = (self.c2 + 1) % L2_SLOTS;
-                let cascade = std::mem::take(&mut self.l2[self.c2]);
-                for entry in cascade {
+                for entry in std::mem::take(&mut self.l2[self.c2]) {
                     if entry.deliver_at_ms <= now {
                         due.push(entry);
                     } else {
-                        self.place(entry, now);
+                        requeue.push(entry);
                     }
                 }
                 if self.c2 == 0 {
                     self.c3 = (self.c3 + 1) % L3_SLOTS;
-                    let cascade = std::mem::take(&mut self.l3[self.c3]);
-                    for entry in cascade {
+                    for entry in std::mem::take(&mut self.l3[self.c3]) {
                         if entry.deliver_at_ms <= now {
                             due.push(entry);
                         } else {
-                            self.place(entry, now);
+                            requeue.push(entry);
                         }
                     }
                 }
             }
         }
-        let mut still_waiting = Vec::new();
+    }
+
+    /// Scan every bucket once after a large clock jump or process pause.
+    fn scan_all_buckets(&mut self, now: u64) -> Vec<DelayedEntry> {
+        let mut due = Vec::new();
+        let mut requeue = Vec::new();
+        self.each_slot_mut(|slot| {
+            for entry in std::mem::take(slot) {
+                if entry.deliver_at_ms <= now {
+                    due.push(entry);
+                } else {
+                    requeue.push(entry);
+                }
+            }
+        });
+        for entry in requeue {
+            self.place_entry(entry, now);
+        }
+        due
+    }
+
+    /// Advance the wheel to `now`, catching up missed 100 ms ticks when the
+    /// driver wakes late, and return entries whose deadline has passed.
+    fn tick(&mut self, now: u64) -> Vec<DelayedEntry> {
+        if self.is_empty() {
+            self.last_tick_ms = Some(now);
+            return Vec::new();
+        }
+        let elapsed_ms = self
+            .last_tick_ms
+            .map_or(L0_TICK_MS, |last| now.saturating_sub(last));
+        let steps = (elapsed_ms / L0_TICK_MS).max(1);
+        if steps > MAX_CATCHUP_TICKS {
+            self.last_tick_ms = Some(now);
+            return self.scan_all_buckets(now);
+        }
+        let mut due = Vec::new();
+        let mut requeue = Vec::new();
+        for _ in 0..steps {
+            self.step_once(now, &mut due, &mut requeue);
+        }
         for entry in std::mem::take(&mut self.overflow) {
             if entry.deliver_at_ms <= now {
                 due.push(entry);
             } else {
-                still_waiting.push(entry);
+                requeue.push(entry);
             }
         }
-        self.overflow = still_waiting;
+        for entry in requeue {
+            self.place_entry(entry, now);
+        }
+        self.last_tick_ms = Some(match self.last_tick_ms {
+            Some(last) if elapsed_ms >= L0_TICK_MS => {
+                last.saturating_add(steps.saturating_mul(L0_TICK_MS))
+            }
+            _ => now,
+        });
         due
     }
 }
@@ -1159,5 +1227,32 @@ mod tests {
         assert_eq!(back.publisher.as_deref(), Some("c9"));
         assert_eq!(back.publish_at_ms, now);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn tick_catches_up_after_late_wakeups_and_large_pauses() {
+        let wheel = Arc::new(DelayedScheduler::new());
+        let now = now_ms();
+        for (id, delay_ms) in [(1, 1_000), (2, 5_000), (3, 300_000)] {
+            wheel
+                .persist_and_schedule(entry_with(id, now + delay_ms), 3_600)
+                .expect("schedule");
+        }
+        // First late wakeup at +500 ms: nothing is due yet.
+        let due_early = wheel.wheel.lock().tick(now + 500);
+        assert!(due_early.is_empty(), "1 s entry must not fire at 500 ms");
+
+        // Second late wakeup at +1_100 ms: catches up all missed ticks and
+        // delivers the 1 s entry without waiting for 10 separate wakeups.
+        let due_1s = wheel.wheel.lock().tick(now + 1_100);
+        assert_eq!(due_1s.len(), 1, "1 s entry delivers on late wakeup");
+        assert_eq!(due_1s[0].id, 1);
+
+        // Large pause (> MAX_CATCHUP_TICKS): full bucket scan delivers the
+        // 5 s entry while keeping the 300 s entry queued.
+        let due_pause = wheel.wheel.lock().tick(now + 120_000);
+        assert_eq!(due_pause.len(), 1, "5 s entry delivers after large pause");
+        assert_eq!(due_pause[0].id, 2);
+        assert_eq!(wheel.len(), 1, "300 s entry stays queued");
     }
 }

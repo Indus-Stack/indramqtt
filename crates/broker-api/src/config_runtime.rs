@@ -148,7 +148,7 @@ pub async fn diff_config(
 }
 
 /// Undo state for the live connector directory during one reload.
-struct ConnectorLiveUndo {
+pub(crate) struct ConnectorLiveUndo {
     /// Sinks unregistered by this reload, held alive for rollback.
     removed: Vec<(String, Arc<dyn broker_connectors::Sink>)>,
     /// Console sinks registered by this reload, removed on rollback.
@@ -226,92 +226,24 @@ async fn apply_candidate(
     // Capture history length after validation, before any live owner apply.
     let history_len_before = state.config.history_list().len();
 
-    // 2. Apply live owners in order. None of these touches the registry,
-    // so the persisted snapshot stays untouched until step 3.
-    if let Err(err) = state.auth.apply_snapshot_conf(&candidate.mqtt_users) {
-        let _ = ensure_history_truncated(&state.config, history_len_before);
-        return Err(Box::new(apply_failed(format!(
-            "mqtt_users backend refused: {err}"
-        ))));
-    }
-    if let Err(err) = broker_rules::validate_snapshot_rule_tenants(
-        &candidate.rules,
-        &candidate.actions,
-        &candidate.connectors,
-    ) {
-        let _ = state.auth.apply_snapshot_conf(&previous.mqtt_users);
-        let _ = ensure_history_truncated(&state.config, history_len_before);
-        return Err(Box::new(apply_failed(format!(
-            "rules backend refused: {err}"
-        ))));
-    }
-    if let Err(err) = state.engine.apply_snapshot_conf(&candidate.rules) {
-        let _ = state.auth.apply_snapshot_conf(&previous.mqtt_users);
-        let _ = ensure_history_truncated(&state.config, history_len_before);
-        return Err(Box::new(apply_failed(format!(
-            "rules backend refused: {err}"
-        ))));
-    }
-    if let Err(err) = state
-        .admin_users
-        .apply_snapshot_conf(&candidate.admin_users)
-    {
-        let _ = state.auth.apply_snapshot_conf(&previous.mqtt_users);
-        let _ = state.engine.apply_snapshot_conf(&previous.rules);
-        let _ = ensure_history_truncated(&state.config, history_len_before);
-        return Err(Box::new(apply_failed(format!(
-            "admin_users backend refused: {err}"
-        ))));
-    }
+    // 2. Apply pre-commit live owners in order. None of these touches the
+    // registry, so the persisted snapshot stays untouched until step 3.
     let _sink_guard = state.action_sink_lock.lock().await;
-    let (connector_undo, pending_live) = apply_connectors_live(
-        &state.engine,
-        &previous,
-        candidate,
-        &state.connectors.data_dir(),
-    )
-    .await;
-    // Default-zone knobs (AP-03): apply to the live session manager so a
-    // reload carrying kept knobs keeps bounding new sessions. The setters
-    // never fail; a later commit failure rolls them back below.
-    apply_zone_live(&state.sessions, &candidate.global_zone);
+    let guard = match crate::snapshot_reconcile::stage_pre_commit(state, &previous, candidate).await
+    {
+        Ok(guard) => guard,
+        Err(err) => {
+            let _ = ensure_history_truncated(&state.config, history_len_before);
+            return Err(Box::new(apply_failed(err)));
+        }
+    };
 
     // 3. Single whole commit: validate again, swap, version, persist.
-    // A failure rolls every live owner back to the previous snapshot.
+    // On commit success, reconcile all remaining FullSnapshot roots into
+    // live stores; on failure, roll every pre-commit owner back to previous.
     match state.config.commit_whole(candidate.clone(), actor, summary) {
         Ok(version) => {
-            // Keep the observable v5 connector list in step with the
-            // committed snapshot (reference form, redacted at read time);
-            // removals drop, additions/updates upsert. Reconcile before
-            // the action rebuild so the rebuild reads the new connector
-            // document, never the previous one.
-            state
-                .connectors
-                .reconcile(&previous.connectors, &candidate.connectors)
-                .await;
-            // MV-01/SB-03: bring every stored action's owned sink back
-            // in step with the committed connectors (dependent actions
-            // rebuilt from the applied settings, sinks dropped when the
-            // target connector is gone). Runs after the commit, so the
-            // old generation never half-swaps; a rebuild failure keeps
-            // the previous sink and reports through the alarm.
-            let replaced = crate::v5::action_sinks::rebuild_all_action_sinks(
-                &state.engine,
-                &state.connectors,
-                &state.actions,
-                &state.alarms,
-            );
-            // Probe the rebuilt sinks before the reload answers. A down
-            // target reads `disconnected` from a real attempt.
-            crate::v5::action_sinks::probe_action_sinks(&state.engine, &state.actions, |_| true)
-                .await;
-            // Drain each replaced generation so a buffered batch still
-            // reaches the old target after the swap.
-            for old in replaced {
-                let _ = old.flush().await;
-            }
-            // A kept pending record stays visible and raises its alarm.
-            state.raise_unavailable_stored_kinds();
+            let pending_live = guard.finish_post_commit(state, candidate).await;
             Ok(ReloadResult {
                 version,
                 diff,
@@ -319,13 +251,8 @@ async fn apply_candidate(
             })
         }
         Err(err) => {
-            let _ = state.auth.apply_snapshot_conf(&previous.mqtt_users);
-            let _ = state.engine.apply_snapshot_conf(&previous.rules);
-            let _ = state.admin_users.apply_snapshot_conf(&previous.admin_users);
-            undo_connectors_live(&state.engine, &connector_undo);
-            apply_zone_live(&state.sessions, &previous.global_zone);
+            guard.rollback_pre_commit(state);
             let _ = ensure_history_truncated(&state.config, history_len_before);
-            state.raise_unavailable_stored_kinds();
             Err(Box::new(apply_failed(format!(
                 "config commit failed: {err}"
             ))))
@@ -370,79 +297,15 @@ async fn apply_restore(
         )));
     }
     let diff = state.config.diff(&previous, &candidate);
-    if let Err(err) = state.auth.apply_snapshot_conf(&candidate.mqtt_users) {
-        return Err(Box::new(apply_failed(format!(
-            "mqtt_users backend refused: {err}"
-        ))));
-    }
-    if let Err(err) = broker_rules::validate_snapshot_rule_tenants(
-        &candidate.rules,
-        &candidate.actions,
-        &candidate.connectors,
-    ) {
-        let _ = state.auth.apply_snapshot_conf(&previous.mqtt_users);
-        return Err(Box::new(apply_failed(format!(
-            "rules backend refused: {err}"
-        ))));
-    }
-    if let Err(err) = state.engine.apply_snapshot_conf(&candidate.rules) {
-        let _ = state.auth.apply_snapshot_conf(&previous.mqtt_users);
-        return Err(Box::new(apply_failed(format!(
-            "rules backend refused: {err}"
-        ))));
-    }
-    if let Err(err) = state
-        .admin_users
-        .apply_snapshot_conf(&candidate.admin_users)
-    {
-        let _ = state.auth.apply_snapshot_conf(&previous.mqtt_users);
-        let _ = state.engine.apply_snapshot_conf(&previous.rules);
-        return Err(Box::new(apply_failed(format!(
-            "admin_users backend refused: {err}"
-        ))));
-    }
     let _sink_guard = state.action_sink_lock.lock().await;
-    let (connector_undo, pending_live) = apply_connectors_live(
-        &state.engine,
-        &previous,
-        &candidate,
-        &state.connectors.data_dir(),
-    )
-    .await;
-    // Default-zone knobs (AP-03): same live apply as a reload, with the
-    // same rollback when the restore fails to commit.
-    apply_zone_live(&state.sessions, &candidate.global_zone);
+    let guard =
+        match crate::snapshot_reconcile::stage_pre_commit(state, &previous, &candidate).await {
+            Ok(guard) => guard,
+            Err(err) => return Err(Box::new(apply_failed(err))),
+        };
     match state.config.history_restore(id, actor) {
         Ok(version) => {
-            // Reconcile before the action rebuild so the rebuild reads
-            // the restored connector document, never the previous one.
-            state
-                .connectors
-                .reconcile(&previous.connectors, &candidate.connectors)
-                .await;
-            // MV-01/SB-03: bring every stored action's owned sink back
-            // in step with the committed connectors (dependent actions
-            // rebuilt from the applied settings, sinks dropped when the
-            // target connector is gone). Runs after the commit, so the
-            // old generation never half-swaps; a rebuild failure keeps
-            // the previous sink and reports through the alarm.
-            let replaced = crate::v5::action_sinks::rebuild_all_action_sinks(
-                &state.engine,
-                &state.connectors,
-                &state.actions,
-                &state.alarms,
-            );
-            // Probe the rebuilt sinks before the restore answers. A down
-            // target reads `disconnected` from a real attempt.
-            crate::v5::action_sinks::probe_action_sinks(&state.engine, &state.actions, |_| true)
-                .await;
-            // Drain each replaced generation so a buffered batch still
-            // reaches the old target after the swap.
-            for old in replaced {
-                let _ = old.flush().await;
-            }
-            // A kept pending record stays visible and raises its alarm.
-            state.raise_unavailable_stored_kinds();
+            let pending_live = guard.finish_post_commit(state, &candidate).await;
             Ok(ReloadResult {
                 version,
                 diff,
@@ -450,12 +313,7 @@ async fn apply_restore(
             })
         }
         Err(err) => {
-            let _ = state.auth.apply_snapshot_conf(&previous.mqtt_users);
-            let _ = state.engine.apply_snapshot_conf(&previous.rules);
-            let _ = state.admin_users.apply_snapshot_conf(&previous.admin_users);
-            undo_connectors_live(&state.engine, &connector_undo);
-            apply_zone_live(&state.sessions, &previous.global_zone);
-            state.raise_unavailable_stored_kinds();
+            guard.rollback_pre_commit(state);
             Err(Box::new(apply_failed(format!(
                 "config commit failed: {err}"
             ))))
@@ -607,7 +465,7 @@ fn resolve_params_secrets_in_place(
 /// persist-only (versioned, replayed by the boot probe) and are reported
 /// in `pending_live`. Secret references in the stored params resolve at
 /// use time; an unresolvable secret fails closed into `pending_live`.
-async fn apply_connectors_live(
+pub(crate) async fn apply_connectors_live(
     engine: &broker_rules::RuleEngine,
     previous: &Arc<FullSnapshot>,
     candidate: &FullSnapshot,
@@ -771,7 +629,7 @@ fn take_live_sink_alias(
     engine.connectors().unregister(&alias);
 }
 
-fn undo_connectors_live(engine: &broker_rules::RuleEngine, undo: &ConnectorLiveUndo) {
+pub(crate) fn undo_connectors_live(engine: &broker_rules::RuleEngine, undo: &ConnectorLiveUndo) {
     for id in &undo.added {
         engine.connectors().unregister(id);
     }
@@ -783,13 +641,15 @@ fn undo_connectors_live(engine: &broker_rules::RuleEngine, undo: &ConnectorLiveU
 /// Apply one snapshot's default-zone knobs to the live session manager
 /// (AP-03). New sessions inherit them. Infallible by construction: the
 /// setters floor and store only.
-fn apply_zone_live(
+pub(crate) fn apply_zone_live(
     sessions: &Arc<broker_session::SessionManager>,
     zone: &broker_config::GlobalZoneConf,
 ) {
     sessions.set_max_qos1_inflight(zone.max_inflight as usize);
     sessions.set_max_offline_queue(zone.max_mqueue_len.map(|len| len as usize));
     sessions.set_max_topic_alias(zone.max_topic_alias);
+    sessions.set_max_awaiting_rel(zone.max_awaiting_rel);
+    sessions.set_await_rel_timeout(zone.await_rel_timeout);
 }
 
 /// Reload the broker from a candidate snapshot: validate whole, show the
@@ -2268,7 +2128,7 @@ mod tests {
             .connectors
             .push(broker_config::ConnectorEntry {
                 id: "sb27-mysql".to_string(),
-                connector_type: "timescaledb".to_string(),
+                connector_type: "cassandra".to_string(),
                 enable: true,
                 tenant: "default".to_string(),
                 config: "{}".to_string(),
@@ -2276,7 +2136,7 @@ mod tests {
         let (status, body) = harness
             .post_auth(
                 "/api/v1/config/reload",
-                json!({"snapshot": snapshot, "actor": "tester", "summary": "add pending timescaledb"}),
+                json!({"snapshot": snapshot, "actor": "tester", "summary": "add pending cassandra"}),
                 &token,
             )
             .await;
@@ -2572,5 +2432,111 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// DF-20: whole-config validation rejects invalid retainer settings, and
+    /// both reload and history restore reconcile `FullSnapshot.retainer` into
+    /// the live `RetainerConfigStore` (including its atomic `enable` gate).
+    #[tokio::test]
+    async fn reload_and_restore_reconcile_retainer_and_reject_invalid_retainer() {
+        let harness = Harness::start().await;
+        let token = harness.login_as_admin().await;
+
+        let (status, initial) = harness.get_auth("/api/v5/mqtt/retainer", &token).await;
+        assert_eq!(status, 200);
+        assert_eq!(initial["enable"], json!(true));
+        assert_eq!(initial["max_payload_size"], json!("1MB"));
+        assert!(harness.state.retainer_config.is_enabled());
+
+        // Whole-config validate and reload must reject invalid retainer settings.
+        let mut invalid = (*harness.state.config.snapshot()).clone();
+        invalid.retainer.backend.storage_type = "disc".to_string();
+        invalid.retainer.msg_clear_limit = 0;
+
+        let (status, err_val) = harness
+            .post_auth(
+                "/api/v1/config/validate",
+                json!({"snapshot": invalid}),
+                &token,
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "validate must reject invalid retainer: {err_val}"
+        );
+
+        let (status, err_rel) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": invalid, "actor": "op", "summary": "bad retainer"}),
+                &token,
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "reload must reject invalid retainer: {err_rel}"
+        );
+        assert!(harness.state.retainer_config.is_enabled());
+
+        // Reload version A: disable retainer and raise payload/message caps.
+        let mut snap_a = (*harness.state.config.snapshot()).clone();
+        snap_a.retainer.enable = false;
+        snap_a.retainer.max_payload_size = "2MB".to_string();
+        snap_a.retainer.backend.max_retained_messages = 42;
+        let (status, body_a) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": snap_a, "actor": "op-a", "summary": "disable retainer"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "reload A must succeed: {body_a}");
+        let version_a = body_a["version"].as_u64().expect("version A");
+
+        let (status, after_a) = harness.get_auth("/api/v5/mqtt/retainer", &token).await;
+        assert_eq!(status, 200);
+        assert_eq!(after_a["enable"], json!(false));
+        assert_eq!(after_a["max_payload_size"], json!("2MB"));
+        assert_eq!(after_a["backend"]["max_retained_messages"], json!(42));
+        assert!(!harness.state.retainer_config.is_enabled());
+
+        // Reload version B: re-enable retainer with different caps.
+        let mut snap_b = (*harness.state.config.snapshot()).clone();
+        snap_b.retainer.enable = true;
+        snap_b.retainer.max_payload_size = "4MB".to_string();
+        snap_b.retainer.backend.max_retained_messages = 7;
+        let (status, body_b) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": snap_b, "actor": "op-b", "summary": "re-enable retainer"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "reload B must succeed: {body_b}");
+        let (status, after_b) = harness.get_auth("/api/v5/mqtt/retainer", &token).await;
+        assert_eq!(status, 200);
+        assert_eq!(after_b["enable"], json!(true));
+        assert_eq!(after_b["max_payload_size"], json!("4MB"));
+        assert!(harness.state.retainer_config.is_enabled());
+
+        // Restore version A: live retainer store and atomic gate must reconcile back.
+        let (status, body_rst) = harness
+            .post_auth(
+                &format!("/api/v1/config/history/{version_a}/restore"),
+                json!({}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "restore A must succeed: {body_rst}");
+
+        let (status, restored) = harness.get_auth("/api/v5/mqtt/retainer", &token).await;
+        assert_eq!(status, 200);
+        assert_eq!(restored["enable"], json!(false));
+        assert_eq!(restored["max_payload_size"], json!("2MB"));
+        assert_eq!(restored["backend"]["max_retained_messages"], json!(42));
+        assert!(!harness.state.retainer_config.is_enabled());
+
+        let dir = harness.state.config.dir().to_path_buf();
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

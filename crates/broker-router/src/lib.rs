@@ -241,7 +241,7 @@ pub fn split_shared_filter(filter: &TopicFilter) -> Option<(Option<Arc<str>>, To
         None => return Some((None, filter.clone())),
     };
     let (group, inner) = rest.split_once('/')?;
-    if group.is_empty() || inner.is_empty() {
+    if group.is_empty() || group.contains('+') || group.contains('#') || inner.is_empty() {
         return None;
     }
     let inner_filter = TopicFilter::new(inner).ok()?;
@@ -1634,7 +1634,12 @@ impl Router {
     ) -> SubscriptionSet {
         let snapshot = self.root.load_full();
         let mut matched = SubscriptionSet::default();
-        Self::match_recursive(&snapshot, topic.as_str(), &mut matched);
+        Self::match_recursive(
+            &snapshot,
+            topic.as_str(),
+            &mut matched,
+            topic.as_str().starts_with('$'),
+        );
         drop(snapshot);
         // No trie lock is held across balancing: the balance step takes
         // only short per-group shard locks (or no lock for hash/random),
@@ -1659,6 +1664,25 @@ impl Router {
         publisher: Option<&str>,
         tenant: &str,
     ) -> (SubscriptionSet, u64) {
+        self.matches_in_tenant_counted_live(topic, publisher, tenant, |_| true)
+    }
+
+    /// Tenant-scoped match with connection liveness filtering on shared
+    /// subscription groups: when at least one member of a group satisfies
+    /// `is_live`, disconnected members are excluded before strategy
+    /// selection (so sticky/persistent dead members fail over to active
+    /// members). When all members are down, falls back to all members so
+    /// persistent offline queueing still works.
+    pub fn matches_in_tenant_counted_live<F>(
+        &self,
+        topic: &Topic,
+        publisher: Option<&str>,
+        tenant: &str,
+        is_live: F,
+    ) -> (SubscriptionSet, u64)
+    where
+        F: FnMut(&Subscription) -> bool,
+    {
         let snapshot = self.root.load_full();
         let mut matched = SubscriptionSet::default();
         let mut skipped = 0u64;
@@ -1668,10 +1692,40 @@ impl Router {
             tenant,
             &mut matched,
             &mut skipped,
+            topic.as_str().starts_with('$'),
         );
         drop(snapshot);
-        self.balance_shared_groups(&mut matched, topic, publisher);
+        self.balance_shared_groups_live(&mut matched, topic, publisher, is_live);
         (matched, skipped)
+    }
+
+    /// Returns true if `topic` in `tenant` has at least one live member
+    /// in shared subscription `group`.
+    pub fn has_live_shared_member<F>(
+        &self,
+        topic: &Topic,
+        tenant: &str,
+        group: &str,
+        mut is_live: F,
+    ) -> bool
+    where
+        F: FnMut(&Subscription) -> bool,
+    {
+        let snapshot = self.root.load_full();
+        let mut matched = SubscriptionSet::default();
+        let mut skipped = 0u64;
+        Self::match_recursive_in_tenant(
+            &snapshot,
+            topic.as_str(),
+            tenant,
+            &mut matched,
+            &mut skipped,
+            topic.as_str().starts_with('$'),
+        );
+        drop(snapshot);
+        matched
+            .iter()
+            .any(|sub| sub.group.as_deref() == Some(group) && is_live(sub))
     }
 
     /// Reduce each shared group in `matched` to exactly one member using
@@ -1705,6 +1759,18 @@ impl Router {
         topic: &Topic,
         publisher: Option<&str>,
     ) {
+        self.balance_shared_groups_live(matched, topic, publisher, |_| true);
+    }
+
+    fn balance_shared_groups_live<F>(
+        &self,
+        matched: &mut SubscriptionSet,
+        topic: &Topic,
+        publisher: Option<&str>,
+        mut is_live: F,
+    ) where
+        F: FnMut(&Subscription) -> bool,
+    {
         // One pass finds shared entries and one group key.
         // Fan-in publishes land here, so skip the group map.
         let mut single_key: Option<(Arc<str>, Arc<str>)> = None;
@@ -1744,6 +1810,9 @@ impl Router {
                         matched.insert(sub);
                     }
                 }
+                if members.iter().any(&mut is_live) {
+                    members.retain(&mut is_live);
+                }
                 members.sort_by(|a, b| a.client_id.cmp(&b.client_id));
                 let strategy = strategies.get(&group).copied().unwrap_or_default();
                 let pick = match strategy {
@@ -1782,6 +1851,9 @@ impl Router {
         // Lock-free strategy snapshot loads once above for the whole
         // delivery, then no lock per group on the hot path.
         for ((tenant, group), mut members) in groups {
+            if members.iter().any(&mut is_live) {
+                members.retain(&mut is_live);
+            }
             members.sort_by(|a, b| a.client_id.cmp(&b.client_id));
             let strategy = strategies.get(&group).copied().unwrap_or_default();
             let pick = match strategy {
@@ -1933,19 +2005,28 @@ impl Router {
 
     /// Walk one topic remainder without allocating: `split_once` borrows
     /// slices of the original topic instead of collecting a level vector.
-    fn match_recursive(node: &TrieNode, topic: &str, matched: &mut SubscriptionSet) {
-        // Multi-level '#' matches all subtopics at this level and deeper.
-        matched.extend(node.multi_wildcard_subs.iter().cloned());
+    fn match_recursive(
+        node: &TrieNode,
+        topic: &str,
+        matched: &mut SubscriptionSet,
+        skip_leading_wildcards: bool,
+    ) {
+        // MQTT-4.7.2-1: filters starting with '+' or '#' never match '$'-prefixed topics.
+        if !skip_leading_wildcards {
+            matched.extend(node.multi_wildcard_subs.iter().cloned());
+        }
 
         match topic.split_once('/') {
             Some((head, tail)) => {
                 // Match exact segment.
                 if let Some(child) = node.children.get(head) {
-                    Self::match_recursive(child, tail, matched);
+                    Self::match_recursive(child, tail, matched, false);
                 }
                 // Match single wildcard '+'.
-                if let Some(ref child) = node.single_wildcard {
-                    Self::match_recursive(child, tail, matched);
+                if !skip_leading_wildcards {
+                    if let Some(ref child) = node.single_wildcard {
+                        Self::match_recursive(child, tail, matched, false);
+                    }
                 }
             }
             None => {
@@ -1954,9 +2035,11 @@ impl Router {
                     matched.extend(child.multi_wildcard_subs.iter().cloned());
                     matched.extend(child.exact_subs.iter().cloned());
                 }
-                if let Some(ref child) = node.single_wildcard {
-                    matched.extend(child.multi_wildcard_subs.iter().cloned());
-                    matched.extend(child.exact_subs.iter().cloned());
+                if !skip_leading_wildcards {
+                    if let Some(ref child) = node.single_wildcard {
+                        matched.extend(child.multi_wildcard_subs.iter().cloned());
+                        matched.extend(child.exact_subs.iter().cloned());
+                    }
                 }
             }
         }
@@ -1993,19 +2076,26 @@ impl Router {
         tenant: &str,
         matched: &mut SubscriptionSet,
         skipped: &mut u64,
+        skip_leading_wildcards: bool,
     ) {
-        // Multi-level '#' matches all subtopics at this level and deeper.
-        Self::collect_in_tenant(&node.multi_wildcard_subs, tenant, matched, skipped);
+        // MQTT-4.7.2-1: filters starting with '+' or '#' never match '$'-prefixed topics.
+        if !skip_leading_wildcards {
+            Self::collect_in_tenant(&node.multi_wildcard_subs, tenant, matched, skipped);
+        }
 
         match topic.split_once('/') {
             Some((head, tail)) => {
                 // Match exact segment.
                 if let Some(child) = node.children.get(head) {
-                    Self::match_recursive_in_tenant(child, tail, tenant, matched, skipped);
+                    Self::match_recursive_in_tenant(child, tail, tenant, matched, skipped, false);
                 }
                 // Match single wildcard '+'.
-                if let Some(ref child) = node.single_wildcard {
-                    Self::match_recursive_in_tenant(child, tail, tenant, matched, skipped);
+                if !skip_leading_wildcards {
+                    if let Some(ref child) = node.single_wildcard {
+                        Self::match_recursive_in_tenant(
+                            child, tail, tenant, matched, skipped, false,
+                        );
+                    }
                 }
             }
             None => {
@@ -2014,9 +2104,16 @@ impl Router {
                     Self::collect_in_tenant(&child.multi_wildcard_subs, tenant, matched, skipped);
                     Self::collect_in_tenant(&child.exact_subs, tenant, matched, skipped);
                 }
-                if let Some(ref child) = node.single_wildcard {
-                    Self::collect_in_tenant(&child.multi_wildcard_subs, tenant, matched, skipped);
-                    Self::collect_in_tenant(&child.exact_subs, tenant, matched, skipped);
+                if !skip_leading_wildcards {
+                    if let Some(ref child) = node.single_wildcard {
+                        Self::collect_in_tenant(
+                            &child.multi_wildcard_subs,
+                            tenant,
+                            matched,
+                            skipped,
+                        );
+                        Self::collect_in_tenant(&child.exact_subs, tenant, matched, skipped);
+                    }
                 }
             }
         }

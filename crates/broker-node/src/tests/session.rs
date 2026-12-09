@@ -88,15 +88,13 @@ async fn last_will_fires_on_disconnect_not_on_unbind() {
     let (topic, _, qos, retain) = decode_publish_meta_parts(&deliveries[0].1.metadata);
     assert_eq!(topic, "will/test");
     assert_eq!(qos, 1);
-    assert!(retain, "will retain bit must survive");
     assert!(
-        !*shared
-            .sessions
-            .get("will-pub")
-            .expect("session row")
-            .connected
-            .read(),
-        "disconnect detaches the session"
+        !retain,
+        "live delivery to non-v5 subscriber clears RETAIN per [MQTT-3.3.1-9]"
+    );
+    assert!(
+        shared.sessions.get("will-pub").is_none(),
+        "disconnect removes CleanSession=1 session"
     );
 
     // A second notice for the same dead connection publishes nothing.
@@ -154,12 +152,10 @@ async fn clean_session_disconnect_drops_subscriptions_no_ghost() {
         1
     );
 
-    // Clean disconnect sweeps both the session mirror and the router.
+    // Clean disconnect removes the session and sweeps the router.
     apply_unbind(&unbind_frame(81, 3, "tk04-clean"), &shared);
-    let session = shared.sessions.get("tk04-clean").expect("session row");
-    assert!(!*session.connected.read());
-    assert_eq!(*session.conn_id.read(), None);
-    assert!(session.subscriptions.read().is_empty());
+    assert!(shared.sessions.get("tk04-clean").is_none());
+    assert!(shared.sessions.session_for_conn(81).is_none());
     assert!(
         shared
             .router

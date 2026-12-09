@@ -57,10 +57,6 @@ An absent payload field reads as null, so the call returns `true` for
 it. A present value returns `false`. A wrong argument count reads as
 null.
 
-TODO(parity): the open question is whether `is_null` and
-`is_null_var` must return different results. The broker reads both the
-same way.
-
 Signature: `is_null(<v>)`.
 
 Example (verified through `POST /api/v1/rules/test`):
@@ -90,9 +86,6 @@ Notes:
 The call takes one argument. A null payload field reads as null, so
 the call returns `true` for it. A present value returns `false`. The
 result matches `is_null(<v>)`. A wrong argument count reads as null.
-
-TODO(parity): the open question is whether `is_null_var` must differ
-from `is_null`. The broker returns the same result for both.
 
 Signature: `is_null_var(<v>)`.
 
@@ -396,9 +389,6 @@ The call takes one argument. An empty text, an empty array and an
 empty object each return `true`. The null value and an absent payload
 field return `true`. A number and a boolean never return `true`. A
 wrong argument count reads as null.
-
-TODO(parity): the open question is whether the number 0 and the
-boolean false count as empty. The broker reads them as not empty.
 
 Signature: `is_empty(<v>)`.
 

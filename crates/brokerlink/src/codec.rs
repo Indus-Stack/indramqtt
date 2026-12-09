@@ -1,6 +1,6 @@
 use crate::error::{BrokerLinkError, Result};
 use crate::frame::{BrokerFrame, DEFAULT_MAX_FRAME_SIZE};
-use crate::header::{FrameHeader, HEADER_LEN, MAGIC, PROTOCOL_VERSION_1};
+use crate::header::{FrameHeader, FLAG_EXTENDED_META, HEADER_LEN, MAGIC, PROTOCOL_VERSION_1};
 use crate::opcode::OpCode;
 use bytes::{Buf, BytesMut};
 
@@ -62,7 +62,15 @@ impl FrameCodec {
         let meta_len = u16::from_be_bytes([src[22], src[23]]) as usize;
         let payload_len = u32::from_be_bytes([src[24], src[25], src[26], src[27]]) as usize;
 
-        let total_body_len = meta_len + payload_len;
+        let extended = flags & FLAG_EXTENDED_META != 0;
+        // Body length carried in the header: when extended, payload_len
+        // covers the 4-byte meta_len prefix + metadata + payload;
+        // otherwise meta_len + payload_len.
+        let total_body_len = if extended {
+            payload_len
+        } else {
+            meta_len + payload_len
+        };
         let total_frame_len = HEADER_LEN + total_body_len;
 
         if total_frame_len > self.max_frame_size {
@@ -81,8 +89,27 @@ impl FrameCodec {
         src.advance(HEADER_LEN);
 
         // Zero-copy split for metadata and payload
-        let metadata = src.split_to(meta_len).freeze();
-        let payload = src.split_to(payload_len).freeze();
+        let (metadata, payload) = if extended {
+            if payload_len < 4 {
+                return Err(BrokerLinkError::IncompleteFrame {
+                    expected: 4,
+                    available: payload_len,
+                });
+            }
+            let actual_meta_len = u32::from_be_bytes([src[0], src[1], src[2], src[3]]) as usize;
+            let body_rem = payload_len - 4;
+            if actual_meta_len > body_rem {
+                return Err(BrokerLinkError::FrameTooLarge(actual_meta_len, body_rem));
+            }
+            src.advance(4);
+            let metadata = src.split_to(actual_meta_len).freeze();
+            let payload = src.split_to(body_rem - actual_meta_len).freeze();
+            (metadata, payload)
+        } else {
+            let metadata = src.split_to(meta_len).freeze();
+            let payload = src.split_to(payload_len).freeze();
+            (metadata, payload)
+        };
 
         let header = FrameHeader {
             version,

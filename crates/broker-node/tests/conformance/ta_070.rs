@@ -9,13 +9,17 @@ async fn connect_v5_clean(port: u16, client_id: &str) -> tokio::net::TcpStream {
     sock
 }
 
-async fn assert_v5_protocol_disconnect(sock: &mut tokio::net::TcpStream, label: &str) {
+async fn assert_v5_disconnect_reason(
+    sock: &mut tokio::net::TcpStream,
+    expected_reason: u8,
+    label: &str,
+) {
     let (d_head, d_body) = recv(sock).await;
     assert_eq!(d_head, 0xE0, "{label}: broker sends DISCONNECT");
     assert_eq!(
         d_body,
-        vec![0x82],
-        "{label}: DISCONNECT carries Protocol Error (0x82)"
+        vec![expected_reason],
+        "{label}: DISCONNECT carries expected reason {expected_reason:#04x}"
     );
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(sock)).await;
     assert!(
@@ -33,7 +37,7 @@ async fn ta_070_pubrel_v5_zero_packet_id_rejected() {
     let mut sock = connect_v5_clean(kernel.mqtt_port, "ta070-rel-pid0-cli").await;
 
     send(&mut sock, &[0x62, 0x04, 0x00, 0x00, 0x00, 0x00]).await;
-    assert_v5_protocol_disconnect(&mut sock, "PUBREL packet id 0").await;
+    assert_v5_disconnect_reason(&mut sock, 0x81, "PUBREL packet id 0").await;
 
     kernel.finish().await;
 }
@@ -47,7 +51,7 @@ async fn ta_070_pubrel_v5_one_byte_packet_id_rejected() {
     let mut sock = connect_v5_clean(kernel.mqtt_port, "ta070-rel-1byte-cli").await;
 
     send(&mut sock, &[0x62, 0x01, 0x00]).await;
-    assert_v5_protocol_disconnect(&mut sock, "PUBREL 1-byte packet id").await;
+    assert_v5_disconnect_reason(&mut sock, 0x81, "PUBREL 1-byte packet id").await;
 
     kernel.finish().await;
 }
@@ -65,7 +69,7 @@ async fn ta_070_pubrec_v5_invalid_fixed_header_flags_rejected() {
 
         let packet = vec![first, 0x02, 0x00, 0x05];
         send(&mut sock, &packet).await;
-        assert_v5_protocol_disconnect(&mut sock, &format!("PUBREC flags {first:#04x}")).await;
+        assert_v5_disconnect_reason(&mut sock, 0x82, &format!("PUBREC flags {first:#04x}")).await;
     }
 
     kernel.finish().await;
@@ -120,7 +124,7 @@ async fn ta_070_ack_malformed_table_rejected() {
             let mut sock = connect_v5_clean(kernel.mqtt_port, &cid).await;
             let pkt = builder(first);
             send(&mut sock, &pkt).await;
-            assert_v5_protocol_disconnect(&mut sock, &format!("{case_name}/{ack_name}")).await;
+            assert_v5_disconnect_reason(&mut sock, 0x81, &format!("{case_name}/{ack_name}")).await;
         }
     }
 

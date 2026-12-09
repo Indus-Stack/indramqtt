@@ -312,3 +312,185 @@ async fn probe_http_root_does_not_follow_302_redirect() {
     redirect_handle.abort();
     trap_handle.abort();
 }
+
+#[tokio::test]
+async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_cidr() {
+    let (base, state) = start_server().await;
+    let dir = std::env::temp_dir().join(format!(
+        "indramqtt-configs-merge-ssrf-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let registry =
+        Arc::new(broker_config::ConfigRegistry::load(&dir).expect("load fresh config registry"));
+    state.rule_engine_config.seed_from_registry(&registry);
+
+    let token = create_admin_token(&state);
+    let client = reqwest::Client::new();
+    let (port, hits, tcp_handle) = spawn_tcp_counter().await;
+    let ssrf_reader = state.engine.ssrf_reader();
+
+    // GET /api/v5/configs includes `rule_engine` and matches the keyed read.
+    let res = client
+        .get(format!("{base}/api/v5/configs"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("get configs");
+    assert_eq!(res.status(), StatusCode::OK);
+    let all_configs: serde_json::Value = res.json().await.expect("parse all configs");
+    assert_eq!(all_configs["rule_engine"]["ssrf"]["enable"], json!(false));
+
+    // Before enabling SSRF, a loopback probe dials the local TCP listener.
+    let res = client
+        .post(format!("{base}/api/v5/connectors_probe"))
+        .bearer_auth(&token)
+        .json(&json!({ "type": "http", "url": format!("http://127.0.0.1:{port}/") }))
+        .send()
+        .await
+        .expect("send initial probe");
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+
+    // Merge a non-SSRF rule_engine field first to verify nested merge preservation.
+    let res = client
+        .put(format!("{base}/api/v5/configs?mode=merge"))
+        .bearer_auth(&token)
+        .json(&json!({ "rule_engine": { "ignore_sys_message": false } }))
+        .send()
+        .await
+        .expect("merge ignore_sys_message");
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Enable SSRF via PUT /api/v5/configs?mode=merge.
+    let res = client
+        .put(format!("{base}/api/v5/configs?mode=merge"))
+        .bearer_auth(&token)
+        .json(&json!({ "rule_engine": { "ssrf": { "enable": true } } }))
+        .send()
+        .await
+        .expect("merge rule_engine.ssrf enable");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(ssrf_reader().enable);
+
+    // Merged read retains `ignore_sys_message: false` alongside `ssrf.enable: true`.
+    let res = client
+        .get(format!("{base}/api/v5/configs?key=rule_engine"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("get keyed rule_engine");
+    assert_eq!(res.status(), StatusCode::OK);
+    let merged: serde_json::Value = res.json().await.expect("parse keyed rule_engine");
+    assert_eq!(merged["ignore_sys_message"], json!(false));
+    assert_eq!(merged["ssrf"]["enable"], json!(true));
+
+    // Live SSRF guard now blocks loopback probes without dialing and blocks v1 connector creation.
+    let res = client
+        .post(format!("{base}/api/v5/connectors_probe"))
+        .bearer_auth(&token)
+        .json(&json!({ "type": "http", "url": format!("http://127.0.0.1:{port}/") }))
+        .send()
+        .await
+        .expect("send denied probe");
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let err: serde_json::Value = res.json().await.expect("parse denied probe json");
+    assert_eq!(err["code"], json!("TEST_FAILED"));
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+
+    let res = client
+        .post(format!("{base}/api/v1/connectors"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "id": "v1-wh-merge-denied",
+            "kind": "webhook",
+            "config": { "url": "http://127.0.0.1:18080/hook" }
+        }))
+        .send()
+        .await
+        .expect("v1 connector create denied");
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Persisted config on disk matches the merged settings.
+    let reloaded = broker_config::ConfigRegistry::load(&dir).expect("reload config registry");
+    assert!(reloaded.snapshot().rule_engine.ssrf.enable);
+    assert!(!reloaded.snapshot().rule_engine.ignore_sys_message);
+
+    // Invalid CIDRs fail closed with HTTP 400 and leave the live SSRF guard unchanged.
+    for bad in [
+        json!({ "rule_engine": { "ssrf": { "enable": false, "allow_cidrs": ["not-a-cidr"] } } }),
+        json!({ "rule_engine": { "ssrf": { "deny_cidrs": ["10.0.0.0/33"] } } }),
+    ] {
+        let res = client
+            .put(format!("{base}/api/v5/configs?mode=merge"))
+            .bearer_auth(&token)
+            .json(&bad)
+            .send()
+            .await
+            .expect("send invalid cidr merge");
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "bad={bad}");
+        let body: serde_json::Value = res.json().await.expect("parse invalid cidr error");
+        assert_eq!(body["code"], json!("UPDATE_FAILED"));
+    }
+
+    assert!(ssrf_reader().enable);
+    assert!(ssrf_reader().allow_cidrs.is_empty());
+    let res = client
+        .post(format!("{base}/api/v5/connectors_probe"))
+        .bearer_auth(&token)
+        .json(&json!({ "type": "http", "url": format!("http://127.0.0.1:{port}/") }))
+        .send()
+        .await
+        .expect("probe still denied after invalid merge");
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+
+    // Partial merge adding `allow_cidrs` refreshes the live SSRF guard while keeping `enable: true`.
+    let res = client
+        .put(format!("{base}/api/v5/configs?mode=merge"))
+        .bearer_auth(&token)
+        .json(&json!({ "rule_engine": { "ssrf": { "allow_cidrs": ["127.0.0.1/32"] } } }))
+        .send()
+        .await
+        .expect("merge allow_cidrs");
+    assert_eq!(res.status(), StatusCode::OK);
+    let live_ssrf = ssrf_reader();
+    assert!(live_ssrf.enable);
+    assert_eq!(live_ssrf.allow_cidrs, vec!["127.0.0.1/32".to_string()]);
+
+    let res = client
+        .post(format!("{base}/api/v5/connectors_probe"))
+        .bearer_auth(&token)
+        .json(&json!({ "type": "http", "url": format!("http://127.0.0.1:{port}/") }))
+        .send()
+        .await
+        .expect("send allowed probe after merge");
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(hits.load(Ordering::Relaxed), 2);
+
+    let res = client
+        .post(format!("{base}/api/v1/connectors"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "id": "v1-wh-merge-allowed",
+            "kind": "webhook",
+            "config": { "url": "http://127.0.0.1:18080/hook" }
+        }))
+        .send()
+        .await
+        .expect("v1 connector create allowed");
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let reloaded = broker_config::ConfigRegistry::load(&dir).expect("reload final config registry");
+    assert!(reloaded.snapshot().rule_engine.ssrf.enable);
+    assert_eq!(
+        reloaded.snapshot().rule_engine.ssrf.allow_cidrs,
+        vec!["127.0.0.1/32".to_string()]
+    );
+
+    tcp_handle.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

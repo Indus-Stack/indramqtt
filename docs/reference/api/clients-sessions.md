@@ -32,6 +32,10 @@ List active client sessions
 
 Operation id: `listClients`.
 
+`GET /api/v1/clients` lists the identifiers of currently connected MQTT clients.
+
+The identifiers are sorted. Disconnected persistent sessions are omitted. An empty broker returns an empty array `[]`.
+
 Parameters:
 
 No parameters.
@@ -66,7 +70,17 @@ Notes:
 
 - Related calls sit on the same tag page.
 
-Verified: the example flow below runs this call.
+Verified: the runner ran this call through the management API. See `../../_verified/api/listClients.json`.
+
+Verified example:
+
+Request: `GET /api/v1/clients after the flow connects two clients`.
+
+Captured output:
+
+```output
+listed
+```
 
 Example:
 
@@ -82,6 +96,10 @@ curl -s -X GET 'http://127.0.0.1:18083/api/v1/clients' \
 Get detailed client session information
 
 Operation id: `getClientDetail`.
+
+`GET /api/v1/clients/{id}` reads the session detail of one client in the default tenant.
+
+The answer includes `client_id`, `session_id`, `conn_id`, `keepalive_secs`, `clean_start`, `connected`, `queued` offline messages, and sorted `subscriptions`. An unknown client identifier fails with 404.
 
 Parameters:
 
@@ -148,7 +166,17 @@ Notes:
 
 - Related calls sit on the same tag page.
 
-Not verified: see `../_verification/failures.md`.
+Verified: the runner ran this call through the management API. See `../../_verified/api/getClientDetail.json`.
+
+Verified example:
+
+Request: `GET /api/v1/clients/{id} after the flow connects a client and subscribes`.
+
+Captured output:
+
+```output
+detail
+```
 
 Example:
 

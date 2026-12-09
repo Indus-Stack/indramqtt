@@ -113,12 +113,15 @@ async fn boot() -> Kernel {
         if tokio::net::TcpStream::connect(format!("127.0.0.1:{mqtt_port}"))
             .await
             .is_ok()
+            && tokio::net::TcpStream::connect(format!("127.0.0.1:{api_port}"))
+                .await
+                .is_ok()
         {
             break;
         }
         if std::time::Instant::now() >= boot_deadline {
             let _ = child.kill().await;
-            panic!("kernel never opened MQTT port {mqtt_port}");
+            panic!("kernel never opened MQTT port {mqtt_port} and API port {api_port}");
         }
         if let Ok(Some(status)) = child.try_wait() {
             let _ = child.kill().await;

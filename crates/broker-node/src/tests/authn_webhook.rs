@@ -300,14 +300,10 @@ async fn webhook_cache_ttl_reasks_through_broker() {
 /// entry points the edge uses), never `authenticate` /
 /// `authorize_publish` directly. Asserts exact endpoint-contact counts
 /// by key and never skips: a missing loopback bind panics via
-/// `expect`, and every fault asserts fail-closed. `#[ignore]` so
-/// normal `cargo test` runs skip it and the pipeline's qualification
-/// runner picks it up explicitly via
-/// `QUAL-CMD: cargo +1.96.0 test -p broker-node --bin indramqtt test_qualify_webhook_ -- --ignored --nocapture --test-threads=1`
-/// (the B5-03 `QUAL-CMD` precedent, scoped to this binary's
-/// `test_qualify_` prefix).
+/// `expect`, and every fault asserts fail-closed. This test runs in
+/// normal `cargo test` runs without `#[ignore]` because it uses only
+/// loopback endpoints.
 #[tokio::test]
-#[ignore]
 async fn test_qualify_webhook_auth_and_publish_through_broker() {
     // Allow then deny verdicts through the broker CONNECT path, with
     // exact endpoint-contact counts.

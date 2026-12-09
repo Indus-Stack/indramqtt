@@ -80,6 +80,16 @@ pub const WEBHOOK_POOL_SIZE: usize = 8;
 /// path cannot afford the directory's five seconds per packet.
 pub const WEBHOOK_REQUEST_TIMEOUT_MS: u64 = 2_000;
 
+/// Minimum per-request timeout in milliseconds for per-entry HTTP
+/// authenticators. 100 ms prevents a misconfigured `timeout_ms: 0` from
+/// failing immediately before a loopback TCP round-trip can finish.
+const MIN_ENTRY_REQUEST_TIMEOUT_MS: u64 = 100;
+
+/// Maximum per-request timeout in milliseconds for per-entry HTTP
+/// authenticators. 30 s caps a stalled upstream HTTP check so one slow
+/// endpoint cannot hold CONNECT sessions open indefinitely.
+const MAX_ENTRY_REQUEST_TIMEOUT_MS: u64 = 30_000;
+
 /// Default consecutive request failures before the breaker opens
 /// (B5-04). Five tolerates one transient (a single dropped connection)
 /// while tripping fast under a real outage.
@@ -207,18 +217,19 @@ impl WebhookConfig {
     }
 }
 
-/// Verdict the endpoint must return (HTTP 200 with this JSON body).
-/// `allow` is required: a body without it is a parse error and fails
-/// closed rather than guessing.
-#[derive(Debug, Deserialize)]
-struct VerdictResponse {
-    allow: bool,
+/// Rich verdict returned by HTTP webhook authentication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebhookAuthVerdict {
+    Allow { is_superuser: bool },
+    Ignore,
+    Deny { reason_code: u8 },
+    BackendFailure { reason_code: u8 },
 }
 
 /// One cached verdict plus when the endpoint gave it.
 #[derive(Debug, Clone, Copy)]
 struct VerdictEntry {
-    allow: bool,
+    verdict: WebhookAuthVerdict,
     inserted: Instant,
 }
 
@@ -404,14 +415,14 @@ impl WebhookAuth {
 
     /// Fresh cached verdict, if any. Expired entries are dropped on
     /// read. Short mutex only, no I/O.
-    fn cache_lookup(&self, key: &str) -> Option<bool> {
+    fn cache_lookup(&self, key: &str) -> Option<WebhookAuthVerdict> {
         if !self.config.cache_enabled() {
             return None;
         }
         let ttl = self.config.effective_cache_ttl();
         let mut cache = self.cache.lock();
         match cache.get(key) {
-            Some(entry) if entry.inserted.elapsed() <= ttl => Some(entry.allow),
+            Some(entry) if entry.inserted.elapsed() <= ttl => Some(entry.verdict),
             Some(_) => {
                 cache.remove(key);
                 None
@@ -423,8 +434,14 @@ impl WebhookAuth {
     /// Store one endpoint verdict. Sweeps expired entries first, then
     /// evicts the oldest-inserted entry when still full (one bounded
     /// scan of at most `cache_max_entries` keys). Short mutex only.
-    fn cache_store(&self, key: String, allow: bool) {
+    fn cache_store(&self, key: String, verdict: WebhookAuthVerdict) {
         if !self.config.cache_enabled() {
+            return;
+        }
+        if !matches!(
+            verdict,
+            WebhookAuthVerdict::Allow { .. } | WebhookAuthVerdict::Deny { .. }
+        ) {
             return;
         }
         let max = self.config.effective_cache_max();
@@ -444,27 +461,26 @@ impl WebhookAuth {
         cache.insert(
             key,
             VerdictEntry {
-                allow,
+                verdict,
                 inserted: now,
             },
         );
     }
 
     /// Ask the endpoint for one verdict: breaker gate, then cache, then
-    /// one bounded HTTP round-trip. `Ok(allow)` carries an explicit
-    /// endpoint verdict (cached); `Err(())` is any failure and always
-    /// fails closed at the call site.
-    async fn verdict(
+    /// one bounded HTTP round-trip.
+    async fn verdict_with_url(
         &self,
         cache_key: String,
+        url: &str,
         body: serde_json::Value,
-    ) -> std::result::Result<bool, ()> {
+    ) -> WebhookAuthVerdict {
         if self.breaker_admit() == BreakerDecision::Reject {
             tracing::warn!("webhook verdict endpoint unavailable: circuit open, failing closed");
-            return Err(());
+            return WebhookAuthVerdict::BackendFailure { reason_code: 0x87 };
         }
-        if let Some(allow) = self.cache_lookup(&cache_key) {
-            return Ok(allow);
+        if let Some(cached) = self.cache_lookup(&cache_key) {
+            return cached;
         }
         let request_timeout = self.config.effective_request_timeout();
         let _permit = match tokio::time::timeout(request_timeout, self.semaphore.acquire()).await {
@@ -474,22 +490,17 @@ impl WebhookAuth {
                     "webhook verdict endpoint unavailable: request pool closed, failing closed"
                 );
                 self.breaker_failure();
-                return Err(());
+                return WebhookAuthVerdict::BackendFailure { reason_code: 0x87 };
             }
             Err(_) => {
                 tracing::warn!(
                     "webhook verdict endpoint unavailable: request pool exhausted, failing closed"
                 );
                 self.breaker_failure();
-                return Err(());
+                return WebhookAuthVerdict::BackendFailure { reason_code: 0x87 };
             }
         };
-        let response = self
-            .client
-            .post(self.config.endpoint_url.as_str())
-            .json(&body)
-            .send()
-            .await;
+        let response = self.client.post(url).json(&body).send().await;
         let response = match response {
             Ok(response) => response,
             Err(error) => {
@@ -497,7 +508,7 @@ impl WebhookAuth {
                     "webhook verdict endpoint unavailable: request failed ({error}), failing closed"
                 );
                 self.breaker_failure();
-                return Err(());
+                return WebhookAuthVerdict::BackendFailure { reason_code: 0x87 };
             }
         };
         if !response.status().is_success() {
@@ -506,21 +517,46 @@ impl WebhookAuth {
                 "webhook verdict endpoint unavailable: bad status, failing closed"
             );
             self.breaker_failure();
-            return Err(());
+            return WebhookAuthVerdict::BackendFailure { reason_code: 0x87 };
         }
-        match response.json::<VerdictResponse>().await {
-            Ok(parsed) => {
-                self.breaker_success();
-                self.cache_store(cache_key, parsed.allow);
-                Ok(parsed.allow)
-            }
+        match response.bytes().await {
+            Ok(bytes) => match parse_verdict_json(&bytes) {
+                Some(verdict) => {
+                    self.breaker_success();
+                    self.cache_store(cache_key, verdict);
+                    verdict
+                }
+                None => {
+                    tracing::warn!(
+                        "webhook verdict endpoint unavailable: unreadable verdict, failing closed"
+                    );
+                    self.breaker_failure();
+                    WebhookAuthVerdict::BackendFailure { reason_code: 0x87 }
+                }
+            },
             Err(error) => {
                 tracing::warn!(
                     "webhook verdict endpoint unavailable: unreadable verdict ({error}), failing closed"
                 );
                 self.breaker_failure();
-                Err(())
+                WebhookAuthVerdict::BackendFailure { reason_code: 0x87 }
             }
+        }
+    }
+
+    /// Ask the configured endpoint for one boolean verdict (publish path).
+    async fn verdict(
+        &self,
+        cache_key: String,
+        body: serde_json::Value,
+    ) -> std::result::Result<bool, ()> {
+        match self
+            .verdict_with_url(cache_key, self.config.endpoint_url.as_str(), body)
+            .await
+        {
+            WebhookAuthVerdict::Allow { .. } => Ok(true),
+            WebhookAuthVerdict::Deny { .. } => Ok(false),
+            WebhookAuthVerdict::Ignore | WebhookAuthVerdict::BackendFailure { .. } => Err(()),
         }
     }
 }
@@ -567,10 +603,13 @@ impl Authenticator for WebhookAuth {
             "username": username,
             "password_b64": B64.encode(password),
         });
-        match self.verdict(cache_key, body).await {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(Self::fail_auth(client_id, "refused by webhook verdict")),
-            Err(()) => Err(Self::fail_auth(
+        let url = render_url_template(&self.config.endpoint_url, client_id, Some(username));
+        match self.verdict_with_url(cache_key, &url, body).await {
+            WebhookAuthVerdict::Allow { .. } => Ok(()),
+            WebhookAuthVerdict::Deny { .. } | WebhookAuthVerdict::Ignore => {
+                Err(Self::fail_auth(client_id, "refused by webhook verdict"))
+            }
+            WebhookAuthVerdict::BackendFailure { .. } => Err(Self::fail_auth(
                 client_id,
                 "presented webhook credentials, but the webhook is unavailable",
             )),
@@ -609,6 +648,43 @@ impl WebhookAuth {
             ));
         }
         <Self as Authenticator>::authenticate(self, client_id, username, password).await
+    }
+
+    /// Tenant-aware authentication returning the full [`WebhookAuthVerdict`]
+    /// (`allow` + `is_superuser`, `ignore`, `deny`, `deny_bad_credentials`, or
+    /// `backend_failure`).
+    pub async fn authenticate_verdict_in_tenant(
+        &self,
+        tenant: &str,
+        client_id: &str,
+        username: Option<&str>,
+        password: Option<&[u8]>,
+    ) -> WebhookAuthVerdict {
+        if !tenant.is_empty() && tenant != crate::DEFAULT_TENANT_ID {
+            return WebhookAuthVerdict::Deny { reason_code: 0x87 };
+        }
+        if !self.is_configured() {
+            return WebhookAuthVerdict::BackendFailure { reason_code: 0x87 };
+        }
+        let (Some(username), Some(password)) = (username, password) else {
+            return WebhookAuthVerdict::Deny { reason_code: 0x86 };
+        };
+        if username.is_empty() {
+            return WebhookAuthVerdict::Deny { reason_code: 0x86 };
+        }
+        let digest = Sha256::digest(password);
+        let cache_key = format!(
+            "auth\x00{client_id}\x00{username}\x00{}",
+            hex_bytes(&digest)
+        );
+        let body = serde_json::json!({
+            "kind": "auth",
+            "client_id": client_id,
+            "username": username,
+            "password_b64": B64.encode(password),
+        });
+        let url = render_url_template(&self.config.endpoint_url, client_id, Some(username));
+        self.verdict_with_url(cache_key, &url, body).await
     }
 
     /// Tenant-aware publish authorisation (MT-06): same deferred-backend
@@ -666,6 +742,197 @@ impl Authorizer for WebhookAuth {
         // task spec covers the publish path only, so subscribes stay
         // with the local ACL; the webhook never widens subscribe rights.
         Ok(())
+    }
+}
+
+/// Parse a webhook JSON verdict supporting both `{"allow": bool}` and
+/// `{"result": "allow"|"ignore"|"deny"|"deny_bad_credentials", "is_superuser": bool}`.
+fn parse_verdict_json(bytes: &[u8]) -> Option<WebhookAuthVerdict> {
+    let val: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let is_superuser = val
+        .get("is_superuser")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if let Some(result) = val.get("result").and_then(|v| v.as_str()) {
+        return match result {
+            "allow" => Some(WebhookAuthVerdict::Allow { is_superuser }),
+            "ignore" => Some(WebhookAuthVerdict::Ignore),
+            "deny" => Some(WebhookAuthVerdict::Deny { reason_code: 0x87 }),
+            "deny_bad_credentials" => Some(WebhookAuthVerdict::Deny { reason_code: 0x86 }),
+            _ => None,
+        };
+    }
+    if let Some(allow) = val.get("allow").and_then(|v| v.as_bool()) {
+        return Some(if allow {
+            WebhookAuthVerdict::Allow { is_superuser }
+        } else {
+            WebhookAuthVerdict::Deny { reason_code: 0x86 }
+        });
+    }
+    None
+}
+
+fn percent_encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for byte in s.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+fn render_url_template(template: &str, client_id: &str, username: Option<&str>) -> String {
+    let user_enc = percent_encode_component(username.unwrap_or(""));
+    let cid_enc = percent_encode_component(client_id);
+    template
+        .replace("%u", &user_enc)
+        .replace("${username}", &user_enc)
+        .replace("%c", &cid_enc)
+        .replace("${clientid}", &cid_enc)
+}
+
+fn render_header_template(template: &str, client_id: &str, username: Option<&str>) -> String {
+    template
+        .replace("%u", username.unwrap_or(""))
+        .replace("${username}", username.unwrap_or(""))
+        .replace("%c", client_id)
+        .replace("${clientid}", client_id)
+}
+
+fn render_body_template(
+    value: &serde_json::Value,
+    client_id: &str,
+    username: Option<&str>,
+    password: Option<&[u8]>,
+) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(s) => {
+            let pass_str = String::from_utf8_lossy(password.unwrap_or(&[]));
+            let rendered = render_header_template(s, client_id, username)
+                .replace("%p", &pass_str)
+                .replace("${password}", &pass_str);
+            serde_json::Value::String(rendered)
+        }
+        serde_json::Value::Array(arr) => serde_json::Value::Array(
+            arr.iter()
+                .map(|v| render_body_template(v, client_id, username, password))
+                .collect(),
+        ),
+        serde_json::Value::Object(map) => {
+            let mut next = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                next.insert(
+                    k.clone(),
+                    render_body_template(v, client_id, username, password),
+                );
+            }
+            serde_json::Value::Object(next)
+        }
+        other => other.clone(),
+    }
+}
+
+/// Whether an `http` chain entry config explicitly sets `backend_failure = "ignore"`.
+pub fn chain_config_ignores_backend_failures(config: &serde_json::Value) -> bool {
+    config.get("backend_failure").and_then(|v| v.as_str()) == Some("ignore")
+}
+
+/// Evaluate an `http` authentication chain entry against its stored JSON config,
+/// falling back to `shared_webhook` when the entry carries no `url`.
+pub async fn authenticate_chain_webhook(
+    config: &serde_json::Value,
+    tenant: &str,
+    client_id: &str,
+    username: Option<&str>,
+    password: Option<&[u8]>,
+    shared_webhook: Option<&WebhookAuth>,
+) -> WebhookAuthVerdict {
+    if !tenant.is_empty() && tenant != crate::DEFAULT_TENANT_ID {
+        return WebhookAuthVerdict::Deny { reason_code: 0x87 };
+    }
+    let raw_url = config
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(raw_url) = raw_url else {
+        return match shared_webhook {
+            Some(webhook) => {
+                webhook
+                    .authenticate_verdict_in_tenant(tenant, client_id, username, password)
+                    .await
+            }
+            None => WebhookAuthVerdict::Ignore,
+        };
+    };
+    let url = render_url_template(raw_url, client_id, username);
+    if let Some(webhook) = shared_webhook {
+        if webhook.config().endpoint_url.trim_end_matches('/') == url.trim_end_matches('/') {
+            return webhook
+                .authenticate_verdict_in_tenant(tenant, client_id, username, password)
+                .await;
+        }
+    }
+    let timeout_ms = config
+        .get("timeout_ms")
+        .or_else(|| config.get("request_timeout_ms"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(WEBHOOK_REQUEST_TIMEOUT_MS)
+        .clamp(MIN_ENTRY_REQUEST_TIMEOUT_MS, MAX_ENTRY_REQUEST_TIMEOUT_MS);
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_millis(timeout_ms))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return WebhookAuthVerdict::BackendFailure { reason_code: 0x87 },
+    };
+    let is_get = config
+        .get("method")
+        .and_then(|v| v.as_str())
+        .is_some_and(|m| m.eq_ignore_ascii_case("get"));
+    let mut req = if is_get {
+        client.get(&url)
+    } else {
+        let body = match config.get("body") {
+            Some(tmpl) if !tmpl.is_null() => {
+                render_body_template(tmpl, client_id, username, password)
+            }
+            _ => serde_json::json!({
+                "kind": "auth",
+                "client_id": client_id,
+                "username": username.unwrap_or(""),
+                "password_b64": B64.encode(password.unwrap_or(&[])),
+            }),
+        };
+        client.post(&url).json(&body)
+    };
+    if let Some(headers) = config.get("headers").and_then(|v| v.as_object()) {
+        for (k, v) in headers {
+            if let Some(val_str) = v.as_str() {
+                let rendered = render_header_template(val_str, client_id, username);
+                req = req.header(k.as_str(), rendered);
+            }
+        }
+    }
+    let response = match req.send().await {
+        Ok(r) => r,
+        Err(error) => {
+            tracing::warn!(%error, "chain webhook request failed");
+            return WebhookAuthVerdict::BackendFailure { reason_code: 0x87 };
+        }
+    };
+    if !response.status().is_success() {
+        tracing::warn!(status = %response.status(), "chain webhook returned non-2xx status");
+        return WebhookAuthVerdict::BackendFailure { reason_code: 0x87 };
+    }
+    match response.bytes().await {
+        Ok(bytes) => parse_verdict_json(&bytes)
+            .unwrap_or(WebhookAuthVerdict::BackendFailure { reason_code: 0x87 }),
+        Err(_) => WebhookAuthVerdict::BackendFailure { reason_code: 0x87 },
     }
 }
 

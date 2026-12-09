@@ -207,9 +207,12 @@ async fn ta_057_connect_will_retain_without_will_flag_closes_socket() {
     kernel.finish().await;
 }
 
-/// A CONNECT packet with an unknown protocol version (6) closes the socket.
-/// When the broker accepts protocol version 6,
-/// `assert!(matches!(closed, Ok(Err(_))), "CONNECT with unknown protocol version closes socket")` is the assertion that fails.
+/// A CONNECT packet with an unknown protocol version (6) returns CONNACK 0x01
+/// (unacceptable protocol level, [MQTT-3.1.2-2]) and closes the socket.
+/// When the broker accepts protocol version 6 or omits CONNACK 0x01,
+/// `assert_eq!(body, vec![0x00, 0x01], ...)` or
+/// `assert!(matches!(closed, Ok(Err(_))), "CONNECT with unknown protocol version closes socket")`
+/// is the assertion that fails.
 #[tokio::test]
 async fn ta_057_connect_unknown_protocol_version_closes_socket() {
     let kernel = spawn_kernel("ta057-proto6", None).await;
@@ -223,6 +226,14 @@ async fn ta_057_connect_unknown_protocol_version_closes_socket() {
     packet.extend_from_slice(&rl(rest.len()));
     packet.extend_from_slice(&rest);
     send(&mut sock, &packet).await;
+
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(head, 0x20, "broker responds with CONNACK");
+    assert_eq!(
+        body,
+        vec![0x00, 0x01],
+        "CONNECT with unknown protocol version returns CONNACK 0x01"
+    );
 
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
     assert!(
@@ -403,6 +414,93 @@ async fn ta_057_connect_will_correlation_data_too_short_closes_socket() {
     assert!(
         matches!(closed, Ok(Err(_))),
         "CONNECT with truncated Will Correlation Data closes socket"
+    );
+    kernel.finish().await;
+}
+
+/// Build an MQTT 5 CONNECT with Will flag set and Will Properties before the Will Topic.
+fn connect5_with_will_props(
+    client_id: &str,
+    will_topic: &str,
+    will_payload: &[u8],
+    will_props: &[u8],
+) -> Vec<u8> {
+    let mut var_header = Vec::new();
+    var_header.extend_from_slice(&[0x00, 0x04, b'M', b'Q', b'T', b'T', 0x05]);
+    // Connect flags: Will flag (0x04), clean session (0x02).
+    var_header.push(0x06);
+    var_header.extend_from_slice(&60u16.to_be_bytes());
+    // No main connect properties.
+    var_header.push(0x00);
+
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&mqtt_str(client_id));
+    // Will Properties: length (varint) + props (before Will Topic and Will Payload).
+    payload.extend_from_slice(&varint(will_props.len() as u32));
+    payload.extend_from_slice(will_props);
+    payload.extend_from_slice(&mqtt_str(will_topic));
+    payload.extend_from_slice(&(will_payload.len() as u16).to_be_bytes());
+    payload.extend_from_slice(will_payload);
+
+    let mut packet = vec![0x10];
+    packet.extend_from_slice(&rl(var_header.len() + payload.len()));
+    packet.extend_from_slice(&var_header);
+    packet.extend_from_slice(&payload);
+    packet
+}
+
+/// When a client sends CONNECT with duplicate Content Type (0x03) in Will Properties,
+/// the broker rejects the packet and closes the connection.
+#[tokio::test]
+#[allow(non_snake_case)]
+async fn decode_will_failed_by_property_content_type_moreThanOnce() {
+    let kernel = spawn_kernel("ta057-will-content-type-dup", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    // Will Properties: Content Type (0x03) appears twice.
+    let mut props = Vec::new();
+    props.push(0x03);
+    props.extend_from_slice(&4u16.to_be_bytes());
+    props.extend_from_slice(b"text");
+    props.push(0x03);
+    props.extend_from_slice(&4u16.to_be_bytes());
+    props.extend_from_slice(b"text");
+
+    let packet = connect5_with_will_props("ta57-will-ct-dup", "ta57/will", b"bye", &props);
+    send(&mut sock, &packet).await;
+
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(
+        matches!(closed, Ok(Err(_))),
+        "CONNECT with duplicate will Content Type closes socket"
+    );
+    kernel.finish().await;
+}
+
+/// When a client sends CONNECT with duplicate Correlation Data (0x09) in Will Properties,
+/// the broker rejects the packet and closes the connection.
+#[tokio::test]
+#[allow(non_snake_case)]
+async fn decode_will_failed_by_property_correlation_data_moreThanOnce() {
+    let kernel = spawn_kernel("ta057-will-corr-dup", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    // Will Properties: Correlation Data (0x09) appears twice.
+    let mut props = Vec::new();
+    props.push(0x09);
+    props.extend_from_slice(&4u16.to_be_bytes());
+    props.extend_from_slice(b"corr");
+    props.push(0x09);
+    props.extend_from_slice(&4u16.to_be_bytes());
+    props.extend_from_slice(b"data");
+
+    let packet = connect5_with_will_props("ta57-will-corr-dup", "ta57/will", b"bye", &props);
+    send(&mut sock, &packet).await;
+
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    assert!(
+        matches!(closed, Ok(Err(_))),
+        "CONNECT with duplicate will Correlation Data closes socket"
     );
     kernel.finish().await;
 }

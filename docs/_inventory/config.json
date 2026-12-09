@@ -148,6 +148,13 @@
       "type": "string"
     },
     {
+      "default": "\"hybrid\"",
+      "doc": "Post-quantum hybrid key exchange mode for TLS 1.3 handshakes.",
+      "path": "listeners.tls.post_quantum",
+      "range": "hybrid | required | disabled",
+      "type": "string"
+    },
+    {
       "default": "true",
       "doc": "Whether the MQTT-over-WebSocket listener accepts connections.",
       "path": "listeners.ws.enabled",
@@ -209,6 +216,13 @@
       "path": "listeners.ws.proxy_address_allow",
       "range": "0..=64 IP or CIDR entries",
       "type": "string list"
+    },
+    {
+      "default": "0",
+      "doc": "Maximum WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5).",
+      "path": "listeners.ws.max_frame_size",
+      "range": "0..=67108864",
+      "type": "usize"
     },
     {
       "default": "false",
@@ -330,6 +344,20 @@
       "type": "string list"
     },
     {
+      "default": "\"hybrid\"",
+      "doc": "Post-quantum hybrid key exchange mode for secure WebSocket TLS 1.3 handshakes.",
+      "path": "listeners.wss.post_quantum",
+      "range": "hybrid | required | disabled",
+      "type": "string"
+    },
+    {
+      "default": "0",
+      "doc": "Maximum secure WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5).",
+      "path": "listeners.wss.max_frame_size",
+      "range": "0..=67108864",
+      "type": "usize"
+    },
+    {
       "default": "true",
       "doc": "Whether the management REST API and dashboard serve requests.",
       "path": "listeners.api.enabled",
@@ -342,6 +370,13 @@
       "path": "listeners.api.bind",
       "range": "valid host:port, port 1..=65535; empty disables the API",
       "type": "socket address string"
+    },
+    {
+      "default": "\"hybrid\"",
+      "doc": "Post-quantum hybrid key exchange mode for management API TLS 1.3 handshakes.",
+      "path": "listeners.api.post_quantum",
+      "range": "hybrid | required | disabled",
+      "type": "string"
     },
     {
       "default": "10000",
@@ -389,7 +424,7 @@
       "default": "86400",
       "doc": "Max session expiry interval in seconds.",
       "path": "session.max_session_expiry_secs",
-      "range": "0..=2592000 seconds (0 = unlimited opt-in)",
+      "range": "0..=4294967295 seconds",
       "type": "u64"
     },
     {
@@ -503,6 +538,13 @@
       "path": "cluster.seed_nodes",
       "range": "must stay empty",
       "type": "string list"
+    },
+    {
+      "default": "\"hybrid\"",
+      "doc": "Post-quantum hybrid key exchange mode for cluster TLS 1.3 handshakes.",
+      "path": "cluster.post_quantum",
+      "range": "hybrid | required | disabled",
+      "type": "string"
     },
     {
       "default": "\"/etc/indramqtt/license.key\"",
@@ -734,6 +776,20 @@
       "path": "session.max_packet_size",
       "range": "1..=268435455",
       "type": "u32"
+    },
+    {
+      "default": "30000",
+      "doc": "Connected QoS 1/2 inflight retry interval in milliseconds; 0 disables connected retry.",
+      "path": "session.retry_interval_ms",
+      "range": "0..=3600000",
+      "type": "u64"
+    },
+    {
+      "default": "10000",
+      "doc": "Per-session subscription quota; 0 means unlimited.",
+      "path": "session.max_subscriptions",
+      "range": "0..=100000",
+      "type": "usize"
     },
     {
       "default": "\"\"",

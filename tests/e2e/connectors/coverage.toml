@@ -813,3 +813,145 @@ test = "rabbitmq_extra_headers_through_broker"
 
 [items."rabbitmq.payload_template"]
 test = "rabbitmq_payload_template_through_broker"
+
+# redis
+[items."redis.endpoint"]
+test = "redis_set_through_broker"
+
+[items."redis.command"]
+test = "redis_raw_through_broker"
+
+[items."redis.command.Set"]
+not_built = { file = "crates/broker-api/src/v5/action_sinks.rs", line = 7405, reason = "redis_sink_config always constructs RedisCommandKind::Raw from command_template; typed Set variant is not wired in the API" }
+
+[items."redis.command.HSet"]
+not_built = { file = "crates/broker-api/src/v5/action_sinks.rs", line = 7405, reason = "redis_sink_config always constructs RedisCommandKind::Raw from command_template; typed HSet variant is not wired in the API" }
+
+[items."redis.command.Publish"]
+not_built = { file = "crates/broker-api/src/v5/action_sinks.rs", line = 7405, reason = "redis_sink_config always constructs RedisCommandKind::Raw from command_template; typed Publish variant is not wired in the API" }
+
+[items."redis.command.XAdd"]
+not_built = { file = "crates/broker-api/src/v5/action_sinks.rs", line = 7405, reason = "redis_sink_config always constructs RedisCommandKind::Raw from command_template; typed XAdd variant is not wired in the API" }
+
+[items."redis.command.Raw"]
+test = "redis_raw_through_broker"
+
+# couchbase
+[items."couchbase.connection_string"]
+test = "couchbase_end_to_end_through_broker"
+
+[items."couchbase.bucket"]
+test = "couchbase_end_to_end_through_broker"
+
+[items."couchbase.scope"]
+test = "couchbase_scope_collection_through_broker"
+
+[items."couchbase.collection"]
+test = "couchbase_scope_collection_through_broker"
+
+[items."couchbase.auth"]
+test = "couchbase_end_to_end_through_broker"
+
+[items."couchbase.auth.username"]
+test = "couchbase_end_to_end_through_broker"
+
+[items."couchbase.auth.password"]
+test = "couchbase_end_to_end_through_broker"
+
+[items."couchbase.doc_id_template"]
+test = "couchbase_end_to_end_through_broker"
+
+[items."couchbase.sql_template"]
+test = "couchbase_sql_template_through_broker"
+
+[items."couchbase.operation"]
+test = "couchbase_operation_through_broker"
+
+[items."couchbase.operation.Upsert"]
+test = "couchbase_end_to_end_through_broker"
+
+[items."couchbase.operation.Insert"]
+test = "couchbase_operation_through_broker"
+
+[items."couchbase.operation.Replace"]
+test = "couchbase_operation_through_broker"
+
+[items."couchbase.expiry_secs"]
+test = "couchbase_expiry_through_broker"
+
+[items."couchbase.batch_size"]
+test = "couchbase_batch_size_through_broker"
+
+[items."couchbase.batch_bytes"]
+test = "couchbase_batch_bytes_through_broker"
+
+[items."couchbase.linger_ms"]
+test = "couchbase_linger_through_broker"
+
+[items."couchbase.max_retries"]
+test = "couchbase_retry_through_outage"
+
+[items."couchbase.initial_backoff_ms"]
+test = "couchbase_retry_through_outage"
+
+[items."couchbase.max_backoff_ms"]
+test = "couchbase_retry_through_outage"
+
+[items."couchbase.timeout_ms"]
+test = "couchbase_retry_through_outage"
+
+[items."couchbase.tls"]
+test = "couchbase_tls_scheme_through_api"
+
+# sparkplug_b
+[items."sparkplug_b.topic_prefix"]
+test = "sparkplug_b_end_to_end_through_broker"
+
+[items."sparkplug_b.mqtt_url"]
+test = "sparkplug_b_end_to_end_through_broker"
+
+[items."sparkplug_b.client_id"]
+test = "sparkplug_b_end_to_end_through_broker"
+
+[items."sparkplug_b.tier"]
+test = "sparkplug_b_tier_through_broker"
+
+[items."sparkplug_b.batch_size"]
+test = "sparkplug_b_batch_size_through_broker"
+
+[items."sparkplug_b.linger_ms"]
+test = "sparkplug_b_linger_through_broker"
+
+[items."sparkplug_b.timeout_ms"]
+test = "sparkplug_b_timeout_through_broker"
+
+[items."sparkplug_b.tls"]
+test = "sparkplug_b_tls_through_broker"
+
+[items."sparkplug_b.max_aliases"]
+test = "sparkplug_b_max_aliases_through_broker"
+
+# timescaledb
+[items."timescaledb.connection_url"]
+test = "timescaledb_auth_through_broker"
+
+[items."timescaledb.hypertable"]
+test = "timescaledb_forward_through_broker"
+
+[items."timescaledb.time_column"]
+test = "timescaledb_forward_through_broker"
+
+[items."timescaledb.sql_template"]
+test = "timescaledb_forward_through_broker"
+
+[items."timescaledb.pool_size"]
+test = "timescaledb_pool_size_through_broker"
+
+[items."timescaledb.batch_size"]
+test = "timescaledb_batch_size_through_broker"
+
+[items."timescaledb.batch_timeout_ms"]
+test = "timescaledb_batch_timeout_through_broker"
+
+[items."timescaledb.tls"]
+not_built = { file = "crates/broker-connectors/src/timescaledb.rs", line = 55, reason = "TimescaleDbSinkConfig has no tls field; the qualification server offers no TLS endpoint" }

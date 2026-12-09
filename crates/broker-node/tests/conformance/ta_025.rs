@@ -193,3 +193,162 @@ async fn ta_025_topic_matching_multilevel_wildcard_and_dollar_sublevels() {
 
     kernel.finish().await;
 }
+
+/// Leading wildcard filters ('+', '#', '+/x/y', '+/+/#') never match '$'-prefixed topic names per MQTT-4.7.2-1.
+/// When the broker delivers '$share/x/y' to a leading-wildcard subscriber,
+/// `assert!(quiet.is_err(), "leading wildcards must not match $-prefixed topics")` is the assertion that fails.
+#[tokio::test]
+async fn ta_025_match1() {
+    let kernel = spawn_kernel("ta-025-match1", None).await;
+
+    let mut wild_sock = dial(kernel.mqtt_port).await;
+    send(&mut wild_sock, &connect5("ta25-m1-wild", true, 60, 0)).await;
+    assert_eq!(recv(&mut wild_sock).await.0 & 0xF0, 0x20);
+    send(
+        &mut wild_sock,
+        &subscribe_v5(1, &[("+", 0), ("#", 0), ("+/x/y", 0), ("+/+/#", 0)], 0),
+    )
+    .await;
+    assert_eq!(recv(&mut wild_sock).await.0, 0x90);
+
+    let mut exact_sock = dial(kernel.mqtt_port).await;
+    send(&mut exact_sock, &connect5("ta25-m1-exact", true, 60, 0)).await;
+    assert_eq!(recv(&mut exact_sock).await.0 & 0xF0, 0x20);
+    send(&mut exact_sock, &subscribe_v5(1, &[("$SYS/x/y", 0)], 0)).await;
+    assert_eq!(recv(&mut exact_sock).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta25-m1-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+
+    send(
+        &mut pub_sock,
+        &publish5("$share/x/y", 0, 0, false, None, b"dollar-share"),
+    )
+    .await;
+    send(
+        &mut pub_sock,
+        &publish5("$SYS/x/y", 0, 0, false, None, b"dollar-sys"),
+    )
+    .await;
+
+    let (eh, eb) = recv(&mut exact_sock).await;
+    assert_eq!(eh & 0xF0, 0x30);
+    assert_eq!(parse_publish5(eh, &eb).payload, b"dollar-sys");
+
+    let quiet = tokio::time::timeout(QUIET, recv(&mut wild_sock)).await;
+    assert!(
+        quiet.is_err(),
+        "leading wildcards must not match $-prefixed topics"
+    );
+
+    kernel.finish().await;
+}
+
+/// Multi-level and single-level leading wildcards match non-'$' hierarchical subtopics while rejecting '$'-prefixed topics.
+/// When the broker delivers '$a/x/y' or fails to deliver 'a/x/y',
+/// `assert!(quiet.is_err(), "leading wildcards reject $-prefixed topics")` is the assertion that fails.
+#[tokio::test]
+async fn ta_025_match2() {
+    let kernel = spawn_kernel("ta-025-match2", None).await;
+
+    let mut sub_sock = dial(kernel.mqtt_port).await;
+    send(&mut sub_sock, &connect5("ta25-m2-sub", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub_sock).await.0 & 0xF0, 0x20);
+    send(
+        &mut sub_sock,
+        &subscribe_v5(1, &[("+/x/y", 0), ("+/+/#", 0)], 0),
+    )
+    .await;
+    assert_eq!(recv(&mut sub_sock).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta25-m2-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+
+    send(
+        &mut pub_sock,
+        &publish5("a/x/y", 0, 0, false, None, b"plain-axy"),
+    )
+    .await;
+    let (h1, b1) = recv(&mut sub_sock).await;
+    assert_eq!(h1 & 0xF0, 0x30);
+    assert_eq!(parse_publish5(h1, &b1).payload, b"plain-axy");
+
+    send(
+        &mut pub_sock,
+        &publish5("a/b/c", 0, 0, false, None, b"plain-abc"),
+    )
+    .await;
+    let (h2, b2) = recv(&mut sub_sock).await;
+    assert_eq!(h2 & 0xF0, 0x30);
+    assert_eq!(parse_publish5(h2, &b2).payload, b"plain-abc");
+
+    send(
+        &mut pub_sock,
+        &publish5("$a/x/y", 0, 0, false, None, b"dollar-axy"),
+    )
+    .await;
+    send(
+        &mut pub_sock,
+        &publish5("$a/b/c", 0, 0, false, None, b"dollar-abc"),
+    )
+    .await;
+
+    let quiet = tokio::time::timeout(QUIET, recv(&mut sub_sock)).await;
+    assert!(quiet.is_err(), "leading wildcards reject $-prefixed topics");
+
+    kernel.finish().await;
+}
+
+/// Topic matching evaluates UTF-8 level boundaries, keeps leading wildcards off '$SYS/x', and rejects wildcard publish topics.
+/// When the broker delivers '$SYS/x' to '#' or '+/x',
+/// `assert!(quiet.is_err(), "leading wildcards must not match $SYS/x")` is the assertion that fails.
+#[tokio::test]
+async fn ta_025_match_binary_levels() {
+    let kernel = spawn_kernel("ta-025-match-bin", None).await;
+
+    let mut sub_sock = dial(kernel.mqtt_port).await;
+    send(&mut sub_sock, &connect5("ta25-mbin-sub", true, 60, 0)).await;
+    assert_eq!(recv(&mut sub_sock).await.0 & 0xF0, 0x20);
+    send(&mut sub_sock, &subscribe_v5(1, &[("#", 0), ("+/x", 0)], 0)).await;
+    assert_eq!(recv(&mut sub_sock).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta25-mbin-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+
+    let utf8_topic = "ta25/utf8/\u{00e9}\u{1f525}/end";
+    send(
+        &mut pub_sock,
+        &publish5(utf8_topic, 0, 0, false, None, b"utf8-ok"),
+    )
+    .await;
+    let (h1, b1) = recv(&mut sub_sock).await;
+    assert_eq!(h1 & 0xF0, 0x30);
+    let m1 = parse_publish5(h1, &b1);
+    assert_eq!(m1.topic, utf8_topic);
+    assert_eq!(m1.payload, b"utf8-ok");
+
+    send(
+        &mut pub_sock,
+        &publish5("$SYS/x", 0, 0, false, None, b"sys-x"),
+    )
+    .await;
+    let quiet = tokio::time::timeout(QUIET, recv(&mut sub_sock)).await;
+    assert!(quiet.is_err(), "leading wildcards must not match $SYS/x");
+
+    // Concrete publish topic containing '+' must be rejected per MQTT-4.7.0-1.
+    send(
+        &mut pub_sock,
+        &publish5("ta25/bad+topic", 0, 0, false, None, b"bad"),
+    )
+    .await;
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut pub_sock)).await;
+    assert!(
+        matches!(closed, Ok(Ok((0xE0, _))) | Ok(Err(_))),
+        "publish to wildcard topic is rejected"
+    );
+
+    kernel.finish().await;
+}

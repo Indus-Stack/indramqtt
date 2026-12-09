@@ -23,7 +23,7 @@ flowchart LR
     Sel -- "republish action" --> Out["out/topic"]
 ```
 
-The `proc_dict` map is rule-local. The `kv_store` map is node-global. The test entry never writes: a put or a delete through it returns null and keeps the old state. A wrong argument count reads as null. A null value never stops the rule.
+The `proc_dict` map is rule-local. The `kv_store` map is per-tenant (isolated per tenant namespace, capped at 10 000 entries per tenant, default namespace `"default"`). The test entry never writes: a put or a delete through it returns null and keeps the old state. A wrong argument count reads as null. A null value never stops the rule.
 
 ## Before you start
 
@@ -37,9 +37,9 @@ The `proc_dict` map is rule-local. The `kv_store` map is node-global. The test e
 | `proc_dict_get` | `proc_dict_get(<key>)` returns the rule-local value for `key`. |
 | `proc_dict_put` | `proc_dict_put(<key>, <value>)` writes the rule-local slot for `key`. |
 | `proc_dict_del` | `proc_dict_del(<key>)` deletes the rule-local slot for `key`. |
-| `kv_store_get` | `kv_store_get(<key>)` returns the node-global value for `key`. |
-| `kv_store_put` | `kv_store_put(<key>, <value>)` writes the node-global slot for `key`. |
-| `kv_store_del` | `kv_store_del(<key>)` deletes the node-global slot for `key`. |
+| `kv_store_get` | `kv_store_get(<key>)` returns the per-tenant value for `key`. |
+| `kv_store_put` | `kv_store_put(<key>, <value>)` writes the per-tenant slot for `key`. |
+| `kv_store_del` | `kv_store_del(<key>)` deletes the per-tenant slot for `key`. |
 
 ## Functions in detail
 
@@ -92,7 +92,7 @@ Verified: `POST /api/v1/rules/test` exits 0. See `../_verified/rules/fn-proc_dic
 Notes:
 
 - The test entry never writes. It returns null and keeps the old state.
-- A key longer than 4096 characters reads as null. The map holds 10000 entries at most.
+- A key longer than 4096 characters reads as null. The map holds 10 000 entries at most.
 - A put past the cap returns null. A wrong argument count returns null.
 - Repeat the check with the same call against a live broker.
 
@@ -124,9 +124,9 @@ Notes:
 
 ### `kv_store_get`
 
-`kv_store_get(<key>)` returns the node-global value for `key`.
+`kv_store_get(<key>)` returns the per-tenant value for `key`.
 
-The call takes one key, with one default option. It reads the shared node map. All rules share the same map. A missing key without a default reads as null. A missing key with a default returns the default. A wrong argument count reads as null.
+The call takes one key, with an optional default value. It reads the per-tenant namespace map shared by rules in the same tenant namespace (default namespace `"default"`). A missing key without a default reads as null. A missing key with a default returns the default. A wrong argument count reads as null.
 
 Signature: `kv_store_get(<key> [, <default>])`.
 
@@ -145,16 +145,18 @@ Verified: `POST /api/v1/rules/test` exits 0. See `../_verified/rules/fn-kv_store
 
 Notes:
 
-- The map is node-global. All rules share the same map.
+- The map is per-tenant. Rules in the same tenant namespace share one map (default namespace `default`).
 - A missing key without a default reads as null. A missing key with a default returns the default.
 - A wrong argument count returns null.
 - Repeat the check with the same call against a live broker.
 
 ### `kv_store_put`
 
-`kv_store_put(<key>, <value>)` writes the node-global slot for `key`.
+`kv_store_put(<key>, <value>)` writes the per-tenant slot for `key`.
 
-The call takes one key and one value. It writes the shared node map. All rules share the same map. It returns the stored value. A key longer than 4096 characters reads as null. A wrong argument count reads as null. The test entry never writes: it returns null and keeps the old state. The map holds 10000 entries at most; a put past the cap returns null.
+The call takes one key and one value. It writes the per-tenant namespace map shared by rules in the same tenant namespace (default namespace `"default"`). It returns the stored value.
+
+A key longer than 4096 characters reads as null. A wrong argument count reads as null. The test entry never writes: it returns null and keeps the old state. Each tenant map holds 10 000 entries at most; a put past the cap returns null.
 
 Signature: `kv_store_put(<key>, <value>)`.
 
@@ -172,16 +174,17 @@ Verified: `POST /api/v1/rules/test` exits 0. See `../_verified/rules/fn-kv_store
 
 Notes:
 
+- The map is per-tenant. Rules in the same tenant namespace share one map (default namespace `default`).
 - The test entry never writes. It returns null and keeps the old state.
-- A key longer than 4096 characters reads as null. The map holds 10000 entries at most.
+- A key longer than 4096 characters reads as null. Each tenant map holds 10 000 entries at most.
 - A put past the cap returns null. A wrong argument count returns null.
 - Repeat the check with the same call against a live broker.
 
 ### `kv_store_del`
 
-`kv_store_del(<key>)` deletes the node-global slot for `key`.
+`kv_store_del(<key>)` deletes the per-tenant slot for `key`.
 
-The call takes one key. It deletes the entry of the shared node map. It returns the removed value. A missing key reads as null. A wrong argument count reads as null. The test entry never deletes: it returns null and keeps the old state.
+The call takes one key. It deletes the entry from the per-tenant namespace map shared by rules in the same tenant namespace (default namespace `"default"`). It returns the removed value. A missing key reads as null. A wrong argument count reads as null. The test entry never deletes: it returns null and keeps the old state.
 
 Signature: `kv_store_del(<key>)`.
 
@@ -199,6 +202,7 @@ Verified: `POST /api/v1/rules/test` exits 0. See `../_verified/rules/fn-kv_store
 
 Notes:
 
+- The map is per-tenant. Rules in the same tenant namespace share one map (default namespace `default`).
 - The test entry never deletes. It returns null and keeps the old state.
 - A missing key reads as null. A wrong argument count returns null.
 - Repeat the check with the same call against a live broker.

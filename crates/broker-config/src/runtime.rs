@@ -321,6 +321,9 @@ pub fn validate_whole(snapshot: &FullSnapshot) -> Result<(), ConfigError> {
     if let Err(err) = snapshot.rules.validate() {
         problems.push(err.to_string());
     }
+    if let Err(err) = snapshot.retainer.validate() {
+        problems.push(err.to_string());
+    }
     // A stored legacy or pending-kind record stays readable. The
     // strict load still refuses a new pending create, but a whole
     // snapshot keeps the record and marks it pending at apply time.
@@ -996,5 +999,27 @@ mod tests {
         assert_eq!(id, 1);
         assert_eq!(history.get(1).expect("version").actor, "tester");
         assert!(history.get(999).is_none());
+    }
+
+    #[test]
+    fn validate_whole_rejects_invalid_retainer_settings() {
+        let valid = FullSnapshot::default();
+        validate_whole(&valid).expect("default retainer settings are valid");
+
+        let mut bad_storage = FullSnapshot::default();
+        bad_storage.retainer.backend.storage_type = "disc".to_string();
+        let err = validate_whole(&bad_storage).expect_err("disc storage must fail");
+        assert!(err.to_string().contains("storage_type"), "got: {err}");
+
+        let mut bad_clear = FullSnapshot::default();
+        bad_clear.retainer.msg_clear_limit = 0;
+        let err = validate_whole(&bad_clear).expect_err("zero clear limit must fail");
+        assert!(err.to_string().contains("msg_clear_limit"), "got: {err}");
+
+        let mut bad_len = FullSnapshot::default();
+        bad_len.retainer.max_payload_size =
+            format!("{}1MB", " ".repeat(crate::MAX_RETAINER_TEXT_LEN));
+        let err = validate_whole(&bad_len).expect_err("oversized text must fail");
+        assert!(err.to_string().contains("max_payload_size"), "got: {err}");
     }
 }

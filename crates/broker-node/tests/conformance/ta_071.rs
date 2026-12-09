@@ -10,10 +10,10 @@ async fn connect_v5(port: u16, client_id: &str) -> tokio::net::TcpStream {
     sock
 }
 
-async fn assert_disconnect_0x82_and_close(sock: &mut tokio::net::TcpStream, label: &str) {
+async fn assert_disconnect_0x81_and_close(sock: &mut tokio::net::TcpStream, label: &str) {
     let (head, body) = recv(sock).await;
     assert_eq!(head, 0xE0, "{label}: broker sends DISCONNECT");
-    assert_eq!(body, vec![0x82], "{label}: DISCONNECT reason code is 0x82");
+    assert_eq!(body, vec![0x81], "{label}: DISCONNECT reason code is 0x81");
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(sock)).await;
     assert!(
         matches!(closed, Ok(Err(_))),
@@ -32,7 +32,11 @@ async fn ta_071_pubrel_v5_reason_code_and_zero_properties() {
 
     let (head, body) = recv(&mut sock).await;
     assert_eq!(head, 0x70, "broker replies with PUBCOMP");
-    assert_eq!(body, vec![0x00, 0x05], "PUBCOMP carries packet id 5");
+    assert_eq!(
+        body,
+        vec![0x00, 0x05, 0x92],
+        "PUBCOMP carries packet id 5 and reason code 0x92"
+    );
     kernel.finish().await;
 }
 
@@ -47,7 +51,11 @@ async fn ta_071_pubrel_v5_reason_code_without_properties() {
 
     let (head, body) = recv(&mut sock).await;
     assert_eq!(head, 0x70, "broker replies with PUBCOMP");
-    assert_eq!(body, vec![0x00, 0x05], "PUBCOMP carries packet id 5");
+    assert_eq!(
+        body,
+        vec![0x00, 0x05, 0x92],
+        "PUBCOMP carries packet id 5 and reason code 0x92"
+    );
     kernel.finish().await;
 }
 
@@ -99,15 +107,15 @@ async fn ta_071_pubrel_incomplete_frames_wait_without_reply() {
         (
             "unfinished-remaining-length",
             &[
-                0x62, 0xFF, 0x00, 0x05, 0x00, 10, 0x1C, 0x00, 7, b's', b'u', b'c', b'c', b'e',
-                b's', b's',
+                0x62, 0x80, 0x01, 0x00, 0x05, 0x00, 10, 0x1F, 0x00, 7, b's', b'u', b'c', b'c',
+                b'e', b's', b's',
             ],
         ),
         (
             "unfinished-remaining-length-and-prop",
             &[
-                0x62, 0xFF, 0x00, 0x05, 0x00, 0xFD, 0x1C, 0x00, 7, b's', b'u', b'c', b'c', b'e',
-                b's', b's',
+                0x62, 0x80, 0x01, 0x00, 0x05, 0x00, 0xFD, 0x01, 0x1F, 0x00, 7, b's', b'u', b'c',
+                b'c', b'e', b's', b's',
             ],
         ),
     ];
@@ -127,7 +135,7 @@ async fn ta_071_pubrel_incomplete_frames_wait_without_reply() {
     send(&mut sock, &[0x05]).await;
     let (head, body) = recv(&mut sock).await;
     assert_eq!(head, 0x70, "completing partial PUBREL yields PUBCOMP");
-    assert_eq!(body, vec![0x00, 0x05]);
+    assert_eq!(body, vec![0x00, 0x05, 0x92]);
 
     kernel.finish().await;
 }
@@ -194,7 +202,7 @@ async fn ta_071_ack_malformed_properties_disconnect_and_close() {
             packet.push(first_byte);
             packet.extend_from_slice(rest);
             send(&mut sock, &packet).await;
-            assert_disconnect_0x82_and_close(&mut sock, &id).await;
+            assert_disconnect_0x81_and_close(&mut sock, &id).await;
         }
     }
 

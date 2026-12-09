@@ -172,20 +172,229 @@ def build_api():
     return {"operations": ops}
 
 
-def build_mcp():
-    """List every tool that /mcp lists. Empty: no MCP endpoint."""
-    # The tree serves no MCP endpoint today. The page docs/mcp.md
-    # states the plan. A grep over the API crate proves the absence.
-    hits = []
-    api = ROOT / "crates" / "broker-api" / "src"
-    for path in sorted(api.rglob("*.rs")):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
+MCP_ROUTE_METHODS = ("get", "post", "put", "delete", "patch", "head", "options")
+
+
+def _skip_rust_trivia(src, i):
+    """Advance past whitespace and Rust line/block comments."""
+    n = len(src)
+    while i < n:
+        if src[i].isspace():
+            i += 1
+        elif src.startswith("//", i):
+            nl = src.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+        elif src.startswith("/*", i):
+            i += 2
+            depth = 1
+            while i < n and depth > 0:
+                if src.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif src.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+        else:
+            break
+    return i
+
+
+def _read_rust_string(src, i):
+    """Read a Rust string literal starting at src[i] == '"'."""
+    i += 1
+    out = []
+    n = len(src)
+    while i < n:
+        c = src[i]
+        if c == "\\" and i + 1 < n:
+            nxt = src[i + 1]
+            if nxt == "n":
+                out.append("\n")
+            elif nxt == "t":
+                out.append("\t")
+            else:
+                out.append(nxt)
+            i += 2
+        elif c == '"':
+            i += 1
+            break
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out), i
+
+
+def _read_rust_ident(src, i):
+    """Read an ASCII identifier starting at i."""
+    n = len(src)
+    start = i
+    while i < n and (src[i].isascii() and (src[i].isalnum() or src[i] == "_")):
+        i += 1
+    return src[start:i], i
+
+
+def scan_axum_routes(source, prefix):
+    """Scan axum .route(...) registrations matching route_scan.rs."""
+    out = []
+    i = 0
+    n = len(source)
+    while i < n:
+        i = _skip_rust_trivia(source, i)
+        if i >= n:
+            break
+        if source[i] == '"':
+            _, i = _read_rust_string(source, i)
+        elif source.startswith(".route", i):
+            j = i + len(".route")
+            while j < n and source[j].isspace():
+                j += 1
+            if j < n and source[j] == "(":
+                i = j + 1
+                depth = 1
+                path = None
+                methods = []
+                while i < n and depth > 0:
+                    c = source[i]
+                    if c == '"':
+                        lit, i = _read_rust_string(source, i)
+                        if depth == 1 and path is None:
+                            path = lit
+                        continue
+                    if source.startswith("//", i):
+                        nl = source.find("\n", i + 2)
+                        i = n if nl == -1 else nl + 1
+                        continue
+                    if source.startswith("/*", i):
+                        i += 2
+                        nested = 1
+                        while i < n and nested > 0:
+                            if source.startswith("/*", i):
+                                nested += 1
+                                i += 2
+                            elif source.startswith("*/", i):
+                                nested -= 1
+                                i += 2
+                            else:
+                                i += 1
+                        continue
+                    if c == "(":
+                        depth += 1
+                        i += 1
+                        continue
+                    if c == ")":
+                        depth -= 1
+                        i += 1
+                        continue
+                    if depth == 1 and c.isascii() and (c.isalpha() or c == "_"):
+                        ident, i = _read_rust_ident(source, i)
+                        k = i
+                        while k < n and source[k].isspace():
+                            k += 1
+                        if k < n and source[k] == "(" and ident in MCP_ROUTE_METHODS:
+                            methods.append(ident.upper())
+                        continue
+                    i += 1
+                if path is not None:
+                    full_path = prefix + path
+                    for method in methods:
+                        out.append((method, full_path))
+            else:
+                i += 1
+        else:
+            i += 1
+    seen = set()
+    unique = []
+    for method, path in sorted(out, key=lambda pair: (pair[1], pair[0])):
+        if (method, path) not in seen:
+            seen.add((method, path))
+            unique.append((method, path))
+    return unique
+
+
+def _clean_mcp_segment(segment):
+    """Mirror clean_segment() from crates/broker-api/src/mcp/route_scan.rs."""
+    out = []
+    gap = True
+    for c in segment:
+        if c.isascii() and c.isalnum():
+            out.append(c.lower())
+            gap = False
+        elif not gap:
+            out.append("_")
+            gap = True
+    return "".join(out).strip("_")
+
+
+def mcp_tool_name_for(method, path):
+    """Mirror tool_name_for() from crates/broker-api/src/mcp/route_scan.rs."""
+    parts = [method.lower()]
+    for segment in path.split("/"):
+        if not segment:
             continue
-        if "/mcp" in text:
-            hits.append(str(path.relative_to(ROOT)))
-    return {"tools": [], "note": "Tree has no MCP endpoint.", "hits": hits}
+        if segment.startswith(":"):
+            parts.append("by_" + _clean_mcp_segment(segment[1:]))
+        elif segment.startswith("*"):
+            parts.append("all_" + _clean_mcp_segment(segment[1:]))
+        else:
+            parts.append(_clean_mcp_segment(segment))
+    name = "_".join(parts)
+    while "__" in name:
+        name = name.replace("__", "_")
+    return name.strip("_")
+
+
+def mcp_exclusions():
+    """Read (method, path) exclusions from crates/broker-api/src/mcp/catalog.rs."""
+    src = (
+        ROOT / "crates" / "broker-api" / "src" / "mcp" / "catalog.rs"
+    ).read_text(encoding="utf-8")
+    match = re.search(
+        r"pub const EXCLUSIONS\b.*?=\s*&\[(.*?)\];",
+        src,
+        re.DOTALL,
+    )
+    if match is None:
+        return set()
+    exclusions = set()
+    for block in re.findall(r"Exclusion\s*\{(.*?)\}", match.group(1), re.DOTALL):
+        m_method = re.search(r'method:\s*"([^"]+)"', block)
+        m_path = re.search(r'path:\s*"([^"]+)"', block)
+        if m_method and m_path:
+            exclusions.add((m_method.group(1), m_path.group(1)))
+    return exclusions
+
+
+def build_mcp():
+    """List every live MCP tool from the router and catalog definitions."""
+    api = ROOT / "crates" / "broker-api" / "src"
+    v5_routes = scan_axum_routes(
+        (api / "v5" / "mod.rs").read_text(encoding="utf-8"), "/api/v5"
+    )
+    lib_routes = scan_axum_routes(
+        (api / "lib.rs").read_text(encoding="utf-8"), ""
+    )
+    exclusions = mcp_exclusions()
+    tools = [
+        {"method": "GET", "name": "broker_status", "path": "/api/v5/status"},
+        {"method": "POST", "name": "list_toolsets", "path": "/mcp"},
+        {"method": "POST", "name": "subscribe_collect", "path": "/mcp"},
+    ]
+    seen_routes = set()
+    for method, path in v5_routes + lib_routes:
+        if (method, path) in exclusions or (method, path) in seen_routes:
+            continue
+        seen_routes.add((method, path))
+        tools.append(
+            {
+                "method": method,
+                "name": mcp_tool_name_for(method, path),
+                "path": path,
+            }
+        )
+    tools.sort(key=lambda row: row["name"])
+    return {"endpoint": "POST /mcp", "tools": tools}
 
 
 def rust_string_list(src, const_name):
@@ -200,6 +409,24 @@ def rust_string_list(src, const_name):
     return re.findall(r'"([^"]+)"', match.group(1))
 
 
+def test_only_connector_kinds():
+    """Read KindState::TestOnly names from crates/broker-config/src/capability.rs."""
+    src = (
+        ROOT / "crates" / "broker-config" / "src" / "capability.rs"
+    ).read_text(encoding="utf-8")
+    kinds = set()
+    for block in re.findall(r"KindRow\s*\{(.*?)\}", src, re.DOTALL):
+        if "KindState::TestOnly" not in block:
+            continue
+        name = re.search(r'name:\s*"([^"]+)"', block)
+        if name:
+            kinds.add(name.group(1))
+        aliases = re.search(r"aliases:\s*&\[(.*?)\]", block, re.DOTALL)
+        if aliases:
+            kinds.update(re.findall(r'"([^"]+)"', aliases.group(1)))
+    return kinds
+
+
 def build_rules():
     """List SQL clauses, operators, functions, actions and events."""
     rules = ROOT / "crates" / "broker-rules" / "src"
@@ -208,7 +435,16 @@ def build_rules():
     # names the function once. Sorted for a stable file.
     udfs = sorted(set(re.findall(r'add\("([a-zA-Z_][a-zA-Z0-9_]*)"', stdlib)))
     events_src = (rules / "events.rs").read_text(encoding="utf-8")
-    events = sorted(set(re.findall(r'"([a-zA-Z0-9_/+#$-]+)"', events_src)))[:64]
+    producers = re.search(
+        r"const EVENT_PRODUCERS\b.*?=\s*\[(.*?)\];",
+        events_src,
+        re.DOTALL,
+    )
+    events = (
+        sorted(set(re.findall(r'event:\s*"([^"]+)"', producers.group(1))))
+        if producers is not None
+        else []
+    )
     std_sql = (rules / "std_sql.rs").read_text(encoding="utf-8")
     clauses = sorted(
         set(re.findall(r"\b(SELECT|FROM|WHERE|GROUP BY|HAVING|ORDER BY|LIMIT)\b", std_sql))
@@ -221,7 +457,10 @@ def build_rules():
         )
     )
     connectors = build_connectors()
-    actions = sorted({c["kind"] for c in connectors["connectors"]})
+    excluded = test_only_connector_kinds()
+    actions = sorted(
+        {c["kind"] for c in connectors["connectors"] if c["kind"] not in excluded}
+    )
     return {
         "clauses": clauses,
         "operators": operators,
@@ -233,7 +472,6 @@ def build_rules():
         "actions": actions,
         "events": events,
     }
-
 
 def build_connectors():
     """List every connector kind and its tier from the code."""

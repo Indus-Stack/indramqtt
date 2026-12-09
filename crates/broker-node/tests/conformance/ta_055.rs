@@ -389,3 +389,39 @@ async fn ta_055_connect_password_flag_missing_data_closes_socket() {
     );
     kernel.finish().await;
 }
+
+/// A client sends CONNECT with Authentication Data (0x16) and no Authentication Method (0x15).
+/// The broker rejects the connection as a protocol error and closes the connection.
+/// Assertion that fails without the fix: `assert!(matches!(closed, Ok(Err(_))), "CONNECT with auth data and no auth method closes socket")`.
+#[tokio::test]
+async fn decode_failed_auth_data_no_method() {
+    let kernel = spawn_kernel("ta055-auth-no-method", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    let mut props = vec![22u8];
+    props.extend_from_slice(&4u16.to_be_bytes());
+    props.extend_from_slice(b"data");
+    send(
+        &mut sock,
+        &connect5_with_props("ta55-auth-no-method-cli", true, 60, &props),
+    )
+    .await;
+
+    match tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await {
+        Ok(Ok((0x20, body))) => {
+            assert_eq!(
+                body.get(1).copied(),
+                Some(0x82),
+                "CONNACK carries Protocol Error (0x82)"
+            );
+            let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+            assert!(
+                matches!(closed, Ok(Err(_))),
+                "CONNECT with auth data and no auth method closes socket"
+            );
+        }
+        Ok(Err(_)) => {}
+        other => panic!("unexpected response to CONNECT with auth data no method: {other:?}"),
+    }
+    kernel.finish().await;
+}

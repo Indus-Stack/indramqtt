@@ -51,7 +51,7 @@ serde_norway = "0.9"
 # the shared `jwks_test_support` module is `#[cfg(test)]`, and the bench
 # file mirrors it inline, so these never ship in production binaries. All
 # are maintained crates on permissive licences already used in the workspace.
-rustls = { version = "0.23.45" }
+rustls = { version = "0.23.45", features = ["prefer-post-quantum"] }
 tokio-rustls = { version = "0.26" }
 rustls-pki-types = { version = "1" }
 

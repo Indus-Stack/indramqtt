@@ -148,6 +148,12 @@ fn client_detail_json(
     if let Some(ip) = session.and_then(|s| s.peerhost.read().clone()) {
         map.insert("ip_address".to_string(), serde_json::Value::from(ip));
     }
+    if let Some(kx) = session.and_then(|s| s.tls_kx_group.read().clone()) {
+        map.insert("tls_kx_group".to_string(), serde_json::Value::from(kx));
+    }
+    if let Some(pqc) = session.and_then(|s| *s.tls_pqc.read()) {
+        map.insert("tls_pqc".to_string(), serde_json::Value::from(pqc));
+    }
     map.insert("keepalive".to_string(), serde_json::Value::from(keepalive));
     let proto_ver = session.map(|s| s.protocol_version()).unwrap_or(5);
     let proto_name = if proto_ver == 3 { "MQIsdp" } else { "MQTT" };
@@ -1514,6 +1520,7 @@ fn build_publish_deliveries_in_tenant(
                                 enqueued_at: std::time::Instant::now(),
                                 publish_at_ms: None,
                                 message_expiry_interval: None,
+                                v5_props: broker_session::StoredV5Props::default(),
                             }) {
                                 broker_session::InflightTrackOutcome::Tracked => {}
                                 broker_session::InflightTrackOutcome::Spilled => {
@@ -1546,6 +1553,7 @@ fn build_publish_deliveries_in_tenant(
                                 payload: payload.clone(),
                                 publish_at_ms: None,
                                 message_expiry_interval: None,
+                                v5_props: broker_session::StoredV5Props::default(),
                             });
                             // Fail closed: a false return means the durable
                             // append failed and nothing was queued, so neither
@@ -1776,6 +1784,7 @@ impl broker_rules::BrokerSink for ApiBrokerSink {
                                         enqueued_at: std::time::Instant::now(),
                                         publish_at_ms: None,
                                         message_expiry_interval: None,
+                                        v5_props: broker_session::StoredV5Props::default(),
                                     },
                                 ) {
                                     broker_session::InflightTrackOutcome::Tracked => {}
@@ -1815,6 +1824,7 @@ impl broker_rules::BrokerSink for ApiBrokerSink {
                                     payload: payload.clone(),
                                     publish_at_ms: None,
                                     message_expiry_interval: None,
+                                    v5_props: broker_session::StoredV5Props::default(),
                                 });
                                 // Fail closed: a false return means the
                                 // durable append failed and nothing was
@@ -2286,6 +2296,7 @@ mod tests {
             payload: bytes::Bytes::from_static(b"old"),
             publish_at_ms: None,
             message_expiry_interval: None,
+            v5_props: broker_session::StoredV5Props::default(),
         };
         let rendered = mqueue_entry_json(&qm, "plain");
         assert!(
@@ -2663,6 +2674,12 @@ mod tests {
             retain: true,
             payload: Bytes::from_static(b"bye-kick"),
             will_delay_interval: 0,
+            payload_format: 0,
+            message_expiry: None,
+            content_type: None,
+            response_topic: None,
+            correlation_data: None,
+            user_properties: Vec::new(),
         }));
 
         // Live subscribers in tenant-a and tenant-b on the same topic.

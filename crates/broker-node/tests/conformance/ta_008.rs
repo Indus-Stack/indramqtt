@@ -442,9 +442,9 @@ async fn ta_008_sock_closed_incomplete_qos2_transmission() {
     kernel.finish().await;
 }
 
-/// Overlapping subscriptions receive matching publish delivery respecting granted QoS.
-/// When overlapping subscriptions receive fewer than 2 deliveries,
-/// `assert_eq!(count, 2, "overlapping subscriptions receive 2 deliveries")` is the assertion that fails.
+/// Overlapping subscriptions receive a single deduplicated delivery at the maximum granted QoS.
+/// When overlapping subscriptions deliver duplicates or wrong QoS,
+/// `assert_eq!(msg.qos, 2, "overlapping subscriptions deliver at max granted QoS 2")` or `dup_check.is_err()` fails.
 #[tokio::test]
 async fn ta_008_overlapping_subscriptions() {
     let kernel = spawn_kernel("ta-008-overlap", None).await;
@@ -480,35 +480,28 @@ async fn ta_008_overlapping_subscriptions() {
     assert_eq!(head, 0x70);
     assert_eq!(body[..2], PACKET_ID_SECOND.to_be_bytes());
 
-    let mut count = 0;
-    let mut qos2_pending_rel = false;
-    let mut qos2_packet_id = 0;
+    let (head, body) = recv(&mut sub_sock).await;
+    assert_eq!(head & 0xF0, 0x30);
+    let msg = parse_publish(head, &body);
+    assert_eq!(msg.topic, "ta008/overlap/target");
+    assert_eq!(msg.payload, payload);
+    assert_eq!(
+        msg.qos, 2,
+        "overlapping subscriptions deliver at max granted QoS 2"
+    );
 
-    while count < 2 || qos2_pending_rel {
-        let (head, body) = recv(&mut sub_sock).await;
-        if head & 0xF0 == 0x30 {
-            let msg = parse_publish(head, &body);
-            assert_eq!(msg.topic, "ta008/overlap/target");
-            assert_eq!(msg.payload, payload);
-            count += 1;
-            if msg.qos == 1 {
-                send(&mut sub_sock, &ack(0x40, msg.packet_id)).await;
-            } else if msg.qos == 2 {
-                send(&mut sub_sock, &ack(0x50, msg.packet_id)).await;
-                qos2_pending_rel = true;
-                qos2_packet_id = msg.packet_id;
-            }
-        } else if head == 0x62 {
-            let rel_id = u16::from_be_bytes([body[0], body[1]]);
-            assert_eq!(rel_id, qos2_packet_id);
-            send(&mut sub_sock, &ack(0x70, rel_id)).await;
-            qos2_pending_rel = false;
-        } else {
-            panic!("unexpected packet header {head:#x}");
-        }
-    }
+    send(&mut sub_sock, &ack(0x50, msg.packet_id)).await;
+    let (rel_head, rel_body) = recv(&mut sub_sock).await;
+    assert_eq!(rel_head, 0x62);
+    let rel_id = u16::from_be_bytes([rel_body[0], rel_body[1]]);
+    assert_eq!(rel_id, msg.packet_id);
+    send(&mut sub_sock, &ack(0x70, rel_id)).await;
 
-    assert_eq!(count, 2, "overlapping subscriptions receive 2 deliveries");
+    let dup_check = tokio::time::timeout(QUIET, recv(&mut sub_sock)).await;
+    assert!(
+        dup_check.is_err(),
+        "overlapping subscriptions deliver 1 deduplicated message"
+    );
 
     kernel.finish().await;
 }

@@ -1,0 +1,30 @@
+[example]
+area = "api"
+item = "getClientDetail"
+kind = "api"
+request = "GET /api/v1/clients/{id} after the flow connects a client and subscribes"
+expect = "detail"
+expected = "The broker returns the session detail for the connected client and 404 for an unknown id."
+
+script = '''
+from config_probe import connect, disconnect, http, subscribe
+
+sock, _, _ = connect("doc-client-detail-1", keepalive=45, clean=True)
+try:
+    subscribe(sock, "sensors/+/temp", qos=1)
+    status, detail = http("GET", "/api/v1/clients/doc-client-detail-1")
+    assert status == 200, (status, detail)
+    assert detail.get("client_id") == "doc-client-detail-1", detail
+    assert isinstance(detail.get("session_id"), int), detail
+    assert isinstance(detail.get("conn_id"), int), detail
+    assert detail.get("keepalive_secs") == 45, detail
+    assert detail.get("clean_start") is True, detail
+    assert detail.get("connected") is True, detail
+    assert isinstance(detail.get("queued"), int), detail
+    assert detail.get("subscriptions") == ["sensors/+/temp"], detail
+    miss_status, _ = http("GET", "/api/v1/clients/doc-client-missing")
+    assert miss_status == 404, miss_status
+finally:
+    disconnect(sock)
+print("detail")
+'''

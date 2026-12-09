@@ -13,15 +13,15 @@ Every setting has exactly one typed home in the configuration schema. Wrong type
 
 ```mermaid
 flowchart LR
-    G0["node + operate"] -- "set node.id" --> Kernel["kernel"]
-    G1["listeners"] -- "set listeners.tcp.bind" --> ListenerStore["ListenerStore"]
-    ListenerStore -- "serve" --> Kernel["kernel"]
-    G2["session + quotas"] -- "set session.max_packet_size" --> SessionManager["SessionManager"]
-    SessionManager -- "hold" --> Kernel["kernel"]
-    G3["rules + delayed"] -- "set rules_engine.window_channel_depth" --> RuleEngine["RuleEngine"]
-    RuleEngine -- "apply" --> Kernel["kernel"]
-    G4["auth + user stores"] -- "set auth.enabled" --> ApiState["ApiState"]
-    ApiState -- "guard" --> Kernel["kernel"]
+    G0["node + operate"] -- "set node.id" --> Broker["broker"]
+    G1["listeners"] -- "set listeners.tcp.bind" --> Listeners["listeners"]
+    Listeners -- "serve" --> Broker["broker"]
+    G2["session + quotas"] -- "set session.max_packet_size" --> Sessions["sessions"]
+    Sessions -- "hold" --> Broker["broker"]
+    G3["rules + delayed"] -- "set rules_engine.window_channel_depth" --> Rules["rule engine"]
+    Rules -- "apply" --> Broker["broker"]
+    G4["auth + user stores"] -- "set auth.enabled" --> Api["management API"]
+    Api -- "guard" --> Broker["broker"]
 ```
 
 ## node
@@ -58,6 +58,12 @@ flowchart LR
 | `listeners.ws.bind` | string | `0.0.0.0:8083` | string | Bind address for the MQTT-over-WebSocket listener. |
 | `listeners.ws.path` | string | `/mqtt` | string | HTTP path serving MQTT-over-WebSocket traffic. |
 | `listeners.ws.native` | boolean | `false` | boolean | Deprecated. Ignored. The kernel always serves this listener. |
+| `listeners.ws.check_origin_enable` | boolean | `false` | boolean | Whether the WebSocket listener validates the HTTP Origin header. |
+| `listeners.ws.allow_origin_absence` | boolean | `true` | boolean | Whether WebSocket upgrade requests without an Origin header are accepted. |
+| `listeners.ws.check_origins` | string | `http://localhost:18083, http://127.0.0.1:18083` | string | Comma-separated list of allowed Origin values for WebSocket upgrades. |
+| `listeners.ws.proxy_address_header` | string | `` | string | HTTP header used to resolve the client IP behind trusted proxies. |
+| `listeners.ws.proxy_address_allow` | array | `["0.0.0.0/0","::/0"]` | array | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. |
+| `listeners.ws.max_frame_size` | integer | `0` | 0..=67108864 | Maximum WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5). |
 | `listeners.wss.enabled` | boolean | `false` | boolean | Whether the secure WebSocket listener accepts connections. |
 | `listeners.wss.bind` | string | `0.0.0.0:8084` | string | Bind address for the secure WebSocket listener. |
 | `listeners.wss.path` | string | `/mqtt` | string | HTTP path serving secure WebSocket traffic. |
@@ -70,6 +76,12 @@ flowchart LR
 | `listeners.wss.fail_if_no_peer_cert` | boolean | `false` | boolean | Whether the secure WebSocket listener refuses a handshake without a certificate. |
 | `listeners.wss.peer_cert_as_username` | string | `disabled` | ["disabled","cn","dn"] | Source for the bind username from the client certificate. |
 | `listeners.wss.peer_cert_as_clientid` | string | `disabled` | ["disabled","cn","dn"] | Source for the bind client identifier from the client certificate. |
+| `listeners.wss.check_origin_enable` | boolean | `false` | boolean | Whether the secure WebSocket listener validates the HTTP Origin header. |
+| `listeners.wss.allow_origin_absence` | boolean | `true` | boolean | Whether secure WebSocket upgrade requests without an Origin header are accepted. |
+| `listeners.wss.check_origins` | string | `http://localhost:18083, http://127.0.0.1:18083` | string | Comma-separated list of allowed Origin values for secure WebSocket upgrades. |
+| `listeners.wss.proxy_address_header` | string | `` | string | HTTP header used to resolve the client IP behind trusted proxies. |
+| `listeners.wss.proxy_address_allow` | array | `["0.0.0.0/0","::/0"]` | array | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. |
+| `listeners.wss.max_frame_size` | integer | `0` | 0..=67108864 | Maximum secure WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5). |
 | `listeners.api.enabled` | boolean | `true` | boolean | Whether the management REST API and dashboard serve requests. |
 | `listeners.api.bind` | string | `0.0.0.0:18083` | string | Bind address for the management REST API. Empty disables the API. |
 
@@ -88,7 +100,7 @@ flowchart LR
 
 | Setting | Type | Default | Range | Description |
 |---|---|---|---|---|
-| `session.max_session_expiry_secs` | integer | `86400` | 0..=2592000 | Max session expiry interval in seconds. |
+| `session.max_session_expiry_secs` | integer | `86400` | 0..=4294967295 | Max session expiry interval in seconds. |
 | `session.max_offline_queue` | integer | `50000` | 1..=1000000 | Maximum queued offline messages per session. |
 | `session.max_inflight_messages` | integer | `65535` | 1..=65535 | Maximum inflight unacknowledged QoS 1 and QoS 2 messages. |
 | `session.max_qos0_backlog` | integer | `1000` | 1..=100000 | Per-subscriber QoS 0 egress backlog bound; past it the oldest queued QoS 0 frame drops. |
@@ -97,6 +109,8 @@ flowchart LR
 | `session.topic_alias_maximum` | integer | `10` | 0..=65535 | Inbound topic-alias maximum advertised in CONNACK. |
 | `session.max_packet_size` | integer | `1048576` | 1..=268435455 | Largest MQTT packet in bytes. Sets the read limit and the WS frame cap. Advertised in CONNACK. |
 | `session.keep_alive_grace` | number | `1.5` | 1.0..=5.0 | Keep-alive grace multiplier before disconnect. |
+| `session.retry_interval_ms` | integer | `30000` | 0..=3600000 | Connected QoS 1/2 inflight retry interval in milliseconds; 0 disables connected retry. |
+| `session.max_subscriptions` | integer | `10000` | 0..=100000 | Per-session subscription quota; 0 means unlimited. |
 
 ## logging
 

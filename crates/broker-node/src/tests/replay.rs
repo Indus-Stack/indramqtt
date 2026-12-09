@@ -35,6 +35,7 @@ async fn unbound_conn_cannot_replay_or_consume_durable_offline_queue() {
         payload: Bytes::from_static(b"secret"),
         publish_at_ms: None,
         message_expiry_interval: None,
+        v5_props: broker_storage::StoredV5Props::default(),
     });
     assert_eq!(sess.offline_len(), 1);
 
@@ -83,6 +84,7 @@ async fn replay_qos1_full_inflight_leaves_overflow_in_offline_queue() {
             payload: Bytes::from_static(payload),
             publish_at_ms: None,
             message_expiry_interval: None,
+            v5_props: broker_storage::StoredV5Props::default(),
         });
     }
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
@@ -141,6 +143,7 @@ async fn replay_respects_v5_receive_maximum_and_resumes_on_puback() {
             payload: Bytes::from_static(payload),
             publish_at_ms: None,
             message_expiry_interval: None,
+            v5_props: broker_storage::StoredV5Props::default(),
         });
     }
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
@@ -197,6 +200,7 @@ async fn replay_deferred_retransmissions_resume_before_offline_on_puback() {
         enqueued_at: std::time::Instant::now(),
         publish_at_ms: None,
         message_expiry_interval: None,
+        v5_props: broker_storage::StoredV5Props::default(),
     }));
     assert!(sess.track_inflight(broker_session::InflightMessage {
         packet_id: 12,
@@ -207,6 +211,7 @@ async fn replay_deferred_retransmissions_resume_before_offline_on_puback() {
         enqueued_at: std::time::Instant::now(),
         publish_at_ms: None,
         message_expiry_interval: None,
+        v5_props: broker_storage::StoredV5Props::default(),
     }));
     sess.push_offline(QueuedMessage {
         topic: Topic::new("rt/3").unwrap(),
@@ -215,6 +220,7 @@ async fn replay_deferred_retransmissions_resume_before_offline_on_puback() {
         payload: Bytes::from_static(b"q3"),
         publish_at_ms: None,
         message_expiry_interval: None,
+        v5_props: broker_storage::StoredV5Props::default(),
     });
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
     shared.conns.register(103, tx);
@@ -271,6 +277,7 @@ async fn replay_qos2_respects_v5_receive_maximum_and_resumes_on_pubcomp() {
             payload: Bytes::from_static(payload),
             publish_at_ms: None,
             message_expiry_interval: None,
+            v5_props: broker_storage::StoredV5Props::default(),
         });
     }
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
@@ -285,10 +292,21 @@ async fn replay_qos2_respects_v5_receive_maximum_and_resumes_on_pubcomp() {
 
     let tlen = u16::from_be_bytes([f1.metadata[0], f1.metadata[1]]) as usize;
     let pid1 = u16::from_be_bytes([f1.metadata[2 + tlen], f1.metadata[2 + tlen + 1]]);
+    let rec = BrokerFrame::new(
+        OpCode::PubRecIn,
+        104,
+        2,
+        Bytes::from(pid1.to_be_bytes().to_vec()),
+        Bytes::new(),
+    )
+    .unwrap();
+    let rel = apply_qos2_pubrec(&rec, &shared).expect("PUBREL after PUBREC");
+    assert_eq!(rel.header.opcode, OpCode::PubRelOut);
+
     let comp = BrokerFrame::new(
         OpCode::PubCompIn,
         104,
-        2,
+        3,
         Bytes::from(pid1.to_be_bytes().to_vec()),
         Bytes::new(),
     )
@@ -334,6 +352,7 @@ async fn replay_qos2_negative_pubrec_releases_credit_and_advances_replay() {
             payload: Bytes::from_static(payload),
             publish_at_ms: None,
             message_expiry_interval: None,
+            v5_props: broker_storage::StoredV5Props::default(),
         });
     }
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
@@ -429,6 +448,7 @@ async fn retained_qos1_respects_v5_receive_maximum() {
         payload: Bytes::from_static(b"keep"),
         publish_at_ms: None,
         message_expiry_interval: None,
+        v5_props: broker_storage::StoredV5Props::default(),
     });
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
     shared.conns.register(106, tx);
@@ -515,6 +535,7 @@ async fn deferred_retained_respects_max_packet_size_on_resume() {
                     payload: Bytes::from(vec![b'x'; 128]),
                     sub_id: 7,
                     message_expiry_interval: None,
+                    v5_props: broker_storage::StoredV5Props::default(),
                 },
                 broker_session::PendingRetained {
                     topic: Topic::new("rp/ok").unwrap(),
@@ -522,6 +543,7 @@ async fn deferred_retained_respects_max_packet_size_on_resume() {
                     payload: Bytes::from_static(b"ok"),
                     sub_id: 7,
                     message_expiry_interval: None,
+                    v5_props: broker_storage::StoredV5Props::default(),
                 },
             ],
         ),
@@ -593,6 +615,7 @@ async fn superseded_subscribe_cannot_consume_replacement_retained_credit() {
             payload: Bytes::from_static(b"stale"),
             enqueued_at: std::time::Instant::now(),
             message_expiry_interval: None,
+            v5_props: broker_storage::StoredV5Props::default(),
         })
         .is_none());
     assert!(sess
@@ -605,6 +628,7 @@ async fn superseded_subscribe_cannot_consume_replacement_retained_credit() {
                 payload: Bytes::from_static(b"stale"),
                 sub_id: 1,
                 message_expiry_interval: None,
+                v5_props: broker_storage::StoredV5Props::default(),
             }],
         )
         .is_none());
@@ -622,6 +646,7 @@ async fn superseded_subscribe_cannot_consume_replacement_retained_credit() {
                     payload: Bytes::from_static(b"1"),
                     sub_id: 1,
                     message_expiry_interval: None,
+                    v5_props: broker_storage::StoredV5Props::default(),
                 },
                 broker_session::PendingRetained {
                     topic: Topic::new("ret/b2").unwrap(),
@@ -629,6 +654,7 @@ async fn superseded_subscribe_cannot_consume_replacement_retained_credit() {
                     payload: Bytes::from_static(b"2"),
                     sub_id: 1,
                     message_expiry_interval: None,
+                    v5_props: broker_storage::StoredV5Props::default(),
                 },
             ],
         ),
@@ -777,6 +803,7 @@ async fn deferred_retained_rejects_exact_encoded_packet_size_over_limit() {
         200_000,
         Bytes::from_static(b"bcd"),
         None,
+        &broker_storage::StoredV5Props::default(),
     )
     .unwrap();
     let encoded_len = native::encoded_publish_out_len(&sample, 5).unwrap();
@@ -793,6 +820,7 @@ async fn deferred_retained_rejects_exact_encoded_packet_size_over_limit() {
                 payload: Bytes::from_static(b"bcd"),
                 sub_id: 200_000,
                 message_expiry_interval: None,
+                v5_props: broker_storage::StoredV5Props::default(),
             }],
         ),
         Some(0)
@@ -902,6 +930,7 @@ async fn replay_retransmission_drops_oversized_and_allows_exact_wire_size() {
         enqueued_at: std::time::Instant::now(),
         publish_at_ms: None,
         message_expiry_interval: None,
+        v5_props: broker_storage::StoredV5Props::default(),
     }));
     sess.push_offline(QueuedMessage {
         topic: Topic::new("a").unwrap(),
@@ -910,6 +939,7 @@ async fn replay_retransmission_drops_oversized_and_allows_exact_wire_size() {
         payload: Bytes::from_static(b"bcd"),
         publish_at_ms: None,
         message_expiry_interval: None,
+        v5_props: broker_storage::StoredV5Props::default(),
     });
     let small = encode_retained_publish_out(
         113,
@@ -919,6 +949,7 @@ async fn replay_retransmission_drops_oversized_and_allows_exact_wire_size() {
         0,
         Bytes::from_static(b"bcd"),
         None,
+        &broker_storage::StoredV5Props::default(),
     )
     .unwrap();
     let small_wire = native::encoded_publish_out_len(&small, 5).unwrap();

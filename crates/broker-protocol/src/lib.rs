@@ -115,6 +115,14 @@ impl TopicFilter {
                 ));
             }
         }
+        // Single-level wildcard '+' must occupy an entire level (MQTT-4.7.1-2).
+        for level in filter.split('/') {
+            if level.contains('+') && level != "+" {
+                return Err(ProtocolError::InvalidTopic(
+                    "'+' wildcard must occupy an entire level".to_string(),
+                ));
+            }
+        }
         Ok(())
     }
 

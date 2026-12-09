@@ -57,12 +57,32 @@ def post(body):
             return res.status, json.load(res)
     except urllib.error.HTTPError as err:
             return err.code, json.load(err)
+def cassandra_state():
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/schemas/connectors",
+        headers={"Authorization": f"Bearer {key}"})
+    with urllib.request.urlopen(req, timeout=5) as res:
+        raw = json.load(res)
+    schemas = json.loads(raw) if isinstance(raw, str) else raw
+    ready = "bridge_cassa.post_connector" in schemas
+    bin_path = os.environ.get("INDRAMQTT_BIN")
+    compiled = True
+    if bin_path:
+        with open(bin_path, "rb") as fh:
+            compiled = b"scylla connect failed" in fh.read()
+    return ready, compiled
+ready, compiled = cassandra_state()
 status, created = post({"name": "cass-servers-ok", "type": "cassandra",
                         "servers": "127.0.0.1:9042", "keyspace": "telemetry", "table": "t"})
-assert status in (201, 400), (status, created)
+if not ready:
+    assert status == 400 and "not available in this broker" in created.get("message", "").lower(), (status, created)
+elif not compiled:
+    assert status == 400 and "feature" in created.get("message", "").lower(), (status, created)
+else:
+    assert status == 201 and created.get("type") == "cassandra", (status, created)
 status, body = post({"name": "cass-servers-bad", "type": "cassandra",
                      "keyspace": "telemetry", "table": "t"})
-assert status == 400 and ("servers" in body["message"] or "cassandra" in body["message"]), body
+assert status == 400 and "servers" in body["message"], body
 print("ok")
 PY
 ```
@@ -91,7 +111,7 @@ def post(body):
             return err.code, json.load(err)
 status, body = post({"name": "cass-ks-bad", "type": "cassandra",
                      "servers": "127.0.0.1:9042", "table": "t"})
-assert status == 400 and ("keyspace" in body["message"] or "cassandra" in body["message"]), body
+assert status == 400 and "keyspace" in body["message"], body
 print("ok")
 PY
 ```
@@ -118,9 +138,29 @@ def post(body):
             return res.status, json.load(res)
     except urllib.error.HTTPError as err:
             return err.code, json.load(err)
+def cassandra_state():
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/schemas/connectors",
+        headers={"Authorization": f"Bearer {key}"})
+    with urllib.request.urlopen(req, timeout=5) as res:
+        raw = json.load(res)
+    schemas = json.loads(raw) if isinstance(raw, str) else raw
+    ready = "bridge_cassa.post_connector" in schemas
+    bin_path = os.environ.get("INDRAMQTT_BIN")
+    compiled = True
+    if bin_path:
+        with open(bin_path, "rb") as fh:
+            compiled = b"scylla connect failed" in fh.read()
+    return ready, compiled
+ready, compiled = cassandra_state()
 status, body = post({"name": "cass-table-bad", "type": "cassandra",
                      "servers": "127.0.0.1:9042", "keyspace": "telemetry", "table": "no-such-table!"})
-assert status == 400 and ("table" in body["message"] or "cassandra" in body["message"]), body
+if not ready:
+    assert status == 400 and "not available in this broker" in body["message"].lower(), body
+elif not compiled:
+    assert status == 400 and "feature" in body["message"].lower(), body
+else:
+    assert status == 400 and "table" in body["message"], body
 print("ok")
 PY
 ```
@@ -147,10 +187,30 @@ def post(body):
             return res.status, json.load(res)
     except urllib.error.HTTPError as err:
             return err.code, json.load(err)
+def cassandra_state():
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/schemas/connectors",
+        headers={"Authorization": f"Bearer {key}"})
+    with urllib.request.urlopen(req, timeout=5) as res:
+        raw = json.load(res)
+    schemas = json.loads(raw) if isinstance(raw, str) else raw
+    ready = "bridge_cassa.post_connector" in schemas
+    bin_path = os.environ.get("INDRAMQTT_BIN")
+    compiled = True
+    if bin_path:
+        with open(bin_path, "rb") as fh:
+            compiled = b"scylla connect failed" in fh.read()
+    return ready, compiled
+ready, compiled = cassandra_state()
 status, body = post({"name": "cass-user-bad", "type": "cassandra",
                      "servers": "127.0.0.1:9042", "keyspace": "telemetry", "table": "t",
                      "username": "u"})
-assert status == 400 and ("together" in body["message"] or "cassandra" in body["message"]), body
+if not ready:
+    assert status == 400 and "not available in this broker" in body["message"].lower(), body
+elif not compiled:
+    assert status == 400 and "feature" in body["message"].lower(), body
+else:
+    assert status == 400 and "together" in body["message"], body
 print("ok")
 PY
 ```
@@ -177,10 +237,30 @@ def post(body):
             return res.status, json.load(res)
     except urllib.error.HTTPError as err:
             return err.code, json.load(err)
+def cassandra_state():
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/schemas/connectors",
+        headers={"Authorization": f"Bearer {key}"})
+    with urllib.request.urlopen(req, timeout=5) as res:
+        raw = json.load(res)
+    schemas = json.loads(raw) if isinstance(raw, str) else raw
+    ready = "bridge_cassa.post_connector" in schemas
+    bin_path = os.environ.get("INDRAMQTT_BIN")
+    compiled = True
+    if bin_path:
+        with open(bin_path, "rb") as fh:
+            compiled = b"scylla connect failed" in fh.read()
+    return ready, compiled
+ready, compiled = cassandra_state()
 status, created = post({"name": "cass-pw-ok", "type": "cassandra",
                         "servers": "127.0.0.1:9042", "keyspace": "telemetry", "table": "t",
                         "username": "u", "password": "p"})
-assert status in (201, 400), (status, created)
+if not ready:
+    assert status == 400 and "not available in this broker" in created.get("message", "").lower(), (status, created)
+elif not compiled:
+    assert status == 400 and "feature" in created.get("message", "").lower(), (status, created)
+else:
+    assert status == 201 and created.get("type") == "cassandra", (status, created)
 print("ok")
 PY
 ```
@@ -207,10 +287,30 @@ def post(body):
             return res.status, json.load(res)
     except urllib.error.HTTPError as err:
             return err.code, json.load(err)
+def cassandra_state():
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/schemas/connectors",
+        headers={"Authorization": f"Bearer {key}"})
+    with urllib.request.urlopen(req, timeout=5) as res:
+        raw = json.load(res)
+    schemas = json.loads(raw) if isinstance(raw, str) else raw
+    ready = "bridge_cassa.post_connector" in schemas
+    bin_path = os.environ.get("INDRAMQTT_BIN")
+    compiled = True
+    if bin_path:
+        with open(bin_path, "rb") as fh:
+            compiled = b"scylla connect failed" in fh.read()
+    return ready, compiled
+ready, compiled = cassandra_state()
 status, created = post({"name": "cass-pk-ok", "type": "cassandra",
                         "servers": "127.0.0.1:9042", "keyspace": "telemetry", "table": "t",
                         "partition_key": "${payload.device}"})
-assert status in (201, 400), (status, created)
+if not ready:
+    assert status == 400 and "not available in this broker" in created.get("message", "").lower(), (status, created)
+elif not compiled:
+    assert status == 400 and "feature" in created.get("message", "").lower(), (status, created)
+else:
+    assert status == 201 and created.get("type") == "cassandra", (status, created)
 print("ok")
 PY
 ```
@@ -272,11 +372,27 @@ try:
         status, created = res.status, json.load(res)
 except urllib.error.HTTPError as err:
     status, created = err.code, json.load(err)
-assert status in (201, 400), (status, created)
-if status == 201:
-    assert created["type"] == "cassandra", created
+def cassandra_state():
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/schemas/connectors",
+        headers={"Authorization": f"Bearer {key}"})
+    with urllib.request.urlopen(req, timeout=5) as res:
+        raw = json.load(res)
+    schemas = json.loads(raw) if isinstance(raw, str) else raw
+    ready = "bridge_cassa.post_connector" in schemas
+    bin_path = os.environ.get("INDRAMQTT_BIN")
+    compiled = True
+    if bin_path:
+        with open(bin_path, "rb") as fh:
+            compiled = b"scylla connect failed" in fh.read()
+    return ready, compiled
+ready, compiled = cassandra_state()
+if not ready:
+    assert status == 400 and "not available in this broker" in created["message"].lower(), (status, created)
+elif not compiled:
+    assert status == 400 and "feature" in created["message"].lower(), (status, created)
 else:
-    assert "cassandra" in created["message"], created
+    assert status == 201 and created["type"] == "cassandra", (status, created)
 print("ok")
 PY
 ```
@@ -428,11 +544,27 @@ try:
         status, created = res.status, json.load(res)
 except urllib.error.HTTPError as err:
     status, created = err.code, json.load(err)
-assert status in (201, 400), (status, created)
-if status == 201:
-    assert created["kind"] == "cassandra", created
+def cassandra_state():
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/schemas/connectors",
+        headers={"Authorization": f"Bearer {key}"})
+    with urllib.request.urlopen(req, timeout=5) as res:
+        raw = json.load(res)
+    schemas = json.loads(raw) if isinstance(raw, str) else raw
+    ready = "bridge_cassa.post_connector" in schemas
+    bin_path = os.environ.get("INDRAMQTT_BIN")
+    compiled = True
+    if bin_path:
+        with open(bin_path, "rb") as fh:
+            compiled = b"scylla connect failed" in fh.read()
+    return ready, compiled
+ready, compiled = cassandra_state()
+if not ready:
+    assert status == 400 and "not available in this broker" in created["error"].lower(), (status, created)
+elif not compiled:
+    assert status == 400 and "feature" in created["error"].lower(), (status, created)
 else:
-    assert "cassandra" in created["error"].lower(), created
+    assert status == 201 and created["kind"] == "cassandra", (status, created)
 print("ok")
 PY
 ```

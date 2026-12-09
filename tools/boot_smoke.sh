@@ -32,7 +32,9 @@ KERNEL_PID=
 failures=0
 
 cleanup() {
-    [ -n "$KERNEL_PID" ] && kill "$KERNEL_PID" 2>/dev/null
+    for pid in "$KERNEL_PID" "${ACT_KERNEL_PID:-}" "${HOOK_PID:-}" "${PEND_KERNEL_PID:-}"; do
+        [ -n "$pid" ] && kill "$pid" 2>/dev/null
+    done
     wait 2>/dev/null
     rm -rf "$ROOT"
 }
@@ -2409,6 +2411,315 @@ PY
 [ $? = 0 ] || failures=$((failures + 1))
 kill "$MCP_OFF_KERNEL_PID" 2>/dev/null
 wait "$MCP_OFF_KERNEL_PID" 2>/dev/null
+
+# --- 15. A stored action restores and serves metrics after a restart ---
+# The operator creates an HTTP connector, an HTTP action and a rule.
+# The kernel restarts on the same data directory. The restored action
+# reports connected, forwards a real MQTT publish and increments its
+# metrics.
+read -r ACT_MQTT_PORT ACT_API_PORT ACT_HOOK_PORT <<EOF
+$(python3 - <<'PY'
+import socket
+socks = [socket.socket() for _ in range(3)]
+for s in socks:
+    s.bind(("127.0.0.1", 0))
+print(" ".join(str(s.getsockname()[1]) for s in socks))
+for s in socks:
+    s.close()
+PY
+)
+EOF
+mkdir -p "$ROOT/cfg-action" "$ROOT/data-action"
+cat > "$ROOT/cfg-action/indra.toml" <<EOF
+[node]
+id = "boot-smoke-action"
+data_dir = "$ROOT/data-action"
+
+[listeners.tcp]
+bind = "127.0.0.1:$ACT_MQTT_PORT"
+
+[listeners.api]
+bind = "127.0.0.1:$ACT_API_PORT"
+
+# The check connects without credentials: this kernel opts into
+# anonymous access explicitly (the documented default is refuse).
+[auth]
+allow_anonymous = true
+
+[logging]
+level = "warn"
+EOF
+python3 - "$ACT_HOOK_PORT" "$ROOT/hook.log" <<'PY' &
+import http.server, sys
+port, log_path = int(sys.argv[1]), sys.argv[2]
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length)
+        with open(log_path, "ab") as f:
+            f.write(body + b"\n")
+        self.send_response(200)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+PY
+HOOK_PID=$!
+
+INDRA_API_KEYS=$API_KEY_GOOD INDRA_API_KEY=$API_KEY_GOOD \
+    "$KERNEL" --config-dir "$ROOT/cfg-action" > "$ROOT/kernel-action1.log" 2>&1 &
+ACT_KERNEL_PID=$!
+for _ in $(seq 1 50); do
+    if python3 - "$ACT_API_PORT" >/dev/null 2>&1 <<'PY'
+import sys, urllib.request
+urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/healthz", timeout=1)
+PY
+    then
+        break
+    fi
+    kill -0 "$ACT_KERNEL_PID" 2>/dev/null || break
+    sleep 0.2
+done
+
+python3 - "$ACT_API_PORT" "$ACT_HOOK_PORT" "$API_KEY_GOOD" <<'PY'
+import json, sys, urllib.request
+api_port, hook_port, key = sys.argv[1], sys.argv[2], sys.argv[3]
+def post(path, body):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{api_port}/api/v5{path}",
+        data=json.dumps(body).encode(),
+        method="POST",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return r.status
+assert post("/connectors", {
+    "type": "http",
+    "name": "smoke-http-conn",
+    "url": f"http://127.0.0.1:{hook_port}/hook",
+}) == 201
+assert post("/actions", {
+    "type": "http",
+    "name": "smoke-http-act",
+    "connector": "smoke-http-conn",
+    "parameters": {"path": "/hook", "method": "post"},
+}) == 201
+assert post("/rules", {
+    "id": "smoke-http-rule",
+    "sql": 'SELECT * FROM "smoke/action/in"',
+    "actions": ["http:smoke-http-act"],
+}) == 201
+PY
+[ $? = 0 ] || failures=$((failures + 1))
+
+kill "$ACT_KERNEL_PID" 2>/dev/null
+wait "$ACT_KERNEL_PID" 2>/dev/null
+sleep 0.5
+INDRA_API_KEYS=$API_KEY_GOOD INDRA_API_KEY=$API_KEY_GOOD \
+    "$KERNEL" --config-dir "$ROOT/cfg-action" > "$ROOT/kernel-action2.log" 2>&1 &
+ACT_KERNEL_PID=$!
+for _ in $(seq 1 50); do
+    if python3 - "$ACT_API_PORT" >/dev/null 2>&1 <<'PY'
+import sys, urllib.request
+urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/healthz", timeout=1)
+PY
+    then
+        break
+    fi
+    kill -0 "$ACT_KERNEL_PID" 2>/dev/null || break
+    sleep 0.2
+done
+
+python3 - "$ACT_MQTT_PORT" "$ACT_API_PORT" "$API_KEY_GOOD" "$ROOT/hook.log" <<'PY'
+import json, os, socket, struct, sys, time, urllib.request
+mqtt_port, api_port, key, hook_log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+failures = 0
+def report(name, good):
+    global failures
+    print(("ok   " if good else "FAIL ") + name)
+    failures += 0 if good else 1
+def get(path):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{api_port}/api/v5{path}",
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return r.status, json.loads(r.read().decode())
+def packet(kind, body):
+    return bytes([kind, len(body)]) + body
+def field(data):
+    return struct.pack(">H", len(data)) + data
+
+status, action_doc = get("/actions/smoke-http-act")
+report("the restored action reports connected after restart",
+       status == 200
+       and action_doc.get("name") == "smoke-http-act"
+       and action_doc.get("status") == "connected")
+
+sock = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
+sock.sendall(packet(0x10, b"\x00\x04MQTT\x04\x02\x00\x3c" + field(b"smoke-action-pub")))
+pub_ok = sock.recv(4) == b"\x20\x02\x00\x00"
+token = os.urandom(8).hex().encode()
+sock.sendall(packet(0x30, field(b"smoke/action/in") + b'{"v":"' + token + b'"}'))
+sock.close()
+
+metrics = {}
+for _ in range(50):
+    _, body = get("/actions/smoke-http-act/metrics")
+    metrics = body.get("metrics") or {}
+    if metrics.get("success", 0) >= 1:
+        break
+    time.sleep(0.1)
+hook_received = False
+if os.path.exists(hook_log):
+    with open(hook_log, "rb") as f:
+        hook_received = token in f.read()
+report("the restored action forwards MQTT traffic and updates metrics after restart",
+       pub_ok and metrics.get("matched", 0) >= 1 and metrics.get("success", 0) >= 1
+       and hook_received)
+sys.exit(1 if failures else 0)
+PY
+[ $? = 0 ] || failures=$((failures + 1))
+kill "$ACT_KERNEL_PID" 2>/dev/null
+wait "$ACT_KERNEL_PID" 2>/dev/null
+ACT_KERNEL_PID=
+kill "$HOOK_PID" 2>/dev/null
+wait "$HOOK_PID" 2>/dev/null
+HOOK_PID=
+
+# --- 16. A stored pending-kind action raises alarms at boot ---
+# The kernel starts with a stored pending-kind connector, action and
+# rule in state.toml. The action stays listed as disconnected with a
+# reason, the boot alarms appear and a matching publish counts as failed.
+read -r PEND_MQTT_PORT PEND_API_PORT <<EOF
+$(python3 - <<'PY'
+import socket
+socks = [socket.socket() for _ in range(2)]
+for s in socks:
+    s.bind(("127.0.0.1", 0))
+print(" ".join(str(s.getsockname()[1]) for s in socks))
+for s in socks:
+    s.close()
+PY
+)
+EOF
+mkdir -p "$ROOT/cfg-pending" "$ROOT/data-pending"
+cat > "$ROOT/cfg-pending/indra.toml" <<EOF
+[node]
+id = "boot-smoke-pending"
+data_dir = "$ROOT/data-pending"
+
+[listeners.tcp]
+bind = "127.0.0.1:$PEND_MQTT_PORT"
+
+[listeners.api]
+bind = "127.0.0.1:$PEND_API_PORT"
+
+# The check connects without credentials: this kernel opts into
+# anonymous access explicitly (the documented default is refuse).
+[auth]
+allow_anonymous = true
+
+[logging]
+level = "warn"
+EOF
+cat > "$ROOT/data-pending/state.toml" <<'EOF'
+[[connectors.connectors]]
+id = "pending-rmq"
+connector_type = "rocketmq"
+enable = true
+config = '{}'
+
+[[actions.actions]]
+id = "pending-rmq"
+action_type = "rocketmq"
+enable = true
+config = '{"connector":"pending-rmq"}'
+
+[[rules.rules]]
+id = "pending-rmq-rule"
+name = "pending rmq rule"
+tenant = "default"
+topic_filter = "smoke/pending/#"
+sql_query = 'SELECT * FROM "smoke/pending/+" INTO connector("pending-rmq")'
+enabled = true
+EOF
+INDRA_API_KEYS=$API_KEY_GOOD INDRA_API_KEY=$API_KEY_GOOD \
+    "$KERNEL" --config-dir "$ROOT/cfg-pending" > "$ROOT/kernel-pending.log" 2>&1 &
+PEND_KERNEL_PID=$!
+for _ in $(seq 1 50); do
+    if python3 - "$PEND_API_PORT" >/dev/null 2>&1 <<'PY'
+import sys, urllib.request
+urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/healthz", timeout=1)
+PY
+    then
+        break
+    fi
+    kill -0 "$PEND_KERNEL_PID" 2>/dev/null || break
+    sleep 0.2
+done
+
+python3 - "$PEND_MQTT_PORT" "$PEND_API_PORT" "$API_KEY_GOOD" <<'PY'
+import json, socket, struct, sys, time, urllib.request
+mqtt_port, api_port, key = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+failures = 0
+def report(name, good):
+    global failures
+    print(("ok   " if good else "FAIL ") + name)
+    failures += 0 if good else 1
+def get(path):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{api_port}/api/v5{path}",
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return r.status, json.loads(r.read().decode())
+def packet(kind, body):
+    return bytes([kind, len(body)]) + body
+def field(data):
+    return struct.pack(">H", len(data)) + data
+
+status, actions = get("/actions")
+pending_action = next((row for row in actions if row.get("id") == "pending-rmq"), {})
+report("the stored pending-kind action lists as disconnected with a reason",
+       status == 200
+       and pending_action.get("status") == "disconnected"
+       and "rocketmq" in (pending_action.get("status_reason") or ""))
+
+status, alarms = get("/alarms")
+alarm_names = {row.get("name") for row in (alarms.get("data") or [])}
+report("the stored pending-kind connector and action raise boot alarms",
+       status == 200
+       and "connector_unavailable:pending-rmq" in alarm_names
+       and "action_unavailable:pending-rmq" in alarm_names)
+
+sock = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
+sock.sendall(packet(0x10, b"\x00\x04MQTT\x04\x02\x00\x3c" + field(b"smoke-pending-pub")))
+pub_ok = sock.recv(4) == b"\x20\x02\x00\x00"
+sock.sendall(packet(0x30, field(b"smoke/pending/ev") + b'{"v":1}'))
+sock.close()
+
+act_metrics = {}
+rule_metrics = {}
+for _ in range(50):
+    _, a_body = get("/actions/pending-rmq/metrics")
+    _, r_body = get("/rules/pending-rmq-rule/metrics")
+    act_metrics = a_body.get("metrics") or {}
+    rule_metrics = r_body.get("metrics") or {}
+    if act_metrics.get("failed", 0) >= 1 and rule_metrics.get("actions.failed", 0) >= 1:
+        break
+    time.sleep(0.1)
+report("a publish to the stored pending-kind action counts as failed",
+       pub_ok
+       and act_metrics.get("total", 0) >= 1
+       and act_metrics.get("failed", 0) >= 1
+       and rule_metrics.get("actions.failed", 0) >= 1)
+sys.exit(1 if failures else 0)
+PY
+[ $? = 0 ] || failures=$((failures + 1))
+kill "$PEND_KERNEL_PID" 2>/dev/null
+wait "$PEND_KERNEL_PID" 2>/dev/null
+PEND_KERNEL_PID=
 
 if [ "$failures" = 0 ]; then
     echo "boot smoke: all checks are satisfactory"

@@ -560,8 +560,8 @@ async fn ta_026_websocket_reserved_packet_type_zero_closes_connection() {
         Ok(Some(Ok(Message::Binary(bin)))) => {
             assert_eq!(bin[0], 0xE0, "reserved packet type 0 receives DISCONNECT");
             assert_eq!(
-                bin[2], 0x82,
-                "reserved packet type 0 receives Protocol Error"
+                bin[2], 0x81,
+                "reserved packet type 0 receives Malformed Packet"
             );
             tokio::time::timeout(STEP, ws.next()).await
         }
@@ -574,6 +574,263 @@ async fn ta_026_websocket_reserved_packet_type_zero_closes_connection() {
         other => panic!("expected connection closure, got: {other:?}"),
     };
     assert!(closed, "reserved packet type 0 closes websocket connection");
+
+    kernel.finish().await;
+}
+
+/// Extracts MQTT 5.0 SUBACK reason codes.
+fn parse_suback5_codes(body: &[u8]) -> Vec<u8> {
+    let (prop_len, used) = decode_varint(&body[2..]).expect("suback prop len");
+    body[2 + used + prop_len..].to_vec()
+}
+
+/// Shared subscription parsing rejects share group names containing '+' or '#' with SUBACK 0x8F per MQTT-4.8.2-2.
+/// When the broker accepts '$share/+/t',
+/// `assert_eq!(codes, vec![0x8F, 0x8F], "shared group with wildcard returns 0x8F")` is the assertion that fails.
+#[tokio::test]
+async fn ta_026_parse_shared_wildcard_group() {
+    let kernel = spawn_kernel("ta-026-parse-share", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(&mut sock, &connect5("ta26-parse-cli", true, 60, 0)).await;
+    assert_eq!(recv(&mut sock).await.0 & 0xF0, 0x20);
+
+    send(
+        &mut sock,
+        &subscribe_v5(1, &[("$share/+/t", 0), ("$share/#/t", 0)], 0),
+    )
+    .await;
+    let (sh, sb) = recv(&mut sock).await;
+    assert_eq!(sh, 0x90);
+    let codes = parse_suback5_codes(&sb);
+    assert_eq!(
+        codes,
+        vec![0x8F, 0x8F],
+        "shared group with wildcard returns 0x8F"
+    );
+
+    kernel.finish().await;
+}
+
+/// Topic filter validation rejects '+' not occupying an entire level with SUBACK 0x8F per MQTT-4.7.1-2.
+/// When the broker accepts 'sport+',
+/// `assert_eq!(codes, vec![0x8F, 0x8F, 0x8F], "partial-level '+' returns 0x8F")` is the assertion that fails.
+#[tokio::test]
+async fn ta_026_single_level_validate() {
+    let kernel = spawn_kernel("ta-026-single-val", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(&mut sock, &connect5("ta26-sval-cli", true, 60, 0)).await;
+    assert_eq!(recv(&mut sock).await.0 & 0xF0, 0x20);
+
+    send(
+        &mut sock,
+        &subscribe_v5(1, &[("sport+", 0), ("+sport", 0), ("a/b+c/d", 0)], 0),
+    )
+    .await;
+    let (sh, sb) = recv(&mut sock).await;
+    assert_eq!(sh, 0x90);
+    let codes = parse_suback5_codes(&sb);
+    assert_eq!(
+        codes,
+        vec![0x8F, 0x8F, 0x8F],
+        "partial-level '+' returns 0x8F"
+    );
+
+    kernel.finish().await;
+}
+
+/// Leading wildcards ('#', '+/+') do not match '$SYS' topics while explicit '$SYS/#' and '$SYS/+' do per MQTT-4.7.2-1.
+/// When the broker delivers '$SYS/version' to '#' or '+/+',
+/// `assert!(quiet.is_err(), "leading wildcards must not receive $SYS topics")` is the assertion that fails.
+#[tokio::test]
+async fn ta_026_sys_match() {
+    let kernel = spawn_kernel("ta-026-sys-match", None).await;
+
+    let mut wild_sock = dial(kernel.mqtt_port).await;
+    send(&mut wild_sock, &connect5("ta26-sys-wild", true, 60, 0)).await;
+    assert_eq!(recv(&mut wild_sock).await.0 & 0xF0, 0x20);
+    send(&mut wild_sock, &subscribe_v5(1, &[("#", 0), ("+/+", 0)], 0)).await;
+    assert_eq!(recv(&mut wild_sock).await.0, 0x90);
+
+    let mut sys_sock = dial(kernel.mqtt_port).await;
+    send(&mut sys_sock, &connect5("ta26-sys-explicit", true, 60, 0)).await;
+    assert_eq!(recv(&mut sys_sock).await.0 & 0xF0, 0x20);
+    send(
+        &mut sys_sock,
+        &subscribe_v5(1, &[("$SYS/#", 0), ("$SYS/+", 0)], 0),
+    )
+    .await;
+    assert_eq!(recv(&mut sys_sock).await.0, 0x90);
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta26-sys-pub", true, 60, 0)).await;
+    assert_eq!(recv(&mut pub_sock).await.0 & 0xF0, 0x20);
+
+    send(
+        &mut pub_sock,
+        &publish5("$SYS/version", 0, 0, false, None, b"v1"),
+    )
+    .await;
+    send(
+        &mut pub_sock,
+        &publish5("$SYS/brokers/status", 0, 0, false, None, b"up"),
+    )
+    .await;
+
+    let (h1, b1) = recv(&mut sys_sock).await;
+    assert_eq!(h1 & 0xF0, 0x30);
+    assert_eq!(parse_publish5(h1, &b1).payload, b"v1");
+
+    let (h2, b2) = recv(&mut sys_sock).await;
+    assert_eq!(h2 & 0xF0, 0x30);
+    assert_eq!(parse_publish5(h2, &b2).payload, b"up");
+
+    let quiet = tokio::time::timeout(QUIET, recv(&mut wild_sock)).await;
+    assert!(
+        quiet.is_err(),
+        "leading wildcards must not receive $SYS topics"
+    );
+
+    kernel.finish().await;
+}
+
+/// Shared subscription validation rejects share group names containing '+' or '#' with SUBACK 0x8F.
+/// When the broker accepts '$share/p+q/1' or '$share/x#y/1',
+/// `assert_eq!(codes, vec![0x8F, 0x8F], "invalid shared group names return 0x8F")` is the assertion that fails.
+#[tokio::test]
+async fn ta_026_validate_shared_group_wildcards() {
+    let kernel = spawn_kernel("ta-026-val-share", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(&mut sock, &connect5("ta26-val-cli", true, 60, 0)).await;
+    assert_eq!(recv(&mut sock).await.0 & 0xF0, 0x20);
+
+    send(
+        &mut sock,
+        &subscribe_v5(1, &[("$share/p+q/1", 0), ("$share/x#y/1", 0)], 0),
+    )
+    .await;
+    let (sh, sb) = recv(&mut sock).await;
+    assert_eq!(sh, 0x90);
+    let codes = parse_suback5_codes(&sb);
+    assert_eq!(
+        codes,
+        vec![0x8F, 0x8F],
+        "invalid shared group names return 0x8F"
+    );
+
+    kernel.finish().await;
+}
+
+/// Topic filter validation rejects '+' in a non-empty level ('abcdefg/+h') and '#' not preceded by '/' ('abcdefgh#') with 0x8F.
+/// When the broker accepts 'abcdefg/+h',
+/// `assert_eq!(codes, vec![0x8F, 0x8F, 0x00], "invalid '+' and '#' filters return 0x8F")` is the assertion that fails.
+#[tokio::test]
+async fn ta_026_validate_fast_path() {
+    let kernel = spawn_kernel("ta-026-val-fast", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+    send(&mut sock, &connect5("ta26-vfast-cli", true, 60, 0)).await;
+    assert_eq!(recv(&mut sock).await.0 & 0xF0, 0x20);
+
+    send(
+        &mut sock,
+        &subscribe_v5(
+            1,
+            &[("abcdefg/+h", 0), ("abcdefgh#", 0), ("abcdefg/+/h", 0)],
+            0,
+        ),
+    )
+    .await;
+    let (sh, sb) = recv(&mut sock).await;
+    assert_eq!(sh, 0x90);
+    let codes = parse_suback5_codes(&sb);
+    assert_eq!(
+        codes,
+        vec![0x8F, 0x8F, 0x00],
+        "invalid '+' and '#' filters return 0x8F"
+    );
+
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_handle_incomming_frame_error() {
+    let kernel = spawn_kernel("ta-026-frame-err", None).await;
+
+    // Malformed SUBSCRIBE (packet_id 0) over WebSocket -> DISCONNECT 0x81.
+    let mut ws = ws_dial(kernel.ws_port).await;
+    ws.send(Message::Binary(connect5("ta26-ws-malformed", true, 60, 0)))
+        .await
+        .expect("ws connect");
+    let cack = ws_recv_binary(&mut ws).await;
+    assert_eq!(cack[0] & 0xF0, 0x20);
+
+    ws.send(Message::Binary(subscribe_v5(0, &[("ta26/bad", 0)], 0)))
+        .await
+        .expect("ws bad sub");
+    let disc = ws_recv_binary(&mut ws).await;
+    let (dh, dbody) = ws_unpack_packet(&disc);
+    assert_eq!(dh, 0xE0, "malformed frame sends DISCONNECT");
+    assert_eq!(dbody[0], 0x81, "malformed frame reason code is 0x81");
+
+    // Protocol error (DISCONNECT expiry 0 -> 5) over WebSocket -> DISCONNECT 0x82.
+    let mut ws2 = ws_dial(kernel.ws_port).await;
+    ws2.send(Message::Binary(connect5("ta26-ws-proto", true, 60, 0)))
+        .await
+        .expect("ws2 connect");
+    let cack2 = ws_recv_binary(&mut ws2).await;
+    assert_eq!(cack2[0] & 0xF0, 0x20);
+
+    let mut disc_upgrade = vec![0xE0, 0x07, 0x00, 0x05, 17];
+    disc_upgrade.extend_from_slice(&5u32.to_be_bytes());
+    ws2.send(Message::Binary(disc_upgrade))
+        .await
+        .expect("ws2 bad disconnect");
+    let disc2 = ws_recv_binary(&mut ws2).await;
+    let (dh2, dbody2) = ws_unpack_packet(&disc2);
+    assert_eq!(dh2, 0xE0, "protocol error sends DISCONNECT");
+    assert_eq!(dbody2[0], 0x82, "protocol error reason code is 0x82");
+
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn t_parse_incoming_fragment_then_bad_subqos_idle() {
+    let kernel = spawn_kernel("ta-026-frag-badsub", None).await;
+
+    let mut sub_sock = dial(kernel.mqtt_port).await;
+    send(&mut sub_sock, &connect5("ta26-frag-sub", true, 60, 0)).await;
+    let (h, _) = recv(&mut sub_sock).await;
+    assert_eq!(h & 0xF0, 0x20);
+    send(&mut sub_sock, &subscribe_v5(1, &[("ta26/frag/ok", 0)], 0)).await;
+    let (sh, _) = recv(&mut sub_sock).await;
+    assert_eq!(sh, 0x90);
+
+    // Connect over WebSocket and send a single binary frame containing:
+    // 1) valid PUBLISH QoS 0 to "ta26/frag/ok"
+    // 2) invalid SUBSCRIBE with QoS 3 (options = 0x03)
+    let mut ws = ws_dial(kernel.ws_port).await;
+    ws.send(Message::Binary(connect5("ta26-frag-pub", true, 60, 0)))
+        .await
+        .expect("ws connect");
+    let cack = ws_recv_binary(&mut ws).await;
+    assert_eq!(cack[0] & 0xF0, 0x20);
+
+    let mut combined = publish5("ta26/frag/ok", 0, 0, false, None, b"before-bad-sub");
+    combined.extend_from_slice(&subscribe_v5(2, &[("ta26/frag/bad", 3)], 0));
+    ws.send(Message::Binary(combined))
+        .await
+        .expect("send combined frame");
+
+    // Valid PUBLISH before the bad SUBSCRIBE is delivered in order.
+    let (dhead, dbody) = recv(&mut sub_sock).await;
+    assert_eq!(dhead & 0xF0, 0x30);
+    let msg = parse_publish5(dhead, &dbody);
+    assert_eq!(msg.payload, b"before-bad-sub");
+
+    // Bad SUBSCRIBE QoS 3 returns DISCONNECT 0x81 (not SUBACK 0x90).
+    let disc = ws_recv_binary(&mut ws).await;
+    let (dh, dbody) = ws_unpack_packet(&disc);
+    assert_eq!(dh, 0xE0, "bad SUBSCRIBE QoS 3 sends DISCONNECT, not SUBACK");
+    assert_eq!(dbody[0], 0x81, "bad SUBSCRIBE QoS 3 reason code is 0x81");
 
     kernel.finish().await;
 }

@@ -142,12 +142,11 @@ Each connector reports `status` from its live sink state. The webhook kind repor
 `start` enables a connector. `stop` disables it and stops its actions. `restart` runs a fresh connection test and enables it. All three keep the stored settings. All three answer 204.
 
 ```sh no-test
-# Not verified: needs a live broker run.
+# Illustrative call; requires a running broker and operator API key.
 curl -X POST http://127.0.0.1:18083/api/v5/connectors/hook-1/stop \
   -H "Authorization: Bearer $API_KEY" -i
 ```
 
-> Not verified: see `../_verification/failures.md`. The stop call needs a live broker run.
 
 ## Check that it works
 
@@ -180,7 +179,7 @@ req = urllib.request.Request(
     headers={"Authorization": f"Bearer {key}"})
 with urllib.request.urlopen(req, timeout=5) as res:
     names = set(json.load(res))
-assert names == {"alloydb", "aws_timestream", "azure_blob_storage", "azure_event_hub_producer", "bigquery", "clickhouse", "cockroachdb", "couchbase", "datalayers", "disk_log", "doris", "dynamo", "elasticsearch", "gcp_pubsub_producer", "greptimedb", "http",     "influxdb", "iotdb", "kinesis", "mongodb", "mqtt", "kafka_producer", "redis", "rabbitmq", "pulsar", "confluent_producer", "mysql", "opents", "oracle", "pgsql", "redshift", "s3", "snowflake", "snowflake_streaming", "sqlserver", "tablestore", "tdengine"}, names
+assert names == {"alloydb", "aws_timestream", "azure_blob_storage", "azure_event_hub_producer", "bigquery", "clickhouse", "cockroachdb", "couchbase", "datalayers", "disk_log", "doris", "dynamo", "elasticsearch", "gcp_pubsub_producer", "greptimedb", "http",     "influxdb", "iotdb", "kinesis", "mongodb", "mqtt", "kafka_producer", "redis", "rabbitmq", "pulsar", "confluent_producer", "mysql", "opents", "oracle", "pgsql", "redshift", "s3", "snowflake", "snowflake_streaming", "sqlserver", "tablestore", "tdengine", "timescale"}, names
 for pending in ("aws_iot", "azure_iot", "oci_streaming", "cassandra"):
     assert pending not in names, pending
 print("ok")

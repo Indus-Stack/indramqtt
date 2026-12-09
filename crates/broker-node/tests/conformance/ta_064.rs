@@ -93,8 +93,8 @@ async fn ta_064_mqtt5_pubcomp_split_fixed_header_waits_and_accepts() {
     assert_eq!(head, 0x20, "broker sends CONNACK");
     assert_eq!(parse_connack5(&body).1, 0);
 
-    // First byte of a 2-byte remaining-length varint encoding 2 (0x82, 0x00).
-    send(&mut sock, &[0x70, 0x82]).await;
+    // First byte of a minimal 2-byte remaining-length varint encoding 128 (0x80, 0x01).
+    send(&mut sock, &[0x70, 0x80]).await;
     let pending =
         tokio::time::timeout(Duration::from_millis(150), read_mqtt_packet(&mut sock)).await;
     assert!(
@@ -102,8 +102,11 @@ async fn ta_064_mqtt5_pubcomp_split_fixed_header_waits_and_accepts() {
         "broker waits for remaining fixed header bytes without disconnecting"
     );
 
-    // Complete the remaining-length varint (0x00) and the 2-byte packet_id (0x00, 0x05).
-    send(&mut sock, &[0x00, 0x00, 0x05]).await;
+    // Complete the varint (0x01) and 128-byte PUBCOMP body:
+    // packet_id (2) + reason 0x00 (1) + prop_len 124 (1) + Reason String 0x1F (1) + len 121 (2) + 121 bytes = 128.
+    let mut tail = vec![0x01, 0x00, 0x05, 0x00, 124, 0x1F, 0x00, 121];
+    tail.extend(std::iter::repeat_n(b'a', 121));
+    send(&mut sock, &tail).await;
 
     send(&mut sock, &[0xC0, 0x00]).await;
     let (phead, pbody) = recv(&mut sock).await;
@@ -246,8 +249,8 @@ async fn ta_064_mqtt5_ack_malformed_table_closes_socket() {
             );
             assert_eq!(
                 d_body,
-                vec![0x82],
-                "malformed {kind_name} ({case_name}) sends protocol error 0x82"
+                vec![0x81],
+                "malformed {kind_name} ({case_name}) sends malformed packet 0x81"
             );
             let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
             assert!(
@@ -287,6 +290,31 @@ async fn ta_064_mqtt5_pubcomp_encode_omits_success_reason_and_props() {
         c_body,
         vec![0x00, 0x01],
         "MQTT 5 PUBCOMP on success omits reason code and property length"
+    );
+    kernel.finish().await;
+}
+
+/// MQTT 5.0 client sends PUBREL for an unknown packet identifier.
+/// Broker replies with PUBCOMP carrying reason code 0x92 (Packet Identifier Not Found).
+/// Assertion that fails without the fix: `assert_eq!(body, vec![0x00, 0x2A, 0x92], "PUBCOMP carries non-success reason code 0x92")`.
+#[tokio::test]
+async fn encode_do_not_omit_non_success_reason_codes() {
+    let kernel = spawn_kernel("ta064-pubcomp-92", None).await;
+    let mut sock = dial(kernel.mqtt_port).await;
+
+    send(&mut sock, &connect5("ta64-pubcomp-92-cli", true, 60, 0)).await;
+    let (head, _) = recv(&mut sock).await;
+    assert_eq!(head, 0x20);
+
+    // PUBREL (0x62) for unknown packet id 42 (0x002A)
+    send(&mut sock, &[0x62, 0x02, 0x00, 0x2A]).await;
+
+    let (head, body) = recv(&mut sock).await;
+    assert_eq!(head, 0x70, "broker replies with PUBCOMP");
+    assert_eq!(
+        body,
+        vec![0x00, 0x2A, 0x92],
+        "PUBCOMP carries non-success reason code 0x92"
     );
     kernel.finish().await;
 }

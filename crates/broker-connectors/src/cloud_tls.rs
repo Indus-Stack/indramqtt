@@ -125,6 +125,12 @@ pub fn root_store_with(extra_pem: Option<&str>) -> Result<RootCertStore> {
     Ok(store)
 }
 
+/// Returns the centralized hybrid post-quantum `CryptoProvider` for outbound TLS.
+#[must_use]
+pub fn default_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    broker_config::build_crypto_provider(broker_config::PqcMode::Hybrid)
+}
+
 /// Client TLS config with optional mutual authentication and ALPN.
 pub fn client_config(
     roots: RootCertStore,
@@ -133,8 +139,11 @@ pub fn client_config(
 ) -> Result<Arc<ClientConfig>> {
     // Install the default provider. The engine enables `ring`.
     // This keeps `ClientConfig::builder` safe under unification.
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let builder = ClientConfig::builder().with_root_certificates(roots);
+    let provider = broker_config::build_crypto_provider(broker_config::PqcMode::Hybrid);
+    let builder = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| ConnectorError::Dispatch(format!("TLS protocol version setup failed: {e}")))?
+        .with_root_certificates(roots);
     let mut config = match client_cert {
         Some((chain, key)) => builder.with_client_auth_cert(chain, key).map_err(|e| {
             ConnectorError::Dispatch(format!("cloud client identity rejected: {e}"))

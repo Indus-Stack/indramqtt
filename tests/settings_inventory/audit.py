@@ -62,7 +62,7 @@ def check():
         structs.update(structs_from(ROOT / "crates/broker-config/src" / name))
     expected = typed_fields(structs, "BrokerConfig", "file")
     expected.update(typed_fields(structs, "FullSnapshot", "state"))
-    ledger = json.loads((ROOT / "docs/reference/settings-inventory.json").read_text())
+    ledger = json.loads((ROOT / "tests/settings_inventory/settings-inventory.json").read_text())
     rows = ledger["rows"]
     names = [row["field"] for row in rows]
     if len(names) != len(set(names)):

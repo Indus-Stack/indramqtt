@@ -2260,6 +2260,30 @@ mod tests {
     }
 
     #[test]
+    fn session_retry_interval_and_max_subscriptions_load_from_toml_and_env() {
+        let _serial = ENV_SERIAL.lock().expect("env serial");
+        let _ambient = EnvGuard::clear_all_indra();
+        let dir = unique_dir("session_df04");
+        write(
+            &dir,
+            "indra.toml",
+            "[session]\nretry_interval_ms = 5000\nmax_subscriptions = 250\n",
+        );
+        let resolved = load_layered(&dir, &CliOverrides::default()).expect("toml loads");
+        assert_eq!(resolved.config().session.retry_interval_ms, 5000);
+        assert_eq!(resolved.config().session.max_subscriptions, 250);
+
+        let _env = EnvGuard::set(&[
+            ("INDRA_SESSION__RETRY_INTERVAL_MS", "0"),
+            ("INDRA_SESSION__MAX_SUBSCRIPTIONS", "0"),
+        ]);
+        let resolved_env = load_layered(&dir, &CliOverrides::default()).expect("env overrides");
+        assert_eq!(resolved_env.config().session.retry_interval_ms, 0);
+        assert_eq!(resolved_env.config().session.max_subscriptions, 0);
+        scrub(&dir);
+    }
+
+    #[test]
     fn pre_rename_section_aliases_still_load() {
         let _serial = ENV_SERIAL.lock().expect("env serial");
         let _ambient = EnvGuard::clear_all_indra();
@@ -2289,12 +2313,14 @@ mod tests {
              check_origins = \"https://app.example\"\n\
              proxy_address_header = \"x-forwarded-for\"\n\
              proxy_address_allow = []\n\
+             max_frame_size = 131072\n\
              [listeners.wss]\n\
              check_origin_enable = true\n\
              allow_origin_absence = true\n\
              check_origins = \"https://wss.example\"\n\
              proxy_address_header = \"x-real-ip\"\n\
-             proxy_address_allow = [\"127.0.0.1/32\", \"::1/128\"]\n",
+             proxy_address_allow = [\"127.0.0.1/32\", \"::1/128\"]\n\
+             max_frame_size = 262144\n",
         );
         let resolved = load_layered(&dir, &CliOverrides::default()).expect("ws/wss settings load");
         assert!(resolved.config().listeners.ws.check_origin_enable);
@@ -2327,6 +2353,18 @@ mod tests {
         assert_eq!(
             resolved.config().listeners.wss.proxy_address_allow,
             vec!["127.0.0.1/32".to_string(), "::1/128".to_string()]
+        );
+        assert_eq!(resolved.config().listeners.ws.max_frame_size, 131_072);
+        assert_eq!(resolved.config().listeners.wss.max_frame_size, 262_144);
+        write(
+            &dir,
+            "indra.toml",
+            "[listeners.ws]\nmax_frame_size = 67108865\n",
+        );
+        let err = load_layered(&dir, &CliOverrides::default()).unwrap_err();
+        assert!(
+            err.to_string().contains("listeners.ws.max_frame_size"),
+            "unexpected error: {err}"
         );
         scrub(&dir);
     }

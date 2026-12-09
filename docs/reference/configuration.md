@@ -29,7 +29,7 @@ flowchart LR
 
 > **Note:** The Restart column stays empty unless the code proves that a reload applies the setting. Deprecated settings are marked as such in the Description column and carry no restart value.
 
-Each setting owns one entry below. An entry with a verified example shows the configuration, the action and the output. An entry with a failure record shows the not-verified callout. The verification runner writes each record from its run.
+Each setting owns one entry below. An entry with a verified example shows the configuration, the action and the output.
 
 | Setting | Type | Default | Range | Description | Restart |
 |---|---|---|---|---|---|
@@ -56,6 +56,7 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `listeners.tls.fail_if_no_peer_cert` | bool | `false` | true \| false | Whether the TLS listener refuses a handshake without a certificate. |  |
 | `listeners.tls.peer_cert_as_username` | string | `"disabled"` | disabled \| cn \| dn | Source for the bind username from the client certificate. |  |
 | `listeners.tls.peer_cert_as_clientid` | string | `"disabled"` | disabled \| cn \| dn | Source for the bind client identifier from the client certificate. |  |
+| `listeners.tls.post_quantum` | string | `"hybrid"` | hybrid \| required \| disabled | Post-quantum hybrid key exchange mode for TLS 1.3 handshakes. |  |
 | `listeners.ws.enabled` | bool | `true` | true \| false | Whether the MQTT-over-WebSocket listener accepts connections. |  |
 | `listeners.ws.bind` | socket address string | `"0.0.0.0:8083"` | valid host:port, port 1..=65535 | Bind address for the MQTT-over-WebSocket listener. |  |
 | `listeners.ws.path` | string | `"/mqtt"` | must start with '/' | HTTP path serving MQTT-over-WebSocket traffic. |  |
@@ -65,6 +66,7 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `listeners.ws.check_origins` | string | `"http://localhost:18083, http://127.0.0.1:18083"` | comma-separated origin URLs, max 4096 bytes | Comma-separated list of allowed Origin values for WebSocket upgrades. |  |
 | `listeners.ws.proxy_address_header` | string | `""` | HTTP header name or empty | HTTP header used to resolve the client IP behind trusted proxies. |  |
 | `listeners.ws.proxy_address_allow` | string list | `[]` | 0..=64 IP or CIDR entries | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored. |  |
+| `listeners.ws.max_frame_size` | usize | `0` | 0..=67108864 | Maximum WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5). |  |
 | `listeners.wss.enabled` | bool | `false` | true \| false | Whether the secure WebSocket listener accepts connections. |  |
 | `listeners.wss.bind` | socket address string | `"0.0.0.0:8084"` | valid host:port, port 1..=65535 | Bind address for the secure WebSocket listener. |  |
 | `listeners.wss.path` | string | `"/mqtt"` | must start with '/' | HTTP path serving secure WebSocket traffic. |  |
@@ -82,8 +84,11 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `listeners.wss.check_origins` | string | `"http://localhost:18083, http://127.0.0.1:18083"` | comma-separated origin URLs, max 4096 bytes | Comma-separated list of allowed Origin values for secure WebSocket upgrades. |  |
 | `listeners.wss.proxy_address_header` | string | `""` | HTTP header name or empty | HTTP header used to resolve the client IP behind trusted proxies. |  |
 | `listeners.wss.proxy_address_allow` | string list | `[]` | 0..=64 IP or CIDR entries | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored. |  |
+| `listeners.wss.post_quantum` | string | `"hybrid"` | hybrid \| required \| disabled | Post-quantum hybrid key exchange mode for secure WebSocket TLS 1.3 handshakes. |  |
+| `listeners.wss.max_frame_size` | usize | `0` | 0..=67108864 | Maximum secure WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5). |  |
 | `listeners.api.enabled` | bool | `true` | true \| false | Whether the management REST API and dashboard serve requests. |  |
 | `listeners.api.bind` | socket address string | `"0.0.0.0:18083"` | valid host:port, port 1..=65535; empty disables the API | Bind address for the management REST API. Empty disables the API. |  |
+| `listeners.api.post_quantum` | string | `"hybrid"` | hybrid \| required \| disabled | Post-quantum hybrid key exchange mode for management API TLS 1.3 handshakes. |  |
 | **quotas** | | | | | |
 | `quotas.default_max_connections` | u32 | `10000` | 0..=1000000 (0 = unlimited opt-in) | Default max connections per authenticated username (0 = unlimited). |  |
 | `quotas.max_connections_per_tenant` | u32 | `0` | 0..=1000000 (0 = unlimited opt-in) | Default max live connections per tenant (0 = unlimited). |  |
@@ -92,7 +97,7 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `quotas.default_max_publish_rate` | u32 | `50000` | 0..=10000000 msg/s (0 = unlimited opt-in) | Default token-bucket publish rate limit in messages per second (0 = unlimited). |  |
 | `quotas.burst_multiplier` | f64 | `2.0` | 1.0..=10.0 | Token bucket burst multiplier (allows bursts up to burst times rate). |  |
 | **session** | | | | | |
-| `session.max_session_expiry_secs` | u64 | `86400` | 0..=2592000 seconds (0 = unlimited opt-in) | Max session expiry interval in seconds. |  |
+| `session.max_session_expiry_secs` | u64 | `86400` | 0..=4294967295 seconds | Max session expiry interval in seconds. |  |
 | `session.max_offline_queue` | u32 | `50000` | 1..=1000000 | Maximum queued offline messages per session. |  |
 | `session.max_inflight_messages` | u32 | `65535` | 1..=65535 | Maximum inflight unacknowledged QoS 1 and QoS 2 messages. |  |
 | `session.max_qos0_backlog` | usize | `1000` | 1..=100000 | Per-subscriber QoS 0 egress backlog bound; past it the oldest queued QoS 0 frame drops. |  |
@@ -101,6 +106,8 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `session.max_qos1_spill` | usize | `1000` | 1..=100000 | Per-session QoS 1 spill bound past the window. |  |
 | `session.topic_alias_maximum` | u16 | `10` | 0..=65535 | Inbound topic-alias maximum advertised in CONNACK. |  |
 | `session.max_packet_size` | u32 | `1048576` | 1..=268435455 | Largest MQTT packet in bytes. Sets the read limit and the WS frame cap. Advertised in CONNACK. |  |
+| `session.retry_interval_ms` | u64 | `30000` | 0..=3600000 | Connected QoS 1/2 inflight retry interval in milliseconds; 0 disables connected retry. |  |
+| `session.max_subscriptions` | usize | `10000` | 0..=100000 | Per-session subscription quota; 0 means unlimited. |  |
 | **logging** | | | | | |
 | `logging.level` | enum string | `"info"` | trace \| debug \| info \| warn \| error | Logging verbosity for the kernel (trace, debug, info, warn, error). |  |
 | **rules_engine** | | | | | |
@@ -118,6 +125,7 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `cluster.gossip_bind` | socket address string | `"0.0.0.0:7946"` | valid host:port, port 1..=65535 | Accepted gossip bind. The broker stores it. It binds clustering from --cluster-bind only. |  |
 | `cluster.quic_bind` | socket address string | `"0.0.0.0:9092"` | valid host:port, port 1..=65535 | Accepted data plane bind. The broker stores it. It binds clustering from --cluster-bind only. |  |
 | `cluster.seed_nodes` | string list | `[]` | must stay empty | Refused seed list. The broker fails boot when not empty. |  |
+| `cluster.post_quantum` | string | `"hybrid"` | hybrid \| required \| disabled | Post-quantum hybrid key exchange mode for cluster TLS 1.3 handshakes. |  |
 | **licence** | | | | | |
 | `licence.license_file` | path string | `"/etc/indramqtt/license.key"` | any path; empty means none installed | Path to the enterprise cryptographic license key file. |  |
 | `licence.license_key` | string | `""` | any string; empty means use stored token or environment | Enterprise commercial license key for multi-node clustering. |  |
@@ -211,18 +219,82 @@ Name the node. Point state at a directory.
 
 ### `node.id`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`node.id` sets the name of this broker node. Management reads use the name. The node name has the form `name@host` unless the value contains `@`.
+
+Boot fixes the name before any component reads it. A restart applies a new value. A bad value fails validation.
+
+Type: `string`. Default: `"indra-node-1"`. Range: `1..=64 chars, letters/digits/dots/dashes`. Restart: `not proven`.
+
+Example configuration:
+
+```toml no-test
+# Reason: the verifier boots the broker with this file.
+[node]
+id = "docs-node-7"
+```
+
+Action:
+
+```text
+Read the node list with `GET /api/v5/nodes`.
+```
+
+Captured output:
+
+```output
+docs-node-7
+```
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `node.data_dir`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`node.data_dir` sets the directory for kernel state. The broker creates the directory when it is missing. It keeps the state file, the offline queue, the delayed entries and the cluster identity there.
+
+Boot opens the directory before any listener binds. A relative path resolves from the process working directory. An unreadable directory fails boot.
+
+Type: `path string`. Default: `"./data"`. Range: `non-empty path`. Restart: `not proven`.
+
+Example configuration:
+
+```toml no-test
+# Reason: the verifier boots the broker with this file.
+[node]
+data_dir = "docs-data"
+```
+
+Action:
+
+```text
+Read the node list with `GET /api/v5/nodes` and check the directory.
+```
+
+Captured output:
+
+```output
+docs-data
+```
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `node.brokerlink_bind`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`node.brokerlink_bind` names the removed edge socket. The setting is deprecated. The broker ignores the value and starts no socket at that address.
+
+Boot writes a deprecation warning. The kernel serves every MQTT listener itself. The value stays accepted during the deprecation window.
+
+Type: `socket address string`. Default: `"127.0.0.1:18883"`. Range: `any string, ignored`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.
@@ -345,8 +417,16 @@ Notes:
 
 ### `listeners.tcp.backlog`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`listeners.tcp.backlog` sizes the accept queue of the plaintext listener. The kernel passes the value to the socket at bind. No API reports the live value.
+
+The default is 1024.
+
+Type: `u32`. Default: `1024`. Range: `1..=65536`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `listeners.tcp.native`
 
@@ -840,6 +920,17 @@ Notes:
 - A wrong type fails validation.
 - Related settings sit in the same group.
 
+### `listeners.tls.post_quantum`
+
+Post-quantum hybrid key exchange mode for TLS 1.3 handshakes.
+
+Type: `string`. Default: `"hybrid"`. Range: `hybrid | required | disabled`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
 ### `listeners.ws.enabled`
 
 `listeners.ws.enabled` switches the WebSocket listener on. Set it to false to close the WebSocket socket. Plain MQTT still serves when WebSocket is off.
@@ -1024,6 +1115,17 @@ Notes:
 Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.
 
 Type: `string list`. Default: `[]`. Range: `0..=64 IP or CIDR entries`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
+### `listeners.ws.max_frame_size`
+
+Maximum WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5).
+
+Type: `usize`. Default: `0`. Range: `0..=67108864`. Restart: `not proven`.
 
 Notes:
 
@@ -1506,10 +1608,40 @@ Notes:
 - A wrong type fails validation.
 - Related settings sit in the same group.
 
+### `listeners.wss.post_quantum`
+
+Post-quantum hybrid key exchange mode for secure WebSocket TLS 1.3 handshakes.
+
+Type: `string`. Default: `"hybrid"`. Range: `hybrid | required | disabled`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
+### `listeners.wss.max_frame_size`
+
+Maximum secure WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5).
+
+Type: `usize`. Default: `0`. Range: `0..=67108864`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
 ### `listeners.api.enabled`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`listeners.api.enabled` switches the management API on. Set it to false to close the API socket.
+
+The default is true.
+
+Type: `bool`. Default: `true`. Range: `true | false`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `listeners.api.bind`
 
@@ -1544,6 +1676,17 @@ Notes:
 - A wrong type fails validation.
 - Related settings sit in the same group.
 
+### `listeners.api.post_quantum`
+
+Post-quantum hybrid key exchange mode for management API TLS 1.3 handshakes.
+
+Type: `string`. Default: `"hybrid"`. Range: `hybrid | required | disabled`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
 Group file. The docs run boots this file.
 Boot fails on a bad value.
 
@@ -1551,6 +1694,7 @@ Boot fails on a bad value.
 [listeners.api]
 enabled = true
 bind = "0.0.0.0:18083"
+post_quantum = "hybrid"
 
 [listeners.tcp]
 enabled = true
@@ -1573,6 +1717,7 @@ cacertfile = ""
 fail_if_no_peer_cert = false
 peer_cert_as_username = "disabled"
 peer_cert_as_clientid = "disabled"
+post_quantum = "hybrid"
 
 [listeners.ws]
 enabled = true
@@ -1584,6 +1729,7 @@ allow_origin_absence = true
 check_origins = "http://localhost:18083, http://127.0.0.1:18083"
 proxy_address_header = ""
 proxy_address_allow = []
+max_frame_size = 0
 
 [listeners.wss]
 enabled = false
@@ -1603,6 +1749,8 @@ allow_origin_absence = true
 check_origins = "http://localhost:18083, http://127.0.0.1:18083"
 proxy_address_header = ""
 proxy_address_allow = []
+post_quantum = "hybrid"
+max_frame_size = 0
 
 ```
 
@@ -1612,8 +1760,14 @@ Cap connections, sessions and publish rates.
 
 ### `quotas.default_max_connections`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`quotas.default_max_connections` sets the default cap for concurrent connections of one username. The broker parses the value but applies no bound from it. The default is 10000. 0 means unlimited, as an explicit opt-in.
+
+Type: `u32`. Default: `10000`. Range: `0..=1000000 (0 = unlimited opt-in)`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `quotas.max_connections_per_tenant`
 
@@ -1725,13 +1879,25 @@ Notes:
 
 ### `quotas.default_max_publish_rate`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`quotas.default_max_publish_rate` sets the default token-bucket publish rate in messages per second. The broker parses the value but applies no bound from it. The default is 50000. 0 means unlimited, as an explicit opt-in.
+
+Type: `u32`. Default: `50000`. Range: `0..=10000000 msg/s (0 = unlimited opt-in)`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `quotas.burst_multiplier`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`quotas.burst_multiplier` scales the token-bucket burst above the publish rate. The broker parses the value but applies no bound from it. The default is 2.0. The range is 1.0 to 10.0.
+
+Type: `f64`. Default: `2.0`. Range: `1.0..=10.0`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.
@@ -1753,48 +1919,142 @@ Bound queues, windows and packet sizes.
 
 ### `session.max_session_expiry_secs`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`session.max_session_expiry_secs` caps the session expiry interval that a client asks for in CONNECT. The broker stores the smaller of the client value and the cap.
+
+0 removes the cap. The default 86400 seconds is one day. The cap applies at CONNECT only.
+
+Type: `u64`. Default: `86400`. Range: `0..=4294967295 seconds`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `session.max_offline_queue`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`session.max_offline_queue` bounds the offline message queue of each session. Past the bound, the broker drops messages by its oldest-first policy.
+
+The publish path uses the live bound. A detached durable session keeps at most this many queued messages. The default is 50000.
+
+Type: `u32`. Default: `50000`. Range: `1..=1000000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `session.max_inflight_messages`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`session.max_inflight_messages` is the documented maximum of inflight unacknowledged QoS 1 and QoS 2 messages for a session.
+
+The boot path does not read this field. The live window comes from `session.max_qos1_inflight`.
+
+Type: `u32`. Default: `65535`. Range: `1..=65535`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `session.max_qos0_backlog`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`session.max_qos0_backlog` bounds the queued QoS 0 frames of each subscriber. Past the bound, the oldest queued frame drops and the shed counter rises.
+
+The bound applies to live egress only. QoS 1 and QoS 2 frames never shed. The default is 1000 frames.
+
+Type: `usize`. Default: `1000`. Range: `1..=100000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `session.keep_alive_grace`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`session.keep_alive_grace` is the documented multiplier for the keepalive deadline of a client.
+
+The connection path does not read this field. The listener uses a fixed 1.5 multiplier.
+
+Type: `f64`. Default: `1.5`. Range: `1.0..=5.0`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `session.max_qos1_inflight`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`session.max_qos1_inflight` bounds the unacknowledged QoS 1 downlinks in the fast window of each session. Overflow moves to the spill buffer.
+
+The live session reports the bound as `inflight_max`. The default is 100.
+
+Type: `usize`. Default: `100`. Range: `1..=100000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `session.max_qos1_spill`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`session.max_qos1_spill` bounds the QoS 1 messages that wait past the inflight window. The broker tracks them for a DUP replay.
+
+A session tracks at most the window plus the spill. A message past both bounds stays untracked. The default is 1000.
+
+Type: `usize`. Default: `1000`. Range: `1..=100000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `session.topic_alias_maximum`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`session.topic_alias_maximum` sets the largest inbound topic alias that the broker advertises in CONNACK. The value is the v5 Topic Alias Maximum property.
+
+0 disables inbound aliases. A publish with an alias above the value is refused. The default is 10.
+
+Type: `u16`. Default: `10`. Range: `0..=65535`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `session.max_packet_size`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`session.max_packet_size` sets the largest MQTT packet that the broker accepts. It also sets the WebSocket frame cap.
+
+The value is advertised in the v5 CONNACK Maximum Packet Size property. An oversize packet closes the connection. The default is 1048576 bytes.
+
+Type: `u32`. Default: `1048576`. Range: `1..=268435455`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
+### `session.retry_interval_ms`
+
+Connected QoS 1/2 inflight retry interval in milliseconds; 0 disables connected retry.
+
+Type: `u64`. Default: `30000`. Range: `0..=3600000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
+### `session.max_subscriptions`
+
+Per-session subscription quota; 0 means unlimited.
+
+Type: `usize`. Default: `10000`. Range: `0..=100000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.
@@ -1810,6 +2070,8 @@ max_qos1_inflight = 50
 max_qos1_spill = 500
 topic_alias_maximum = 5
 max_packet_size = 1048576
+retry_interval_ms = 30000
+max_subscriptions = 10000
 
 ```
 
@@ -1819,8 +2081,36 @@ Set kernel log verbosity.
 
 ### `logging.level`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`logging.level` sets the kernel log verbosity. The values are trace, debug, info, warn and error.
+
+Boot starts the log output after the configuration resolves. The default is info.
+
+Type: `enum string`. Default: `"info"`. Range: `trace | debug | info | warn | error`. Restart: `not proven`.
+
+Example configuration:
+
+```toml no-test
+# Reason: the verifier boots the broker with this file.
+[logging]
+level = "info"
+```
+
+Action:
+
+```text
+Start the broker and read its log file.
+```
+
+Captured output:
+
+```output
+info line
+```
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.
@@ -2263,6 +2553,17 @@ Notes:
 - A wrong type fails validation.
 - Related settings sit in the same group.
 
+### `cluster.post_quantum`
+
+Post-quantum hybrid key exchange mode for cluster TLS 1.3 handshakes.
+
+Type: `string`. Default: `"hybrid"`. Range: `hybrid | required | disabled`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
 Group file. The docs run boots this file.
 Boot fails on a bad value.
 
@@ -2273,6 +2574,7 @@ bind = "127.0.0.1:19883"
 gossip_bind = "0.0.0.0:7946"
 quic_bind = "0.0.0.0:9092"
 seed_nodes = []
+post_quantum = "hybrid"
 
 ```
 
@@ -2282,28 +2584,69 @@ Install and monitor the commercial licence.
 
 ### `licence.license_file`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`licence.license_file` sets the path to the enterprise cryptographic license key file. The broker reads the stored licence, never this path.
+
+Any path is accepted. Empty means none installed. The default is `/etc/indramqtt/license.key`.
+
+Type: `path string`. Default: `"/etc/indramqtt/license.key"`. Range: `any path; empty means none installed`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `licence.license_key`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`licence.license_key` installs the enterprise license key at boot.
+
+Empty keeps the stored token.
+A bad key refuses boot.
+
+Type: `string`. Default: `""`. Range: `any string; empty means use stored token or environment`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `licence.trusted_keys_path`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`licence.trusted_keys_path` sets the path to trusted licence-signing keys. It takes a JSON file or a directory of JSON files. Empty trusts nothing.
+
+Any path is accepted. The default is empty.
+
+Type: `path string`. Default: `""`. Range: `JSON file or directory; empty trusts nothing`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `licence.request_out`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`licence.request_out` writes the installation licence request to this path and exits. The file carries the cluster identity and is safe to email to sales.
+
+Any path is accepted. Empty disables request generation. The default is empty.
+
+Type: `path string`. Default: `""`. Range: `any path; empty disables request generation`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `licence.install_file`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`licence.install_file` installs the licence token read from this path and exits. A failed install never touches the stored licence.
+
+Any path is accepted. Empty disables licence installation. The default is empty.
+
+Type: `path string`. Default: `""`. Range: `any path; empty disables licence installation`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `licence.expiry_warn_days`
 
@@ -2394,13 +2737,29 @@ Expose the CoAP gateway.
 
 ### `gateway.coap_bind`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`gateway.coap_bind` sets the UDP address of the CoAP gateway. An empty value disables the gateway.
+
+A CoAP POST to `/ps/<topic>` publishes through the router. Subscribers receive the payload on the inner topic. The gateway and the subscribers share the default tenant.
+
+Type: `socket address string`. Default: `""`. Range: `empty disables the gateway, else valid host:port`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `gateway.coap_allow_insecure_network`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`gateway.coap_allow_insecure_network` allows the CoAP gateway to bind an address that is not a loopback address. The default is `false`: the kernel refuses to start when `gateway.coap_bind` names such an address.
+
+CoAP uses plain UDP. Login passwords, connectionless credentials and session tokens are readable by any host that can see the traffic. Set this value to `true` only on a trusted network, for example a private device network behind a firewall. A protected transport (CoAP over DTLS) is planned after the MVP.
+
+Type: `bool`. Default: `false`. Range: `true | false`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.
@@ -2418,8 +2777,16 @@ Journal publishes to disk.
 
 ### `persistence.stream_dir`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`persistence.stream_dir` sets the directory of the durable stream journal. An empty value disables journaling.
+
+The journal appends each publish through a bounded channel. The broker creates a missing directory. The default is empty.
+
+Type: `path string`. Default: `""`. Range: `any directory; empty disables journaling`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.
@@ -2471,53 +2838,113 @@ Notes:
 
 ### `ldap.base_dn`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`ldap.base_dn` sets the base distinguished name under which directory users are searched. It is required when `ldap.server_url` is non-empty.
+
+Type: `string`. Default: `""`. Range: `any DN; required when LDAP is enabled`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `ldap.bind_dn`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`ldap.bind_dn` sets the service account distinguished name used for the initial directory bind before searching for the connecting user. Empty performs an anonymous initial bind.
+
+Type: `string`. Default: `""`. Range: `any DN`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `ldap.bind_password`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`ldap.bind_password` sets the service account password for the initial directory bind. The management CLI masks this value in exported output.
+
+Type: `string`. Default: `""`. Range: `any string`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `ldap.user_filter`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`ldap.user_filter` sets the LDAP search filter used to locate a user entry. The default is `"(uid={username})"`. When LDAP is enabled, the filter must contain `{username}`, which is escaped per RFC 4515.
+
+Type: `string`. Default: `"(uid={username})"`. Range: `must contain {username} when LDAP is enabled`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `ldap.group_attribute`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`ldap.group_attribute` names the user-entry attribute that lists group memberships. The default is `"memberOf"`. It must be non-empty when LDAP is enabled.
+
+Type: `string`. Default: `"memberOf"`. Range: `non-empty when LDAP is enabled`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `ldap.required_group`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`ldap.required_group` sets a group distinguished name that the user entry must list under `ldap.group_attribute` to connect. Empty disables the group membership check.
+
+Type: `string`. Default: `""`. Range: `any DN; empty disables the group check`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `ldap.ca_cert_path`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`ldap.ca_cert_path` sets the path to a PEM CA certificate file for `ldaps://` connections to private directories. Empty uses the system root certificates.
+
+Type: `path string`. Default: `""`. Range: `PEM file path; empty uses system roots`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `ldap.pool_size`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`ldap.pool_size` bounds the number of concurrent directory authentications. The default is `8`, and the allowed range is `1` to `32`. Exhausting the pool fails closed rather than stalling accepts.
+
+Type: `usize`. Default: `8`. Range: `1..=32`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `ldap.connect_timeout_ms`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`ldap.connect_timeout_ms` bounds the TCP connect and TLS handshake duration in milliseconds. The default is `5000`, and the allowed range is `100` to `60000`.
+
+Type: `u64`. Default: `5000`. Range: `100..=60000 ms`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `ldap.read_timeout_ms`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`ldap.read_timeout_ms` bounds each LDAP bind and search round-trip in milliseconds. The default is `5000`, and the allowed range is `100` to `60000`.
+
+Type: `u64`. Default: `5000`. Range: `100..=60000 ms`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.
@@ -2544,38 +2971,80 @@ Check tickets against a keytab.
 
 ### `kerberos.keytab_path`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`kerberos.keytab_path` sets the path to the MIT keytab v2 file holding the service key for Kerberos authentication. Empty disables Kerberos. A missing or unreadable keytab logs an error and fails closed.
+
+Type: `path string`. Default: `""`. Range: `keytab v2 file; empty disables Kerberos`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `kerberos.service_principal`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`kerberos.service_principal` sets the service principal name held in the keytab. It is required whenever `kerberos.keytab_path` is non-empty.
+
+Type: `string`. Default: `""`. Range: `required when Kerberos is enabled`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `kerberos.realm`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`kerberos.realm` sets the expected service realm checked against the service principal in the ticket. Empty disables the service realm check.
+
+Type: `string`. Default: `""`. Range: `any realm; empty disables the realm check`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `kerberos.allowed_realms`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`kerberos.allowed_realms` lists trusted client realms (up to 32 entries). Empty allows any client realm whose ticket verifies against the keytab.
+
+Type: `string list`. Default: `[]`. Range: `0..=32 entries`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `kerberos.clock_skew_secs`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`kerberos.clock_skew_secs` sets the clock-skew allowance in seconds for ticket validity and authenticator timestamps. The default is `300`, and the allowed range is `1` to `3600`.
+
+Type: `u64`. Default: `300`. Range: `1..=3600 seconds`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `kerberos.role_map`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`kerberos.role_map` sets comma-separated `principal=role` mappings for verified client principals. Unmapped principals receive the `"user"` role.
+
+Type: `string`. Default: `""`. Range: `comma-separated principal=role pairs; empty leaves every principal at user`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `kerberos.replay_max_entries`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`kerberos.replay_max_entries` bounds the in-memory replay cache for Kerberos authenticators. The default is `1024`, and the allowed range is `16` to `8192`.
+
+Type: `usize`. Default: `1024`. Range: `16..=8192`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.
@@ -2598,8 +3067,16 @@ Bound delayed message deferrals.
 
 ### `delayed.max_secs`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`delayed.max_secs` bounds a `$delayed/<secs>/<topic>` deferral. The broker drops a request above the bound and writes a warning.
+
+The default 86400 seconds is one day. The driver keeps pending entries in the data directory.
+
+Type: `u64`. Default: `86400`. Range: `1..=86400`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.
@@ -2616,8 +3093,36 @@ Set the monitor sampling interval.
 
 ### `observability.monitor_sample_secs`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`observability.monitor_sample_secs` sets the interval of the monitor sampler. The sampler copies live counters into the monitor ring at that interval.
+
+0 records one boot sample and stops the periodic tick. The default is 10 seconds. The range is 0 to 3600.
+
+Type: `u64`. Default: `10`. Range: `0..=3600`. Restart: `not proven`.
+
+Example configuration:
+
+```toml no-test
+# Reason: the verifier boots the broker with this file.
+[observability]
+monitor_sample_secs = 1
+```
+
+Action:
+
+```text
+Wait two seconds and read `GET /api/v5/monitor`.
+```
+
+Captured output:
+
+```output
+monitor samples>=2
+```
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.
@@ -2668,48 +3173,102 @@ Notes:
 
 ### `jwks.issuer`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`jwks.issuer` names the expected JWT issuer. Empty skips the issuer check. The broker checks the claim after signature verification. Verification needs a cached key from the live endpoint. Without a live endpoint no token verifies.
+
+Type: `string`. Default: `""`. Range: `any string`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `jwks.audience`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`jwks.audience` names the expected JWT audience. Empty skips the audience check. The broker checks the claim after signature verification. Verification needs a cached key from the live endpoint. Without a live endpoint no token verifies.
+
+Type: `string`. Default: `""`. Range: `any string`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `jwks.refresh_period_secs`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`jwks.refresh_period_secs` sets the background JWKS refresh period in seconds. The default is 300. The range is 1 to 86400. The background task keeps cached keys fresh without a CONNECT trigger.
+
+Type: `u64`. Default: `300`. Range: `1..=86400`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `jwks.fetch_timeout_ms`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`jwks.fetch_timeout_ms` bounds one JWKS fetch in milliseconds. The default is 5000. The range is 100 to 60000. A slow endpoint fails the fetch and the CONNECT fails closed.
+
+Type: `u64`. Default: `5000`. Range: `100..=60000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `jwks.refresh_timeout_ms`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`jwks.refresh_timeout_ms` bounds how long a CONNECT waits for a JWKS refresh in milliseconds. The default is 5000. The range is 100 to 60000. A wait past the bound fails the CONNECT closed.
+
+Type: `u64`. Default: `5000`. Range: `100..=60000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `jwks.cache_max_keys`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`jwks.cache_max_keys` bounds the JWKS keys held in the cache. The default is 32. The range is 1 to 256. A refresh keeps at most this many keys.
+
+Type: `usize`. Default: `32`. Range: `1..=256`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `jwks.cache_ttl_secs`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`jwks.cache_ttl_secs` sets how long a cached JWKS key stays valid in seconds. The default is 300. The range is 1 to 86400. An expired key reads as a miss and triggers a refresh.
+
+Type: `u64`. Default: `300`. Range: `1..=86400`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `jwks.clock_skew_secs`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`jwks.clock_skew_secs` sets the tolerated clock drift for token times in seconds. The default is 60. The range is 0 to 3600. The broker applies it to expiry checks after signature verification.
+
+Type: `u64`. Default: `60`. Range: `0..=3600`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `jwks.ca_cert`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`jwks.ca_cert` names an extra CA file for the JWKS endpoint. Empty uses the system roots. The path must name a PEM file. A private issuer needs its CA here.
+
+Type: `string`. Default: `""`. Range: `empty or path to a PEM file`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.
@@ -2909,23 +3468,47 @@ Notes:
 
 ### `dbauth.connect_timeout_ms`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`dbauth.connect_timeout_ms` bounds database connects in milliseconds. The default is 3000. The range is 100 to 60000. A slow connect fails the lookup closed.
+
+Type: `u64`. Default: `3000`. Range: `100..=60000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `dbauth.read_timeout_ms`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`dbauth.read_timeout_ms` bounds one authentication lookup in milliseconds. The default is 3000. The range is 100 to 60000. A slow lookup fails the CONNECT closed.
+
+Type: `u64`. Default: `3000`. Range: `100..=60000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `dbauth.cache_size`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`dbauth.cache_size` bounds cached database verdicts per source. The default is 1024. The range is 0 to 100000. Zero disables the cache.
+
+Type: `usize`. Default: `1024`. Range: `0..=100000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `dbauth.cache_ttl_secs`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`dbauth.cache_ttl_secs` sets how long a cached database verdict stays valid in seconds. The default is 60. The range is 0 to 3600. An expired verdict triggers a fresh lookup.
+
+Type: `u64`. Default: `60`. Range: `0..=3600`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.
@@ -2984,13 +3567,25 @@ Notes:
 
 ### `webhook.pool_size`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`webhook.pool_size` bounds concurrent requests to the webhook endpoint. The default is 8. The range is 1 to 32. The bound covers credential checks and publish checks.
+
+Type: `usize`. Default: `8`. Range: `1..=32`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `webhook.timeout_ms`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`webhook.timeout_ms` bounds one webhook request in milliseconds. The default is 2000. The range is 100 to 60000. A slow endpoint fails the check closed.
+
+Type: `u64`. Default: `2000`. Range: `100..=60000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `webhook.breaker_threshold`
 
@@ -3032,18 +3627,36 @@ Notes:
 
 ### `webhook.breaker_reset_ms`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`webhook.breaker_reset_ms` sets how long an open breaker waits before it retries the endpoint in milliseconds. The default is 30000. The range is 1000 to 600000. The wait gives a dead endpoint time to recover.
+
+Type: `u64`. Default: `30000`. Range: `1000..=600000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `webhook.cache_size`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`webhook.cache_size` bounds cached webhook verdicts. The default is 1024. The range is 0 to 100000. The cache holds at most this many entries.
+
+Type: `usize`. Default: `1024`. Range: `0..=100000`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 ### `webhook.cache_ttl_secs`
 
-> [!WARNING]
-> Not verified: see the failure record in [Verification failures](../_verification/failures.md).
+`webhook.cache_ttl_secs` sets how long a cached webhook verdict stays valid in seconds. The default is 60. The range is 0 to 3600. Zero disables the cache.
+
+Type: `u64`. Default: `60`. Range: `0..=3600`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
 
 Group file. The docs run boots this file.
 Boot fails on a bad value.

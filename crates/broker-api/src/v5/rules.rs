@@ -9710,14 +9710,14 @@ pub async fn probe_connector(
     if let Some(message) = crate::removed_connector_refusal(&kind) {
         return probe_failed(message);
     }
-    if !broker_config::is_known_connector_type(&kind) {
-        return probe_failed(format!("unknown connector type: {kind}"));
-    }
     // KC-00: a known kind that is not `ready` is refused before any dial.
     // The probe keeps the reference error code for this operation,
     // `TEST_FAILED`.
     if let Some(message) = kind_refusal(&kind) {
         return probe_failed(message);
+    }
+    if !broker_config::is_known_connector_type(&kind) {
+        return probe_failed(format!("unknown connector type: {kind}"));
     }
     // Document kinds fail without their required fields, never read
     // connected on a bare port.

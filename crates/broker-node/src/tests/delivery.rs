@@ -511,14 +511,9 @@ async fn qos1_clean_session_resumes_with_empty_inflight() {
     )
     .expect("valid unbind frame");
     apply_unbind(&unbind, &shared);
-    assert_eq!(
-        shared
-            .sessions
-            .get("q1-clean")
-            .expect("session survives unbind")
-            .inflight_len(),
-        0,
-        "clean disconnect keeps no inflight state"
+    assert!(
+        shared.sessions.get("q1-clean").is_none(),
+        "clean disconnect removes session and its inflight state"
     );
 
     let rebind = bind_frame(63, 1, encode_bind_meta("q1-clean", true, 60));

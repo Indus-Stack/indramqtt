@@ -221,6 +221,14 @@ pub fn field_docs() -> Vec<FieldDoc> {
             requires_restart: None,
             },
             FieldDoc {
+                path: "listeners.tls.post_quantum",
+                setting_type: "string",
+                default: "\"hybrid\"",
+                range: "hybrid | required | disabled",
+                doc: "Post-quantum hybrid key exchange mode for TLS 1.3 handshakes.",
+            requires_restart: None,
+            },
+            FieldDoc {
                 path: "listeners.ws.enabled",
                 setting_type: "bool",
                 default: "true",
@@ -290,6 +298,14 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 default: "[]",
                 range: "0..=64 IP or CIDR entries",
                 doc: "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "listeners.ws.max_frame_size",
+                setting_type: "usize",
+                default: "0",
+                range: "0..=67108864",
+                doc: "Maximum WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5).",
             requires_restart: None,
             },
             FieldDoc {
@@ -429,6 +445,22 @@ pub fn field_docs() -> Vec<FieldDoc> {
             requires_restart: None,
             },
             FieldDoc {
+                path: "listeners.wss.post_quantum",
+                setting_type: "string",
+                default: "\"hybrid\"",
+                range: "hybrid | required | disabled",
+                doc: "Post-quantum hybrid key exchange mode for secure WebSocket TLS 1.3 handshakes.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "listeners.wss.max_frame_size",
+                setting_type: "usize",
+                default: "0",
+                range: "0..=67108864",
+                doc: "Maximum secure WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5).",
+            requires_restart: None,
+            },
+            FieldDoc {
                 path: "listeners.api.enabled",
                 setting_type: "bool",
                 default: "true",
@@ -442,6 +474,14 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 default: "\"0.0.0.0:18083\"",
                 range: "valid host:port, port 1..=65535; empty disables the API",
                 doc: "Bind address for the management REST API. Empty disables the API.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "listeners.api.post_quantum",
+                setting_type: "string",
+                default: "\"hybrid\"",
+                range: "hybrid | required | disabled",
+                doc: "Post-quantum hybrid key exchange mode for management API TLS 1.3 handshakes.",
             requires_restart: None,
             },
             FieldDoc {
@@ -496,7 +536,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 path: "session.max_session_expiry_secs",
                 setting_type: "u64",
                 default: "86400",
-                range: "0..=2592000 seconds (0 = unlimited opt-in)",
+                range: "0..=4294967295 seconds",
                 doc: "Max session expiry interval in seconds.",
             requires_restart: None,
             },
@@ -626,6 +666,14 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 default: "[]",
                 range: "must stay empty",
                 doc: "Refused seed list. The broker fails boot when not empty.",
+            requires_restart: None,
+            },
+            FieldDoc {
+                path: "cluster.post_quantum",
+                setting_type: "string",
+                default: "\"hybrid\"",
+                range: "hybrid | required | disabled",
+                doc: "Post-quantum hybrid key exchange mode for cluster TLS 1.3 handshakes.",
             requires_restart: None,
             },
             FieldDoc {
@@ -870,6 +918,12 @@ pub fn field_docs() -> Vec<FieldDoc> {
             requires_restart: None,
             },
             FieldDoc { path: "session.max_packet_size", setting_type: "u32", default: "1048576", range: "1..=268435455", doc: "Largest MQTT packet in bytes. Sets the read limit and the WS frame cap. Advertised in CONNACK.",
+            requires_restart: None,
+            },
+            FieldDoc { path: "session.retry_interval_ms", setting_type: "u64", default: "30000", range: "0..=3600000", doc: "Connected QoS 1/2 inflight retry interval in milliseconds; 0 disables connected retry.",
+            requires_restart: None,
+            },
+            FieldDoc { path: "session.max_subscriptions", setting_type: "usize", default: "10000", range: "0..=100000", doc: "Per-session subscription quota; 0 means unlimited.",
             requires_restart: None,
             },
             FieldDoc { path: "rules_engine.spill_dir", setting_type: "string", default: "\"\"", range: "empty or directory path", doc: "Rule ingress spill directory.",
@@ -1280,6 +1334,65 @@ impl TcpListenerConf {
     }
 }
 
+/// Post-quantum key exchange policy for TLS 1.3 handshakes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PqcMode {
+    /// Offer `X25519MLKEM768` first, with classical fallback (`X25519`, `SECP256R1`, `SECP384R1`).
+    #[default]
+    Hybrid,
+    /// Require `X25519MLKEM768` only (TLS 1.3); classical-only peers fail at handshake.
+    Required,
+    /// Classical key exchange groups only (`X25519`, `SECP256R1`, `SECP384R1`).
+    Disabled,
+}
+
+impl PqcMode {
+    /// Returns the lowercase configuration string for this mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hybrid => "hybrid",
+            Self::Required => "required",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+/// Builds a `rustls` [`CryptoProvider`](rustls::crypto::CryptoProvider) for the
+/// requested post-quantum key exchange policy.
+#[must_use]
+pub fn build_crypto_provider(mode: PqcMode) -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = match mode {
+        PqcMode::Hybrid => vec![
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+            rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+        ],
+        PqcMode::Required => vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768],
+        PqcMode::Disabled => vec![
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+            rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+        ],
+    };
+    std::sync::Arc::new(provider)
+}
+
+/// Returns `true` when `group` is a post-quantum or hybrid post-quantum key exchange group.
+#[must_use]
+pub fn is_pqc_kx_group(group: rustls::NamedGroup) -> bool {
+    matches!(
+        group,
+        rustls::NamedGroup::X25519MLKEM768
+            | rustls::NamedGroup::secp256r1MLKEM768
+            | rustls::NamedGroup::MLKEM768
+            | rustls::NamedGroup::MLKEM1024
+    )
+}
+
 /// Secure TLS MQTT listener.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlsListenerConf {
@@ -1326,6 +1439,9 @@ pub struct TlsListenerConf {
     /// Source for the bind client identifier from the client certificate.
     #[serde(default = "default_cert_as")]
     pub peer_cert_as_clientid: String,
+    /// Post-quantum hybrid key exchange mode (`hybrid`, `required`, or `disabled`).
+    #[serde(default)]
+    pub post_quantum: PqcMode,
 }
 
 // Reason: off by default keeps current handshakes unchanged; the operator opts into client certificates.
@@ -1364,6 +1480,7 @@ impl Default for TlsListenerConf {
             fail_if_no_peer_cert: false,
             peer_cert_as_username: default_cert_as(),
             peer_cert_as_clientid: default_cert_as(),
+            post_quantum: PqcMode::default(),
         }
     }
 }
@@ -1481,6 +1598,10 @@ pub const MAX_PROXY_ALLOW_ENTRIES: usize = 64;
 // header-check config.
 pub const MAX_CHECK_ORIGINS_BYTES: usize = 4096;
 
+// Reason: 64 MiB upper bound for WebSocket frame and message sizes keeps memory
+// bounded per connection while accommodating large MQTT payloads.
+pub const MAX_WS_FRAME_SIZE: usize = 67_108_864;
+
 /// Returns true when `entry` is a valid IP address or `address/prefix` CIDR.
 pub fn is_valid_ip_or_cidr(entry: &str) -> bool {
     let trimmed = entry.trim();
@@ -1582,6 +1703,9 @@ pub struct WsListenerConf {
     /// Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.
     #[serde(default = "default_proxy_address_allow")]
     pub proxy_address_allow: Vec<String>,
+    /// Maximum WebSocket frame and message size in bytes (`0` derives `2 * (session.max_packet_size + 5)`).
+    #[serde(default)]
+    pub max_frame_size: usize,
 }
 
 // Reason: keeps the dashboard test console reachable without extra setup.
@@ -1605,6 +1729,7 @@ impl Default for WsListenerConf {
             check_origins: default_ws_check_origins(),
             proxy_address_header: String::new(),
             proxy_address_allow: default_proxy_address_allow(),
+            max_frame_size: 0,
         }
     }
 }
@@ -1625,6 +1750,12 @@ impl WsListenerConf {
             &self.check_origins,
             &self.proxy_address_header,
             &self.proxy_address_allow,
+        )?;
+        check_range_usize(
+            "listeners.ws.max_frame_size",
+            self.max_frame_size,
+            0,
+            MAX_WS_FRAME_SIZE,
         )?;
         Ok(())
     }
@@ -1684,6 +1815,12 @@ pub struct WssListenerConf {
     /// Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers.
     #[serde(default = "default_proxy_address_allow")]
     pub proxy_address_allow: Vec<String>,
+    /// Post-quantum hybrid key exchange mode (`hybrid`, `required`, or `disabled`).
+    #[serde(default)]
+    pub post_quantum: PqcMode,
+    /// Maximum secure WebSocket frame and message size in bytes (`0` derives `2 * (session.max_packet_size + 5)`).
+    #[serde(default)]
+    pub max_frame_size: usize,
 }
 
 // Reason: TODO(parity): no canonical secure-WebSocket port is decided yet;
@@ -1712,6 +1849,8 @@ impl Default for WssListenerConf {
             check_origins: default_ws_check_origins(),
             proxy_address_header: String::new(),
             proxy_address_allow: default_proxy_address_allow(),
+            post_quantum: PqcMode::default(),
+            max_frame_size: 0,
         }
     }
 }
@@ -1758,6 +1897,12 @@ impl WssListenerConf {
             &self.proxy_address_header,
             &self.proxy_address_allow,
         )?;
+        check_range_usize(
+            "listeners.wss.max_frame_size",
+            self.max_frame_size,
+            0,
+            MAX_WS_FRAME_SIZE,
+        )?;
         Ok(())
     }
 }
@@ -1771,6 +1916,9 @@ pub struct ApiListenerConf {
     /// Bind address for the management REST API. Empty disables the API.
     #[serde(default = "default_api_bind")]
     pub bind: String,
+    /// Post-quantum hybrid key exchange mode (`hybrid`, `required`, or `disabled`).
+    #[serde(default)]
+    pub post_quantum: PqcMode,
 }
 
 // Reason: loopback-by-default in code would break the shipped template, so
@@ -1785,6 +1933,7 @@ impl Default for ApiListenerConf {
         Self {
             enabled: true,
             bind: default_api_bind(),
+            post_quantum: PqcMode::default(),
         }
     }
 }
@@ -1975,6 +2124,20 @@ pub struct SessionConf {
     /// Keep-alive grace multiplier before disconnect.
     #[serde(default = "default_keep_alive_grace")]
     pub keep_alive_grace: f64,
+    /// Connected QoS 1/2 inflight retry interval in milliseconds; 0 disables connected retry.
+    #[serde(default = "default_retry_interval_ms")]
+    pub retry_interval_ms: u64,
+    /// Per-session subscription quota; 0 means unlimited.
+    #[serde(default = "default_max_subscriptions")]
+    pub max_subscriptions: usize,
+}
+
+fn default_retry_interval_ms() -> u64 {
+    30_000
+}
+
+fn default_max_subscriptions() -> usize {
+    10_000
 }
 
 // Reason: 100 caps per-session live unacked state near 100 small frames
@@ -2042,6 +2205,8 @@ impl Default for SessionConf {
             topic_alias_maximum: default_topic_alias_maximum(),
             max_packet_size: default_max_packet_size(),
             keep_alive_grace: default_keep_alive_grace(),
+            retry_interval_ms: default_retry_interval_ms(),
+            max_subscriptions: default_max_subscriptions(),
         }
     }
 }
@@ -2053,7 +2218,7 @@ impl SessionConf {
             "session.max_session_expiry_secs",
             self.max_session_expiry_secs,
             0,
-            2_592_000,
+            4_294_967_295,
         )?;
         check_range_u64(
             "session.max_offline_queue",
@@ -2099,6 +2264,18 @@ impl SessionConf {
                 "must be 1.0..=5.0",
             ));
         }
+        check_range_u64(
+            "session.retry_interval_ms",
+            self.retry_interval_ms,
+            0,
+            3_600_000,
+        )?;
+        check_range_usize(
+            "session.max_subscriptions",
+            self.max_subscriptions,
+            0,
+            100_000,
+        )?;
         Ok(())
     }
 }
@@ -2379,6 +2556,9 @@ pub struct ClusterConf {
     /// Refused seed list. The broker fails boot when not empty.
     #[serde(default)]
     pub seed_nodes: Vec<String>,
+    /// Post-quantum hybrid key exchange mode (`hybrid`, `required`, or `disabled`).
+    #[serde(default)]
+    pub post_quantum: PqcMode,
 }
 
 // Reason: loopback with a dedicated SWIM port keeps single-node test clusters
@@ -2403,6 +2583,7 @@ impl Default for ClusterConf {
             gossip_bind: default_gossip_bind(),
             quic_bind: default_quic_bind(),
             seed_nodes: Vec::new(),
+            post_quantum: PqcMode::default(),
         }
     }
 }
@@ -3529,6 +3710,12 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                     &["disabled", "cn", "dn"],
                     "Source for the bind client identifier from the client certificate.",
                 ),
+                enum_field(
+                    "tls.post_quantum",
+                    "hybrid",
+                    &["hybrid", "required", "disabled"],
+                    "Post-quantum hybrid key exchange mode for TLS 1.3 handshakes.",
+                ),
                 bool_field(
                     "ws.enabled",
                     true,
@@ -3569,6 +3756,13 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                     "ws.proxy_address_allow",
                     &[],
                     "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.",
+                ),
+                int_field(
+                    "ws.max_frame_size",
+                    0,
+                    0,
+                    MAX_WS_FRAME_SIZE as u64,
+                    "Maximum WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5).",
                 ),
                 bool_field(
                     "wss.enabled",
@@ -3654,6 +3848,19 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                     &[],
                     "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.",
                 ),
+                enum_field(
+                    "wss.post_quantum",
+                    "hybrid",
+                    &["hybrid", "required", "disabled"],
+                    "Post-quantum hybrid key exchange mode for secure WebSocket TLS 1.3 handshakes.",
+                ),
+                int_field(
+                    "wss.max_frame_size",
+                    0,
+                    0,
+                    MAX_WS_FRAME_SIZE as u64,
+                    "Maximum secure WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5).",
+                ),
                 bool_field(
                     "api.enabled",
                     true,
@@ -3663,6 +3870,12 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                     "api.bind",
                     "0.0.0.0:18083",
                     "Bind address for the management REST API. Empty disables the API.",
+                ),
+                enum_field(
+                    "api.post_quantum",
+                    "hybrid",
+                    &["hybrid", "required", "disabled"],
+                    "Post-quantum hybrid key exchange mode for management API TLS 1.3 handshakes.",
                 ),
             ],
         ),
@@ -3720,7 +3933,7 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                     "max_session_expiry_secs",
                     86_400,
                     0,
-                    2_592_000,
+                    4_294_967_295,
                     "Max session expiry interval in seconds.",
                 ),
                 int_field(
@@ -3778,6 +3991,20 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                     1.0,
                     5.0,
                     "Keep-alive grace multiplier before disconnect.",
+                ),
+                int_field(
+                    "retry_interval_ms",
+                    30_000,
+                    0,
+                    3_600_000,
+                    "Connected QoS 1/2 inflight retry interval in milliseconds; 0 disables connected retry.",
+                ),
+                int_field(
+                    "max_subscriptions",
+                    10_000,
+                    0,
+                    100_000,
+                    "Per-session subscription quota; 0 means unlimited.",
                 ),
             ],
         ),
@@ -3861,6 +4088,12 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                 list_field(
                     "seed_nodes",
                     "Refused seed list. The broker fails boot when not empty.",
+                ),
+                enum_field(
+                    "post_quantum",
+                    "hybrid",
+                    &["hybrid", "required", "disabled"],
+                    "Post-quantum hybrid key exchange mode for cluster TLS 1.3 handshakes.",
                 ),
             ],
         ),
@@ -4377,26 +4610,34 @@ pub fn settings_reference_markdown() -> String {
         // Each edge names one real setting and one real component.
         // Reason: the reference page needs an overview that the code supports.
         let (setting, target, verb) = match *group {
-            "listeners" => ("listeners.tcp.bind", Some("ListenerStore"), "serve"),
-            "session + quotas" => ("session.max_packet_size", Some("SessionManager"), "hold"),
+            "listeners" => (
+                "listeners.tcp.bind",
+                Some(("Listeners", "listeners")),
+                "serve",
+            ),
+            "session + quotas" => (
+                "session.max_packet_size",
+                Some(("Sessions", "sessions")),
+                "hold",
+            ),
             "rules + delayed" => (
                 "rules_engine.window_channel_depth",
-                Some("RuleEngine"),
+                Some(("Rules", "rule engine")),
                 "apply",
             ),
-            "auth + user stores" => ("auth.enabled", Some("ApiState"), "guard"),
+            "auth + user stores" => ("auth.enabled", Some(("Api", "management API")), "guard"),
             _ => ("node.id", None, "set"),
         };
-        if let Some(component) = target {
+        if let Some((node_id, label)) = target {
             out.push_str(&format!(
-                "    G{index}[\"{group}\"] -- \"set {setting}\" --> {component}[\"{component}\"]\n"
+                "    G{index}[\"{group}\"] -- \"set {setting}\" --> {node_id}[\"{label}\"]\n"
             ));
             out.push_str(&format!(
-                "    {component} -- \"{verb}\" --> Kernel[\"kernel\"]\n"
+                "    {node_id} -- \"{verb}\" --> Broker[\"broker\"]\n"
             ));
         } else {
             out.push_str(&format!(
-                "    G{index}[\"{group}\"] -- \"set {setting}\" --> Kernel[\"kernel\"]\n"
+                "    G{index}[\"{group}\"] -- \"set {setting}\" --> Broker[\"broker\"]\n"
             ));
         }
     }

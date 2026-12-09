@@ -658,9 +658,13 @@ fn cockroach_root_store() -> Result<rustls::RootCertStore> {
 fn cockroach_tls_connector() -> Result<tokio_postgres_rustls::MakeRustlsConnect> {
     install_cockroach_tls_provider();
     let roots = cockroach_root_store()?;
-    let tls = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let tls = rustls::ClientConfig::builder_with_provider(
+        broker_connectors::cloud_tls::default_crypto_provider(),
+    )
+    .with_safe_default_protocol_versions()
+    .map_err(|e| ConnectorError::Dispatch(format!("TLS setup failed: {e}")))?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     Ok(tokio_postgres_rustls::MakeRustlsConnect::new(tls))
 }
 

@@ -681,7 +681,6 @@ async fn iotdb_backoff_api_through_broker() {
 
 /// A transient status retries and writes one row (retry trio).
 #[tokio::test]
-#[ignore = "needs no server; loopback target counts retries per CTO ruling 2026-11-16 (b).4"]
 async fn iotdb_retry_through_broker() {
     let target = TestTarget::start_http().await;
     target.set_status_sequence(&[503, 503, 503, 503]);
@@ -760,7 +759,6 @@ async fn iotdb_timeout_through_broker() {
 
 /// A duplicate v5 connector id returns the documented refusal.
 #[tokio::test]
-#[ignore = "needs no server; the v5 duplicate path runs in qualification"]
 async fn iotdb_duplicate_through_broker() {
     let broker = TestBroker::start("").await;
     let body = json!({

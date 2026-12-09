@@ -513,3 +513,44 @@ async fn ta_050_publish_valid_qos1_receives_puback() {
     assert_eq!(packet_id, 1, "PUBACK packet identifier matches 1");
     kernel.finish().await;
 }
+
+/// A client subscribes to a 65535-byte topic and another client publishes a
+/// QoS 1 message to that 65535-byte topic name.
+/// The broker accepts and routes the message without failing on frame metadata bounds.
+/// Assertion that fails without the fix: `assert_eq!(head, 0x40, "broker sends PUBACK for 65535-byte topic")`.
+#[tokio::test]
+async fn test_valid_pub_max_topic_length() {
+    let kernel = spawn_kernel("ta050-max-topic", None).await;
+    let topic = "a".repeat(65535);
+
+    let mut sub_sock = dial(kernel.mqtt_port).await;
+    send(&mut sub_sock, &connect5("ta50-max-sub", true, 60, 0)).await;
+    let (head, _) = recv(&mut sub_sock).await;
+    assert_eq!(head, 0x20, "subscriber receives CONNACK");
+
+    send(&mut sub_sock, &subscribe_v5(1, &[(&topic, 1)], 0)).await;
+    let (head, body) = recv(&mut sub_sock).await;
+    assert_eq!(head, 0x90, "subscriber receives SUBACK");
+    assert_eq!(body[3], 1, "SUBACK grants QoS 1");
+
+    let mut pub_sock = dial(kernel.mqtt_port).await;
+    send(&mut pub_sock, &connect5("ta50-max-pub", true, 60, 0)).await;
+    let (head, _) = recv(&mut pub_sock).await;
+    assert_eq!(head, 0x20, "publisher receives CONNACK");
+
+    send(
+        &mut pub_sock,
+        &publish5(&topic, 10, 1, false, None, b"max-topic-payload"),
+    )
+    .await;
+    let (head, body) = recv(&mut pub_sock).await;
+    assert_eq!(head, 0x40, "broker sends PUBACK for 65535-byte topic");
+    assert_eq!(u16::from_be_bytes([body[0], body[1]]), 10);
+
+    let (head, body) = recv(&mut sub_sock).await;
+    assert_eq!(head & 0xF0, 0x30, "subscriber receives PUBLISH");
+    let delivered = parse_publish5(head, &body);
+    assert_eq!(delivered.topic.len(), 65535);
+    assert_eq!(delivered.payload, b"max-topic-payload");
+    kernel.finish().await;
+}

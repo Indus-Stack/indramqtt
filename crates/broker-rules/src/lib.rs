@@ -164,6 +164,7 @@ impl EventSource {
                 "proto_ver",
                 "clean_start",
                 "conn_ack_code",
+                "connected_at",
             ],
             EventSource::ClientDisconnected => &[
                 "clientid",
@@ -1709,6 +1710,7 @@ pub struct ClientConnectedEvent {
     pub proto_ver: u8,
     pub clean_start: bool,
     pub conn_ack_code: u8,
+    pub connected_at: i64,
 }
 
 /// Arguments for $events/client_disconnected
@@ -3001,6 +3003,10 @@ impl RuleEngine {
             m.insert(
                 "conn_ack_code".to_string(),
                 serde_json::Value::Number(event.conn_ack_code.into()),
+            );
+            m.insert(
+                "connected_at".to_string(),
+                serde_json::Value::Number(event.connected_at.into()),
             );
             m
         });

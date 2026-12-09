@@ -14,9 +14,9 @@
 //! Neither route is paged. Error answers use the documented
 //! `{code, message}` shape.
 //!
-//! Decision evaluation reads the `no_match`/`deny_action` values on the
-//! authorize path; the remaining halves (`cache`, `include_mountpoint`,
-//! `ignore_backend_failures`) are stored, validated and reported only.
+//! Decision evaluation reads `no_match`, `deny_action`, and
+//! `ignore_backend_failures` on the authorize path; `cache` is enforced on
+//! publish/subscribe/will; `include_mountpoint` is stored and reported.
 // TODO(parity): does the documented PUT merge missing fields or reset
 // them to defaults, and does an empty body reset everything or fail? The
 // rulebook does not decide the merge semantics; the current choice fills

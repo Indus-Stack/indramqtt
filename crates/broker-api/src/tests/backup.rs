@@ -713,3 +713,366 @@ async fn backup_import_retained_round_trip_through_broker() {
         .await;
     assert_eq!(status, 204);
 }
+
+#[tokio::test]
+async fn reload_and_restore_reconcile_all_roots_and_global_zone_live() {
+    let dir = unique_data_dir("df17-reload-restore");
+    let registry = Arc::new(ConfigRegistry::load(&dir).expect("fresh data dir loads defaults"));
+    let (server, state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
+    let token = server.login_as_admin().await;
+
+    let baseline = (*state.config.snapshot()).clone();
+    let (status, base_body) = server
+        .post_auth(
+            "/api/v1/config/reload",
+            json!({
+                "snapshot": baseline,
+                "actor": "df17-test",
+                "summary": "baseline after admin password change",
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "baseline reload must succeed: {base_body}");
+    let baseline_version = base_body["version"]
+        .as_u64()
+        .expect("baseline reload returns version");
+
+    let mut candidate = (*state.config.snapshot()).clone();
+    candidate
+        .namespaces
+        .namespaces
+        .push(broker_config::NamespaceEntry {
+            name: "ns-reload".to_string(),
+            created_at: 1_700_000_000,
+            config_json: r#"{"limits":{"tenant":{"max_retained":2}}}"#.to_string(),
+        });
+    candidate.authz_settings.no_match = "allow".to_string();
+    candidate.authz_settings.deny_action = "disconnect".to_string();
+    candidate.actions.actions.push(broker_config::ActionEntry {
+        id: "act-reload".to_string(),
+        action_type: "console".to_string(),
+        enable: true,
+        tenant: "default".to_string(),
+        config: "{}".to_string(),
+    });
+    candidate.rule_engine.ssrf.enable = true;
+    candidate.rule_engine.ssrf.allow_cidrs = vec!["10.0.0.0/8".to_string()];
+    candidate.global_zone.max_inflight = 64;
+    candidate.global_zone.max_mqueue_len = Some(250);
+    candidate.global_zone.max_topic_alias = 16;
+    candidate.global_zone.max_awaiting_rel = 42;
+    candidate.global_zone.await_rel_timeout = 120;
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v1/config/reload",
+            json!({
+                "snapshot": candidate,
+                "actor": "df17-test",
+                "summary": "reconcile all roots",
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "reload must succeed: {body}");
+    let version_id = body["version"].as_u64().expect("reload returns version");
+    assert!(version_id >= 1);
+
+    // Verify all reconciled roots take effect live without restart.
+    let (status, ns_cfg) = server
+        .get_auth("/api/v5/mt/ns/ns-reload/config", &token)
+        .await;
+    assert_eq!(status, 200, "reloaded namespace visible live: {ns_cfg}");
+    assert_eq!(ns_cfg["limits"]["tenant"]["max_retained"], 2);
+
+    let (status, authz) = server
+        .get_auth("/api/v5/authorization/settings", &token)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(authz["no_match"], "allow");
+    assert_eq!(authz["deny_action"], "disconnect");
+
+    let (status, action) = server.get_auth("/api/v5/actions/act-reload", &token).await;
+    assert_eq!(status, 200, "reloaded action visible live: {action}");
+    assert_eq!(action["enable"], true);
+
+    let (status, re_cfg) = server.get_auth("/api/v5/rule_engine", &token).await;
+    assert_eq!(status, 200);
+    assert_eq!(re_cfg["ssrf"]["enable"], true);
+    assert_eq!(re_cfg["ssrf"]["allow_cidrs"], json!(["10.0.0.0/8"]));
+
+    let (status, gz) = server.get_auth("/api/v5/configs/global_zone", &token).await;
+    assert_eq!(status, 200);
+    assert_eq!(gz["mqtt"]["max_inflight"], 64);
+    assert_eq!(gz["mqtt"]["max_mqueue_len"], 250);
+    assert_eq!(gz["mqtt"]["max_topic_alias"], 16);
+    assert_eq!(gz["mqtt"]["max_awaiting_rel"], 42);
+    assert_eq!(gz["mqtt"]["await_rel_timeout"], "120s");
+
+    // Restore baseline version and verify every root and global_zone field rolls back live.
+    let (status, body) = server
+        .post_auth(
+            &format!("/api/v1/config/history/{baseline_version}/restore"),
+            json!({"actor": "df17-test"}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "restore baseline version must succeed: {body}");
+
+    let (status, _) = server
+        .get_auth("/api/v5/mt/ns/ns-reload/config", &token)
+        .await;
+    assert_eq!(status, 404, "restored snapshot drops reloaded namespace");
+
+    let (status, authz) = server
+        .get_auth("/api/v5/authorization/settings", &token)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(authz["no_match"], "deny");
+    assert_eq!(authz["deny_action"], "ignore");
+
+    let (status, _) = server.get_auth("/api/v5/actions/act-reload", &token).await;
+    assert_eq!(status, 404, "restored snapshot drops reloaded action");
+
+    let (status, re_cfg) = server.get_auth("/api/v5/rule_engine", &token).await;
+    assert_eq!(status, 200);
+    assert_eq!(re_cfg["ssrf"]["enable"], false);
+
+    let (status, gz) = server.get_auth("/api/v5/configs/global_zone", &token).await;
+    assert_eq!(status, 200);
+    assert_eq!(gz["mqtt"]["max_awaiting_rel"], 100);
+    assert_eq!(gz["mqtt"]["await_rel_timeout"], "300s");
+}
+
+#[tokio::test]
+async fn reload_and_backup_import_roll_back_on_error() {
+    use base64::Engine as _;
+
+    let dir = unique_data_dir("df17-rollback");
+    let registry = Arc::new(ConfigRegistry::load(&dir).expect("fresh data dir loads defaults"));
+    let (server, state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
+    let token = server.login_as_admin().await;
+
+    // 1. Reload failure mid-apply: mqtt_users has a new user, but rules
+    // has a filter that passes registry validation and fails live engine
+    // apply after mqtt_users applied -> mqtt_users and config must roll back.
+    let mut bad_candidate = (*state.config.snapshot()).clone();
+    bad_candidate
+        .mqtt_users
+        .users
+        .push(broker_config::MqttUser {
+            username: "rollback-user".to_string(),
+            password_hash: "$2b$12$000000000000000000000u0000000000000000000000000000000"
+                .to_string(),
+            max_connections: None,
+            max_publish_rate: None,
+            max_publish_burst: None,
+        });
+    bad_candidate.rules.rules.push(broker_config::RuleEntry {
+        id: "bad-filter-rule".to_string(),
+        name: "bad-filter-rule".to_string(),
+        topic_filter: "t/#/bogus".to_string(),
+        sql_query: Some(r#"SELECT * FROM "t/#/bogus""#.to_string()),
+        actions: vec![broker_config::RuleActionEntry::Log],
+        enabled: true,
+        description: String::new(),
+        tenant: "default".to_string(),
+        ..Default::default()
+    });
+
+    let (status, _) = server
+        .post_auth(
+            "/api/v1/config/reload",
+            json!({"snapshot": bad_candidate}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 500, "invalid live rule filter fails backend apply");
+    assert!(
+        !state
+            .config
+            .snapshot()
+            .mqtt_users
+            .users
+            .iter()
+            .any(|u| u.username == "rollback-user"),
+        "failed reload leaves config snapshot unchanged"
+    );
+    let (status, users) = server.get_auth("/api/v1/auth/users", &token).await;
+    assert_eq!(status, 200);
+    assert!(
+        !users
+            .as_array()
+            .expect("user list reads")
+            .iter()
+            .any(|entry| entry["username"] == json!("rollback-user")),
+        "rolled-back mqtt_users is not live"
+    );
+
+    // 2. Backup import: banned, authz_settings, rule_engine.ssrf,
+    // namespaces, actions, and global_zone apply live, and a later invalid
+    // import rolls back completely.
+    let good_backup = build_test_backup_with_tables(
+        "df17-good-0",
+        &[
+            "authz_settings",
+            "rule_engine",
+            "namespaces",
+            "actions",
+            "global_zone",
+        ],
+        &["banned"],
+        &[
+            (
+                "snapshot/authz_settings.json",
+                json!({"no_match": "allow", "deny_action": "disconnect"}),
+            ),
+            (
+                "snapshot/rule_engine.json",
+                json!({"ssrf": {"enable": true, "allow_cidrs": ["10.0.0.0/8"]}}),
+            ),
+            (
+                "snapshot/namespaces.json",
+                json!({"namespaces": [{"name": "ns-import", "created_at": 1700000000, "config_json": r#"{"limits":{"tenant":{"max_retained":3}}}"#}]}),
+            ),
+            (
+                "snapshot/actions.json",
+                json!({"actions": [{"id": "act-import", "action_type": "console", "enable": true, "tenant": "default", "config": "{}"}]}),
+            ),
+            (
+                "snapshot/global_zone.json",
+                json!({
+                    "max_inflight": 48,
+                    "max_mqueue_len": 150,
+                    "max_topic_alias": 12,
+                    "max_awaiting_rel": 33,
+                    "await_rel_timeout": "90s"
+                }),
+            ),
+            (
+                "tables/banned.json",
+                json!([{"as": "clientid", "who": "ban-live", "by": "api", "reason": "df17", "at": "2026-01-01T00:00:00Z", "until": "infinity"}]),
+            ),
+        ],
+    );
+    let (status, _) = server
+        .post_auth(
+            "/api/v5/data/files",
+            json!({
+                "filename": "df17-good.tar.gz",
+                "content": base64::engine::general_purpose::STANDARD.encode(&good_backup),
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 204);
+    let (status, _) = server
+        .post_auth(
+            "/api/v5/data/import",
+            json!({"filename": "df17-good.tar.gz"}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 204);
+
+    let (status, bans) = server.get_auth("/api/v5/banned", &token).await;
+    assert_eq!(status, 200);
+    assert_eq!(bans["data"].as_array().map(Vec::len), Some(1));
+    assert_eq!(bans["data"][0]["who"], "ban-live");
+    let (status, re_cfg) = server.get_auth("/api/v5/rule_engine", &token).await;
+    assert_eq!(status, 200);
+    assert_eq!(re_cfg["ssrf"]["enable"], true);
+    let (status, ns_cfg) = server
+        .get_auth("/api/v5/mt/ns/ns-import/config", &token)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(ns_cfg["limits"]["tenant"]["max_retained"], 3);
+    let (status, action) = server.get_auth("/api/v5/actions/act-import", &token).await;
+    assert_eq!(status, 200);
+    assert_eq!(action["enable"], true);
+    let (status, gz) = server.get_auth("/api/v5/configs/global_zone", &token).await;
+    assert_eq!(status, 200);
+    assert_eq!(gz["mqtt"]["max_inflight"], 48);
+    assert_eq!(gz["mqtt"]["max_mqueue_len"], 150);
+    assert_eq!(gz["mqtt"]["max_topic_alias"], 12);
+    assert_eq!(gz["mqtt"]["max_awaiting_rel"], 33);
+    assert_eq!(gz["mqtt"]["await_rel_timeout"], "90s");
+
+    let bad_backup = build_test_backup_with_tables(
+        "df17-bad-0",
+        &["authz_settings", "namespaces", "actions", "global_zone"],
+        &["banned"],
+        &[
+            (
+                "snapshot/authz_settings.json",
+                json!({"no_match": "invalid_value"}),
+            ),
+            (
+                "snapshot/namespaces.json",
+                json!({"namespaces": [{"name": "ns-bad", "created_at": 1700000001, "config_json": "{}"}]}),
+            ),
+            (
+                "snapshot/actions.json",
+                json!({"actions": [{"id": "act-bad", "action_type": "console", "enable": true, "tenant": "default", "config": "{}"}]}),
+            ),
+            (
+                "snapshot/global_zone.json",
+                json!({
+                    "max_inflight": 99,
+                    "max_mqueue_len": 500,
+                    "max_topic_alias": 8,
+                    "max_awaiting_rel": 77,
+                    "await_rel_timeout": "200s"
+                }),
+            ),
+            (
+                "tables/banned.json",
+                json!([{"as": "clientid", "who": "ban-never", "by": "api", "reason": "bad", "at": "2026-01-01T00:00:00Z", "until": "infinity"}]),
+            ),
+        ],
+    );
+    let (status, _) = server
+        .post_auth(
+            "/api/v5/data/files",
+            json!({
+                "filename": "df17-bad.tar.gz",
+                "content": base64::engine::general_purpose::STANDARD.encode(&bad_backup),
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 204);
+    let (status, _) = server
+        .post_auth(
+            "/api/v5/data/import",
+            json!({"filename": "df17-bad.tar.gz"}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400);
+
+    let (status, bans) = server.get_auth("/api/v5/banned", &token).await;
+    assert_eq!(status, 200);
+    assert_eq!(bans["data"][0]["who"], "ban-live");
+    let (status, authz) = server
+        .get_auth("/api/v5/authorization/settings", &token)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(authz["no_match"], "allow");
+    let (status, _) = server
+        .get_auth("/api/v5/mt/ns/ns-import/config", &token)
+        .await;
+    assert_eq!(status, 200);
+    let (status, _) = server.get_auth("/api/v5/mt/ns/ns-bad/config", &token).await;
+    assert_eq!(status, 404);
+    let (status, _) = server.get_auth("/api/v5/actions/act-import", &token).await;
+    assert_eq!(status, 200);
+    let (status, _) = server.get_auth("/api/v5/actions/act-bad", &token).await;
+    assert_eq!(status, 404);
+    let (status, gz) = server.get_auth("/api/v5/configs/global_zone", &token).await;
+    assert_eq!(status, 200);
+    assert_eq!(gz["mqtt"]["max_inflight"], 48);
+    assert_eq!(gz["mqtt"]["max_awaiting_rel"], 33);
+    assert_eq!(gz["mqtt"]["await_rel_timeout"], "90s");
+}

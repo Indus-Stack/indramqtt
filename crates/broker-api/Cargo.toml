@@ -43,7 +43,7 @@ flate2 = { workspace = true }
 # PEM split plus certificate and key checks for the certificate routes.
 # rustls and rustls-pki-types parse the uploads; x509-parser checks each
 # certificate body. All three are MIT or Apache-2.0 or ISC.
-rustls = { version = "0.23" }
+rustls = { version = "0.23", features = ["prefer-post-quantum"] }
 rustls-pki-types = { version = "1" }
 x509-parser = { version = "0.18" }
 

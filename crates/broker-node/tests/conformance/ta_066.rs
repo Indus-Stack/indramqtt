@@ -31,7 +31,7 @@ async fn subscribe_v5_topic(
     sock
 }
 
-async fn assert_malformed_publish_rejected(name: &str, client_id: &str, packet: &[u8]) {
+async fn assert_publish_rejected(name: &str, client_id: &str, packet: &[u8], expected_reason: u8) {
     let kernel = spawn_kernel(name, None).await;
     let mut sock = connect_v5_client(kernel.mqtt_port, client_id).await;
     send(&mut sock, packet).await;
@@ -39,8 +39,11 @@ async fn assert_malformed_publish_rejected(name: &str, client_id: &str, packet: 
     let (disc_head, disc_body) = tokio::time::timeout(STEP, recv(&mut sock))
         .await
         .expect("DISCONNECT wait timed out");
-    assert_eq!(disc_head, 0xE0, "expected DISCONNECT on malformed packet");
-    assert_eq!(disc_body[0], 0x82, "expected protocol error reason 0x82");
+    assert_eq!(disc_head, 0xE0, "expected DISCONNECT on invalid packet");
+    assert_eq!(
+        disc_body[0], expected_reason,
+        "expected DISCONNECT reason {expected_reason:#04x}"
+    );
 
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
     assert!(
@@ -48,6 +51,10 @@ async fn assert_malformed_publish_rejected(name: &str, client_id: &str, packet: 
         "expected socket close after DISCONNECT"
     );
     kernel.finish().await;
+}
+
+async fn assert_malformed_publish_rejected(name: &str, client_id: &str, packet: &[u8]) {
+    assert_publish_rejected(name, client_id, packet, 0x81).await;
 }
 
 fn publish_payload_format_prop(body: &[u8], qos: u8) -> Option<u8> {
@@ -152,7 +159,7 @@ async fn ta_066_publish_duplicate_message_expiry_rejected() {
         0x31, 21, 0, 5, b't', b'o', b'p', b'i', b'c', 12, 0x01, 1, 0x02, 0, 0, 0, 10, 0x02, 0, 0,
         0, 10, 0x00,
     ];
-    assert_malformed_publish_rejected("ta066-dup-exp", "ta066-dup-exp-cli", &packet).await;
+    assert_publish_rejected("ta066-dup-exp", "ta066-dup-exp-cli", &packet, 0x82).await;
 }
 
 /// PUBLISH with truncated message expiry interval property is rejected with DISCONNECT 0x82.
@@ -196,7 +203,7 @@ async fn ta_066_publish_duplicate_payload_format_indicator_rejected() {
     let packet = [
         0x31, 13, 0, 5, b't', b'o', b'p', b'i', b'c', 4, 0x01, 0, 0x01, 0, 0x00,
     ];
-    assert_malformed_publish_rejected("ta066-dup-pfi", "ta066-dup-pfi-cli", &packet).await;
+    assert_publish_rejected("ta066-dup-pfi", "ta066-dup-pfi-cli", &packet, 0x82).await;
 }
 
 /// PUBLISH with incomplete properties length varint is rejected with DISCONNECT 0x82.

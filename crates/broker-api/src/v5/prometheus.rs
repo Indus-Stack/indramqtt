@@ -64,16 +64,22 @@ impl PrometheusStore {
     /// Seed from the registry snapshot and persist later mutations.
     pub fn from_registry(registry: &Arc<ConfigRegistry>) -> Self {
         let store = Self::new();
-        *store
+        store.seed_from_registry(registry);
+        store
+    }
+
+    /// Attach the registry and replace the current settings with its
+    /// snapshot, in place on the same instance.
+    pub fn seed_from_registry(&self, registry: &Arc<ConfigRegistry>) {
+        *self
             .inner
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) =
             registry.snapshot().prometheus.clone();
-        *store
+        *self
             .registry
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(registry));
-        store
     }
 
     /// Snapshot the current settings.

@@ -177,6 +177,10 @@ function generateConnectorsJson() {
 
   const items = [];
   for (const k of kinds) {
+    if (k.state === 'test-only' || k.rawState === 'test-only') {
+      continue;
+    }
+
     const matchingFiles = connectorFiles.filter((f) => {
       const stem = f.replace(/\.md$/, '');
       const normStem = stem.replace(/-/g, '_');
@@ -184,10 +188,6 @@ function generateConnectorsJson() {
     });
     if (matchingFiles.length === 0) {
       throw new Error(`Kind ${k.kind} has no matching page in docs/connectors`);
-    }
-
-    if (k.state === 'test-only' || k.rawState === 'test-only') {
-      continue;
     }
 
     let chosenFile;

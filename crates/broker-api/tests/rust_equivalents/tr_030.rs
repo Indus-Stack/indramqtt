@@ -76,6 +76,7 @@ async fn tr_030_get_configs_all_roots_match_key_queries() {
         "alarm",
         "dashboard",
         "global_zone",
+        "rule_engine",
     ];
     assert_eq!(
         all_map.len(),

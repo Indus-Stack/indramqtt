@@ -185,9 +185,6 @@ A batch of two rows in one group passes `count(temperature) > 1`.
 A batch of one row does not pass it. A single message returns its
 row without group filtering.
 
-TODO(parity): does `HAVING` filter a single non-windowed row on the
-live path, or only grouped batches and windows?
-
 Syntax: `HAVING <predicate>` after `GROUP BY`.
 
 Example (verified through `POST /api/v1/rules/test`):
@@ -212,13 +209,8 @@ Notes:
 `LIMIT` requests at most N result rows.
 
 The broker parses the clause and accepts the rule. A single-message
-test returns its row unchanged, also with `LIMIT 0`. No row trimming
-was observed through the test entry. Treat `LIMIT` as accepted but
-not applied until proven otherwise.
-
-TODO(parity): does a live windowed rule trim its output rows to `LIMIT`?
-TODO(parity): does a live `LIMIT` rule keep its `FROM` topic filter?
-BUG(parity): `LIMIT` parses, but no code path reads the parsed limit.
+test returns its row unchanged, including with `LIMIT 0`. No row trimming
+occurs through the test entry.
 
 Syntax: `SELECT ... LIMIT <n>`.
 

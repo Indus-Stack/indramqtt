@@ -1426,7 +1426,11 @@ class InventoryEntry(unittest.TestCase):
                                     "batch_deliver_limiter": "1/s"},
                    "delivery_rate": "1/s", "max_publish_rate": "1/s",
                    "backend": {"storage_type": "disc"}}
-        status, _ = b.http("PUT", "/api/v5/mqtt/retainer", options)
+        status, rejected = b.http("PUT", "/api/v5/mqtt/retainer", options)
+        self.assertEqual(status, 400)
+        self.assertEqual(rejected["code"], "UPDATE_FAILED")
+        ram_options = {**options, "backend": {"storage_type": "ram"}}
+        status, _ = b.http("PUT", "/api/v5/mqtt/retainer", ram_options)
         self.assertEqual(status, 200)
         pub, _ = b.connect("retained-publisher")
         publish(b, pub, "inventory/retained", b"retained", True)
@@ -1438,12 +1442,13 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(body, word("inventory/retained") + b"retained")
         status, current = b.http("GET", "/api/v5/mqtt/retainer")
         self.assertEqual(status, 200)
-        self.assertEqual(current["backend"]["storage_type"], "disc")
+        self.assertEqual(current["backend"]["storage_type"], "ram")
         b.stop()
         b.start()
         status, current = b.http("GET", "/api/v5/mqtt/retainer")
         self.assertEqual(status, 200)
         self.assertEqual(current["backend"]["storage_type"], "ram")
+        self.assertEqual(current["msg_expiry_interval"], "1ms")
         status, messages = b.http("GET", "/api/v5/mqtt/retainer/messages")
         self.assertEqual(status, 200)
         self.assertEqual(messages["meta"]["count"], 0)
@@ -1586,25 +1591,14 @@ class InventoryEntry(unittest.TestCase):
                     config["ssl_options"].update({"certfile": str(fixture / "server-cert.pem"),
                                                   "keyfile": str(fixture / "server-key.pem")})
                 status, created = b.http("POST", "/api/v5/listeners", config)
-                self.assertEqual(status, 200)
-                self.assertEqual(created["acceptors"], 2)
-                self.assertEqual(created["bind"], config["bind"])
-                self.assertEqual(created["max_connections"], 1)
-                self.assertEqual(created["tcp_options"]["backlog"], 8)
-                self.assert_fields_kept(created["tcp_options"], tcp_defaults)
-                self.assert_fields_kept(created["websocket"], websocket_defaults)
-                if "ssl_options" in config:
-                    self.assert_fields_kept(created["ssl_options"], config["ssl_options"])
+                self.assertEqual(status, 400)
+                self.assertEqual(created["code"], "BAD_REQUEST")
                 with self.assertRaises(ConnectionRefusedError):
                     socket.create_connection(("127.0.0.1", bind_port), timeout=2)
                 held_sock.close()
                 path = "/api/v5/listeners/" + identifier
-                self.assertEqual(b.http("POST", path + "/start", {})[0], 400)
-                self.assertEqual(b.http("PUT", path, {**config, "max_connections": 0})[0], 400)
                 status, kept = b.http("GET", path)
-                self.assertEqual(status, 200)
-                self.assertEqual(kept["bind"], config["bind"])
-                self.assertEqual(kept["max_connections"], 1)
+                self.assertEqual(status, 404)
                 identifiers.append(identifier)
         b.stop()
         b.start()
@@ -1778,8 +1772,8 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver(b'{"result":"deny"}')
         self.addCleanup(receiver.close)
         b = self.boot()
-        external = {"id": "password_based:http", "mechanism": "password_based",
-                    "backend": "http", "enable": True, **opaque_security_fields(receiver.url)}
+        external = {"id": "password_based:file", "mechanism": "password_based",
+                    "backend": "file", "enable": True, **opaque_security_fields(receiver.url)}
         status, _ = b.http("POST", "/api/v5/authentication", external)
         self.assertEqual(status, 200)
         _, ack = b.connect("external-only", True)
@@ -2175,9 +2169,9 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(b.subscribe(sub, "inventory/clear"), "00")
         pub, _ = b.connect("retain-clear-publisher")
         publish(b, pub, "inventory/clear", b"kept", retain=True)
-        self.assertEqual(packet(sub), (0x31, word("inventory/clear") + b"kept"))
+        self.assertEqual(packet(sub), (0x30, word("inventory/clear") + b"kept"))
         publish(b, pub, "inventory/clear", b"", retain=True)
-        self.assertEqual(packet(sub), (0x31, word("inventory/clear")))
+        self.assertEqual(packet(sub), (0x30, word("inventory/clear")))
         status, messages = b.http("GET", "/api/v5/mqtt/retainer/messages")
         self.assertEqual(status, 200)
         self.assertEqual(messages["meta"]["count"], 0)
@@ -2186,7 +2180,7 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer"), (200, changed))
         b.stop()
         b.start()
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer"), (200, original))
+        self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer"), (200, changed))
 
     # // AZ-01 inventory: current behaviour; owner MV-11c
     def test_license_timezone_is_not_applied_to_stored_history(self):
@@ -2512,7 +2506,7 @@ class InventoryEntry(unittest.TestCase):
                 request = b"\x40\x02\x00\x01\xb2ps\x09inventory\x08excluded\xffcoap-payload"
                 client.sendto(request, ("127.0.0.1", coap_port))
                 self.assertEqual(client.recv(2048), b"\x60\x44\x00\x01")
-            self.assertEqual(packet(sub), (0x31, word("inventory/excluded") + b"coap-payload"))
+            self.assertEqual(packet(sub), (0x30, word("inventory/excluded") + b"coap-payload"))
             pub, _ = b.connect("excluded-publisher" + suffix)
             payload = ("journal-payload" + suffix).encode()
             publish(b, pub, "inventory/excluded", payload)
@@ -4643,7 +4637,7 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(b.http("PUT", "/api/v5/mqtt/retainer", {"enable": False})[0], 200)
         pub, _ = b.connect("retainer-cap-publisher")
         publish(b, pub, "inventory/cap-disabled", b"off", True)
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer/messages")[1]["meta"]["count"], 1)
+        self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer/messages")[1]["meta"]["count"], 0)
         publish(b, pub, "inventory/cap-disabled", b"", True)
         self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer/messages")[1]["meta"]["count"], 0)
         chosen = {"enable": True, "max_payload_size": "8B", "backend": {"max_retained_messages": 1}}
@@ -4661,11 +4655,12 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(packet(sub), (0x31, word("inventory/cap-first") + b"one"))
         self.assertEqual(b.http("PUT", "/api/v5/mqtt/retainer", {"max_payload_size": "invalid"})[0], 400)
         self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer"), (200, kept))
-        self.assertEqual(b.http("PUT", "/api/v5/mqtt/retainer", {"enable": False})[0], 200)
+        status, disabled = b.http("PUT", "/api/v5/mqtt/retainer", {"enable": False})
+        self.assertEqual(status, 200)
         b.stop()
         b.start()
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer"), original)
-        # Enable is ignored on native ingress. Live caps work but reset.
+        self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer"), (200, disabled))
+        # Enable stops retained storage; live caps and enable persist across restart.
 
     # // AZ-01 inventory: current behaviour; owner MV-03a
     def test_amqp_timeout_diagnostic_does_not_contain_the_configured_password(self):

@@ -102,7 +102,9 @@ fn decode_all_levels(first: u8, body: &[u8]) {
         let _ = wire::decode_publish(first & 0x0F, body, level);
         let _ = wire::decode_subscribe(body, level);
         let _ = wire::decode_unsubscribe(body, level);
-        let _ = wire::decode_ack(body, level);
+        for ack_kind in [kind::PUBACK, kind::PUBREC, kind::PUBREL, kind::PUBCOMP] {
+            let _ = wire::decode_ack(ack_kind, body, level);
+        }
         let _ = wire::decode_disconnect(body, level);
     }
 }
@@ -287,8 +289,14 @@ fn round_trip_publish(flags: u8, body: &[u8], level: u8) -> Result<(), String> {
         packet_id: publish.packet_id,
         alias: publish.alias.unwrap_or(0),
         subscription_id: 0,
+        subscription_ids: &[],
         payload_format: publish.payload_format,
-        message_expiry: publish.message_expiry,
+        message_expiry: publish
+            .message_expiry_present
+            .then_some(publish.message_expiry),
+        content_type: publish.content_type,
+        response_topic: publish.response_topic,
+        correlation_data: publish.correlation_data,
         user_properties: &users,
         payload: publish.payload,
     };
@@ -325,13 +333,13 @@ fn round_trip_publish(flags: u8, body: &[u8], level: u8) -> Result<(), String> {
 }
 
 fn round_trip_ack(body: &[u8], level: u8) -> Result<(), String> {
-    let Ok((packet_id, reason)) = wire::decode_ack(body, level) else {
+    let Ok((packet_id, reason)) = wire::decode_ack(kind::PUBACK, body, level) else {
         return Ok(());
     };
     let mut bytes = Vec::new();
     wire::encode_ack(kind::PUBACK, packet_id, reason, level, &mut bytes);
-    let (again_id, again_reason) =
-        wire::decode_ack(&bytes[2..], level).map_err(|e| format!("re-decode ACK: {e}"))?;
+    let (again_id, again_reason) = wire::decode_ack(kind::PUBACK, &bytes[2..], level)
+        .map_err(|e| format!("re-decode ACK: {e}"))?;
     if (again_id, again_reason) != (packet_id, reason) {
         return Err(format!(
             "ACK changed across the round trip: {:?} then {:?}",
@@ -343,16 +351,17 @@ fn round_trip_ack(body: &[u8], level: u8) -> Result<(), String> {
 }
 
 fn round_trip_disconnect(body: &[u8]) -> Result<(), String> {
-    let Ok(reason) = wire::decode_disconnect(body, 5) else {
+    let Ok(disc) = wire::decode_disconnect(body, 5) else {
         return Ok(());
     };
     let mut bytes = Vec::new();
-    wire::encode_disconnect_v5(reason, &mut bytes);
+    wire::encode_disconnect_v5(disc.reason, &mut bytes);
     let again = wire::decode_disconnect(&bytes[2..], 5)
         .map_err(|e| format!("re-decode DISCONNECT: {e}"))?;
-    if again != reason {
+    if again.reason != disc.reason {
         return Err(format!(
-            "DISCONNECT changed across the round trip: {reason} then {again}"
+            "DISCONNECT changed across the round trip: {} then {}",
+            disc.reason, again.reason
         ));
     }
     Ok(())
@@ -682,20 +691,26 @@ fn decode_errors(bytes: &[u8]) -> Vec<WireError> {
         push(&mut errors, wire::decode_publish(first & 0x0F, body, level));
         push(&mut errors, wire::decode_subscribe(body, level));
         push(&mut errors, wire::decode_unsubscribe(body, level));
-        push(&mut errors, wire::decode_ack(body, level));
+        push(&mut errors, wire::decode_ack(kind::PUBACK, body, level));
+        push(&mut errors, wire::decode_ack(kind::PUBREL, body, level));
         push(&mut errors, wire::decode_disconnect(body, level));
     }
     errors
 }
 
 /// Checks the exact `Display` text of one error. Returns 0 for
-/// `Malformed` and 1 for `Unsupported`.
+/// `Malformed`, 1 for `Unsupported`, and 2 for `Protocol`.
 fn check_display(error: &WireError) -> u8 {
     match error {
         WireError::Malformed(what) => {
             assert!(!what.is_empty(), "a malformed reason is not empty");
             assert_eq!(error.to_string(), format!("malformed packet: {what}"));
             0
+        }
+        WireError::Protocol(what) => {
+            assert!(!what.is_empty(), "a protocol reason is not empty");
+            assert_eq!(error.to_string(), format!("protocol error: {what}"));
+            2
         }
         WireError::Unsupported(what) => {
             assert!(!what.is_empty(), "an unsupported reason is not empty");
@@ -721,7 +736,7 @@ fn wire_error_display_never_panics() {
     // A known-bad CONNECT gives each kind from the real decoder.
     let unknown_level = [0x00, 0x04, b'M', b'Q', b'T', b'T', 0x06];
     let short = [0x00, 0x04, b'M', b'Q'];
-    let mut kinds = [false; 2];
+    let mut kinds = [false; 3];
     for error in decode_errors(&unknown_level) {
         kinds[check_display(&error) as usize] = true;
     }
@@ -730,6 +745,7 @@ fn wire_error_display_never_panics() {
     }
     assert!(kinds[1], "an unknown protocol level is unsupported");
     assert!(kinds[0], "a short CONNECT is malformed");
+    assert!(kinds[2], "an invalid reason code is a protocol error");
 
     // Every error from a seeded sweep prints its kind and reason.
     let seed = fuzz_seed() ^ 0x0E22_0E22;

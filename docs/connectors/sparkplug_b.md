@@ -71,7 +71,6 @@ Target MQTT broker URL for Sparkplug B frames.
 - Range: URL starting with `mqtt://`
 - Default: none (required by management API builder)
 - Missing-value behaviour: returns HTTP status 400 naming `mqtt_url`
-- Code reference: `crates/broker-connectors-enterprise/src/sparkplug_b.rs:1469, 1531-1543; crates/broker-api/src/v5/action_sinks.rs:3396-3402`
 
 The setting specifies the destination broker URL. Only plain `mqtt://` is accepted. An `mqtts://` value returns HTTP status 400.
 
@@ -119,7 +118,6 @@ Client identifier for MQTT transport connections.
 - Range: non-empty string
 - Default: `indra-spb-<pid>` derived from process id
 - Missing-value behaviour: defaults to `indra-spb-<pid>` when absent; returns HTTP status 400 when empty
-- Code reference: `crates/broker-connectors-enterprise/src/sparkplug_b.rs:1334-1337, 1473, 1545-1550; crates/broker-api/src/v5/action_sinks.rs:3403-3410`
 
 The setting specifies the client identifier. An absent value defaults to `indra-spb-<pid>`. An empty value returns HTTP status 400.
 
@@ -168,7 +166,6 @@ Namespace guard for Sparkplug B action topics.
 - Range: path starting with `spBv1.0/` without `+` or `#` and without empty segments
 - Default: none (accepts every Sparkplug topic)
 - Missing-value behaviour: an absent value accepts every topic; a topic outside the prefix returns an error
-- Code reference: `crates/broker-connectors-enterprise/src/sparkplug_b.rs:1450, 1513-1524, 1682-1689; crates/broker-api/src/v5/action_sinks.rs:2017-2030, 3411-3420`
 
 The setting specifies the namespace prefix on the action. It must start with `spBv1.0/`. It must contain no `+` or `#` characters and no empty segments. An absent value accepts every Sparkplug topic. A topic outside the prefix returns an error.
 

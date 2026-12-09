@@ -57,9 +57,6 @@ The call takes one argument. A number or a boolean renders as plain
 text. An array or an object renders as JSON text. A null value reads
 as null. A wrong argument count reads as null.
 
-TODO(parity): the rendering of a nested array or object is open. The
-broker renders it as JSON text.
-
 Signature: `str(<v>)`.
 
 Example (verified through `POST /api/v1/rules/test`):
@@ -122,9 +119,6 @@ The call takes one argument. The broker encodes the string as UTF-16LE
 bytes and returns those bytes as base64 text. An empty string reads as
 `""`. A null value reads as null. A wrong argument count reads as null.
 
-TODO(parity): the wire form of a UTF-16LE value is open. The broker
-returns base64 text.
-
 Signature: `str_utf16_le(<v>)`.
 
 Example (verified through `POST /api/v1/rules/test`):
@@ -156,9 +150,6 @@ The call takes one argument. `true` and `false` stay. The numbers `1`
 and `0` convert. The texts `true`, `false`, `1` and `0` convert. Letter
 case and surrounding spaces do not change the result. Every other value
 reads as null. A wrong argument count reads as null.
-
-TODO(parity): the full truthiness table is open. The broker accepts
-only the values above.
 
 Signature: `bool(<v>)`.
 

@@ -16,8 +16,8 @@ pub(crate) mod reauth;
 use super::enhanced_auth::{self, ConnectAuthOutcome, StepAuthOutcome};
 
 use super::{
-    decode_session_binding_full, detach, handle_inbound_frame_with, merge_egress_batch,
-    BindRequest, BindWill, Shared,
+    detach, handle_inbound_frame_with, merge_egress_batch, protocol_v5, BindRequest, BindWill,
+    SessionBindingV5, Shared, MAX_BINDING_V5_SECTION_LEN, MAX_V5_BIND_STRING, MAX_V5_BIND_USERS,
 };
 use async_trait::async_trait;
 use broker_protocol::wire::{self, kind, ConnackProperties, PublishOut, WireError};
@@ -27,7 +27,7 @@ use bytes::{Bytes, BytesMut};
 use futures::{Sink, Stream};
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -199,19 +199,21 @@ impl broker_api::v5::listeners::ListenerController for NativeListenerController 
                         cacertfile: conf.tls.cacertfile.clone(),
                         fail_if_no_peer_cert: conf.tls.fail_if_no_peer_cert,
                     },
+                    conf.tls.post_quantum,
                 )
                 .map_err(|e| e.to_string())?,
             ),
             "wss" => Some(
                 load_tls_config(
-                    &conf.wss.cert_file,
-                    &conf.wss.key_file,
+                    &record.cert_file,
+                    &record.key_file,
                     &TlsClientAuth {
                         verify_peer: conf.wss.verify == "verify_peer",
                         legacy_verify: conf.wss.verify_client_cert,
                         cacertfile: conf.wss.cacertfile.clone(),
                         fail_if_no_peer_cert: conf.wss.fail_if_no_peer_cert,
                     },
+                    conf.wss.post_quantum,
                 )
                 .map_err(|e| e.to_string())?,
             ),
@@ -243,6 +245,7 @@ impl broker_api::v5::listeners::ListenerController for NativeListenerController 
                 listener,
                 tls,
                 conf.wss.path.clone(),
+                conf.wss.max_frame_size,
                 max,
                 count.clone(),
                 shared,
@@ -250,6 +253,7 @@ impl broker_api::v5::listeners::ListenerController for NativeListenerController 
             ("ws", _) => tokio::spawn(serve_native_ws(
                 listener,
                 conf.ws.path.clone(),
+                conf.ws.max_frame_size,
                 max,
                 count.clone(),
                 shared,
@@ -409,6 +413,7 @@ pub(super) fn load_tls_config(
     cert_file: &str,
     key_file: &str,
     client_auth: &TlsClientAuth,
+    pqc_mode: broker_config::PqcMode,
 ) -> Result<Arc<rustls::ServerConfig>, Box<dyn std::error::Error + Send + Sync>> {
     use rustls::pki_types::pem::PemObject as _;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -427,9 +432,13 @@ pub(super) fn load_tls_config(
         .next()
         .transpose()?
         .ok_or_else(|| format!("no private key in {key_file}"))?;
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let builder = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?;
+    let provider = broker_config::build_crypto_provider(pqc_mode);
+    let builder = match pqc_mode {
+        broker_config::PqcMode::Required => rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])?,
+        _ => rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?,
+    };
     if !client_auth.verify_on() {
         let config = builder.with_no_client_auth().with_single_cert(certs, key)?;
         return Ok(Arc::new(config));
@@ -467,6 +476,35 @@ pub(super) struct PeerCert {
     /// Verified PSK identity of the connection, if the handshake
     /// used PSK. The bind carries it as the username.
     pub psk_identity: Option<String>,
+    /// Negotiated TLS key exchange group name, if over TLS.
+    pub tls_kx_group: Option<String>,
+    /// Whether the negotiated TLS key exchange used post-quantum hybrid/ML-KEM.
+    pub tls_pqc: Option<bool>,
+}
+
+fn record_tls_handshake(
+    shared: &Shared,
+    conn: &rustls::ServerConnection,
+    peer_cert: &mut PeerCert,
+) {
+    if let Some(group) = conn.negotiated_key_exchange_group() {
+        let kx_name = format!("{:?}", group.name());
+        let is_pqc = broker_config::is_pqc_kx_group(group.name());
+        shared.metrics.inc_tls_handshake(&kx_name, is_pqc);
+        peer_cert.tls_kx_group = Some(kx_name);
+        peer_cert.tls_pqc = Some(is_pqc);
+    }
+}
+
+fn stamp_tls_info(shared: &Shared, request: &BindRequest, peer_cert: &PeerCert) {
+    if peer_cert.tls_kx_group.is_none() && peer_cert.tls_pqc.is_none() {
+        return;
+    }
+    let tenant = request_tenant(shared, request);
+    if let Some(session) = shared.sessions.get_in_tenant(&tenant, &request.client_id) {
+        *session.tls_kx_group.write() = peer_cert.tls_kx_group.clone();
+        *session.tls_pqc.write() = peer_cert.tls_pqc;
+    }
 }
 
 /// Pulls CN, subject and SANs from the leaf peer certificate.
@@ -501,6 +539,8 @@ fn peer_cert_fields(certs: Option<&[rustls::pki_types::CertificateDer<'_>]>) -> 
             subject: None,
             sans: Vec::new(),
             psk_identity: None,
+            tls_kx_group: None,
+            tls_pqc: None,
         };
     }
     subject.truncate(MAX_NATIVE_CERT_FIELD_LEN);
@@ -536,6 +576,8 @@ fn peer_cert_fields(certs: Option<&[rustls::pki_types::CertificateDer<'_>]>) -> 
         subject: Some(subject),
         sans,
         psk_identity: None,
+        tls_kx_group: None,
+        tls_pqc: None,
     }
 }
 
@@ -586,7 +628,8 @@ pub(super) async fn serve_native_mqtts(
                         return;
                     }
                 };
-            let peer_cert = peer_cert_fields(tls.get_ref().1.peer_certificates());
+            let mut peer_cert = peer_cert_fields(tls.get_ref().1.peer_certificates());
+            record_tls_handshake(&shared, tls.get_ref().1, &mut peer_cert);
             if let Err(e) = run_connection(
                 tls,
                 peer.ip().to_string(),
@@ -1028,15 +1071,42 @@ const WS_WRITE_BUFFER_BYTES: usize = 8 * 1024;
 /// The broker then closes the connection.
 const MAX_WS_PINGS_WITHOUT_BINARY: u32 = 32;
 
-/// Builds the WebSocket bound config for one cap.
-/// The frame bound matches the MQTT packet bound, so one peer cannot
-/// grow memory past the configured `session.max_packet_size`.
-fn ws_bound_config(cap: usize) -> WebSocketConfig {
+/// Maximum MQTT fixed header overhead in bytes (1 byte packet type/flags + up to 4 bytes remaining length varint).
+const MQTT_FIXED_HEADER_MAX_BYTES: usize = 5;
+/// Multiplier for derived WebSocket frame and message bounds relative to `max_packet_size + 5`.
+const DERIVED_WS_FRAME_MULTIPLIER: usize = 2;
+/// Supported MQTT WebSocket subprotocol tokens in server preference order.
+/// Case-insensitive `mqtt` matches always return canonical lowercase `mqtt`.
+const SUPPORTED_WS_SUBPROTOCOLS: [&str; 6] = [
+    "mqtt",
+    "mqttv3.1",
+    "mqttv3.1.1",
+    "mqtt-v3",
+    "mqtt-v3.1.1",
+    "mqtt-v5",
+];
+
+/// Computes the effective WebSocket frame and message bound in bytes.
+/// Uses `configured_max_frame_size` when non-zero; otherwise derives `2 * (packet_cap + 5)`.
+fn effective_ws_frame_bound(packet_cap: usize, configured_max_frame_size: usize) -> usize {
+    if configured_max_frame_size > 0 {
+        configured_max_frame_size
+    } else {
+        packet_cap
+            .saturating_add(MQTT_FIXED_HEADER_MAX_BYTES)
+            .saturating_mul(DERIVED_WS_FRAME_MULTIPLIER)
+    }
+}
+
+/// Builds the WebSocket bound config for one MQTT packet cap and optional
+/// explicit `max_frame_size` (`0` derives `2 * (packet_cap + 5)`).
+fn ws_bound_config(packet_cap: usize, configured_max_frame_size: usize) -> WebSocketConfig {
+    let bound = effective_ws_frame_bound(packet_cap, configured_max_frame_size);
     WebSocketConfig {
         write_buffer_size: WS_WRITE_BUFFER_BYTES,
-        max_write_buffer_size: cap,
-        max_message_size: Some(cap),
-        max_frame_size: Some(cap),
+        max_write_buffer_size: bound.max(WS_WRITE_BUFFER_BYTES + 1),
+        max_message_size: Some(bound),
+        max_frame_size: Some(bound),
         accept_unmasked_frames: false,
         ..WebSocketConfig::default()
     }
@@ -1255,26 +1325,29 @@ fn ws_upgrade_answer(
     if !ws_origin_allowed(req.headers(), opts) {
         return Err(ws_error_response(403, "Origin not allowed"));
     }
-    let wants_mqtt = req
+    let offered: Vec<&str> = req
         .headers()
-        .get("Sec-WebSocket-Protocol")
-        .and_then(|value| value.to_str().ok())
-        .map(|value| {
-            value
-                .split(',')
-                .any(|token| token.trim().eq_ignore_ascii_case("mqtt"))
-        })
-        .unwrap_or(false);
-    if !wants_mqtt {
+        .get_all("Sec-WebSocket-Protocol")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .collect();
+    let Some(selected) = SUPPORTED_WS_SUBPROTOCOLS.iter().find_map(|&supported| {
+        offered
+            .iter()
+            .copied()
+            .find(|token| token.eq_ignore_ascii_case(supported))
+            .map(|token| if supported == "mqtt" { "mqtt" } else { token })
+    }) else {
         return Err(ws_error_response(400, "mqtt subprotocol required"));
-    }
+    };
+    let header_value = http::HeaderValue::from_str(selected)
+        .map_err(|_| ws_error_response(400, "invalid subprotocol"))?;
     *resolved_ip = resolve_ws_client_ip(req.headers(), peer_ip, opts);
-    #[allow(clippy::expect_used)]
-    resp.headers_mut().insert(
-        "Sec-WebSocket-Protocol",
-        // INVARIANT: Static header value "mqtt" is valid ASCII and never fails to parse.
-        "mqtt".parse().expect("static header parses"),
-    );
+    resp.headers_mut()
+        .insert("Sec-WebSocket-Protocol", header_value);
     Ok(resp)
 }
 
@@ -1295,6 +1368,7 @@ fn ws_upgrade_answer(
 pub(super) async fn serve_native_ws(
     listener: TcpListener,
     path: String,
+    max_frame_size: usize,
     max_connections: Option<u32>,
     count: Arc<AtomicU64>,
     shared: Shared,
@@ -1316,6 +1390,7 @@ pub(super) async fn serve_native_ws(
         let shared = shared.clone();
         let path = path.clone();
         let cap = packet_cap(&shared);
+        let ws_frame_bound = effective_ws_frame_bound(cap, max_frame_size);
         let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
         let accepted_at = Instant::now();
         tokio::spawn(async move {
@@ -1329,7 +1404,7 @@ pub(super) async fn serve_native_ws(
                     |req: &Request, resp: Response| {
                         ws_upgrade_answer(req, &path, &ws_opts, peer.ip(), &mut resolved_ip, resp)
                     },
-                    Some(ws_bound_config(cap)),
+                    Some(ws_bound_config(cap, max_frame_size)),
                 ),
             )
             .await
@@ -1350,7 +1425,7 @@ pub(super) async fn serve_native_ws(
             // The upgrade passed. The read cap ends here, so MQTT
             // bytes never count against it.
             ws.get_mut().release();
-            let io = WsIo::new(ws, cap);
+            let io = WsIo::new(ws, ws_frame_bound);
             if let Err(e) = run_connection(
                 io,
                 resolved_ip,
@@ -1384,6 +1459,7 @@ pub(super) async fn serve_native_wss(
     listener: TcpListener,
     config: Arc<rustls::ServerConfig>,
     path: String,
+    max_frame_size: usize,
     max_connections: Option<u32>,
     count: Arc<AtomicU64>,
     shared: Shared,
@@ -1407,6 +1483,7 @@ pub(super) async fn serve_native_wss(
         let acceptor = acceptor.clone();
         let path = path.clone();
         let cap = packet_cap(&shared);
+        let ws_frame_bound = effective_ws_frame_bound(cap, max_frame_size);
         let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
         let accepted_at = Instant::now();
         tokio::spawn(async move {
@@ -1429,7 +1506,8 @@ pub(super) async fn serve_native_wss(
                         return;
                     }
                 };
-            let peer_cert = peer_cert_fields(tls.get_ref().1.peer_certificates());
+            let mut peer_cert = peer_cert_fields(tls.get_ref().1.peer_certificates());
+            record_tls_handshake(&shared, tls.get_ref().1, &mut peer_cert);
             let ws_opts = load_ws_handshake_options(&shared, "wss:default");
             let mut resolved_ip = peer.ip().to_string();
             let mut ws = match tokio::time::timeout(
@@ -1439,7 +1517,7 @@ pub(super) async fn serve_native_wss(
                     |req: &Request, resp: Response| {
                         ws_upgrade_answer(req, &path, &ws_opts, peer.ip(), &mut resolved_ip, resp)
                     },
-                    Some(ws_bound_config(cap)),
+                    Some(ws_bound_config(cap, max_frame_size)),
                 ),
             )
             .await
@@ -1463,7 +1541,7 @@ pub(super) async fn serve_native_wss(
             // The upgrade passed. The read cap ends here, so MQTT
             // bytes never count against it.
             ws.get_mut().release();
-            let io = WsIo::new(ws, cap);
+            let io = WsIo::new(ws, ws_frame_bound);
             if let Err(e) = run_connection(
                 io,
                 resolved_ip,
@@ -1590,6 +1668,10 @@ struct WsIo<S> {
     /// A pong is in the sink and the flush did not end yet.
     /// An idle connection has no MQTT write that flushes it.
     pong_unflushed: bool,
+    /// Pending WebSocket close frame (for example code `1009` on oversized frames).
+    pending_close: Option<tokio_tungstenite::tungstenite::protocol::CloseFrame<'static>>,
+    /// A close frame was queued into the sink and still needs flushing.
+    close_unflushed: bool,
 }
 
 impl<S> WsIo<S> {
@@ -1603,6 +1685,8 @@ impl<S> WsIo<S> {
             pending_pong: None,
             pings_since_binary: 0,
             pong_unflushed: false,
+            pending_close: None,
+            close_unflushed: false,
         }
     }
 }
@@ -1646,6 +1730,32 @@ where
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         let this = &mut *self;
+        if let Some(frame) = this.pending_close.take() {
+            match ws_poll_send(
+                Pin::new(&mut this.inner),
+                cx,
+                Message::Close(Some(frame.clone())),
+            ) {
+                Poll::Ready(Ok(())) => this.close_unflushed = true,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => {
+                    this.pending_close = Some(frame);
+                    return Poll::Pending;
+                }
+            }
+        }
+        if this.close_unflushed {
+            match Pin::new(&mut this.inner).poll_flush(cx) {
+                Poll::Ready(_) => {
+                    this.close_unflushed = false;
+                    return Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionAborted,
+                        "websocket frame or message too large",
+                    )));
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
         // The pong of an idle connection goes out on the read path.
         if let Some(payload) = this.pending_pong.take() {
             match ws_poll_send(
@@ -1682,6 +1792,40 @@ where
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(None) => return Poll::Ready(Ok(())),
                 Poll::Ready(Some(Err(e))) => {
+                    if matches!(
+                        e,
+                        tokio_tungstenite::tungstenite::Error::Capacity(
+                            tokio_tungstenite::tungstenite::error::CapacityError::MessageTooLong { .. }
+                        )
+                    ) {
+                        let frame = tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                            code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Size,
+                            reason: std::borrow::Cow::Borrowed("message too large"),
+                        };
+                        match ws_poll_send(
+                            Pin::new(&mut this.inner),
+                            cx,
+                            Message::Close(Some(frame.clone())),
+                        ) {
+                            Poll::Ready(Ok(())) => match Pin::new(&mut this.inner).poll_flush(cx) {
+                                Poll::Ready(_) => {
+                                    return Poll::Ready(Err(std::io::Error::new(
+                                        std::io::ErrorKind::ConnectionAborted,
+                                        "websocket frame or message too large",
+                                    )));
+                                }
+                                Poll::Pending => {
+                                    this.close_unflushed = true;
+                                    return Poll::Pending;
+                                }
+                            },
+                            Poll::Ready(Err(send_err)) => return Poll::Ready(Err(send_err)),
+                            Poll::Pending => {
+                                this.pending_close = Some(frame);
+                                return Poll::Pending;
+                            }
+                        }
+                    }
                     return Poll::Ready(Err(std::io::Error::new(
                         std::io::ErrorKind::ConnectionAborted,
                         format!("websocket read failed: {e}"),
@@ -1850,8 +1994,14 @@ struct NativeSink {
     out: parking_lot::Mutex<Vec<u8>>,
     /// Negotiated protocol level (4 until CONNECT is decoded).
     level: AtomicU8,
+    /// Client Maximum Packet Size from v5 CONNECT (0 means no limit).
+    client_max_packet_size: AtomicU32,
+    /// Client Request Problem Information flag from v5 CONNECT (default true).
+    request_problem_info: AtomicBool,
     /// Set when a frame told the connection to close after the write.
     close: AtomicBool,
+    /// Set when the close is an abnormal termination (e.g. authz deny) so LWT fires.
+    close_abnormal: AtomicBool,
     /// Set when the kernel accepted the bind.
     accepted: AtomicBool,
     /// Pending initial enhanced-auth method/data to embed in v5 CONNACK.
@@ -1863,7 +2013,10 @@ impl NativeSink {
         Self {
             out: parking_lot::Mutex::new(Vec::new()),
             level: AtomicU8::new(4),
+            client_max_packet_size: AtomicU32::new(0),
+            request_problem_info: AtomicBool::new(true),
             close: AtomicBool::new(false),
+            close_abnormal: AtomicBool::new(false),
             accepted: AtomicBool::new(false),
             pending_connack_auth: parking_lot::Mutex::new(None),
         }
@@ -1901,16 +2054,21 @@ impl NativeSink {
                         ..ConnackProperties::default()
                     };
                     if let Some(v5) = v5.as_ref() {
-                        props.session_expiry =
-                            (v5.granted_expiry >= 1).then_some(v5.granted_expiry);
+                        props.session_expiry = v5.expiry_clamped.then_some(v5.granted_expiry);
                         props.receive_maximum =
                             (v5.server_recv_max >= 1).then_some(v5.server_recv_max);
                         props.maximum_packet_size =
                             (v5.server_max_pkt >= 1).then_some(v5.server_max_pkt);
+                        props.assigned_client_id = v5.assigned_client_id.as_deref();
                         props.reason_string = (!v5.reason.is_empty()).then_some(v5.reason.as_str());
                         props.user_properties = &v5.user_properties;
                     }
-                    wire::encode_connack_v5(present, reason, &props, &mut out);
+                    let max_pkt = if reason != 0 {
+                        self.client_max_packet_size.load(Ordering::Relaxed)
+                    } else {
+                        0
+                    };
+                    wire::encode_connack_v5_bounded(present, reason, &props, max_pkt, &mut out);
                 } else {
                     wire::encode_connack(present, connack_return_code(reason), &mut out);
                 }
@@ -1920,12 +2078,22 @@ impl NativeSink {
                     FrameEffect::Close
                 }
             }
-            _ => encode_frame(frame, level, &mut out),
+            _ => encode_frame_with(
+                frame,
+                level,
+                self.client_max_packet_size.load(Ordering::Relaxed),
+                self.request_problem_info.load(Ordering::Relaxed),
+                &mut out,
+            ),
         };
         match effect {
             FrameEffect::None => {}
             FrameEffect::Accepted => self.accepted.store(true, Ordering::Relaxed),
             FrameEffect::Close => self.close.store(true, Ordering::Relaxed),
+            FrameEffect::CloseAbnormal => {
+                self.close_abnormal.store(true, Ordering::Relaxed);
+                self.close.store(true, Ordering::Relaxed);
+            }
         }
     }
 
@@ -1954,6 +2122,8 @@ enum FrameEffect {
     Accepted,
     /// Close the socket after the bytes are written.
     Close,
+    /// Close the socket abnormally after the bytes are written (fires LWT).
+    CloseAbnormal,
 }
 
 /// Converts a Unix expiry time in seconds to a local deadline. A zero or
@@ -1988,9 +2158,12 @@ struct PublishOutMeta<'a> {
     retain: bool,
     dup: bool,
     alias: u16,
-    subscription_id: u32,
+    subscription_ids: Vec<u32>,
     payload_format: u8,
-    message_expiry: u32,
+    message_expiry: Option<u32>,
+    content_type: Option<&'a str>,
+    response_topic: Option<&'a str>,
+    correlation_data: Option<&'a [u8]>,
     users: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -2008,9 +2181,13 @@ pub(crate) fn encoded_publish_out_len(frame: &BrokerFrame, level: u8) -> Option<
             topic: publish.topic,
             packet_id: publish.packet_id,
             alias: publish.alias,
-            subscription_id: publish.subscription_id,
+            subscription_id: 0,
+            subscription_ids: &publish.subscription_ids,
             payload_format: publish.payload_format,
             message_expiry: publish.message_expiry,
+            content_type: publish.content_type,
+            response_topic: publish.response_topic,
+            correlation_data: publish.correlation_data,
             user_properties: &publish.users,
             payload: &frame.payload,
         },
@@ -2021,7 +2198,7 @@ pub(crate) fn encoded_publish_out_len(frame: &BrokerFrame, level: u8) -> Option<
     Some(out.len())
 }
 
-fn decode_publish_out(meta: &[u8]) -> Option<PublishOutMeta<'_>> {
+fn decode_publish_out<'a>(meta: &'a [u8]) -> Option<PublishOutMeta<'a>> {
     if meta.len() < 7 {
         return None;
     }
@@ -2039,9 +2216,12 @@ fn decode_publish_out(meta: &[u8]) -> Option<PublishOutMeta<'_>> {
         retain: meta[base + 3] != 0,
         dup: meta[base + 4] != 0,
         alias: 0,
-        subscription_id: 0,
+        subscription_ids: Vec::new(),
         payload_format: 0,
-        message_expiry: 0,
+        message_expiry: None,
+        content_type: None,
+        response_topic: None,
+        correlation_data: None,
         users: Vec::new(),
     };
     let mut rest = &meta[head..];
@@ -2059,7 +2239,10 @@ fn decode_publish_out(meta: &[u8]) -> Option<PublishOutMeta<'_>> {
     if rest.len() < 4 {
         return None;
     }
-    parsed.subscription_id = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]);
+    let first_sub_id = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]);
+    if first_sub_id != 0 && first_sub_id <= broker_router::MAX_SUBSCRIPTION_ID {
+        parsed.subscription_ids.push(first_sub_id);
+    }
     rest = &rest[4..];
     if rest.is_empty() {
         return Some(parsed);
@@ -2071,14 +2254,14 @@ fn decode_publish_out(meta: &[u8]) -> Option<PublishOutMeta<'_>> {
     let presence = rest[1];
     match presence {
         0 => {
-            parsed.message_expiry = 0;
+            parsed.message_expiry = None;
             rest = &rest[2..];
         }
         1 => {
             if rest.len() < 6 {
                 return None;
             }
-            parsed.message_expiry = u32::from_be_bytes([rest[2], rest[3], rest[4], rest[5]]);
+            parsed.message_expiry = Some(u32::from_be_bytes([rest[2], rest[3], rest[4], rest[5]]));
             rest = &rest[6..];
         }
         _ => return None,
@@ -2107,13 +2290,79 @@ fn decode_publish_out(meta: &[u8]) -> Option<PublishOutMeta<'_>> {
         parsed.users.push((key, value));
     }
     if !rest.is_empty() {
+        let take_opt = |buf: &mut &'a [u8]| -> Option<Option<&'a [u8]>> {
+            if buf.is_empty() {
+                return None;
+            }
+            let presence = buf[0];
+            *buf = &buf[1..];
+            match presence {
+                0 => Some(None),
+                1 => {
+                    if buf.len() < 2 {
+                        return None;
+                    }
+                    let len = usize::from(u16::from_be_bytes([buf[0], buf[1]]));
+                    *buf = &buf[2..];
+                    if buf.len() < len {
+                        return None;
+                    }
+                    let slice = &buf[..len];
+                    *buf = &buf[len..];
+                    Some(Some(slice))
+                }
+                _ => None,
+            }
+        };
+        if let Some(bytes) = take_opt(&mut rest)? {
+            parsed.content_type = Some(std::str::from_utf8(bytes).ok()?);
+        }
+        if let Some(bytes) = take_opt(&mut rest)? {
+            parsed.response_topic = Some(std::str::from_utf8(bytes).ok()?);
+        }
+        if let Some(bytes) = take_opt(&mut rest)? {
+            parsed.correlation_data = Some(bytes);
+        }
+        if rest.len() < 2 {
+            return None;
+        }
+        let extra_cnt = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
+        rest = &rest[2..];
+        if extra_cnt >= crate::v5_props::MAX_PUBLISH_V5_SUB_IDS || rest.len() < extra_cnt * 4 {
+            return None;
+        }
+        for _ in 0..extra_cnt {
+            let id = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]);
+            rest = &rest[4..];
+            if id != 0
+                && id <= broker_router::MAX_SUBSCRIPTION_ID
+                && parsed.subscription_ids.len() < crate::v5_props::MAX_PUBLISH_V5_SUB_IDS
+            {
+                parsed.subscription_ids.push(id);
+            }
+        }
+    }
+    if !rest.is_empty() {
         return None;
     }
     Some(parsed)
 }
 
 /// Encodes one kernel frame as MQTT bytes for the client.
+#[cfg(test)]
 fn encode_frame(frame: &BrokerFrame, level: u8, out: &mut Vec<u8>) -> FrameEffect {
+    encode_frame_with(frame, level, 0, true, out)
+}
+
+/// Encodes one kernel frame with the negotiated v5 packet size and problem-info
+/// settings for the connection.
+fn encode_frame_with(
+    frame: &BrokerFrame,
+    level: u8,
+    client_max_packet_size: u32,
+    request_problem_info: bool,
+    out: &mut Vec<u8>,
+) -> FrameEffect {
     let meta = &frame.metadata[..];
     match frame.header.opcode {
         OpCode::PublishOut => {
@@ -2128,9 +2377,13 @@ fn encode_frame(frame: &BrokerFrame, level: u8, out: &mut Vec<u8>) -> FrameEffec
                     topic: publish.topic,
                     packet_id: publish.packet_id,
                     alias: publish.alias,
-                    subscription_id: publish.subscription_id,
+                    subscription_id: 0,
+                    subscription_ids: &publish.subscription_ids,
                     payload_format: publish.payload_format,
                     message_expiry: publish.message_expiry,
+                    content_type: publish.content_type,
+                    response_topic: publish.response_topic,
+                    correlation_data: publish.correlation_data,
                     user_properties: &publish.users,
                     payload: &frame.payload,
                 },
@@ -2157,14 +2410,20 @@ fn encode_frame(frame: &BrokerFrame, level: u8, out: &mut Vec<u8>) -> FrameEffec
                     ..ConnackProperties::default()
                 };
                 if let Some(v5) = v5.as_ref() {
-                    props.session_expiry = (v5.granted_expiry >= 1).then_some(v5.granted_expiry);
+                    props.session_expiry = v5.expiry_clamped.then_some(v5.granted_expiry);
                     props.receive_maximum = (v5.server_recv_max >= 1).then_some(v5.server_recv_max);
                     props.maximum_packet_size =
                         (v5.server_max_pkt >= 1).then_some(v5.server_max_pkt);
+                    props.assigned_client_id = v5.assigned_client_id.as_deref();
                     props.reason_string = (!v5.reason.is_empty()).then_some(v5.reason.as_str());
                     props.user_properties = &v5.user_properties;
                 }
-                wire::encode_connack_v5(present, reason, &props, out);
+                let max_pkt = if reason != 0 {
+                    client_max_packet_size
+                } else {
+                    0
+                };
+                wire::encode_connack_v5_bounded(present, reason, &props, max_pkt, out);
             } else {
                 wire::encode_connack(present, connack_return_code(reason), out);
             }
@@ -2179,7 +2438,17 @@ fn encode_frame(frame: &BrokerFrame, level: u8, out: &mut Vec<u8>) -> FrameEffec
                 return FrameEffect::Close;
             }
             let packet_id = u16::from_be_bytes([meta[0], meta[1]]);
-            wire::encode_suback(packet_id, &meta[2..], level, out);
+            if level == 5 {
+                wire::encode_suback_v5(
+                    packet_id,
+                    &meta[2..],
+                    &wire::ProblemInfo::default(),
+                    request_problem_info,
+                    out,
+                );
+            } else {
+                wire::encode_suback(packet_id, &meta[2..], level, out);
+            }
             FrameEffect::None
         }
         OpCode::UnsubAckOut => {
@@ -2187,7 +2456,17 @@ fn encode_frame(frame: &BrokerFrame, level: u8, out: &mut Vec<u8>) -> FrameEffec
                 return FrameEffect::Close;
             }
             let packet_id = u16::from_be_bytes([meta[0], meta[1]]);
-            wire::encode_unsuback(packet_id, &meta[2..], level, out);
+            if level == 5 {
+                wire::encode_unsuback_v5(
+                    packet_id,
+                    &meta[2..],
+                    &wire::ProblemInfo::default(),
+                    request_problem_info,
+                    out,
+                );
+            } else {
+                wire::encode_unsuback(packet_id, &meta[2..], level, out);
+            }
             FrameEffect::None
         }
         OpCode::PubAckOut | OpCode::PubRecOut | OpCode::PubRelOut | OpCode::PubCompOut => {
@@ -2202,7 +2481,18 @@ fn encode_frame(frame: &BrokerFrame, level: u8, out: &mut Vec<u8>) -> FrameEffec
                 OpCode::PubRelOut => kind::PUBREL,
                 _ => kind::PUBCOMP,
             };
-            wire::encode_ack(packet_kind, packet_id, reason, level, out);
+            if level == 5 {
+                wire::encode_ack_v5(
+                    packet_kind,
+                    packet_id,
+                    reason,
+                    &wire::ProblemInfo::default(),
+                    request_problem_info,
+                    out,
+                );
+            } else {
+                wire::encode_ack(packet_kind, packet_id, reason, level, out);
+            }
             FrameEffect::None
         }
         OpCode::ConnClose => {
@@ -2213,7 +2503,11 @@ fn encode_frame(frame: &BrokerFrame, level: u8, out: &mut Vec<u8>) -> FrameEffec
                     wire::encode_disconnect_v5(*reason, out);
                 }
             }
-            FrameEffect::Close
+            if meta.first() == Some(&0x87) {
+                FrameEffect::CloseAbnormal
+            } else {
+                FrameEffect::Close
+            }
         }
         _ => FrameEffect::None,
     }
@@ -2236,6 +2530,9 @@ struct Conn {
     connected: bool,
     keepalive: Option<Duration>,
     peer: String,
+    /// Session Expiry Interval from CONNECT (seconds). 0 means the
+    /// session ends at disconnect; nonzero retains state past reconnect.
+    session_expiry: u32,
     /// Set by the kernel when it orders the close of this connection (a
     /// denial with `deny_action = disconnect`). Packets that are already
     /// in the read buffer are not handled after that.
@@ -2320,6 +2617,14 @@ fn bind_request(
     // bind carries the value authentication checks.
     // A PSK bind keeps accepted behavior.
     // It never grants a session by username.
+    let (client_id, client_id_assigned) =
+        if let Some(id) = cert_identity_value(peer_as_clientid, peer_cert) {
+            (id, false)
+        } else if connect.client_id.is_empty() && connect.clean_start && connect.level >= 4 {
+            (generate_auto_client_id(), true)
+        } else {
+            (connect.client_id, false)
+        };
     let username = peer_cert
         .psk_identity
         .clone()
@@ -2328,13 +2633,13 @@ fn bind_request(
         .or(scram_user)
         .or_else(|| {
             if is_jwt && password.is_some() {
-                Some(connect.client_id.clone())
+                Some(client_id.clone())
             } else {
                 None
             }
         });
     BindRequest {
-        client_id: cert_identity_value(peer_as_clientid, peer_cert).unwrap_or(connect.client_id),
+        client_id,
         clean_start: connect.clean_start,
         keepalive_secs: connect.keepalive,
         username,
@@ -2350,6 +2655,12 @@ fn bind_request(
             qos: will.qos,
             retain: will.retain,
             will_delay_interval: will.will_delay_interval,
+            payload_format: will.payload_format,
+            message_expiry: will.message_expiry,
+            content_type: will.content_type,
+            response_topic: will.response_topic,
+            correlation_data: will.correlation_data,
+            user_properties: will.user_properties,
         }),
         cert_cn: peer_cert.cn.clone(),
         cert_subject: peer_cert.subject.clone(),
@@ -2364,18 +2675,207 @@ fn bind_request(
             .as_ref()
             .and_then(|p| p.maximum_packet_size)
             .unwrap_or(0),
+        request_problem_info: props
+            .as_ref()
+            .and_then(|p| p.request_problem_info)
+            .is_none_or(|v| v != 0),
         user_properties: props.map(|p| p.user_properties.into_iter().collect()),
         listener: listener.to_string(),
         enhanced_auth_verified: false,
         pending_acls: None,
+        client_id_assigned,
     }
+}
+
+/// Generate a unique server-assigned client identifier (`indra-auto-<uuid-v4>`)
+/// for empty-ID CONNECT packets with clean start (`[MQTT-3.1.3-6]`, `[MQTT-3.1.3-7]`).
+pub(crate) fn generate_auto_client_id() -> String {
+    static FALLBACK_SEQ: AtomicU64 = AtomicU64::new(1);
+    let mut bytes = [0u8; 16];
+    if openssl::rand::rand_bytes(&mut bytes).is_err() {
+        let seq = FALLBACK_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        bytes[..8].copy_from_slice(&nanos.to_be_bytes());
+        bytes[8..].copy_from_slice(&seq.to_be_bytes());
+    }
+    // Set RFC 4122 version 4 and variant 1 bits.
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "indra-auto-{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3],
+        bytes[4], bytes[5],
+        bytes[6], bytes[7],
+        bytes[8], bytes[9],
+        bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+    )
+}
+
+/// Encode one binding v5 payload, or return `None` when a field exceeds its bound.
+pub(crate) fn encode_binding_v5_payload(v5: &SessionBindingV5) -> Option<Vec<u8>> {
+    if v5.reason.len() > MAX_V5_BIND_STRING || v5.user_properties.len() > MAX_V5_BIND_USERS {
+        return None;
+    }
+    for (k, v) in &v5.user_properties {
+        if k.is_empty() || k.len() > MAX_V5_BIND_STRING || v.len() > MAX_V5_BIND_STRING {
+            return None;
+        }
+    }
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&v5.server_recv_max.to_be_bytes());
+    payload.extend_from_slice(&v5.server_max_pkt.to_be_bytes());
+    payload.extend_from_slice(&v5.granted_expiry.to_be_bytes());
+    payload.extend_from_slice(&(v5.reason.len() as u16).to_be_bytes());
+    payload.extend_from_slice(v5.reason.as_bytes());
+    payload.extend_from_slice(&(v5.user_properties.len() as u16).to_be_bytes());
+    for (k, v) in &v5.user_properties {
+        payload.extend_from_slice(&(k.len() as u16).to_be_bytes());
+        payload.extend_from_slice(k.as_bytes());
+        payload.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        payload.extend_from_slice(v.as_bytes());
+    }
+    payload.push(u8::from(v5.expiry_clamped));
+    if let Some(assigned) = v5.assigned_client_id.as_deref() {
+        if assigned.is_empty() || assigned.len() > MAX_V5_BIND_STRING {
+            return None;
+        }
+        payload.extend_from_slice(&(assigned.len() as u16).to_be_bytes());
+        payload.extend_from_slice(assigned.as_bytes());
+    }
+    if payload.len() > MAX_BINDING_V5_SECTION_LEN {
+        return None;
+    }
+    Some(payload)
+}
+
+/// Decode one binding v5 payload back into its fields. Returns `None` on
+/// truncation or out-of-bound values.
+fn decode_binding_v5_payload(payload: &[u8]) -> Option<SessionBindingV5> {
+    if payload.len() < 2 + 4 + 4 + 2 + 2 {
+        return None;
+    }
+    let server_recv_max = u16::from_be_bytes([payload[0], payload[1]]);
+    let server_max_pkt = u32::from_be_bytes([payload[2], payload[3], payload[4], payload[5]]);
+    let granted_expiry = u32::from_be_bytes([payload[6], payload[7], payload[8], payload[9]]);
+    let reason_len = u16::from_be_bytes([payload[10], payload[11]]) as usize;
+    if reason_len > MAX_V5_BIND_STRING || payload.len() < 14 + reason_len {
+        return None;
+    }
+    let reason = std::str::from_utf8(&payload[12..12 + reason_len])
+        .ok()?
+        .to_string();
+    let base = 12 + reason_len;
+    let user_count = u16::from_be_bytes([payload[base], payload[base + 1]]) as usize;
+    if user_count > MAX_V5_BIND_USERS {
+        return None;
+    }
+    let mut cursor = &payload[base + 2..];
+    let mut user_properties = Vec::with_capacity(user_count);
+    for _ in 0..user_count {
+        let (key, tail) = take_binding_v5_string(cursor)?;
+        let (value, tail) = take_binding_v5_string(tail)?;
+        if key.is_empty() {
+            return None;
+        }
+        user_properties.push((key, value));
+        cursor = tail;
+    }
+    if cursor.is_empty() {
+        return None;
+    }
+    let expiry_clamped = cursor[0] != 0;
+    let tail = &cursor[1..];
+    let assigned_client_id = if tail.is_empty() {
+        None
+    } else {
+        let (id, rest) = take_binding_v5_string(tail)?;
+        if id.is_empty() || !rest.is_empty() {
+            return None;
+        }
+        Some(id)
+    };
+    Some(SessionBindingV5 {
+        granted_expiry,
+        expiry_clamped,
+        server_recv_max,
+        server_max_pkt,
+        reason,
+        user_properties,
+        assigned_client_id,
+    })
+}
+
+/// Take one length-prefixed UTF-8 string off the front of a binding v5 cursor.
+fn take_binding_v5_string(cursor: &[u8]) -> Option<(String, &[u8])> {
+    if cursor.len() < 2 {
+        return None;
+    }
+    let len = u16::from_be_bytes([cursor[0], cursor[1]]) as usize;
+    if len > MAX_V5_BIND_STRING || cursor.len() < 2 + len {
+        return None;
+    }
+    let text = std::str::from_utf8(&cursor[2..2 + len]).ok()?;
+    Some((text.to_string(), &cursor[2 + len..]))
+}
+
+/// Decode a `SessionBinding` reply frame's metadata, including its optional v5 section.
+pub(crate) fn decode_session_binding_full(
+    meta: &[u8],
+) -> Option<(u64, bool, u8, u16, Option<SessionBindingV5>)> {
+    if meta.len() == 10 || meta.len() == 12 {
+        if meta.len() < 10 {
+            return None;
+        }
+        let session_id = u64::from_be_bytes(meta[0..8].try_into().ok()?);
+        let present = match meta[8] {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        let alias_max = if meta.len() == 12 {
+            protocol_v5::decode_alias_maximum(&meta[10..12]).unwrap_or(protocol_v5::NO_TOPIC_ALIAS)
+        } else {
+            protocol_v5::NO_TOPIC_ALIAS
+        };
+        return Some((session_id, present, meta[9], alias_max, None));
+    }
+    if meta.len() < 12 + 2 {
+        return None;
+    }
+    let session_id = u64::from_be_bytes(meta[0..8].try_into().ok()?);
+    let present = match meta[8] {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let rc = meta[9];
+    let alias_max =
+        protocol_v5::decode_alias_maximum(&meta[10..12]).unwrap_or(protocol_v5::NO_TOPIC_ALIAS);
+    let v5_len = u16::from_be_bytes([meta[meta.len() - 2], meta[meta.len() - 1]]) as usize;
+    if v5_len > MAX_BINDING_V5_SECTION_LEN || meta.len() < 12 + v5_len + 2 {
+        return None;
+    }
+    let start = meta.len() - 2 - v5_len;
+    if start != 12 {
+        return None;
+    }
+    let v5 = decode_binding_v5_payload(&meta[12..12 + v5_len])?;
+    Some((session_id, present, rc, alias_max, Some(v5)))
 }
 
 /// The metadata of a `PublishIn` frame for one decoded PUBLISH.
 fn publish_in_meta(publish: &wire::Publish<'_>, level: u8) -> Vec<u8> {
     let topic = publish.topic.as_bytes();
+    let has_ext = publish.content_type.is_some()
+        || publish.response_topic.is_some()
+        || publish.correlation_data.is_some();
     let has_props = publish.payload_format != 0
         || publish.message_expiry != 0
+        || publish.message_expiry_present
+        || has_ext
         || !publish.user_properties.is_empty();
     let mut meta = Vec::with_capacity(2 + topic.len() + 5 + 2 + 7);
     meta.extend_from_slice(&(topic.len() as u16).to_be_bytes());
@@ -2386,7 +2886,13 @@ fn publish_in_meta(publish: &wire::Publish<'_>, level: u8) -> Vec<u8> {
     meta.push(u8::from(publish.dup));
     if level == 5 && has_props {
         meta.extend_from_slice(&publish.alias.unwrap_or(0).to_be_bytes());
-        meta.push(publish.payload_format);
+        let format_byte = (publish.payload_format & 0x01)
+            | if publish.message_expiry_present {
+                0x02
+            } else {
+                0
+            };
+        meta.push(format_byte);
         meta.extend_from_slice(&publish.message_expiry.to_be_bytes());
         meta.extend_from_slice(&(publish.user_properties.len() as u16).to_be_bytes());
         for (key, value) in &publish.user_properties {
@@ -2394,6 +2900,19 @@ fn publish_in_meta(publish: &wire::Publish<'_>, level: u8) -> Vec<u8> {
             meta.extend_from_slice(key.as_bytes());
             meta.extend_from_slice(&(value.len() as u16).to_be_bytes());
             meta.extend_from_slice(value.as_bytes());
+        }
+        if has_ext {
+            let push_opt = |dst: &mut Vec<u8>, opt: Option<&[u8]>| match opt {
+                Some(b) => {
+                    dst.push(1u8);
+                    dst.extend_from_slice(&(b.len() as u16).to_be_bytes());
+                    dst.extend_from_slice(b);
+                }
+                None => dst.push(0u8),
+            };
+            push_opt(&mut meta, publish.content_type.map(str::as_bytes));
+            push_opt(&mut meta, publish.response_topic.map(str::as_bytes));
+            push_opt(&mut meta, publish.correlation_data);
         }
     } else if let Some(alias) = publish.alias {
         // The alias section alone. An alias of 0 stays in the frame,
@@ -2568,6 +3087,7 @@ where
         connected: false,
         keepalive: None,
         peer,
+        session_expiry: 0,
         closing: None,
         auth_method: None,
         reauth: None,
@@ -2608,10 +3128,10 @@ where
                     Ok(0) | Err(_) => break Stop::Abnormal,
                     Ok(_) => {}
                 }
-                last_packet = Instant::now();
                 let drained = drain_inbound(
                     &mut inbuf,
                     &mut conn,
+                    &mut last_packet,
                     &shared,
                     &tx,
                     &sink,
@@ -2641,7 +3161,11 @@ where
                         // 3.1.1 client gets no packet. The close stays
                         // abnormal, so the will still fires.
                         if conn.connected && conn.level == 5 {
-                            wire::encode_disconnect_v5(0x82, &mut sink.out.lock());
+                            let rc = match reason {
+                                WireError::Malformed(_) => 0x81,
+                                WireError::Protocol(_) | WireError::Unsupported(_) => 0x82,
+                            };
+                            wire::encode_disconnect_v5(rc, &mut sink.out.lock());
                             let _ = flush(&sink, &mut io).await;
                         }
                         break Stop::Abnormal;
@@ -2667,7 +3191,14 @@ where
                     .is_some_and(|deadline| now >= deadline)
                     || conn.auth_expiry.is_some_and(|deadline| now >= deadline);
                 if expired_auth && conn.level == 5 {
-                    wire::encode_disconnect_v5(reauth::RC_NOT_AUTHORIZED, &mut sink.out.lock());
+                    // [MQTT-3.14.0-1]: never send DISCONNECT before CONNACK.
+                    if conn.connected {
+                        wire::encode_disconnect_v5(reauth::RC_NOT_AUTHORIZED, &mut sink.out.lock());
+                    } else {
+                        wire::encode_connack_v5(
+                            false, reauth::RC_NOT_AUTHORIZED, &ConnackProperties::default(), &mut sink.out.lock(),
+                        );
+                    }
                     let _ = flush(&sink, &mut io).await;
                 }
                 break Stop::Abnormal;
@@ -2677,6 +3208,9 @@ where
             break Stop::Abnormal;
         }
         if sink.close.load(Ordering::Relaxed) {
+            if sink.close_abnormal.load(Ordering::Relaxed) {
+                break Stop::Abnormal;
+            }
             break Stop::Clean;
         }
     };
@@ -2768,6 +3302,7 @@ fn collect_egress(
 async fn drain_inbound(
     inbuf: &mut BytesMut,
     conn: &mut Conn,
+    last_packet: &mut Instant,
     shared: &Shared,
     tx: &tokio::sync::mpsc::UnboundedSender<BrokerFrame>,
     sink: &NativeSink,
@@ -2818,7 +3353,17 @@ async fn drain_inbound(
                 false
             };
             if is_v5 {
-                wire::encode_disconnect_v5(0x95, &mut sink.out.lock());
+                // [MQTT-3.14.0-1]: never send DISCONNECT before CONNACK.
+                if conn.connected {
+                    wire::encode_disconnect_v5(0x95, &mut sink.out.lock());
+                } else {
+                    wire::encode_connack_v5(
+                        false,
+                        0x95,
+                        &ConnackProperties::default(),
+                        &mut sink.out.lock(),
+                    );
+                }
             }
             return Ok(Some(Stop::Abnormal));
         }
@@ -2827,6 +3372,7 @@ async fn drain_inbound(
             return Ok(None);
         }
         let packet = inbuf.split_to(header.packet_len()).freeze();
+        *last_packet = Instant::now();
         let body = packet.slice(header.header_len..);
         if !conn.connected && conn.pending_connect.is_some() {
             if header.kind == kind::DISCONNECT {
@@ -2836,7 +3382,7 @@ async fn drain_inbound(
             }
             if header.kind != kind::AUTH {
                 enhanced_auth::pending_table().remove(conn.conn_id);
-                return Err(WireError::Malformed(
+                return Err(WireError::Protocol(
                     "expected AUTH during initial authentication",
                 ));
             }
@@ -2884,6 +3430,7 @@ async fn drain_inbound(
                     if sink.accepted.load(Ordering::Relaxed) {
                         conn.connected = true;
                         conn.closing = shared.conns.closing_flag(conn.conn_id);
+                        stamp_tls_info(shared, &request, peer_cert);
                     } else {
                         return Ok(Some(Stop::Clean));
                     }
@@ -2900,30 +3447,33 @@ async fn drain_inbound(
                 }
             }
         }
-        if !conn.connected && header.kind == kind::AUTH {
-            // Behaviour 8: AUTH during the initial CONNECT authentication
-            // is a protocol error. The client gets a CONNACK with 0x82.
-            wire::decode_auth(&body, 5)?;
-            let props = ConnackProperties::default();
-            wire::encode_connack_v5(
-                false,
-                reauth::RC_BAD_AUTH_METHOD,
-                &props,
-                &mut sink.out.lock(),
-            );
-            return Ok(Some(Stop::Clean));
-        }
         if !conn.connected && header.kind != kind::CONNECT {
-            return Err(WireError::Malformed("first packet is not CONNECT"));
+            return Err(WireError::Protocol("first packet is not CONNECT"));
         }
         let frame = match header.kind {
             kind::CONNECT => {
                 if conn.connected || !conn.client_id.is_empty() {
-                    return Err(WireError::Malformed("second CONNECT"));
+                    return Err(WireError::Protocol("second CONNECT"));
                 }
                 let connect = match wire::decode_connect(&body) {
                     Ok(connect) => connect,
-                    Err(WireError::Malformed("duplicate will delay interval")) => {
+                    Err(WireError::Unsupported("protocol level")) => {
+                        wire::encode_connack(false, 0x01, &mut sink.out.lock());
+                        return Ok(Some(Stop::Clean));
+                    }
+                    Err(WireError::Protocol("duplicate will delay interval"))
+                    | Err(WireError::Protocol("authentication data without a method")) => {
+                        wire::encode_connack_v5(
+                            false,
+                            0x82,
+                            &ConnackProperties::default(),
+                            &mut sink.out.lock(),
+                        );
+                        return Ok(Some(Stop::Clean));
+                    }
+                    Err(WireError::Protocol("invalid will topic"))
+                        if body.len() >= 7 && &body[2..6] == b"MQTT" && body[6] == 5 =>
+                    {
                         wire::encode_connack_v5(
                             false,
                             0x82,
@@ -2945,10 +3495,36 @@ async fn drain_inbound(
                 };
                 conn.level = if connect.level == 5 { 5 } else { 4 };
                 sink.level.store(conn.level, Ordering::Relaxed);
+                sink.client_max_packet_size.store(
+                    if conn.level == 5 {
+                        connect
+                            .properties
+                            .as_ref()
+                            .and_then(|p| p.maximum_packet_size)
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    },
+                    Ordering::Relaxed,
+                );
+                sink.request_problem_info.store(
+                    conn.level != 5
+                        || connect
+                            .properties
+                            .as_ref()
+                            .and_then(|p| p.request_problem_info)
+                            .is_none_or(|v| v != 0),
+                    Ordering::Relaxed,
+                );
                 conn.auth_method = connect
                     .properties
                     .as_ref()
                     .and_then(|properties| properties.auth_method.clone());
+                conn.session_expiry = connect
+                    .properties
+                    .as_ref()
+                    .and_then(|properties| properties.session_expiry)
+                    .unwrap_or(0);
                 conn.keepalive = (connect.keepalive > 0)
                     .then(|| Duration::from_millis(u64::from(connect.keepalive) * 1500));
                 // The listener policy selects the certificate identity
@@ -3005,6 +3581,7 @@ async fn drain_inbound(
                         request.pending_acls = acls;
                         request.enhanced_auth_verified = true;
                         conn.auth_expiry = auth_expiry_instant(expires_at);
+                        *sink.pending_connack_auth.lock() = Some((conn.auth_method.clone(), None));
                     }
                     ConnectAuthOutcome::Continue { method, data } => {
                         wire::encode_auth(
@@ -3050,6 +3627,7 @@ async fn drain_inbound(
                 if sink.accepted.load(Ordering::Relaxed) {
                     conn.connected = true;
                     conn.closing = shared.conns.closing_flag(conn.conn_id);
+                    stamp_tls_info(shared, &request, peer_cert);
                 } else {
                     // Refused: the CONNACK with the reason is in the sink.
                     return Ok(Some(Stop::Clean));
@@ -3058,14 +3636,38 @@ async fn drain_inbound(
             }
             kind::PUBLISH => {
                 let publish = wire::decode_publish(header.flags, &body, conn.level)?;
+                if conn.level == 5
+                    && publish.user_properties.len() > crate::v5_props::MAX_PUBLISH_V5_USERS
+                {
+                    wire::encode_disconnect_v5(0x83, &mut sink.out.lock());
+                    return Ok(Some(Stop::Abnormal));
+                }
                 let meta = publish_in_meta(&publish, conn.level);
+                if meta.len() > crate::v5_props::MAX_PUBLISH_V5_SECTION_LEN {
+                    if conn.level == 5 {
+                        wire::encode_disconnect_v5(0x95, &mut sink.out.lock());
+                    }
+                    return Ok(Some(Stop::Abnormal));
+                }
                 let payload = body.slice_ref(publish.payload);
-                conn.frame(OpCode::PublishIn, meta, payload)
+                match conn.frame(OpCode::PublishIn, meta, payload) {
+                    Some(frame) => Some(frame),
+                    None => {
+                        if conn.level == 5 {
+                            wire::encode_disconnect_v5(0x95, &mut sink.out.lock());
+                        }
+                        return Ok(Some(Stop::Abnormal));
+                    }
+                }
             }
             kind::SUBSCRIBE => {
                 let subscribe = wire::decode_subscribe(&body, conn.level)?;
                 let meta = subscribe_in_meta(&conn.client_id, &subscribe, conn.level);
-                conn.frame(OpCode::SubscribeIn, meta, Bytes::new())
+                if meta.len() > u16::MAX as usize {
+                    conn.frame(OpCode::SubscribeIn, Vec::new(), Bytes::from(meta))
+                } else {
+                    conn.frame(OpCode::SubscribeIn, meta, Bytes::new())
+                }
             }
             kind::UNSUBSCRIBE => {
                 let unsubscribe = wire::decode_unsubscribe(&body, conn.level)?;
@@ -3073,7 +3675,7 @@ async fn drain_inbound(
                 conn.frame(OpCode::UnsubscribeIn, meta, Bytes::new())
             }
             kind::PUBACK | kind::PUBREC | kind::PUBREL | kind::PUBCOMP => {
-                let (packet_id, reason) = wire::decode_ack(&body, conn.level)?;
+                let (packet_id, reason) = wire::decode_ack(header.kind, &body, conn.level)?;
                 let mut meta = packet_id.to_be_bytes().to_vec();
                 if reason != 0 {
                     meta.push(reason);
@@ -3087,16 +3689,36 @@ async fn drain_inbound(
                 conn.frame(opcode, meta, Bytes::new())
             }
             kind::PINGREQ => {
+                if !body.is_empty() {
+                    return Err(WireError::Malformed("PINGREQ with a body"));
+                }
                 shared.metrics.inc_pingreq_received();
                 wire::encode_pingresp(&mut sink.out.lock());
                 shared.metrics.inc_pingresp_sent();
                 continue;
             }
             kind::DISCONNECT => {
-                let reason = wire::decode_disconnect(&body, conn.level)?;
+                let disconnect = wire::decode_disconnect(&body, conn.level)?;
+                let reason = disconnect.reason;
+                // TA-061: a client that connected with Session Expiry 0 may
+                // not upgrade to a non-zero expiry on DISCONNECT.
+                if conn.level == 5
+                    && conn.session_expiry == 0
+                    && disconnect.session_expiry.is_some_and(|v| v > 0)
+                {
+                    return Err(WireError::Protocol(
+                        "DISCONNECT session expiry overwrites CONNECT session expiry 0",
+                    ));
+                }
+                if let Some(new_expiry) = disconnect.session_expiry {
+                    conn.session_expiry = new_expiry;
+                }
                 let mut meta = conn.id_meta();
                 if conn.level == 5 {
                     meta.push(reason);
+                    if let Some(new_expiry) = disconnect.session_expiry {
+                        meta.extend_from_slice(&new_expiry.to_be_bytes());
+                    }
                 }
                 if let Some(frame) = conn.frame(OpCode::UnbindConnection, meta, Bytes::new()) {
                     let _ = handle_inbound_frame_with(frame, shared, tx, sink, bound, waker, None)
@@ -3218,12 +3840,12 @@ mod tests {
         assert_eq!(
             decode_publish_out(&meta)
                 .expect("identifier form")
-                .subscription_id,
-            7
+                .subscription_ids,
+            vec![7]
         );
         meta.extend_from_slice(&[1, 1, 0, 0, 0, 60, 0, 1, 0, 1, b'k', 0, 1, b'v']);
         let full = decode_publish_out(&meta).expect("property form");
-        assert_eq!((full.payload_format, full.message_expiry), (1, 60));
+        assert_eq!((full.payload_format, full.message_expiry), (1, Some(60)));
         assert_eq!(full.users, vec![(b"k".to_vec(), b"v".to_vec())]);
         // One more byte is not a known shape.
         meta.push(0);
@@ -3701,19 +4323,22 @@ mod tests {
         let cert = format!("{base}/server-cert.pem");
         let key = format!("{base}/server-key.pem");
         let off = TlsClientAuth::default();
-        assert!(super::load_tls_config(&cert, &key, &off).is_ok());
+        assert!(super::load_tls_config(&cert, &key, &off, broker_config::PqcMode::Hybrid).is_ok());
         let on = TlsClientAuth {
             verify_peer: true,
             cacertfile: format!("{base}/ca-cert.pem"),
             ..TlsClientAuth::default()
         };
-        assert!(super::load_tls_config(&cert, &key, &on).is_ok());
+        assert!(super::load_tls_config(&cert, &key, &on, broker_config::PqcMode::Hybrid).is_ok());
         let missing_ca = TlsClientAuth {
             verify_peer: true,
             cacertfile: "/nonexistent-ca.pem".to_string(),
             ..TlsClientAuth::default()
         };
-        assert!(super::load_tls_config(&cert, &key, &missing_ca).is_err());
+        assert!(
+            super::load_tls_config(&cert, &key, &missing_ca, broker_config::PqcMode::Hybrid)
+                .is_err()
+        );
     }
 
     /// Builds a small MQTT 3.1.1 CONNECT packet.
@@ -3778,6 +4403,7 @@ mod tests {
             serve_native_ws(
                 ws,
                 "/mqtt".to_string(),
+                0,
                 Some(1000),
                 Arc::new(AtomicU64::new(0)),
                 ws_shared,
@@ -4145,6 +4771,63 @@ mod tests {
             "the broker stays up"
         );
         let _ = fresh.close(None).await;
+    }
+
+    /// Native WebSocket upgrades normalize case-insensitive `mqtt` tokens to lowercase `mqtt`.
+    /// Legacy `mqttv3.1` stays selected only when the client offers no `mqtt` token.
+    #[tokio::test]
+    async fn ws_upgrade_normalizes_mqtt_subprotocol_to_lowercase() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let shared = test_shared();
+        let (_tcp_port, ws_port) = ws_test_listeners(shared).await;
+
+        for (offered, expected) in [
+            ("MQTT", "mqtt"),
+            ("MqTt", "mqtt"),
+            ("mqttv3.1, MQTT", "mqtt"),
+            ("mqttv3.1", "mqttv3.1"),
+        ] {
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", ws_port))
+                .await
+                .expect("tcp dials");
+            let request = format!(
+                "GET /mqtt HTTP/1.1\r\nHost: 127.0.0.1:{ws_port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: {offered}\r\n\r\n"
+            );
+            stream
+                .write_all(request.as_bytes())
+                .await
+                .expect("upgrade request writes");
+            let mut answer = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let mut byte = [0u8; 1];
+                    stream.read_exact(&mut byte).await.expect("upgrade byte");
+                    answer.extend_from_slice(&byte);
+                    if answer.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                    assert!(answer.len() <= 8192, "upgrade head stays bounded");
+                }
+            })
+            .await
+            .expect("upgrade head completes");
+            let head = String::from_utf8_lossy(&answer);
+            let status = head.lines().next().unwrap_or_default();
+            assert!(
+                status.starts_with("HTTP/1.1 101"),
+                "expected 101 for {offered}, got: {status}"
+            );
+            let selected = head
+                .lines()
+                .find_map(|line| {
+                    let (name, val) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("Sec-WebSocket-Protocol")
+                        .then(|| val.trim().to_string())
+                })
+                .unwrap_or_default();
+            assert_eq!(selected, expected, "subprotocol echo for {offered}");
+        }
     }
 
     /// An upgrade head past 8 KiB is refused. A normal upgrade
@@ -4633,8 +5316,13 @@ mod tests {
         let base = k1_05_dir().display().to_string();
         let cert = format!("{base}/server-cert.pem");
         let key = format!("{base}/server-key.pem");
-        let tls = super::load_tls_config(&cert, &key, &super::TlsClientAuth::default())
-            .expect("test TLS loads");
+        let tls = super::load_tls_config(
+            &cert,
+            &key,
+            &super::TlsClientAuth::default(),
+            broker_config::PqcMode::Hybrid,
+        )
+        .expect("test TLS loads");
         let tcp = Listener::bind("127.0.0.1:0").await.expect("tcp binds");
         let wss = Listener::bind("127.0.0.1:0").await.expect("wss binds");
         let tcp_port = tcp.local_addr().expect("tcp addr").port();
@@ -4649,6 +5337,7 @@ mod tests {
                 wss,
                 tls,
                 "/mqtt".to_string(),
+                0,
                 Some(1000),
                 Arc::new(AtomicU64::new(0)),
                 wss_shared,
@@ -5216,6 +5905,7 @@ mod tests {
             &k1_05_file("server-cert.pem"),
             &k1_05_file("server-key.pem"),
             &policy,
+            broker_config::PqcMode::Hybrid,
         )
         .expect("test TLS loads");
         tokio::spawn(async move {
@@ -5625,6 +6315,7 @@ mod tests {
             &k1_05_file("server-cert.pem"),
             &k1_05_file("server-key.pem"),
             &policy,
+            broker_config::PqcMode::Hybrid,
         )
         .expect("test TLS loads");
         tokio::spawn(async move {
@@ -5632,6 +6323,7 @@ mod tests {
                 listener,
                 config,
                 "/mqtt".to_string(),
+                0,
                 Some(1000),
                 Arc::new(AtomicU64::new(0)),
                 shared,
@@ -6606,14 +7298,17 @@ mod tests {
                 cacertfile: String::new(),
                 fail_if_no_peer_cert: false,
             };
-            let result = super::load_tls_config(&cert, &key, &policy);
+            let result =
+                super::load_tls_config(&cert, &key, &policy, broker_config::PqcMode::Hybrid);
             assert!(
                 result.is_err(),
                 "verification with no CA file must not load"
             );
         }
         let with_ca = k1_05_policy(false);
-        assert!(super::load_tls_config(&cert, &key, &with_ca).is_ok());
+        assert!(
+            super::load_tls_config(&cert, &key, &with_ca, broker_config::PqcMode::Hybrid).is_ok()
+        );
     }
 
     /// The listener controller refuses to start a secure listener with
@@ -7052,5 +7747,69 @@ mod tests {
         broker_protocol::wire::encode_varint(body.len() as u32, &mut packet);
         packet.extend_from_slice(&body);
         packet
+    }
+    #[tokio::test]
+    async fn request_problem_info_propagates_from_connect_to_bind_and_session() {
+        let make_connect = |cid: &str, rpi: Option<u8>| {
+            let mut body = vec![0x00, 0x04, b'M', b'Q', b'T', b'T', 0x05, 0x02, 0x00, 0x3C];
+            if let Some(flag) = rpi {
+                body.extend_from_slice(&[0x02, wire::prop::REQUEST_PROBLEM_INFO as u8, flag]);
+            } else {
+                body.push(0x00);
+            }
+            body.extend_from_slice(&(cid.len() as u16).to_be_bytes());
+            body.extend_from_slice(cid.as_bytes());
+            wire::decode_connect(&body).expect("CONNECT decodes")
+        };
+
+        let shared = test_shared();
+        let peer_cert = PeerCert::default();
+
+        // Request Problem Information = 0 persists as false on BindRequest and Session.
+        let req_false = bind_request(
+            make_connect("df31-rpi-0", Some(0)),
+            "127.0.0.1",
+            "tcp",
+            &peer_cert,
+            "disabled",
+            "disabled",
+        );
+        assert!(!req_false.request_problem_info);
+        let frame_0 = BrokerFrame::new(OpCode::BindConnection, 901, 1, Bytes::new(), Bytes::new())
+            .expect("bind frame");
+        let reply_0 = crate::apply_bind_request(&frame_0, Ok(req_false), true, &shared)
+            .await
+            .expect("bind replies");
+        assert_eq!(
+            crate::tests::decode_session_binding_meta(&reply_0.metadata).2,
+            0
+        );
+        let sess_0 = shared.sessions.get("df31-rpi-0").expect("session stored");
+        assert!(!sess_0.request_problem_info());
+
+        // Absent Request Problem Information defaults to true.
+        let req_default = bind_request(
+            make_connect("df31-rpi-default", None),
+            "127.0.0.1",
+            "tcp",
+            &peer_cert,
+            "disabled",
+            "disabled",
+        );
+        assert!(req_default.request_problem_info);
+        let frame_1 = BrokerFrame::new(OpCode::BindConnection, 902, 1, Bytes::new(), Bytes::new())
+            .expect("bind frame");
+        let reply_1 = crate::apply_bind_request(&frame_1, Ok(req_default), true, &shared)
+            .await
+            .expect("bind replies");
+        assert_eq!(
+            crate::tests::decode_session_binding_meta(&reply_1.metadata).2,
+            0
+        );
+        let sess_1 = shared
+            .sessions
+            .get("df31-rpi-default")
+            .expect("session stored");
+        assert!(sess_1.request_problem_info());
     }
 }
