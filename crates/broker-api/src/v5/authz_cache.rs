@@ -59,6 +59,7 @@ pub async fn clear_authz_cache(
     Query(_ignored): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     state.sessions.clear_all_authz_caches();
+    state.authz_node_cache.clear();
     StatusCode::NO_CONTENT.into_response()
 }
 

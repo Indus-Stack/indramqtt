@@ -756,7 +756,7 @@ async fn reload_and_restore_reconcile_all_roots_and_global_zone_live() {
         tenant: "default".to_string(),
         config: "{}".to_string(),
     });
-    candidate.rule_engine.ssrf.enable = true;
+    candidate.rule_engine.ssrf.enable = false;
     candidate.rule_engine.ssrf.allow_cidrs = vec!["10.0.0.0/8".to_string()];
     candidate.global_zone.max_inflight = 64;
     candidate.global_zone.max_mqueue_len = Some(250);
@@ -799,7 +799,7 @@ async fn reload_and_restore_reconcile_all_roots_and_global_zone_live() {
 
     let (status, re_cfg) = server.get_auth("/api/v5/rule_engine", &token).await;
     assert_eq!(status, 200);
-    assert_eq!(re_cfg["ssrf"]["enable"], true);
+    assert_eq!(re_cfg["ssrf"]["enable"], false);
     assert_eq!(re_cfg["ssrf"]["allow_cidrs"], json!(["10.0.0.0/8"]));
 
     let (status, gz) = server.get_auth("/api/v5/configs/global_zone", &token).await;
@@ -837,7 +837,7 @@ async fn reload_and_restore_reconcile_all_roots_and_global_zone_live() {
 
     let (status, re_cfg) = server.get_auth("/api/v5/rule_engine", &token).await;
     assert_eq!(status, 200);
-    assert_eq!(re_cfg["ssrf"]["enable"], false);
+    assert_eq!(re_cfg["ssrf"]["enable"], true);
 
     let (status, gz) = server.get_auth("/api/v5/configs/global_zone", &token).await;
     assert_eq!(status, 200);

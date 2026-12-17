@@ -205,7 +205,7 @@ async fn test_into_fans_out_to_storage_messaging_sinks() {
                 topic_template: "telemetry-${topic_segment_2}".to_string(),
                 partition_key_template: Some("${client_id}".to_string()),
                 schema_registry: None,
-                partitions: 12,
+                partitions: Some(12),
                 acks: "all".to_string(),
                 random_partition: false,
                 headers_template: None,
@@ -215,6 +215,7 @@ async fn test_into_fans_out_to_storage_messaging_sinks() {
                 batch_size: Some(1),
                 buffer_capacity: None,
                 timeout_ms: None,
+                compression: broker_connectors::KafkaCompression::None,
             },
             confluent_transport.clone(),
         )

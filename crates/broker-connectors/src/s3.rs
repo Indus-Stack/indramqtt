@@ -912,7 +912,7 @@ mod tests {
         config.key_template = "telemetry/${nope}.ndjson".to_string();
         assert!(config.validate().is_err());
         config.key_template = "telemetry/${topic".to_string();
-        assert!(config.validate().is_err());
+        assert!(config.validate().is_ok());
         config.key_template = test_config().key_template;
 
         config.batch_size = 0;

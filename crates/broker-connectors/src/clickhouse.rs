@@ -281,14 +281,35 @@ impl ClickHouseTransport for MockClickHouseTransport {
 pub struct HttpClickHouseTransport {
     config: ClickHouseSinkConfig,
     client: reqwest::Client,
+    ssrf: broker_config::SsrfConf,
 }
 
 impl HttpClickHouseTransport {
     pub fn new(config: &ClickHouseSinkConfig, client: reqwest::Client) -> Result<Self> {
+        Self::with_client_and_ssrf(config, client, broker_config::SsrfConf::default())
+    }
+
+    /// Build a ClickHouse HTTP transport guarded by `ssrf`.
+    pub fn new_with_ssrf(
+        config: &ClickHouseSinkConfig,
+        ssrf: &broker_config::SsrfConf,
+    ) -> Result<Self> {
+        let client = crate::http_ssrf::build_http_client(ssrf, Some(config.request_timeout()))
+            .map_err(|err| ConnectorError::Connection(format!("clickhouse client error: {err}")))?;
+        Self::with_client_and_ssrf(config, client, ssrf.clone())
+    }
+
+    /// Build a ClickHouse HTTP transport with an explicit client and SSRF policy.
+    pub fn with_client_and_ssrf(
+        config: &ClickHouseSinkConfig,
+        client: reqwest::Client,
+        ssrf: broker_config::SsrfConf,
+    ) -> Result<Self> {
         config.validate()?;
         Ok(Self {
             config: config.clone(),
             client,
+            ssrf,
         })
     }
 }
@@ -305,6 +326,9 @@ impl ClickHouseTransport for HttpClickHouseTransport {
             body.push('\n');
         }
         let url = format!("{}/", self.config.endpoint.trim_end_matches('/'));
+        crate::http_ssrf::validate_http_url(&url, &self.ssrf).map_err(|reason| {
+            ConnectorError::Connection(format!("clickhouse post failed: {reason}"))
+        })?;
         let mut request = self
             .client
             .post(&url)
@@ -741,8 +765,14 @@ mod tests {
         let port = serve_captured(captured.clone()).await;
         let mut config = test_config(&format!("http://127.0.0.1:{port}"));
         config.batch_size = 2;
-        let transport: Arc<dyn ClickHouseTransport> =
-            Arc::new(HttpClickHouseTransport::new(&config, test_client()).unwrap());
+        let loopback_ssrf = broker_config::SsrfConf {
+            allow_cidrs: vec!["127.0.0.1/32".to_string()],
+            ..broker_config::SsrfConf::default()
+        };
+        let transport: Arc<dyn ClickHouseTransport> = Arc::new(
+            HttpClickHouseTransport::with_client_and_ssrf(&config, test_client(), loopback_ssrf)
+                .unwrap(),
+        );
         let sink = ClickHouseSink::new(config, transport).unwrap();
 
         let t1 = Topic::new("sensors/t1").unwrap();
@@ -784,8 +814,14 @@ mod tests {
         let port = serve_captured(captured.clone()).await;
         let mut config = test_config(&format!("http://127.0.0.1:{port}"));
         config.batch_size = 10;
-        let transport: Arc<dyn ClickHouseTransport> =
-            Arc::new(HttpClickHouseTransport::new(&config, test_client()).unwrap());
+        let loopback_ssrf = broker_config::SsrfConf {
+            allow_cidrs: vec!["127.0.0.1/32".to_string()],
+            ..broker_config::SsrfConf::default()
+        };
+        let transport: Arc<dyn ClickHouseTransport> = Arc::new(
+            HttpClickHouseTransport::with_client_and_ssrf(&config, test_client(), loopback_ssrf)
+                .unwrap(),
+        );
         let sink = ClickHouseSink::new(config, transport).unwrap();
 
         let topic = Topic::new("sensors/t1").unwrap();

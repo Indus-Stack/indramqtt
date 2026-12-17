@@ -935,7 +935,7 @@ mod tests {
                 "latency_buckets": "5ms, 50ms",
                 "collectors": {"vm_memory": "enabled"},
                 "push_gateway": {
-                    "enable": true,
+                    "enable": false,
                     "url": "http://push:9091",
                     "method": "post",
                     "interval": "30s",
@@ -975,7 +975,7 @@ mod tests {
         let state = standalone_state();
         let body = Bytes::from(
             serde_json::to_vec(&serde_json::json!({
-                "enable": true,
+                "enable": false,
                 "interval": "32s",
                 "job_name": "legacy-job",
                 "push_gateway_server": "http://legacy:9091",
@@ -991,7 +991,7 @@ mod tests {
         );
         let (status, after) = read_json(put_prometheus(State(state.clone()), body).await).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(after["push_gateway"]["enable"], serde_json::json!(true));
+        assert_eq!(after["push_gateway"]["enable"], serde_json::json!(false));
         assert_eq!(after["push_gateway"]["interval"], serde_json::json!("32s"));
         assert_eq!(
             after["push_gateway"]["url"],
@@ -1011,6 +1011,8 @@ mod tests {
         for bad in [
             serde_json::json!({"enable_basic_auth": "yes"}),
             serde_json::json!({"collectors": {"mnesia": "sometimes"}}),
+            serde_json::json!({"push_gateway": {"enable": true}}),
+            serde_json::json!({"enable": true}),
             serde_json::json!({"push_gateway": {"method": "delete"}}),
             serde_json::json!({"push_gateway": {"headers": {"Authorization": 7}}}),
             serde_json::json!({"enable_basic_auth": true, "enable": true}),

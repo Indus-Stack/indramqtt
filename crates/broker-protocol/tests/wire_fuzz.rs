@@ -658,7 +658,7 @@ fn connack_encoder_fuzz_stays_correct() {
             );
         }
         let mut plain = Vec::new();
-        wire::encode_connack(rng.below(1) == 1, rng.byte() % 6, &mut plain);
+        wire::encode_connack(rng.below(1) == 1, rng.byte() % 6, 4, &mut plain);
         assert_eq!(plain.len(), 4, "level 4 CONNACK is four bytes");
         index += 1;
     }

@@ -111,7 +111,7 @@
     "operation": "PUT /mt/ns/{ns}/config",
     "path_params": {"ns": "conf-mt-put"},
     "query": {},
-    "body": {"session": {"max_sessions": 10}},
+    "body": {"limits": {"max_sessions": 10}},
     "expect_status": 200,
     "setup": [{"api": {"method": "POST", "path": "/mt/ns/conf-mt-put"}}],
     "cleanup": [{"api": {"method": "DELETE", "path": "/mt/ns/conf-mt-put"}}]
@@ -165,7 +165,7 @@
     "operation": "POST /mt/bulk_import_configs",
     "path_params": {},
     "query": {},
-    "body": [{"ns": "conf-mt-imp", "config": {"session": {"max_sessions": 5}}}],
+    "body": [{"ns": "conf-mt-imp", "config": {"limits": {"max_sessions": 5}}}],
     "expect_status": 204,
     "setup": [],
     "cleanup": [{"api": {"method": "DELETE", "path": "/mt/ns/conf-mt-imp"}}]
@@ -174,7 +174,7 @@
     "operation": "POST /mt/bulk_import_ns_configs",
     "path_params": {},
     "query": {},
-    "body": {"configs": {"conf-mt-impns": {"session": {"max_sessions": 7}}}, "dry_run": true},
+    "body": {"configs": {"conf-mt-impns": {"limits": {"max_sessions": 7}}}, "dry_run": true},
     "expect_status": 200,
     "setup": [],
     "cleanup": []

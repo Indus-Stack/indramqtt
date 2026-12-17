@@ -16,8 +16,9 @@ pub(crate) mod reauth;
 use super::enhanced_auth::{self, ConnectAuthOutcome, StepAuthOutcome};
 
 use super::{
-    detach, handle_inbound_frame_with, merge_egress_batch, protocol_v5, BindRequest, BindWill,
-    SessionBindingV5, Shared, MAX_BINDING_V5_SECTION_LEN, MAX_V5_BIND_STRING, MAX_V5_BIND_USERS,
+    detach, handle_inbound_frame_with, merge_egress_batch, protocol_v5, refusal_for_req,
+    BindRequest, BindWill, SessionBindingV5, Shared, MAX_BINDING_V5_SECTION_LEN,
+    MAX_V5_BIND_STRING, MAX_V5_BIND_USERS,
 };
 use async_trait::async_trait;
 use broker_protocol::wire::{self, kind, ConnackProperties, PublishOut, WireError};
@@ -65,6 +66,30 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Initial size of the read buffer of one connection. An idle
 /// connection keeps only this much. The buffer grows for a larger packet.
 const READ_BUFFER_BYTES: usize = 256;
+
+/// Refuse a kernel that would serve no MQTT client at all.
+///
+/// Called before the Management API and the CoAP gateway bind, so a
+/// configuration that disables `tcp`, `tls`, `ws` and `wss` stops the
+/// process with an actionable listener error instead of running a
+/// broker whose only sockets are the control planes. Parsing stays
+/// permissive: a partial file that disables only `[listeners.tcp]` is
+/// still a valid document, this check runs at start-up only.
+pub(crate) fn ensure_any_mqtt_listener_enabled(
+    listeners: &broker_config::schema::ListenersConf,
+) -> Result<(), String> {
+    if listeners.tcp.enabled
+        || listeners.tls.enabled
+        || listeners.ws.enabled
+        || listeners.wss.enabled
+    {
+        return Ok(());
+    }
+    Err(
+        "no MQTT listener is enabled: set listeners.tcp.enabled, listeners.tls.enabled, listeners.ws.enabled or listeners.wss.enabled to true in indra.toml"
+            .to_string(),
+    )
+}
 
 /// One accepted connection in a per-listener count. The drop takes it
 /// out again, also when the task ends on a panic.
@@ -500,7 +525,10 @@ fn stamp_tls_info(shared: &Shared, request: &BindRequest, peer_cert: &PeerCert) 
     if peer_cert.tls_kx_group.is_none() && peer_cert.tls_pqc.is_none() {
         return;
     }
-    let tenant = request_tenant(shared, request);
+    // Post-accept the session already exists, so this stays on the
+    // legacy assignment: a reserved name degrades to the default
+    // tenant instead of failing the stamp.
+    let tenant = shared.tenant_registry.assign(&bind_context(request, None));
     if let Some(session) = shared.sessions.get_in_tenant(&tenant, &request.client_id) {
         *session.tls_kx_group.write() = peer_cert.tls_kx_group.clone();
         *session.tls_pqc.write() = peer_cert.tls_pqc;
@@ -2070,7 +2098,7 @@ impl NativeSink {
                     };
                     wire::encode_connack_v5_bounded(present, reason, &props, max_pkt, &mut out);
                 } else {
-                    wire::encode_connack(present, connack_return_code(reason), &mut out);
+                    wire::encode_connack(present, connack_return_code(reason), level, &mut out);
                 }
                 if reason == 0 {
                     FrameEffect::Accepted
@@ -2425,7 +2453,7 @@ fn encode_frame_with(
                 };
                 wire::encode_connack_v5_bounded(present, reason, &props, max_pkt, out);
             } else {
-                wire::encode_connack(present, connack_return_code(reason), out);
+                wire::encode_connack(present, connack_return_code(reason), level, out);
             }
             if reason == 0 {
                 FrameEffect::Accepted
@@ -2490,6 +2518,12 @@ fn encode_frame_with(
                     request_problem_info,
                     out,
                 );
+            } else if matches!(frame.header.opcode, OpCode::PubAckOut | OpCode::PubRecOut)
+                && reason == 0x97
+            {
+                // MQTT 3.1.1 has no PUBACK/PUBREC reason code: close the socket
+                // instead of sending a 2-byte success ACK for a dropped publish.
+                return FrameEffect::Close;
             } else {
                 wire::encode_ack(packet_kind, packet_id, reason, level, out);
             }
@@ -2665,7 +2699,7 @@ fn bind_request(
         cert_cn: peer_cert.cn.clone(),
         cert_subject: peer_cert.subject.clone(),
         cert_sans: peer_cert.sans.clone(),
-        protocol_version: if connect.level == 5 { 5 } else { 4 },
+        protocol_version: connect.level,
         session_expiry: props.as_ref().and_then(|p| p.session_expiry).unwrap_or(0),
         receive_maximum: props
             .as_ref()
@@ -2989,19 +3023,98 @@ async fn release_connection(
     shared.conns.unregister(conn_id);
 }
 
-/// Returns the assigned tenant identifier for one connect request.
-fn request_tenant(shared: &Shared, request: &BindRequest) -> String {
-    let ctx = broker_session::tenant::ConnectContext {
+/// Connect inputs one tenant render runs against.
+fn bind_context(
+    request: &BindRequest,
+    kerberos_principal: Option<&str>,
+) -> broker_session::tenant::ConnectContext {
+    broker_session::tenant::ConnectContext {
         client_id: request.client_id.clone(),
-        username: request.username.clone(),
+        username: kerberos_principal
+            .map(str::to_string)
+            .or_else(|| request.username.clone()),
         peer_host: request.peerhost.clone(),
         listener: request.listener.clone(),
         cert_cn: request.cert_cn.clone(),
         cert_subject: request.cert_subject.clone(),
         cert_sans: request.cert_sans.clone(),
         user_properties: request.user_properties.clone(),
-    };
-    shared.tenant_registry.assign(&ctx)
+    }
+}
+
+/// Strict tenant for one bind request: the first non-empty rule render
+/// decides, and a reserved namespace refuses instead of falling back.
+pub(crate) fn resolve_bind_tenant(
+    shared: &Shared,
+    req: &BindRequest,
+    kerberos_principal: Option<&str>,
+) -> Result<String, broker_session::tenant::TenantAssignError> {
+    shared
+        .tenant_registry
+        .resolve(&bind_context(req, kerberos_principal))
+}
+
+/// Refuse one bind whose tenant resolved to a reserved namespace.
+///
+/// Releases any per-user quota slot the bind already acquired, counts
+/// the auth failure and builds the `SessionBinding` refusal the edge
+/// encodes as `CONNACK 0x87` (MQTT 5) or `0x05` (3.1/3.1.1). No
+/// session is created and no quota slot stays held.
+pub(crate) fn refuse_reserved_tenant_bind(
+    shared: &Shared,
+    frame: &BrokerFrame,
+    req: &BindRequest,
+    acquired_slot_user: Option<(String, String)>,
+) -> Option<BrokerFrame> {
+    if let Some((slot_tenant, slot_user)) = acquired_slot_user {
+        shared.quota.release_connection(&slot_tenant, &slot_user);
+    }
+    shared.metrics.inc_auth_failures();
+    let alias_max = shared.sessions.max_topic_alias();
+    let recv_max = crate::v5_props::advertised_receive_maximum(
+        shared
+            .sessions
+            .max_awaiting_rel()
+            .min(u32::from(shared.quota.receive_maximum())),
+    );
+    let server_max_pkt = shared.sessions.max_packet_size();
+    Some(refusal_for_req(
+        frame,
+        req,
+        0x87,
+        recv_max,
+        alias_max,
+        server_max_pkt,
+    ))
+}
+
+/// Refuse a reserved-namespace CONNECT on the native socket: counts the
+/// auth failure, writes `CONNACK 0x87` (MQTT 5) or `0x05` (3.1/3.1.1)
+/// and closes. The bind never reaches ban, auth, enhanced auth or
+/// quota checks, so no session and no quota slot is created.
+fn refuse_reserved_connect(shared: &Shared, sink: &NativeSink, level: u8, client_id: &str) {
+    shared.metrics.inc_auth_failures();
+    warn!(
+        client_id = %client_id,
+        "CONNECT refused: reserved tenant namespace"
+    );
+    let mut out = sink.out.lock();
+    if level == 5 {
+        wire::encode_connack_v5(false, 0x87, &ConnackProperties::default(), &mut out);
+    } else {
+        wire::encode_connack(false, connack_return_code(0x87), level, &mut out);
+    }
+}
+
+/// Returns the assigned tenant identifier for one connect request.
+///
+/// Reserved namespaces are an error the CONNECT callers refuse; they
+/// never resolve to a tenant.
+fn request_tenant(
+    shared: &Shared,
+    request: &BindRequest,
+) -> Result<String, broker_session::tenant::TenantAssignError> {
+    resolve_bind_tenant(shared, request, None)
 }
 
 /// Owns the kernel state of one connection. When the task ends without
@@ -3322,7 +3435,7 @@ async fn drain_inbound(
         {
             return Ok(None);
         }
-        let Some(header) = wire::fixed_header(inbuf)? else {
+        let Some(header) = wire::fixed_header_for_level(inbuf, conn.level)? else {
             return Ok(None);
         };
         let limit = if conn.connected {
@@ -3458,7 +3571,7 @@ async fn drain_inbound(
                 let connect = match wire::decode_connect(&body) {
                     Ok(connect) => connect,
                     Err(WireError::Unsupported("protocol level")) => {
-                        wire::encode_connack(false, 0x01, &mut sink.out.lock());
+                        wire::encode_connack(false, 0x01, 4, &mut sink.out.lock());
                         return Ok(Some(Stop::Clean));
                     }
                     Err(WireError::Protocol("duplicate will delay interval"))
@@ -3493,7 +3606,7 @@ async fn drain_inbound(
                     }
                     Err(err) => return Err(err),
                 };
-                conn.level = if connect.level == 5 { 5 } else { 4 };
+                conn.level = connect.level;
                 sink.level.store(conn.level, Ordering::Relaxed);
                 sink.client_max_packet_size.store(
                     if conn.level == 5 {
@@ -3550,7 +3663,13 @@ async fn drain_inbound(
                     peer_as_clientid,
                 );
                 conn.client_id = request.client_id.clone();
-                let bind_tenant = request_tenant(shared, &request);
+                let bind_tenant = match request_tenant(shared, &request) {
+                    Ok(tenant) => tenant,
+                    Err(_) => {
+                        refuse_reserved_connect(shared, sink, conn.level, &request.client_id);
+                        return Ok(Some(Stop::Clean));
+                    }
+                };
                 match enhanced_auth::start_connect_auth(
                     shared,
                     conn.conn_id,
@@ -3568,7 +3687,18 @@ async fn drain_inbound(
                         expires_at,
                     } => {
                         request.username = username;
-                        let verified_tenant = request_tenant(shared, &request);
+                        let verified_tenant = match request_tenant(shared, &request) {
+                            Ok(tenant) => tenant,
+                            Err(_) => {
+                                refuse_reserved_connect(
+                                    shared,
+                                    sink,
+                                    conn.level,
+                                    &request.client_id,
+                                );
+                                return Ok(Some(Stop::Clean));
+                            }
+                        };
                         if verified_tenant != bind_tenant {
                             wire::encode_connack_v5(
                                 false,
@@ -7811,5 +7941,120 @@ mod tests {
             .get("df31-rpi-default")
             .expect("session stored");
         assert!(sess_1.request_problem_info());
+    }
+
+    /// DF-41: a bind that resolves to a reserved namespace is refused
+    /// with `0x87` (MQTT 5) or `0x05` (3.1/3.1.1), releases the quota
+    /// slot it already holds and counts one auth failure.
+    #[test]
+    fn df41_reserved_tenant_bind_refusal_releases_slot_and_counts() {
+        let shared = Shared::new();
+        shared
+            .tenant_registry
+            .replace(vec![broker_session::tenant::TenantRule::new(
+                "",
+                "tenant",
+                "${username}",
+            )])
+            .expect("tenant rule stores");
+
+        let mut req = BindRequest {
+            client_id: "df41-bind".to_string(),
+            clean_start: true,
+            keepalive_secs: 60,
+            username: Some("GLOBAL".to_string()),
+            password: None,
+            peerhost: None,
+            client_alias_max: 0,
+            will: None,
+            cert_cn: None,
+            cert_subject: None,
+            cert_sans: Vec::new(),
+            protocol_version: 5,
+            session_expiry: 0,
+            receive_maximum: u16::MAX,
+            max_packet_size: 0,
+            user_properties: None,
+            request_problem_info: true,
+            listener: String::new(),
+            enhanced_auth_verified: false,
+            pending_acls: None,
+            client_id_assigned: false,
+        };
+
+        assert_eq!(
+            resolve_bind_tenant(&shared, &req, None).expect_err("reserved refuses"),
+            broker_session::tenant::TenantAssignError::ReservedNamespace("GLOBAL".to_string())
+        );
+        assert_eq!(shared.tenant_registry.fallback_count(), 0);
+
+        assert!(matches!(
+            shared
+                .quota
+                .acquire_connection("default", "GLOBAL", Some(1)),
+            broker_session::quota_store::AcquireSlot::Acquired
+        ));
+        let frame = BrokerFrame::new(OpCode::SessionBinding, 941, 1, Bytes::new(), Bytes::new())
+            .expect("bind frame");
+        let reply = refuse_reserved_tenant_bind(
+            &shared,
+            &frame,
+            &req,
+            Some(("default".to_string(), "GLOBAL".to_string())),
+        )
+        .expect("refusal frame");
+        assert_eq!(shared.metrics.auth_failures(), 1);
+        assert!(
+            matches!(
+                shared
+                    .quota
+                    .acquire_connection("default", "GLOBAL", Some(1)),
+                broker_session::quota_store::AcquireSlot::Acquired
+            ),
+            "the refused bind must not keep its quota slot"
+        );
+
+        let mut out = Vec::new();
+        assert!(matches!(
+            encode_frame(&reply, 5, &mut out),
+            FrameEffect::Close
+        ));
+        assert_eq!(out[0], 0x20, "CONNACK header");
+        let mut cursor = 1usize;
+        let mut remaining = 0usize;
+        loop {
+            let byte = out[cursor];
+            cursor += 1;
+            remaining = (remaining << 7) | usize::from(byte & 0x7F);
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        assert_eq!(remaining, out.len() - cursor, "remaining length");
+        assert_eq!(out[cursor], 0x00, "session present stays clear");
+        assert_eq!(out[cursor + 1], 0x87, "reserved namespace reason");
+
+        // The 3.1/3.1.1 bind path maps the same reason to 0x05.
+        req.protocol_version = 4;
+        let frame4 = BrokerFrame::new(OpCode::SessionBinding, 942, 1, Bytes::new(), Bytes::new())
+            .expect("bind frame");
+        let reply4 = refuse_reserved_tenant_bind(
+            &shared,
+            &frame4,
+            &req,
+            Some(("default".to_string(), "GLOBAL".to_string())),
+        )
+        .expect("v4 refusal frame");
+        let mut out4 = Vec::new();
+        assert!(matches!(
+            encode_frame(&reply4, 4, &mut out4),
+            FrameEffect::Close
+        ));
+        assert_eq!(
+            out4,
+            vec![0x20, 0x02, 0x00, 0x05],
+            "MQTT 3.1 and 3.1.1 refusal"
+        );
+        assert_eq!(shared.metrics.auth_failures(), 2);
     }
 }

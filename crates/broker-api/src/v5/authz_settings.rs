@@ -122,11 +122,19 @@ pub async fn put_authz_settings(
                 .into_response();
         }
     };
+    if candidate.include_mountpoint {
+        return ApiError::BadRequest(
+            "authorization setting `include_mountpoint = true` is not supported: mountpoint-scoped authorization is not implemented"
+                .to_string(),
+        )
+        .into_response();
+    }
     match state.authz_settings.replace(candidate) {
         Ok(stored) => {
             // A settings change invalidates cached decisions so the next
             // operation uses the new policy at once (SA-22 item 4).
             state.sessions.clear_all_authz_caches();
+            state.authz_node_cache.clear();
             match serde_json::to_value(&stored) {
                 Ok(body) => (StatusCode::OK, axum::Json(body)).into_response(),
                 Err(error) => (
@@ -304,6 +312,7 @@ mod tests {
             serde_json::json!({"cache": {"excludes": "nocache/#"}}),
             serde_json::json!({"cache": "yes"}),
             serde_json::json!({"include_mountpoint": "yes"}),
+            serde_json::json!({"include_mountpoint": true}),
             serde_json::json!({"ignore_backend_failures": "yes"}),
             serde_json::json!({"unknown_field": 1}),
             serde_json::json!({"no_match": "deny", "bogus": 1}),

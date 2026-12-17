@@ -1,15 +1,36 @@
 use super::*;
 
-/// RO-01/B2-6: GreptimeDB defaults `server` to 127.0.0.1:4001 when absent.
-/// The default is observed on the wire: a listener on 127.0.0.1:4001
+/// Serialises in-process tests that bind GreptimeDB's fixed default port 127.0.0.1:4000.
+static GREPTIMEDB_PORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Binds GreptimeDB's fixed default port `127.0.0.1:4000`.
+/// Retries on `AddrInUse` because separate test processes do not share `GREPTIMEDB_PORT_LOCK`.
+async fn bind_greptimedb_default_port() -> Arc<tokio::net::TcpListener> {
+    // 600 * 50 ms = 30 s bounded wait for a sibling test process to release port 4000.
+    const MAX_ATTEMPTS: usize = 600;
+    const RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+
+    for attempt in 0..MAX_ATTEMPTS {
+        match tokio::net::TcpListener::bind("127.0.0.1:4000").await {
+            Ok(listener) => return Arc::new(listener),
+            Err(err)
+                if err.kind() == std::io::ErrorKind::AddrInUse && attempt + 1 < MAX_ATTEMPTS =>
+            {
+                tokio::time::sleep(RETRY_DELAY).await;
+            }
+            Err(err) => panic!("GreptimeDB default port binds: {err:?}"),
+        }
+    }
+    unreachable!("loop returns or panics on final attempt")
+}
+
+/// RO-01/B2-6: GreptimeDB defaults `server` to 127.0.0.1:4000 when absent.
+/// The default is observed on the wire: a listener on 127.0.0.1:4000
 /// receives the published row.
 #[tokio::test]
 async fn ro01_greptimedb_defaults_server() {
-    let listener = Arc::new(
-        tokio::net::TcpListener::bind("127.0.0.1:4001")
-            .await
-            .expect("GreptimeDB default port binds"),
-    );
+    let _port_guard = GREPTIMEDB_PORT_LOCK.lock();
+    let listener = bind_greptimedb_default_port().await;
     let kernel = spawn_kernel("").await;
     let (status, body) = mv00_api(
         &kernel,
@@ -71,7 +92,7 @@ async fn ro01_greptimedb_defaults_server() {
         .await
         .expect("default-endpoint delivery in time")
         .expect("HTTP receiver task");
-    assert_eq!(received.len(), 1, "one row reaches 127.0.0.1:4001");
+    assert_eq!(received.len(), 1, "one row reaches 127.0.0.1:4000");
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
@@ -99,15 +120,12 @@ async fn ro01_greptimedb_defaults_server() {
     kernel.finish().await;
 }
 
-/// GreptimeDB appends port 8086 to a bare host: a connector with
-/// `server` 127.0.0.1 delivers to 127.0.0.1:8086.
+/// GreptimeDB appends port 4000 to a bare host: a connector with
+/// `server` 127.0.0.1 delivers to 127.0.0.1:4000.
 #[tokio::test]
 async fn mn05_greptimedb_bare_host_gains_8086() {
-    let listener = Arc::new(
-        tokio::net::TcpListener::bind("127.0.0.1:8086")
-            .await
-            .expect("GreptimeDB bare-host port binds"),
-    );
+    let _port_guard = GREPTIMEDB_PORT_LOCK.lock();
+    let listener = bind_greptimedb_default_port().await;
     let kernel = spawn_kernel("").await;
     let (status, body) = mv00_api(
         &kernel,
@@ -162,7 +180,7 @@ async fn mn05_greptimedb_bare_host_gains_8086() {
         .await
         .expect("bare-host delivery in time")
         .expect("HTTP receiver task");
-    assert_eq!(received.len(), 1, "one row reaches 127.0.0.1:8086");
+    assert_eq!(received.len(), 1, "one row reaches 127.0.0.1:4000");
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,

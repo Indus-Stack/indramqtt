@@ -9,24 +9,21 @@
 //! QoS bits travel for downstream handling, while at-least-once
 //! end-to-end needs an upstream session with retransmission. The TCP
 //! transport dials, exchanges CONNECT/CONNACK, and writes frames;
-//! `mqtts://` addresses parse for configuration portability but
-//! connecting over TLS is rejected with a clear error until a TLS
-//! backend lands (terminate TLS in a sidecar proxy meanwhile).
+//! `mqtt://` uses plain TCP via `rumqttc`, and `mqtts://` (or
+//! `tls.enable`) uses `TlsMqttBridgeTransport` (`tokio-rustls` +
+//! `cloud_tls`).
 
 use async_trait::async_trait;
 use broker_protocol::{QoS, Topic};
 use bytes::Bytes;
+
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Notify;
 
 use super::{now_millis, render_template, BackoffState, BatchQueue, ConnectorError, Result, Sink};
-
-/// One short TCP handshake per send bounds the down check. Reason: a
-/// closed listener fails closed even when an old connection still
-/// lives, and 1 s bounds the probe.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// MQTT protocol version for wire framing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -44,7 +41,7 @@ pub enum MqttBridgeProtocol {
 pub struct BridgeEndpoint {
     pub host: String,
     pub port: u16,
-    /// True for `mqtts://` (TLS rejected at connect until a backend lands).
+    /// True for `mqtts://`.
     pub tls: bool,
 }
 
@@ -166,6 +163,9 @@ pub struct MqttBridgeSinkConfig {
     /// Wire protocol version (default 3.1.1).
     #[serde(default)]
     pub protocol: MqttBridgeProtocol,
+    /// Optional outbound TLS configuration for `mqtts://`.
+    #[serde(default)]
+    pub tls: Option<crate::cloud_tls::TlsClientOptions>,
 }
 
 /// Render one bridge body template: `${topic}` takes the event
@@ -465,6 +465,12 @@ pub struct SerializedMqttPacket {
 pub trait MqttBridgeTransport: Send + Sync {
     async fn connect(&self) -> Result<()>;
     async fn publish(&self, packet: &SerializedMqttPacket) -> Result<()>;
+    async fn publish_batch(&self, packets: &[SerializedMqttPacket]) -> Result<()> {
+        for packet in packets {
+            self.publish(packet).await?;
+        }
+        Ok(())
+    }
 }
 
 /// In-memory transport capturing every serialized frame (tests).
@@ -556,23 +562,92 @@ fn driver_qos_v50(qos: u8) -> Result<rumqttc::v5::mqttbytes::QoS> {
     }
 }
 
+enum MqttClient {
+    V311(rumqttc::AsyncClient),
+    V50(rumqttc::v5::AsyncClient),
+}
+
+impl MqttClient {
+    async fn publish(&self, topic: String, qos: u8, retain: bool, payload: Bytes) -> Result<()> {
+        match self {
+            MqttClient::V311(client) => {
+                let qos = driver_qos_v311(qos)?;
+                client
+                    .publish(topic, qos, retain, payload)
+                    .await
+                    .map_err(|e| {
+                        ConnectorError::Connection(format!("mqtt bridge publish failed: {e}"))
+                    })
+            }
+            MqttClient::V50(client) => {
+                let qos = driver_qos_v50(qos)?;
+                client
+                    .publish(topic, qos, retain, payload)
+                    .await
+                    .map_err(|e| {
+                        ConnectorError::Connection(format!("mqtt bridge publish failed: {e}"))
+                    })
+            }
+        }
+    }
+}
+
 enum RumqttcInner {
     V311 {
         client: rumqttc::AsyncClient,
         _pump: tokio::task::JoinHandle<()>,
+        conn_gen: u64,
+        healthy: Arc<AtomicBool>,
+        ack_seq: Arc<AtomicU64>,
+        ack_notify: Arc<Notify>,
+        unhealthy_notify: Arc<Notify>,
     },
     V50 {
         client: rumqttc::v5::AsyncClient,
         _pump: tokio::task::JoinHandle<()>,
+        conn_gen: u64,
+        healthy: Arc<AtomicBool>,
+        ack_seq: Arc<AtomicU64>,
+        ack_notify: Arc<Notify>,
+        unhealthy_notify: Arc<Notify>,
     },
+}
+
+impl Drop for RumqttcInner {
+    fn drop(&mut self) {
+        match self {
+            RumqttcInner::V311 {
+                _pump: pump,
+                healthy,
+                ack_notify,
+                unhealthy_notify,
+                ..
+            } => {
+                pump.abort();
+                healthy.store(false, Ordering::Release);
+                unhealthy_notify.notify_waiters();
+                ack_notify.notify_waiters();
+            }
+            RumqttcInner::V50 {
+                _pump: pump,
+                healthy,
+                ack_notify,
+                unhealthy_notify,
+                ..
+            } => {
+                pump.abort();
+                healthy.store(false, Ordering::Release);
+                unhealthy_notify.notify_waiters();
+                ack_notify.notify_waiters();
+            }
+        }
+    }
 }
 
 /// Production transport on the maintained `rumqttc` driver
 /// (Apache-2.0): CONNECT auth, driver-owned packet-id tracking and
-/// inflight cap, MQTT 3.1.1 or 5.0 framing by configuration. Plain
-/// TCP only in this build (`rumqttc` without its TLS feature):
-/// `mqtts://` endpoints fail closed with a clear error until a TLS
-/// backend lands (terminate TLS in a sidecar proxy meanwhile).
+/// inflight cap, MQTT 3.1.1 or 5.0 framing by configuration. Plain TCP (`mqtt://`) uses `rumqttc`, while
+/// `mqtts://` (or `tls.enable`) delegates to `TlsMqttBridgeTransport`.
 /// Production wiring uses this transport.
 ///
 /// Bound: one driver request channel of [`driver_channel_cap`]
@@ -587,14 +662,25 @@ pub struct RumqttcMqttBridgeTransport {
     v50: bool,
     inflight: u16,
     channel_cap: usize,
+    tls_transport: Option<crate::mqtt_tls_transport::TlsMqttBridgeTransport>,
     state: tokio::sync::Mutex<Option<RumqttcInner>>,
+    publish_gate: Arc<tokio::sync::Mutex<()>>,
+    conn_gen: AtomicU64,
 }
 
 impl RumqttcMqttBridgeTransport {
     pub fn new(config: &MqttBridgeSinkConfig) -> Result<Self> {
         config.validate()?;
+        let endpoint = config.endpoint()?;
+        let tls_transport = if endpoint.tls || config.tls.as_ref().is_some_and(|t| t.enable) {
+            Some(crate::mqtt_tls_transport::TlsMqttBridgeTransport::new(
+                config,
+            )?)
+        } else {
+            None
+        };
         Ok(Self {
-            endpoint: config.endpoint()?,
+            endpoint,
             client_id: config.resolve_client_id(0, now_millis())?,
             clean_start: config.clean_start,
             username: config.username.clone(),
@@ -603,7 +689,10 @@ impl RumqttcMqttBridgeTransport {
             v50: config.protocol == MqttBridgeProtocol::V50,
             inflight: driver_inflight_cap(config),
             channel_cap: driver_channel_cap(config),
+            tls_transport,
             state: tokio::sync::Mutex::new(None),
+            publish_gate: Arc::new(tokio::sync::Mutex::new(())),
+            conn_gen: AtomicU64::new(0),
         })
     }
 }
@@ -611,35 +700,39 @@ impl RumqttcMqttBridgeTransport {
 #[async_trait]
 impl MqttBridgeTransport for RumqttcMqttBridgeTransport {
     async fn connect(&self) -> Result<()> {
-        if self.state.lock().await.is_some() {
-            // The cached client queues behind a dead eventloop, so a
-            // downed broker reads as success. Probe the port first;
-            // a refused port clears the cache and fails closed, so
-            // the action counts one failed forward. One short TCP
-            // handshake per send bounds the check to 1s.
-            let probe = format!("{}:{}", self.endpoint.host, self.endpoint.port);
-            let reachable =
-                tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect(&probe))
-                    .await
-                    .ok()
-                    .and_then(|result| result.ok())
-                    .is_some();
-            if !reachable {
-                *self.state.lock().await = None;
-                return Err(ConnectorError::Connection(format!(
-                    "mqtt bridge broker unreachable: {probe}"
-                )));
+        // 1. Delegate to TLS transport first (at top, as specified).
+        if let Some(tls) = &self.tls_transport {
+            return tls.connect().await;
+        }
+        // 2. Check existing state and health under the state lock.
+        let mut state_guard = self.state.lock().await;
+        if let Some(inner) = state_guard.as_mut() {
+            let is_healthy = match inner {
+                RumqttcInner::V311 { healthy, .. } => healthy.load(Ordering::Acquire),
+                RumqttcInner::V50 { healthy, .. } => healthy.load(Ordering::Acquire),
+            };
+            if is_healthy {
+                // Already healthy; no per-flush TcpStream::connect needed.
+                return Ok(());
             }
-            return Ok(());
+            // Unhealthy: clear and redial while holding the lock.
+            *state_guard = None;
         }
-        if self.endpoint.tls {
-            return Err(ConnectorError::Dispatch(
-                "mqtts TLS transport not enabled in this build; use mqtt:// \
-                 or terminate TLS in a sidecar proxy"
-                    .to_string(),
-            ));
-        }
-        if self.v50 {
+        // 3. Increment conn_gen so publish_batch can detect a reconnection.
+        let conn_gen = self
+            .conn_gen
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let ack_seq = Arc::new(AtomicU64::new(0));
+        let healthy = Arc::new(AtomicBool::new(true));
+        let ack_notify = Arc::new(tokio::sync::Notify::new());
+        let unhealthy_notify = Arc::new(tokio::sync::Notify::new());
+        let pump_ack_seq = Arc::clone(&ack_seq);
+        let pump_healthy = Arc::clone(&healthy);
+        let pump_ack_notify = Arc::clone(&ack_notify);
+        let pump_unhealthy_notify = Arc::clone(&unhealthy_notify);
+        // 4. Bounded 5s CONNECT/CONNACK handshake (without holding the state lock).
+        let inner = if self.v50 {
             let mut options = rumqttc::v5::MqttOptions::new(
                 self.client_id.clone(),
                 self.endpoint.host.clone(),
@@ -658,31 +751,101 @@ impl MqttBridgeTransport for RumqttcMqttBridgeTransport {
             // the background pump. 5s matches the legacy TCP dial
             // timeout: the protocol requirement is a bounded
             // handshake, not a specific value.
-            tokio::time::timeout(Duration::from_secs(5), eventloop.poll())
-                .await
-                .map_err(|_| {
-                    ConnectorError::Connection(format!(
-                        "mqtt bridge connect timeout: {}:{}",
-                        self.endpoint.host, self.endpoint.port
-                    ))
-                })?
-                .map_err(|e| {
-                    ConnectorError::Connection(format!("mqtt bridge connect failed: {e}"))
-                })?;
-            let pump = tokio::spawn(async move {
+            let connect_res = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
-                    if eventloop.poll().await.is_err() {
-                        // 100ms reconnect pause: keeps a downed broker
-                        // from hot-spinning the pump task at 100% CPU
-                        // while staying well under any test timeout.
-                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    match eventloop.poll().await {
+                        Ok(rumqttc::v5::Event::Incoming(
+                            rumqttc::v5::mqttbytes::v5::Packet::ConnAck(_),
+                        )) => break Ok(()),
+                        Ok(_) => continue,
+                        Err(e) => break Err(e),
                     }
                 }
-            });
-            *self.state.lock().await = Some(RumqttcInner::V50 {
+            })
+            .await;
+            match connect_res {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    return Err(ConnectorError::Connection(format!(
+                        "mqtt bridge connect failed: {e}"
+                    )))
+                }
+                Err(_) => return Err(ConnectorError::Connection("v5 connect timeout".to_string())),
+            }
+            RumqttcInner::V50 {
                 client,
-                _pump: pump,
-            });
+                _pump: tokio::spawn(async move {
+                    loop {
+                        match eventloop.poll().await {
+                            Ok(event) => match event {
+                                rumqttc::v5::Event::Incoming(
+                                    rumqttc::v5::mqttbytes::v5::Packet::PubAck(ack),
+                                ) => {
+                                    use rumqttc::v5::mqttbytes::v5::PubAckReason;
+                                    if ack.reason == PubAckReason::Success
+                                        || ack.reason == PubAckReason::NoMatchingSubscribers
+                                    {
+                                        pump_ack_seq.fetch_add(1, Ordering::Relaxed);
+                                        pump_ack_notify.notify_waiters();
+                                    } else {
+                                        pump_healthy.store(false, Ordering::Release);
+                                        pump_unhealthy_notify.notify_waiters();
+                                        pump_ack_notify.notify_waiters();
+                                        break;
+                                    }
+                                }
+                                rumqttc::v5::Event::Incoming(
+                                    rumqttc::v5::mqttbytes::v5::Packet::PubRec(rec),
+                                ) => {
+                                    use rumqttc::v5::mqttbytes::v5::PubRecReason;
+                                    if rec.reason != PubRecReason::Success
+                                        && rec.reason != PubRecReason::NoMatchingSubscribers
+                                    {
+                                        pump_healthy.store(false, Ordering::Release);
+                                        pump_unhealthy_notify.notify_waiters();
+                                        pump_ack_notify.notify_waiters();
+                                        break;
+                                    }
+                                }
+                                rumqttc::v5::Event::Incoming(
+                                    rumqttc::v5::mqttbytes::v5::Packet::PubComp(comp),
+                                ) => {
+                                    use rumqttc::v5::mqttbytes::v5::PubCompReason;
+                                    if comp.reason == PubCompReason::Success {
+                                        pump_ack_seq.fetch_add(1, Ordering::Relaxed);
+                                        pump_ack_notify.notify_waiters();
+                                    } else {
+                                        pump_healthy.store(false, Ordering::Release);
+                                        pump_unhealthy_notify.notify_waiters();
+                                        pump_ack_notify.notify_waiters();
+                                        break;
+                                    }
+                                }
+                                rumqttc::v5::Event::Incoming(
+                                    rumqttc::v5::mqttbytes::v5::Packet::Disconnect(_),
+                                ) => {
+                                    pump_healthy.store(false, Ordering::Release);
+                                    pump_unhealthy_notify.notify_waiters();
+                                    pump_ack_notify.notify_waiters();
+                                    break;
+                                }
+                                _ => {}
+                            },
+                            Err(_) => {
+                                pump_healthy.store(false, Ordering::Release);
+                                pump_unhealthy_notify.notify_waiters();
+                                pump_ack_notify.notify_waiters();
+                                break;
+                            }
+                        }
+                    }
+                }),
+                conn_gen,
+                healthy,
+                ack_seq,
+                ack_notify,
+                unhealthy_notify,
+            }
         } else {
             let mut options = rumqttc::MqttOptions::new(
                 self.client_id.clone(),
@@ -697,76 +860,273 @@ impl MqttBridgeTransport for RumqttcMqttBridgeTransport {
             }
             options.set_inflight(self.inflight);
             let (client, mut eventloop) = rumqttc::AsyncClient::new(options, self.channel_cap);
-            // Drive CONNECT/CONNACK once inline so auth refusals and
-            // unreachable brokers fail here instead of hiding behind
-            // the background pump. 5s matches the legacy TCP dial
-            // timeout: the protocol requirement is a bounded
-            // handshake, not a specific value.
-            tokio::time::timeout(Duration::from_secs(5), eventloop.poll())
-                .await
-                .map_err(|_| {
-                    ConnectorError::Connection(format!(
-                        "mqtt bridge connect timeout: {}:{}",
-                        self.endpoint.host, self.endpoint.port
-                    ))
-                })?
-                .map_err(|e| {
-                    ConnectorError::Connection(format!("mqtt bridge connect failed: {e}"))
-                })?;
-            let pump = tokio::spawn(async move {
+            let connect_res = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
-                    if eventloop.poll().await.is_err() {
-                        // 100ms reconnect pause: keeps a downed broker
-                        // from hot-spinning the pump task at 100% CPU
-                        // while staying well under any test timeout.
-                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    match eventloop.poll().await {
+                        Ok(rumqttc::Event::Incoming(rumqttc::Packet::ConnAck(_))) => break Ok(()),
+                        Ok(_) => continue,
+                        Err(e) => break Err(e),
                     }
                 }
-            });
-            *self.state.lock().await = Some(RumqttcInner::V311 {
+            })
+            .await;
+            match connect_res {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    return Err(ConnectorError::Connection(format!(
+                        "mqtt bridge connect failed: {e}"
+                    )))
+                }
+                Err(_) => return Err(ConnectorError::Connection("v3 connect timeout".to_string())),
+            }
+            RumqttcInner::V311 {
                 client,
-                _pump: pump,
-            });
-        }
+                _pump: tokio::spawn(async move {
+                    loop {
+                        match eventloop.poll().await {
+                            Ok(event) => match event {
+                                rumqttc::Event::Incoming(rumqttc::Packet::PubAck(_)) => {
+                                    pump_ack_seq.fetch_add(1, Ordering::Relaxed);
+                                    pump_ack_notify.notify_waiters();
+                                }
+                                rumqttc::Event::Incoming(rumqttc::Packet::PubComp(_)) => {
+                                    pump_ack_seq.fetch_add(1, Ordering::Relaxed);
+                                    pump_ack_notify.notify_waiters();
+                                }
+                                _ => {}
+                            },
+                            Err(_) => {
+                                pump_healthy.store(false, Ordering::Release);
+                                pump_unhealthy_notify.notify_waiters();
+                                pump_ack_notify.notify_waiters();
+                                break;
+                            }
+                        }
+                    }
+                }),
+                conn_gen,
+                healthy,
+                ack_seq,
+                ack_notify,
+                unhealthy_notify,
+            }
+        };
+        *state_guard = Some(inner);
         Ok(())
     }
 
     async fn publish(&self, packet: &SerializedMqttPacket) -> Result<()> {
-        let guard = self.state.lock().await;
-        let inner = guard
-            .as_ref()
-            .ok_or_else(|| ConnectorError::Connection("mqtt bridge not connected".to_string()))?;
-        match inner {
-            RumqttcInner::V311 { client, .. } => {
-                let qos = driver_qos_v311(packet.qos)?;
-                client
-                    .publish(
-                        packet.topic.clone(),
-                        qos,
-                        packet.retain,
-                        packet.payload.clone(),
-                    )
-                    .await
-                    .map_err(|e| {
-                        ConnectorError::Connection(format!("mqtt bridge publish failed: {e}"))
-                    })?;
-                Ok(())
+        self.publish_batch(std::slice::from_ref(packet)).await
+    }
+
+    async fn publish_batch(&self, packets: &[SerializedMqttPacket]) -> Result<()> {
+        if let Some(tls) = &self.tls_transport {
+            return tls.publish_batch(packets).await;
+        }
+        let _gate = self.publish_gate.lock().await;
+        let (client, healthy, ack_seq, ack_notify, unhealthy_notify, conn_gen) = {
+            let mut state_guard = self.state.lock().await;
+            let inner = state_guard.as_mut().ok_or_else(|| {
+                ConnectorError::Connection("mqtt bridge not connected".to_string())
+            })?;
+            let (client, healthy, ack_seq, ack_notify, unhealthy_notify, conn_gen) = match inner {
+                RumqttcInner::V311 {
+                    client,
+                    healthy,
+                    ack_seq,
+                    ack_notify,
+                    unhealthy_notify,
+                    conn_gen,
+                    ..
+                } => (
+                    MqttClient::V311(client.clone()),
+                    Arc::clone(healthy),
+                    Arc::clone(ack_seq),
+                    Arc::clone(ack_notify),
+                    Arc::clone(unhealthy_notify),
+                    *conn_gen,
+                ),
+                RumqttcInner::V50 {
+                    client,
+                    healthy,
+                    ack_seq,
+                    ack_notify,
+                    unhealthy_notify,
+                    conn_gen,
+                    ..
+                } => (
+                    MqttClient::V50(client.clone()),
+                    Arc::clone(healthy),
+                    Arc::clone(ack_seq),
+                    Arc::clone(ack_notify),
+                    Arc::clone(unhealthy_notify),
+                    *conn_gen,
+                ),
+            };
+            if !healthy.load(Ordering::Acquire) {
+                if inner.conn_gen() == conn_gen {
+                    *state_guard = None;
+                }
+                unhealthy_notify.notify_waiters();
+                return Err(ConnectorError::Connection(
+                    "mqtt bridge not healthy".to_string(),
+                ));
             }
-            RumqttcInner::V50 { client, .. } => {
-                let qos = driver_qos_v50(packet.qos)?;
-                client
-                    .publish(
-                        packet.topic.clone(),
-                        qos,
-                        packet.retain,
-                        packet.payload.clone(),
-                    )
-                    .await
-                    .map_err(|e| {
-                        ConnectorError::Connection(format!("mqtt bridge publish failed: {e}"))
-                    })?;
-                Ok(())
+            (
+                client,
+                healthy,
+                ack_seq,
+                ack_notify,
+                unhealthy_notify,
+                conn_gen,
+            )
+        };
+        let keep_alive = u64::from(self.keep_alive_secs).max(1);
+        let per_ack = Duration::from_secs(keep_alive.saturating_mul(2).clamp(2, 15));
+        let batch_deadline = Duration::from_secs(60);
+        let expected_acks: u64 = packets.iter().filter(|p| p.qos > 0).count() as u64;
+        let prev_seq = ack_seq.load(Ordering::Acquire);
+        let target = prev_seq + expected_acks;
+        let mut last_seq = prev_seq;
+        let deadline = tokio::time::Instant::now() + batch_deadline;
+        let mut per_ack_timer = Box::pin(tokio::time::sleep(per_ack));
+
+        for packet in packets {
+            let mut unhealthy_fut = std::pin::pin!(unhealthy_notify.notified());
+            unhealthy_fut.as_mut().enable();
+            if !healthy.load(Ordering::Acquire) {
+                self.clear_state_if_gen(conn_gen).await;
+                unhealthy_notify.notify_waiters();
+                return Err(ConnectorError::Connection(
+                    "mqtt bridge became unhealthy before publish".to_string(),
+                ));
             }
+            let publish_fut = client.publish(
+                packet.topic.clone(),
+                packet.qos,
+                packet.retain,
+                Bytes::from(packet.payload.clone()),
+            );
+            tokio::pin!(publish_fut);
+            loop {
+                tokio::select! {
+                    res = &mut publish_fut => {
+                        if let Err(e) = res {
+                            self.clear_state_if_gen(conn_gen).await;
+                            unhealthy_notify.notify_waiters();
+                            return Err(e);
+                        }
+                        break;
+                    }
+                    _ = &mut unhealthy_fut => {
+                        self.clear_state_if_gen(conn_gen).await;
+                        return Err(ConnectorError::Connection(
+                            "mqtt bridge became unhealthy during publish".to_string(),
+                        ));
+                    }
+                    _ = &mut per_ack_timer, if expected_acks > 0 => {
+                        let current_seq = ack_seq.load(Ordering::Acquire);
+                        if current_seq > last_seq {
+                            last_seq = current_seq;
+                            per_ack_timer = Box::pin(tokio::time::sleep(per_ack));
+                        } else {
+                            self.clear_state_if_gen(conn_gen).await;
+                            unhealthy_notify.notify_waiters();
+                            return Err(ConnectorError::Connection(
+                                "mqtt bridge flush pipeline per-ack timeout during enqueue"
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                    _ = tokio::time::sleep_until(deadline) => {
+                        self.clear_state_if_gen(conn_gen).await;
+                        unhealthy_notify.notify_waiters();
+                        return Err(ConnectorError::Connection(
+                            "mqtt bridge flush pipeline batch deadline exceeded".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+        if expected_acks > 0 {
+            loop {
+                let mut ack_fut = std::pin::pin!(ack_notify.notified());
+                ack_fut.as_mut().enable();
+                let mut unhealthy_fut = std::pin::pin!(unhealthy_notify.notified());
+                unhealthy_fut.as_mut().enable();
+
+                let current_seq = ack_seq.load(Ordering::Acquire);
+                if current_seq >= target {
+                    break;
+                }
+                if current_seq > last_seq {
+                    last_seq = current_seq;
+                    per_ack_timer = Box::pin(tokio::time::sleep(per_ack));
+                }
+                if !healthy.load(Ordering::Acquire) {
+                    self.clear_state_if_gen(conn_gen).await;
+                    unhealthy_notify.notify_waiters();
+                    return Err(ConnectorError::Connection(
+                        "mqtt bridge became unhealthy waiting for acks".to_string(),
+                    ));
+                }
+                tokio::select! {
+                    _ = &mut ack_fut => {
+                        let current_seq = ack_seq.load(Ordering::Acquire);
+                        if current_seq > last_seq {
+                            last_seq = current_seq;
+                            per_ack_timer = Box::pin(tokio::time::sleep(per_ack));
+                        }
+                    }
+                    _ = &mut unhealthy_fut => {
+                        self.clear_state_if_gen(conn_gen).await;
+                        return Err(ConnectorError::Connection(
+                            "mqtt bridge became unhealthy waiting for acks".to_string(),
+                        ));
+                    }
+                    _ = &mut per_ack_timer => {
+                        let current_seq = ack_seq.load(Ordering::Acquire);
+                        if current_seq > last_seq {
+                            last_seq = current_seq;
+                            per_ack_timer = Box::pin(tokio::time::sleep(per_ack));
+                        } else {
+                            self.clear_state_if_gen(conn_gen).await;
+                            unhealthy_notify.notify_waiters();
+                            return Err(ConnectorError::Connection(
+                                "mqtt bridge flush pipeline per-ack timeout".to_string(),
+                            ));
+                        }
+                    }
+                    _ = tokio::time::sleep_until(deadline) => {
+                        self.clear_state_if_gen(conn_gen).await;
+                        unhealthy_notify.notify_waiters();
+                        return Err(ConnectorError::Connection(
+                            "mqtt bridge flush pipeline batch deadline exceeded".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl RumqttcMqttBridgeTransport {
+    async fn clear_state_if_gen(&self, conn_gen: u64) {
+        let mut state_guard = self.state.lock().await;
+        if let Some(inner) = state_guard.as_ref() {
+            if inner.conn_gen() == conn_gen {
+                *state_guard = None;
+            }
+        }
+    }
+}
+
+impl RumqttcInner {
+    fn conn_gen(&self) -> u64 {
+        match self {
+            RumqttcInner::V311 { conn_gen, .. } => *conn_gen,
+            RumqttcInner::V50 { conn_gen, .. } => *conn_gen,
         }
     }
 }
@@ -837,7 +1197,9 @@ impl MqttBridgeSink {
 
     /// Flush buffered rows as encoded frames (no-op when empty).
     /// Connects lazily; any failure restores the buffer, engages
-    /// backoff, and propagates.
+    /// backoff, and propagates. Uses pipelined ACK detection:
+    /// per-ack timeouts clamped to `2*keep_alive` (bounded `2..=15s`)
+    /// and a 60s batch deadline. Unhealthy remote brokers abort.
     pub async fn flush(&self) -> Result<()> {
         self.backoff.lock().check()?;
         let (rows, oldest) = self.buffer.lock().take_batch();
@@ -873,20 +1235,16 @@ impl MqttBridgeSink {
         let record_count = guard.len() as u64;
         let result = async {
             self.transport.connect().await?;
-            for packet in &packets {
-                self.transport.publish(packet).await?;
-            }
+            self.transport.publish_batch(&packets).await?;
+            guard.complete();
+            self.backoff.lock().success();
+            self.sent_batches.fetch_add(1, Ordering::Relaxed);
+            self.sent_records.fetch_add(record_count, Ordering::Relaxed);
             Ok::<(), ConnectorError>(())
         }
         .await;
         match result {
-            Ok(()) => {
-                guard.complete();
-                self.backoff.lock().success();
-                self.sent_batches.fetch_add(1, Ordering::Relaxed);
-                self.sent_records.fetch_add(record_count, Ordering::Relaxed);
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(e) => {
                 self.backoff.lock().failure();
                 Err(e)
@@ -1001,6 +1359,7 @@ mod tests {
             max_batch_size: Some(100),
             linger_ms: Some(10),
             protocol: MqttBridgeProtocol::V311,
+            tls: None,
         }
     }
 
@@ -1391,6 +1750,7 @@ mod tests {
             max_batch_size: Some(100),
             linger_ms: Some(10),
             protocol: MqttBridgeProtocol::V311,
+            tls: None,
         };
         config.validate().expect("qual config validates");
         let transport = Arc::new(RumqttcMqttBridgeTransport::new(&config).expect("qual transport"));

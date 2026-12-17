@@ -1297,9 +1297,9 @@ pub struct RumqttcSparkplugTransport {
     endpoint: broker_connectors::BridgeEndpoint,
     client_id: String,
     channel_cap: usize,
+    tls_transport: Option<broker_connectors::TlsMqttBridgeTransport>,
+    next_packet_id: std::sync::atomic::AtomicU16,
     state: tokio::sync::Mutex<Option<RumqttcSparkplugInner>>,
-    /// Set by the pump. A send fails closed while the pump reports the
-    /// link down, instead of queueing behind a broker that is gone.
     connected: Arc<AtomicBool>,
 }
 
@@ -1319,26 +1319,27 @@ impl Drop for RumqttcSparkplugInner {
 
 impl RumqttcSparkplugTransport {
     pub fn new(mqtt_url: &str, client_id: Option<&str>) -> Result<Self> {
+        Self::new_with_tls(mqtt_url, client_id, None)
+    }
+
+    pub fn new_with_tls(
+        mqtt_url: &str,
+        client_id: Option<&str>,
+        tls: Option<broker_connectors::TlsClientOptions>,
+    ) -> Result<Self> {
         let endpoint = broker_connectors::parse_bridge_address(mqtt_url)?;
-        if endpoint.tls {
-            return Err(ConnectorError::Dispatch(
-                "sparkplug mqtts TLS transport not enabled in this build; use mqtt:// \
-                 or terminate TLS in a sidecar proxy"
-                    .to_string(),
-            ));
-        }
-        // Per-process default client id: two kernels with the same
-        // configured id would evict each other on every CONNECT, so an
-        // unset id derives one from the process id instead of sharing
-        // a constant.
         let client_id = client_id
             .filter(|id| !id.trim().is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("indra-spb-{}", std::process::id()));
+        let tls_transport =
+            broker_connectors::TlsMqttBridgeTransport::for_sparkplug(&endpoint, &client_id, tls)?;
         Ok(Self {
             endpoint,
             client_id,
             channel_cap: driver_channel_cap(None),
+            tls_transport,
+            next_packet_id: std::sync::atomic::AtomicU16::new(0),
             state: tokio::sync::Mutex::new(None),
             connected: Arc::new(AtomicBool::new(false)),
         })
@@ -1419,6 +1420,20 @@ impl RumqttcSparkplugTransport {
 #[async_trait]
 impl SparkplugTransport for RumqttcSparkplugTransport {
     async fn publish(&self, frame: &SparkplugFrame) -> Result<()> {
+        if let Some(tls) = &self.tls_transport {
+            use broker_connectors::MqttBridgeTransport as _;
+            tls.connect().await?;
+            let pid = (self.next_packet_id.fetch_add(1, Ordering::Relaxed) % 65_535) + 1;
+            let pkt = broker_connectors::SerializedMqttPacket {
+                bytes: Vec::new(),
+                topic: frame.topic.clone(),
+                qos: 1,
+                packet_id: pid,
+                retain: false,
+                payload: frame.payload.clone(),
+            };
+            return tls.publish(&pkt).await;
+        }
         self.ensure_connected().await?;
         let guard = self.state.lock().await;
         let inner = guard
@@ -1533,14 +1548,7 @@ impl SparkplugSinkConfig {
             .as_deref()
             .filter(|url| !url.trim().is_empty())
         {
-            let endpoint = broker_connectors::parse_bridge_address(url)?;
-            if endpoint.tls {
-                return Err(ConnectorError::Dispatch(
-                    "sparkplug mqtts TLS transport not enabled in this build; use mqtt:// \
-                     or terminate TLS in a sidecar proxy"
-                        .to_string(),
-                ));
-            }
+            let _endpoint = broker_connectors::parse_bridge_address(url)?;
         }
         if let Some(client_id) = self.client_id.as_deref() {
             if client_id.trim().is_empty() {
@@ -2155,7 +2163,7 @@ mod tests {
         config.mqtt_url = Some("mqtt://127.0.0.1:1883".to_string());
         assert!(config.validate().is_ok());
         config.mqtt_url = Some("mqtts://iot.example.com:8883".to_string());
-        assert!(config.validate().is_err());
+        assert!(config.validate().is_ok());
         config.mqtt_url = Some("http://127.0.0.1:1883".to_string());
         assert!(config.validate().is_err());
         config.mqtt_url = None;
@@ -2470,7 +2478,7 @@ mod tests {
     fn test_driver_transport_rejects_tls_and_bad_urls() {
         assert!(RumqttcSparkplugTransport::new("mqtt://127.0.0.1:1883", Some("spb-1")).is_ok());
         assert!(RumqttcSparkplugTransport::new("127.0.0.1:1883", None).is_ok());
-        assert!(RumqttcSparkplugTransport::new("mqtts://iot.example.com:8883", None).is_err());
+        assert!(RumqttcSparkplugTransport::new("mqtts://iot.example.com:8883", None).is_ok());
         assert!(RumqttcSparkplugTransport::new("http://127.0.0.1:1883", None).is_err());
         assert!(RumqttcSparkplugTransport::new("", None).is_err());
     }

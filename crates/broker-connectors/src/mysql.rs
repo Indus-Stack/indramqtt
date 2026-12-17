@@ -299,6 +299,7 @@ impl DriverMySqlTransport {
         password: &str,
         database: &str,
         pool_size: usize,
+        tls: Option<&crate::cloud_tls::TlsClientOptions>,
     ) -> Result<Self> {
         if host.trim().is_empty() {
             return Err(ConnectorError::Dispatch(
@@ -320,7 +321,7 @@ impl DriverMySqlTransport {
             ConnectorError::Dispatch(format!("mysql invalid pool size {pool_size}"))
         })?;
         let pool_opts = mysql_async::PoolOpts::default().with_constraints(constraints);
-        let builder = mysql_async::OptsBuilder::default()
+        let mut builder = mysql_async::OptsBuilder::default()
             .ip_or_hostname(host)
             .tcp_port(port)
             .user(Some(user.to_string()))
@@ -329,11 +330,17 @@ impl DriverMySqlTransport {
             .max_allowed_packet(Some(DRIVER_MAX_ALLOWED_PACKET))
             .wait_timeout(Some(DRIVER_WAIT_TIMEOUT))
             .pool_opts(pool_opts);
+        if let Some(tls) = tls.filter(|t| t.enable) {
+            let _ = crate::cloud_tls::default_crypto_provider();
+            builder = builder.ssl_opts(Some(build_mysql_ssl_opts(tls)?));
+        }
         Ok(Self {
             pool: mysql_async::Pool::new(mysql_async::Opts::from(builder)),
         })
     }
 }
+
+pub use crate::cloud_tls::build_mysql_ssl_opts;
 
 #[async_trait]
 impl MySqlTransport for DriverMySqlTransport {

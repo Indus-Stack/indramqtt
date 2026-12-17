@@ -1598,9 +1598,10 @@ async fn tm06_limits_apply_from_file_and_env_and_api() {
 
 #[tokio::test]
 async fn tm06_default_tenant_holds_no_bound_through_broker() {
-    // File quotas cap managed tenants only. Two binds in the
-    // default tenant both succeed past a file limit of one, while
-    // a managed tenant with a limit of one refuses the second
+    // File quotas cap both the default tenant and managed tenants
+    // when nonzero (0 = unlimited). Under a file limit of one, the
+    // second bind in the default tenant is refused with 0x8B, and
+    // a managed tenant with a limit of one also refuses the second
     // bind. Goes through the broker bind path.
     use broker_session::tenant::TenantRule;
     let shared = test_shared();
@@ -1611,13 +1612,16 @@ async fn tm06_default_tenant_holds_no_bound_through_broker() {
             max_sessions: 1,
             max_retained: 1,
         });
-    for (conn, client) in [(611u64, "tm06-d1"), (612u64, "tm06-d2")] {
+    for (conn, client, want) in [(611u64, "tm06-d1", 0x00), (612u64, "tm06-d2", 0x8B)] {
         let meta = encode_bind_meta(client, true, 60);
         let reply = apply_bind(&bind_frame(conn, 1, meta), &shared)
             .await
             .expect("bind replies");
         let (_, _, rc) = decode_session_binding_meta(&reply.metadata);
-        assert_eq!(rc, 0x00, "default tenant stays unlimited");
+        assert_eq!(
+            rc, want,
+            "default tenant enforces configured per-tenant limit"
+        );
     }
     shared
         .tenant_registry

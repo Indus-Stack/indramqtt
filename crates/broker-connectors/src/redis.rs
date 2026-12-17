@@ -164,10 +164,13 @@ pub fn build_command(
         RedisCommandKind::HSet {
             key_template,
             field_template,
-        } => Ok(RedisCommand::new("HSET")
-            .arg(render_template(key_template, topic.as_str()).as_bytes())
-            .arg(render_template(field_template, topic.as_str()).as_bytes())
-            .arg(payload)),
+        } => {
+            let mut command = RedisCommand::new("HSET")
+                .arg(render_template(key_template, topic.as_str()).as_bytes());
+            command = command.arg(render_template(field_template, topic.as_str()).as_bytes());
+            command = command.arg(payload);
+            Ok(command)
+        }
         RedisCommandKind::Publish { channel_template } => Ok(RedisCommand::new("PUBLISH")
             .arg(render_template(channel_template, topic.as_str()).as_bytes())
             .arg(payload)),
@@ -187,11 +190,119 @@ pub fn build_command(
         }
         RedisCommandKind::Raw { argv_templates } => {
             let mut argv = Vec::with_capacity(argv_templates.len());
-            for entry in argv_templates {
+            let mut is_hset_or_hmset = false;
+            if let Some(first) = argv_templates.first() {
+                let cmd = first.to_ascii_uppercase();
+                is_hset_or_hmset = cmd == "HSET" || cmd == "HMSET";
+            }
+            for (idx, entry) in argv_templates.iter().enumerate() {
+                if is_hset_or_hmset && idx >= 2 {
+                    if let Some(expanded) = try_expand_hset_marker(entry, topic.as_str(), payload)?
+                    {
+                        argv.extend(expanded);
+                        continue;
+                    }
+                }
                 argv.push(render_raw_arg(entry, topic.as_str(), payload)?);
             }
             Ok(RedisCommand { argv })
         }
+    }
+}
+
+const MAP_TO_REDIS_HSET_ARGS_MARKER: &str = "map_to_redis_hset_args";
+const MAX_REDIS_HSET_EXPANDED_ARGS: usize = 2048;
+
+fn try_expand_hset_marker(
+    entry: &str,
+    _topic: &str,
+    payload: &[u8],
+) -> Result<Option<Vec<Vec<u8>>>> {
+    let trimmed = entry.trim();
+    if trimmed == "${payload}" {
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(payload) else {
+            return Ok(None);
+        };
+        if let Some(arr) = value.as_array() {
+            if arr.first().and_then(|v| v.as_str()) == Some(MAP_TO_REDIS_HSET_ARGS_MARKER) {
+                return Ok(Some(expand_marker_array(arr)?));
+            }
+        }
+        if let Some(obj) = value.as_object() {
+            if obj.len() == 1 {
+                if let Some(arr) = obj.get("payload").and_then(|v| v.as_array()) {
+                    if arr.first().and_then(|v| v.as_str()) == Some(MAP_TO_REDIS_HSET_ARGS_MARKER) {
+                        return Ok(Some(expand_marker_array(arr)?));
+                    }
+                }
+            }
+        }
+    } else if let Some(field) = trimmed
+        .strip_prefix("${payload.")
+        .and_then(|s| s.strip_suffix('}'))
+    {
+        if !field.is_empty() && !field.contains('.') {
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(payload) else {
+                return Ok(None);
+            };
+            if let Some(arr) = value.get(field).and_then(|v| v.as_array()) {
+                if arr.first().and_then(|v| v.as_str()) == Some(MAP_TO_REDIS_HSET_ARGS_MARKER) {
+                    return Ok(Some(expand_marker_array(arr)?));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn expand_marker_array(arr: &[serde_json::Value]) -> Result<Vec<Vec<u8>>> {
+    if arr.is_empty() {
+        return Err(ConnectorError::Dispatch(
+            "map_to_redis_hset_args marker array is empty".to_string(),
+        ));
+    }
+    if arr.len() < 3 {
+        return Err(ConnectorError::Dispatch(
+            "map_to_redis_hset_args marker array must have at least 3 elements (marker + field + value)".to_string(),
+        ));
+    }
+    if arr[0].as_str() != Some(MAP_TO_REDIS_HSET_ARGS_MARKER) {
+        return Err(ConnectorError::Dispatch(
+            "map_to_redis_hset_args marker array first element must be the marker".to_string(),
+        ));
+    }
+    let pair_count = (arr.len() - 1) / 2;
+    if !(arr.len() - 1).is_multiple_of(2) {
+        return Err(ConnectorError::Dispatch(
+            "map_to_redis_hset_args marker array must have even number of elements after marker (field/value pairs)".to_string(),
+        ));
+    }
+    if pair_count == 0 || pair_count > 1024 {
+        return Err(ConnectorError::Dispatch(
+            "map_to_redis_hset_args marker array must have 1..=1024 field/value pairs".to_string(),
+        ));
+    }
+    if arr.len() > MAX_REDIS_HSET_EXPANDED_ARGS + 1 {
+        return Err(ConnectorError::Dispatch(
+            "map_to_redis_hset_args marker array exceeds maximum of 2048 arguments".to_string(),
+        ));
+    }
+    let mut out = Vec::with_capacity(arr.len() - 1);
+    for val in &arr[1..] {
+        out.push(serialize_hset_value(val)?);
+    }
+    Ok(out)
+}
+
+fn serialize_hset_value(val: &serde_json::Value) -> Result<Vec<u8>> {
+    match val {
+        serde_json::Value::String(s) => Ok(s.as_bytes().to_vec()),
+        serde_json::Value::Number(n) => Ok(n.to_string().into_bytes()),
+        serde_json::Value::Bool(b) => Ok(b.to_string().into_bytes()),
+        serde_json::Value::Null => Ok(Vec::new()),
+        other => serde_json::to_vec(other).map_err(|e| {
+            ConnectorError::Dispatch(format!("JSON serialization failed for HSET value: {e}"))
+        }),
     }
 }
 
@@ -368,10 +479,6 @@ const DRIVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// bounds each exchange.
 const DRIVER_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// One short TCP handshake per send bounds the down check to 1 s.
-// A closed listener fails closed even when an old connection still lives.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-
 // Cap for shared Redis endpoints. Reason: operator endpoint count stays small.
 const MAX_SHARED_REDIS_ENDPOINTS: usize = 256;
 
@@ -410,6 +517,17 @@ pub fn poison_redis_pool_for_test() {
         Err(poisoned) => poisoned.into_inner(),
     };
     panic!("poison redis pool lock for test");
+}
+
+/// Clear cached Redis connections when a test simulates a kernel restart.
+pub fn clear_shared_redis_conns_for_test() {
+    if let Some(pool) = SHARED_REDIS_CONNS.get() {
+        let mut guard = match pool.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.clear();
+    }
 }
 
 /// Build a driver command from one [`RedisCommand`]: the first argv
@@ -460,15 +578,19 @@ fn map_driver_error(error: redis::RedisError) -> ConnectorError {
     }
 }
 
-/// Parse `redis://[[username:]password@]host[:port][/db]` into
+/// Parse `redis://[[username:]password@]host[:port][/db]` or
+/// `rediss://[[username:]password@]host[:port][/db]` into
 /// `(host, port, password, database)`. A username rides the URL to the
 /// driver; the local check keeps host, port and database only.
 fn parse_endpoint(endpoint: &str) -> Result<(String, u16, Option<String>, u8)> {
-    let rest = endpoint.strip_prefix("redis://").ok_or_else(|| {
-        ConnectorError::Dispatch(format!(
-            "redis endpoint must start with redis://: {endpoint:?}"
-        ))
-    })?;
+    let rest = endpoint
+        .strip_prefix("rediss://")
+        .or_else(|| endpoint.strip_prefix("redis://"))
+        .ok_or_else(|| {
+            ConnectorError::Dispatch(format!(
+                "redis endpoint must start with redis:// or rediss://: {endpoint:?}"
+            ))
+        })?;
     let (authority, db) = match rest.split_once('/') {
         Some((authority, db)) => (authority, db),
         None => (rest, "0"),
@@ -518,44 +640,24 @@ fn parse_endpoint(endpoint: &str) -> Result<(String, u16, Option<String>, u8)> {
 pub struct DriverRedisTransport {
     client: redis::Client,
     conn: Arc<AsyncMutex<Option<redis::aio::MultiplexedConnection>>>,
-    probe_target: String,
 }
 
 impl DriverRedisTransport {
     pub fn new(endpoint: &str) -> Result<Self> {
         // Validate the URL shape now so misconfiguration fails at
         // connector creation, never at first publish.
-        let parsed = parse_endpoint(endpoint)?;
+        parse_endpoint(endpoint)?;
         let client = redis::Client::open(endpoint.to_string())
             .map_err(|e| ConnectorError::Dispatch(format!("redis invalid endpoint: {e}")))?;
         Ok(Self {
             client,
             conn: shared_redis_conn(endpoint),
-            probe_target: format!("{}:{}", parsed.0, parsed.1),
         })
     }
 
     async fn connection(&self) -> Result<redis::aio::MultiplexedConnection> {
         let mut guard = self.conn.lock().await;
         if let Some(conn) = guard.clone() {
-            // Probe the listener before reusing the pooled connection.
-            // A refused port clears the cache and fails closed, so the
-            // action counts one failed forward.
-            let reachable = tokio::time::timeout(
-                PROBE_TIMEOUT,
-                tokio::net::TcpStream::connect(&self.probe_target),
-            )
-            .await
-            .ok()
-            .and_then(|result| result.ok())
-            .is_some();
-            if !reachable {
-                *guard = None;
-                return Err(ConnectorError::Connection(format!(
-                    "redis server unreachable: {}",
-                    self.probe_target
-                )));
-            }
             return Ok(conn);
         }
         let conn = tokio::time::timeout(
@@ -569,16 +671,29 @@ impl DriverRedisTransport {
         Ok(conn)
     }
 
+    async fn clear_if_dropped(&self, err: &redis::RedisError) {
+        if err.is_connection_dropped() || err.is_io_error() {
+            *self.conn.lock().await = None;
+        }
+    }
+
     async fn execute_once(&self, command: &RedisCommand) -> Result<RedisReply> {
         let mut conn = self.connection().await?;
         let cmd = driver_cmd(command)?;
         let value: redis::Value =
-            tokio::time::timeout(DRIVER_COMMAND_TIMEOUT, cmd.query_async(&mut conn))
-                .await
-                .map_err(|_| {
-                    ConnectorError::Connection("redis driver command timeout".to_string())
-                })?
-                .map_err(map_driver_error)?;
+            match tokio::time::timeout(DRIVER_COMMAND_TIMEOUT, cmd.query_async(&mut conn)).await {
+                Ok(Ok(value)) => value,
+                Ok(Err(err)) => {
+                    self.clear_if_dropped(&err).await;
+                    return Err(map_driver_error(err));
+                }
+                Err(_) => {
+                    *self.conn.lock().await = None;
+                    return Err(ConnectorError::Connection(
+                        "redis driver command timeout".to_string(),
+                    ));
+                }
+            };
         driver_reply(value)
     }
 
@@ -589,12 +704,19 @@ impl DriverRedisTransport {
             pipe.add_command(driver_cmd(command)?);
         }
         let values: Vec<redis::Value> =
-            tokio::time::timeout(DRIVER_COMMAND_TIMEOUT, pipe.query_async(&mut conn))
-                .await
-                .map_err(|_| {
-                    ConnectorError::Connection("redis driver pipeline timeout".to_string())
-                })?
-                .map_err(map_driver_error)?;
+            match tokio::time::timeout(DRIVER_COMMAND_TIMEOUT, pipe.query_async(&mut conn)).await {
+                Ok(Ok(values)) => values,
+                Ok(Err(err)) => {
+                    self.clear_if_dropped(&err).await;
+                    return Err(map_driver_error(err));
+                }
+                Err(_) => {
+                    *self.conn.lock().await = None;
+                    return Err(ConnectorError::Connection(
+                        "redis driver pipeline timeout".to_string(),
+                    ));
+                }
+            };
         if values.len() != commands.len() {
             return Err(ConnectorError::Connection(format!(
                 "redis pipeline short reply: {} of {}",
@@ -609,30 +731,14 @@ impl DriverRedisTransport {
 #[async_trait]
 impl RedisTransport for DriverRedisTransport {
     async fn execute(&self, command: RedisCommand) -> Result<RedisReply> {
-        match self.execute_once(&command).await {
-            Ok(reply) => Ok(reply),
-            Err(ConnectorError::Connection(_)) => {
-                // Drop the poisoned connection and retry once fresh,
-                // mirroring the legacy transport's contract.
-                *self.conn.lock().await = None;
-                self.execute_once(&command).await
-            }
-            Err(other) => Err(other),
-        }
+        self.execute_once(&command).await
     }
 
     async fn execute_pipelined(&self, commands: Vec<RedisCommand>) -> Result<Vec<RedisReply>> {
         if commands.is_empty() {
             return Ok(Vec::new());
         }
-        match self.execute_pipelined_once(&commands).await {
-            Ok(replies) => Ok(replies),
-            Err(ConnectorError::Connection(_)) => {
-                *self.conn.lock().await = None;
-                self.execute_pipelined_once(&commands).await
-            }
-            Err(other) => Err(other),
-        }
+        self.execute_pipelined_once(&commands).await
     }
 }
 
@@ -726,6 +832,13 @@ mod tests {
 
         let (_host, port, password, database) =
             parse_endpoint("redis://127.0.0.1").expect("defaults");
+        assert_eq!(port, 6379);
+        assert_eq!(password, None);
+        assert_eq!(database, 0);
+
+        let (host, port, password, database) =
+            parse_endpoint("rediss://cache.internal").expect("tls defaults");
+        assert_eq!(host, "cache.internal");
         assert_eq!(port, 6379);
         assert_eq!(password, None);
         assert_eq!(database, 0);
@@ -932,6 +1045,7 @@ mod tests {
         assert!(DriverRedisTransport::new("").is_err());
         assert!(DriverRedisTransport::new("redis://127.0.0.1:6379").is_ok());
         assert!(DriverRedisTransport::new("redis://:pw@127.0.0.1:6379/0").is_ok());
+        assert!(DriverRedisTransport::new("rediss://:pw@127.0.0.1:6379/0").is_ok());
     }
 
     #[test]

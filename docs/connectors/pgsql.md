@@ -40,8 +40,9 @@ Create the connector with `POST /api/v5/connectors`.
 | `database` | no | Database name. Default `postgres`. |
 | `username` | no | Login user. Default `postgres`. |
 | `password` | no | Login password. Default empty. |
+| `ssl` | no | Optional TLS object (`enable`, `verify`, `cacertfile`, `certfile`, `keyfile`). `verify` defaults to `verify_peer`. |
 
-The v5 route builds the URL `postgres://{username}:{password}@{server}/{database}`. The URL has no query, so this route uses plaintext. It fixes `pool_size` to 1, `batch_size` to 1, and `batch_timeout_ms` to 10.
+The v5 route builds the connection settings with optional TLS (`cloud_tls`). It fixes `pool_size` to 1, `batch_size` to 1, and `batch_timeout_ms` to 10.
 
 The fixed statement is:
 
@@ -128,6 +129,15 @@ listen_once(pg_port)
 mqtt_port = int(os.environ.get("MQTT_PORT", "1883"))
 api_port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{api_port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 
 def call(method, path, body=None):
     data = None if body is None else json.dumps(body).encode()
@@ -225,7 +235,6 @@ The broker accepts the fields in this list. The broker does not apply them in th
 
 - `batch_size` (the batch size)
 - `batch_timeout_ms` (the batch wait time)
-- `pool_size` (the connection pool size)
 
 To set batching, use `resource_opts` in the action. The broker applies `resource_opts`.
 

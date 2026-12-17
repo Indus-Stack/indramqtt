@@ -123,7 +123,10 @@ pub async fn put_authz_node_cache(
         }
     };
     match state.authz_node_cache.replace(candidate) {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Ok(_) => {
+            state.authz_node_cache.clear();
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(AuthzCacheUpdateError::Invalid(reason)) => ApiError::BadRequest(reason).into_response(),
         Err(AuthzCacheUpdateError::Persist(reason)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -153,6 +156,7 @@ pub async fn reset_authz_node_cache(
     Query(_ignored): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     state.sessions.clear_all_authz_caches();
+    state.authz_node_cache.clear();
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -234,6 +238,7 @@ mod tests {
             serde_json::json!({"cleanup_interval": "soon"}),
             serde_json::json!({"stat_update_interval": 5}),
             serde_json::json!({"max_count": 0}),
+            serde_json::json!({"max_count": 100_001}),
             serde_json::json!({"max_count": 2_000_000}),
             serde_json::json!({"max_count": "many"}),
             serde_json::json!({"max_memory": "huge"}),

@@ -33,6 +33,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
+#[cfg(all(test, feature = "rabbitmq"))]
+mod amqp_test_server;
 #[cfg(feature = "clickhouse")]
 pub mod clickhouse;
 pub mod cloud_tls;
@@ -41,13 +43,16 @@ pub mod disk_log;
 pub mod elasticsearch;
 pub mod greptimedb;
 pub mod http;
+pub mod http_ssrf;
 pub mod influxdb;
 #[cfg(feature = "kafka")]
 pub mod kafka;
+pub mod kafka_security;
 pub mod kafka_source;
 pub mod kinesis;
 pub mod mqtt_bridge;
 pub mod mqtt_source;
+pub mod mqtt_tls_transport;
 pub mod mssql;
 pub mod mysql;
 pub mod opentsdb;
@@ -55,6 +60,19 @@ pub mod pg_numbers;
 pub mod postgres;
 #[cfg(feature = "rabbitmq")]
 pub mod rabbitmq;
+#[cfg(feature = "rabbitmq")]
+mod rabbitmq_pool;
+
+/// Default AMQP channel pool size for RabbitMQ connectors.
+/// Reason: 8 channels pipeline publisher confirms across concurrent
+/// deliveries without exhausting one AMQP connection.
+/// Source: CX-10 RabbitMQ channel pool specification.
+pub const DEFAULT_RABBITMQ_POOL_SIZE: usize = 8;
+/// Maximum AMQP channel pool size for RabbitMQ connectors.
+/// Reason: 64 caps per-connector channel memory while staying well below
+/// the RabbitMQ default channel_max of 2047.
+/// Source: CX-10 RabbitMQ channel pool specification.
+pub const MAX_RABBITMQ_POOL_SIZE: usize = 64;
 pub mod redis;
 pub mod redshift;
 #[cfg(feature = "s3")]
@@ -69,6 +87,7 @@ pub use clickhouse::{
     ClickHouseSinkConfig, ClickHouseTransport, DriverClickHouseTransport, HttpClickHouseTransport,
     MockClickHouseOutcome, MockClickHouseTransport,
 };
+pub use cloud_tls::TlsClientOptions;
 pub use disk_log::{
     BackupInfo, DiskLogCompression, DiskLogConnector, DiskLogFormat, DiskLogSink,
     DiskLogSinkConfig, DiskLogWriter, DiskSyncMode, FileDiskLogWriter, MemoryDiskLogWriter,
@@ -98,6 +117,7 @@ pub use kafka::{
     rdkafka_client_config as rdkafka_kafka_client_config, render_topic_template, KafkaRecord,
     KafkaSink, KafkaSinkConfig, KafkaTransport, MemoryKafkaTransport, RdkafkaKafkaTransport,
 };
+pub use kafka_security::{KafkaCompression, KafkaSaslConfig, KafkaSaslMechanism, KafkaTlsConfig};
 pub use kafka_source::{
     default_kafka_group_id, probe_kafka_connector, probe_kafka_source_partition0, run_kafka_source,
     KafkaEncodingMode, KafkaOffsetResetPolicy, KafkaSourceAuth, KafkaSourceConfig,
@@ -109,6 +129,7 @@ pub use mqtt_bridge::{
     MqttBridgeConnector, MqttBridgeProtocol, MqttBridgeSink, MqttBridgeSinkConfig,
     MqttBridgeTransport, RumqttcMqttBridgeTransport, SerializedMqttPacket,
 };
+pub use mqtt_tls_transport::{TlsMqttBridgeTransport, TlsMqttSourceTransport};
 pub use mysql::{
     DriverMySqlTransport, MemoryMySqlTransport, MySqlBatch, MySqlSink, MySqlSinkConfig,
     MySqlTransport,
@@ -375,6 +396,8 @@ pub struct HttpWebhookSink {
     url_template_error: Option<String>,
     headers: HeaderMap,
     client: reqwest::Client,
+    ssrf: broker_config::SsrfConf,
+    resolver: Option<Arc<http_ssrf::SsrfSafeResolver>>,
     timeout: Duration,
     sent: AtomicU64,
     /// Last health probe. It starts unprobed, never healthy, so a
@@ -433,6 +456,8 @@ impl HttpWebhookSink {
             url_template_error,
             headers,
             client,
+            ssrf: broker_config::SsrfConf::default(),
+            resolver: None,
             timeout: DEFAULT_WEBHOOK_TIMEOUT,
             sent: AtomicU64::new(0),
             health: std::sync::Mutex::new(SinkHealth {
@@ -440,6 +465,35 @@ impl HttpWebhookSink {
                 reason: Some("health check pending".to_string()),
             }),
         }
+    }
+
+    /// Construct a webhook sink backed by an SSRF-guarded HTTP client.
+    pub fn new_with_ssrf(
+        url: String,
+        headers: HeaderMap,
+        ssrf: &broker_config::SsrfConf,
+        timeout: Duration,
+    ) -> Result<Self> {
+        let client = http_ssrf::build_webhook_http_client(ssrf, Some(timeout))
+            .map_err(|err| ConnectorError::Connection(format!("webhook client error: {err}")))?;
+        Ok(Self::new(url, headers, client)
+            .with_timeout(timeout)
+            .with_ssrf(ssrf.clone()))
+    }
+
+    /// Attach an SSRF policy for connect-time URL checks and probes.
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = ssrf;
+        self
+    }
+
+    /// Attach a custom connect-time SSRF resolver for probes.
+    #[must_use]
+    pub fn with_ssrf_resolver(mut self, resolver: Arc<http_ssrf::SsrfSafeResolver>) -> Self {
+        self.ssrf = resolver.ssrf().clone();
+        self.resolver = Some(resolver);
+        self
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -487,6 +541,7 @@ impl Sink for HttpWebhookSink {
         let url = self
             .url
             .replace("${topic}", &encode_topic_path(topic.as_str()));
+        http_ssrf::validate_http_url(&url, &self.ssrf).map_err(ConnectorError::Connection)?;
         let response = self
             .client
             .post(&url)
@@ -497,7 +552,7 @@ impl Sink for HttpWebhookSink {
             .body(payload.to_vec())
             .send()
             .await
-            .map_err(|e| ConnectorError::Connection(e.to_string()))?;
+            .map_err(|e| ConnectorError::Connection(http_ssrf::error_chain(&e)))?;
 
         let status = response.status();
         if !status.is_success() {
@@ -513,7 +568,13 @@ impl Sink for HttpWebhookSink {
         if let Some(error) = &self.url_template_error {
             return Err(error.clone());
         }
-        let result = probe_webhook_target(&self.url, self.timeout).await;
+        let result = probe_webhook_target(
+            &self.url,
+            self.timeout,
+            &self.ssrf,
+            self.resolver.as_deref(),
+        )
+        .await;
         let mut health = self
             .health
             .lock()
@@ -541,7 +602,18 @@ impl Sink for HttpWebhookSink {
 
 /// One bounded TCP dial to the target of a webhook URL. The probe does
 /// not send a request, so it cannot trigger the webhook action.
-async fn probe_webhook_target(url: &str, timeout: Duration) -> std::result::Result<(), String> {
+async fn probe_webhook_target(
+    url: &str,
+    timeout: Duration,
+    ssrf: &broker_config::SsrfConf,
+    resolver: Option<&http_ssrf::SsrfSafeResolver>,
+) -> std::result::Result<(), String> {
+    if let Some(custom) = resolver {
+        return http_ssrf::probe_tcp_target_with_resolver(url, timeout, custom).await;
+    }
+    if ssrf.enable {
+        return http_ssrf::probe_tcp_target(url, timeout, ssrf).await;
+    }
     let parsed = reqwest::Url::parse(url.trim())
         .map_err(|error| format!("webhook url is invalid: {error}"))?;
     let host = parsed
@@ -1120,11 +1192,12 @@ pub fn render_template(template: &str, vars: &[(&str, String)]) -> Result<String
     })
 }
 
-/// The scanner behind [`render_template`]. Every `${name}` must close and
-/// must not be empty. `lookup` gives the text for one name; `None` is a
-/// dispatch error that names the variable. Callers with their own variable
-/// source (for example the fields of a rule result) pass a closure and
-/// get the same syntax rules and the same error text.
+/// The scanner behind [`render_template`]. Unclosed `${` passes through
+/// literally; `${$}` emits a literal `$`, and `${}` passes `""` to `lookup`.
+/// `lookup` gives the text for one name; `None` is a dispatch error that names
+/// the variable. Callers with their own variable source (for example the fields
+/// of a rule result) pass a closure and get the same syntax rules and the same
+/// error text.
 pub fn render_template_with<F>(template: &str, mut lookup: F) -> Result<String>
 where
     F: FnMut(&str) -> Option<String>,
@@ -1135,15 +1208,16 @@ where
         out.push_str(&rest[..pos]);
         let after = &rest[pos + 2..];
         let Some(end) = after.find('}') else {
-            return Err(ConnectorError::Dispatch(format!(
-                "unclosed template variable in {template:?}"
-            )));
+            // Unclosed `${` marker passes through literally.
+            out.push_str(&rest[pos..]);
+            rest = "";
+            break;
         };
         let name = &after[..end];
-        if name.is_empty() {
-            return Err(ConnectorError::Dispatch(format!(
-                "empty template variable in {template:?}"
-            )));
+        if name == "$" {
+            out.push('$');
+            rest = &after[end + 1..];
+            continue;
         }
         match lookup(name) {
             Some(value) => out.push_str(&value),
@@ -1717,7 +1791,12 @@ mod tests {
             .expect("webhook client");
         let mut headers = HeaderMap::new();
         headers.insert("X-Tenant", "acme".parse().unwrap());
-        let sink = HttpWebhookSink::new(format!("http://127.0.0.1:{port}/hook"), headers, client);
+        let loopback_ssrf = broker_config::SsrfConf {
+            allow_cidrs: vec!["127.0.0.1/32".to_string()],
+            ..broker_config::SsrfConf::default()
+        };
+        let sink = HttpWebhookSink::new(format!("http://127.0.0.1:{port}/hook"), headers, client)
+            .with_ssrf(loopback_ssrf);
         assert_eq!(sink.sent_count(), 0);
 
         let payload = Bytes::from_static(br#"{ "temperature": 85.0 }"#);
@@ -1749,11 +1828,16 @@ mod tests {
             axum::serve(listener, app).await.expect("serve");
         });
 
+        let loopback_ssrf = broker_config::SsrfConf {
+            allow_cidrs: vec!["127.0.0.1/32".to_string()],
+            ..broker_config::SsrfConf::default()
+        };
         let sink = HttpWebhookSink::new(
             format!("http://127.0.0.1:{port}/boom"),
             HeaderMap::new(),
             reqwest::Client::new(),
-        );
+        )
+        .with_ssrf(loopback_ssrf.clone());
         let err = sink
             .send(
                 &Topic::new("a").unwrap(),
@@ -1771,6 +1855,7 @@ mod tests {
             HeaderMap::new(),
             reqwest::Client::new(),
         )
+        .with_ssrf(loopback_ssrf)
         .with_timeout(Duration::from_millis(500));
         let err = dead
             .send(
@@ -1797,9 +1882,10 @@ mod tests {
         );
         assert_eq!(render_template("plain", &vars).unwrap(), "plain");
         assert!(render_template("a/${nope}", &vars).is_err());
-        assert!(render_template("a/${topic", &vars).is_err());
+        assert_eq!(render_template("a/${topic", &vars).unwrap(), "a/${topic");
         assert!(render_template("a/${}", &vars).is_err());
-        assert!(render_template("price: $5", &vars).is_ok());
+        assert_eq!(render_template("a/${$}", &vars).unwrap(), "a/$");
+        assert_eq!(render_template("price: $5", &vars).unwrap(), "price: $5");
     }
 
     #[test]

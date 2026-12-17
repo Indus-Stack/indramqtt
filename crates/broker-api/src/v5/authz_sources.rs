@@ -142,6 +142,7 @@ pub async fn create_authz_source(State(state): State<ApiState>, body: Bytes) -> 
     match state.authz_sources.insert(entry) {
         Ok(_) => {
             state.sessions.clear_all_authz_caches();
+            state.authz_node_cache.clear();
             StatusCode::NO_CONTENT.into_response()
         }
         Err(SourceInsertError::Duplicate) => {
@@ -278,6 +279,7 @@ pub async fn clear_built_in_rules(State(state): State<ApiState>) -> Response {
             .into_response();
     }
     state.sessions.clear_all_authz_caches();
+    state.authz_node_cache.clear();
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -382,6 +384,7 @@ pub async fn replace_catch_all_rules(State(state): State<ApiState>, body: Bytes)
             .into_response();
     }
     state.sessions.clear_all_authz_caches();
+    state.authz_node_cache.clear();
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -499,6 +502,7 @@ pub async fn clear_catch_all_rules(State(state): State<ApiState>) -> Response {
             .into_response();
     }
     state.sessions.clear_all_authz_caches();
+    state.authz_node_cache.clear();
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -540,6 +544,7 @@ pub async fn replace_authz_order(State(state): State<ApiState>, body: Bytes) -> 
     match state.authz_sources.reorder(types) {
         Ok(()) => {
             state.sessions.clear_all_authz_caches();
+            state.authz_node_cache.clear();
             StatusCode::NO_CONTENT.into_response()
         }
         Err(broker_auth::SourceReorderError::Invalid(msg)) => {
@@ -623,6 +628,7 @@ pub async fn delete_authz_source(
     match state.authz_sources.remove(&source_type) {
         Ok(_) => {
             state.sessions.clear_all_authz_caches();
+            state.authz_node_cache.clear();
             // Clear the D2 alarm when no unsupported source remains: an
             // operator that deletes the last such source sees the alarm
             // clear at once (SA-22 item 5).
@@ -782,6 +788,7 @@ pub async fn put_authz_source(
     match state.authz_sources.update(&source_type, entry) {
         Ok(_) => {
             state.sessions.clear_all_authz_caches();
+            state.authz_node_cache.clear();
             StatusCode::NO_CONTENT.into_response()
         }
         Err(SourceUpdateError::NotFound) => {
@@ -943,6 +950,7 @@ pub async fn move_authz_source(
     match state.authz_sources.relocate(&source_type, position) {
         Ok(_) => {
             state.sessions.clear_all_authz_caches();
+            state.authz_node_cache.clear();
             StatusCode::NO_CONTENT.into_response()
         }
         Err(broker_auth::SourceMoveError::NotFound) => {
@@ -1366,16 +1374,22 @@ mod tests {
             state.auth.acl_rules().is_empty(),
             "catch-all empties the table"
         );
-        state
-            .auth
-            .authorize_publish("w217-client", &topic)
-            .await
-            .expect("empty table allows on the publish path");
-        state
-            .auth
-            .authorize_subscribe("w217-client", &filter)
-            .await
-            .expect("empty table allows on the subscribe path");
+        assert!(
+            state
+                .auth
+                .authorize_publish("w217-client", &topic)
+                .await
+                .is_err(),
+            "emptied table enforces no_match=deny on the publish path"
+        );
+        assert!(
+            state
+                .auth
+                .authorize_subscribe("w217-client", &filter)
+                .await
+                .is_err(),
+            "emptied table enforces no_match=deny on the subscribe path"
+        );
 
         // Clearing an already-empty table still succeeds.
         let again = clear_built_in_rules(State(state.clone())).await;

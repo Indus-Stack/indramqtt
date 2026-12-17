@@ -138,6 +138,15 @@ pub(crate) static KERNEL_TAG_SLOT: AtomicU64 = AtomicU64::new(0);
 /// `/healthz` plus the MQTT and WebSocket ports. The child dies with the
 /// test (`kill_on_drop`).
 pub(crate) async fn spawn_kernel(extra_toml: &str) -> Kernel {
+    spawn_kernel_with_env(extra_toml, &[]).await
+}
+
+/// Spawns a real kernel with explicit environment overrides (`Some(val)`) and
+/// removals (`None`), retrying up to three times on port-race boot exits.
+pub(crate) async fn spawn_kernel_with_env(
+    extra_toml: &str,
+    envs: &[(&str, Option<&str>)],
+) -> Kernel {
     // Boot up to three times. A parallel boot sometimes takes a probed
     // port first, and the loser exits during boot. Each attempt uses
     // fresh ports and fresh dirs. A real boot defect fails each attempt
@@ -145,7 +154,7 @@ pub(crate) async fn spawn_kernel(extra_toml: &str) -> Kernel {
     let mut attempt = 0;
     loop {
         attempt += 1;
-        match try_spawn_kernel(extra_toml).await {
+        match try_spawn_kernel_with_env(extra_toml, envs).await {
             Ok(kernel) => return kernel,
             Err(boot) if boot.exited && attempt < 3 => continue,
             Err(boot) => panic!("{}", boot.message),
@@ -159,10 +168,12 @@ pub(crate) struct BootFailure {
     pub(crate) message: String,
 }
 
-/// Boots one kernel once. Returns the kernel on success. Returns the
-/// failure on a timeout or an early child exit. The caller retries an
-/// early exit and panics otherwise.
-pub(crate) async fn try_spawn_kernel(extra_toml: &str) -> Result<Kernel, BootFailure> {
+/// Boots one kernel once with explicit environment overrides. Returns the
+/// kernel on success or `BootFailure` on timeout or early exit.
+pub(crate) async fn try_spawn_kernel_with_env(
+    extra_toml: &str,
+    envs: &[(&str, Option<&str>)],
+) -> Result<Kernel, BootFailure> {
     let slot = KERNEL_TAG_SLOT.fetch_add(1, Ordering::SeqCst);
     let tag = format!(
         "p6-{}-{:?}-{}-{slot}",
@@ -203,16 +214,28 @@ pub(crate) async fn try_spawn_kernel(extra_toml: &str) -> Result<Kernel, BootFai
               [logging]\n\
               level = \"warn\"\n\
               \n\
+              \n\
               {extra_toml}",
             scratch.display(),
         ),
     )
     .expect("write indra.toml");
-    let mut child = tokio::process::Command::new(shard_kernel_binary())
-        .arg("--config-dir")
+    let mut cmd = tokio::process::Command::new(shard_kernel_binary());
+    cmd.arg("--config-dir")
         .arg(&config_dir)
         .arg("--allow-anonymous")
-        .env("INDRA_API_KEYS", API_KEY)
+        .env("INDRA_API_KEYS", API_KEY);
+    for (key, value) in envs {
+        match value {
+            Some(v) => {
+                cmd.env(key, v);
+            }
+            None => {
+                cmd.env_remove(key);
+            }
+        }
+    }
+    let mut child = cmd
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
@@ -261,6 +284,37 @@ pub(crate) async fn try_spawn_kernel(extra_toml: &str) -> Result<Kernel, BootFai
             });
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let ssrf_res = http
+        .put(format!("{base}/api/v5/rule_engine"))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({ "ssrf": { "allow_cidrs": ["127.0.0.1/32"] } }))
+        .send()
+        .await;
+    match ssrf_res {
+        Ok(res) if res.status().is_success() => {}
+        Ok(res) => {
+            let status = res.status();
+            let text = res.text().await.unwrap_or_default();
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            let _ = std::fs::remove_dir_all(&scratch);
+            let _ = std::fs::remove_dir_all(&config_dir);
+            return Err(BootFailure {
+                exited: false,
+                message: format!("PUT /api/v5/rule_engine failed ({status}): {text}"),
+            });
+        }
+        Err(err) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            let _ = std::fs::remove_dir_all(&scratch);
+            let _ = std::fs::remove_dir_all(&config_dir);
+            return Err(BootFailure {
+                exited: false,
+                message: format!("PUT /api/v5/rule_engine failed: {err}"),
+            });
+        }
     }
     Ok(Kernel {
         child,

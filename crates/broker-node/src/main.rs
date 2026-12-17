@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+use crate::native::refuse_reserved_tenant_bind;
 use async_trait::async_trait;
 use broker_auth::{
     authenticate_chain_webhook, chain_config_ignores_backend_failures, AuthnChain, AuthnEntry,
@@ -11,7 +12,11 @@ use broker_auth::{
 use broker_cluster::{ClusterMessage, InstallationState, RoutingPlane, TrustedKeys};
 use broker_config::{CliOverrides, ConfigError, ConfigRegistry, LayeredConfig};
 use broker_delayed::{DelayedEntry, DelayedScheduler, DEFAULT_MAX_DELAYED_SECS, DELAYED_TICK_MS};
-use broker_gateway::coap::{CoapCode, CoapGatewayHandler, CoapMessage};
+#[cfg(test)]
+use broker_gateway::coap::CoapCode;
+use broker_gateway::coap::CoapGatewayHandler;
+#[cfg(test)]
+use broker_gateway::coap::CoapPublishOptions;
 use broker_observability::{Metrics, NodeReadiness, StatsStore};
 use broker_protocol::{v5 as protocol_v5, QoS, Topic, TopicFilter};
 use broker_router::{
@@ -53,13 +58,14 @@ mod jwks_test_support;
 #[cfg(test)]
 mod link_harness;
 mod native;
+mod quota_enforcement;
 mod recovery;
 mod retainer_gate;
 mod schema_validation;
 mod source_runtime;
 mod subscription_restore;
 mod unbind_expiry;
-mod v5_props;
+pub(crate) mod v5_props;
 mod will_delay;
 
 pub(crate) use recovery::{
@@ -84,7 +90,7 @@ use tracing::{debug, info, warn};
     about = "IndraMQTT Distributed Broker Kernel"
 )]
 struct Args {
-    #[arg(short, long, default_value = "127.0.0.1:1883")]
+    #[arg(short, long, default_value = "0.0.0.0:1883")]
     bind: String,
 
     /// Deprecated. Ignored. The kernel serves clients directly.
@@ -93,7 +99,7 @@ struct Args {
 
     /// Management REST API listen address. Empty disables the API
     /// (useful for test environments).
-    #[arg(long, default_value = "127.0.0.1:18083")]
+    #[arg(long, default_value = "0.0.0.0:18083")]
     api_bind: String,
 
     /// Directory holding kernel persistent state (`state.toml`).
@@ -383,7 +389,7 @@ struct Args {
     /// Skip TLS verification for the JWKS endpoint (loopback tests
     /// only, never production: without it any network peer could serve
     /// a forged key set).
-    #[arg(long)]
+    #[arg(long, hide = true)]
     jwks_insecure_skip_verify: bool,
     /// PostgreSQL URL for database authentication (B5-03). Empty (the
     /// default) disables the PostgreSQL source: CONNECT pays one
@@ -553,14 +559,6 @@ struct Args {
 /// sampler six times a minute; each tick reads atomics only, so the cost
 /// stays far below the per-message path.
 const DEFAULT_MONITOR_SAMPLE_SECS: u64 = 10;
-
-/// Server Receive Maximum advertised in v5 CONNACK properties (X1-02):
-/// 65535, the wire maximum. Reason: the kernel enforces no inbound
-/// unacked-delivery cap today, so it advertises no throttling; a client
-/// sending within the wire format is never refused for quota. The
-/// CONNACK property carries this value explicitly so a v5 client
-/// observes the negotiated limit instead of an absent property.
-const SERVER_V5_RECEIVE_MAXIMUM: u16 = u16::MAX;
 
 /// Largest SessionBinding v5 section in bytes (X1-02, mirrors
 /// [`MAX_V5_SECTION_LEN`] on the bind path): one section must leave
@@ -736,6 +734,9 @@ fn reply_for_frame(frame: &BrokerFrame, sessions: &SessionManager) -> Option<Bro
 fn bind_connection_reply(frame: &BrokerFrame, sessions: &SessionManager) -> BrokerFrame {
     // P2: the configured server packet limit rides every v5 reply.
     let server_max_pkt = sessions.max_packet_size();
+    let quota_recv_max = u32::from(sessions.quota().receive_maximum());
+    let recv_max =
+        v5_props::advertised_receive_maximum(sessions.max_awaiting_rel().min(quota_recv_max));
     let (session_id, present, return_code) = match decode_bind_meta(&frame.metadata) {
         Ok(req) => {
             // F1-01: validate the CONNECT last will before touching
@@ -745,8 +746,6 @@ fn bind_connection_reply(frame: &BrokerFrame, sessions: &SessionManager) -> Brok
                 Ok(will) => will,
                 Err(_) => {
                     if req.protocol_version == 5 {
-                        let recv_max =
-                            v5_props::advertised_receive_maximum(sessions.max_awaiting_rel());
                         let alias_max = sessions.max_topic_alias();
                         let v5 = v5_props::failure_binding_v5(
                             &req,
@@ -768,6 +767,7 @@ fn bind_connection_reply(frame: &BrokerFrame, sessions: &SessionManager) -> Brok
                         frame,
                         &req,
                         2u8,
+                        recv_max,
                         sessions.max_topic_alias(),
                         server_max_pkt,
                     );
@@ -779,21 +779,26 @@ fn bind_connection_reply(frame: &BrokerFrame, sessions: &SessionManager) -> Brok
             // for v5 with code 0x85). An empty id with a clean start
             // stays accepted, as before.
             let mut req = req;
+            if unbind_expiry::client_id_rejected(
+                &req.client_id,
+                req.clean_start,
+                req.protocol_version,
+            ) {
+                let rc = if req.protocol_version == 5 {
+                    V5_RC_CLIENT_ID_REJECTED
+                } else {
+                    2u8
+                };
+                return refusal_for_req(
+                    frame,
+                    &req,
+                    rc,
+                    recv_max,
+                    sessions.max_topic_alias(),
+                    server_max_pkt,
+                );
+            }
             if req.client_id.is_empty() {
-                if !req.clean_start {
-                    let rc = if req.protocol_version == 5 {
-                        V5_RC_CLIENT_ID_REJECTED
-                    } else {
-                        2u8
-                    };
-                    return refusal_for_req(
-                        frame,
-                        &req,
-                        rc,
-                        sessions.max_topic_alias(),
-                        server_max_pkt,
-                    );
-                }
                 req.client_id = native::generate_auto_client_id();
                 req.client_id_assigned = true;
             }
@@ -805,7 +810,6 @@ fn bind_connection_reply(frame: &BrokerFrame, sessions: &SessionManager) -> Brok
             // exceeded); the rulebook does not decide it. Current
             // choice is the conservative protocol-error refusal.
             if req.protocol_version == 5 && req.receive_maximum == 0 {
-                let recv_max = v5_props::advertised_receive_maximum(sessions.max_awaiting_rel());
                 let alias_max = sessions.max_topic_alias();
                 let v5 = v5_props::failure_binding_v5(
                     &req,
@@ -869,7 +873,7 @@ fn bind_connection_reply(frame: &BrokerFrame, sessions: &SessionManager) -> Brok
                 let v5 = v5_props::success_binding_v5(
                     granted,
                     granted < req.session_expiry,
-                    session.max_awaiting_rel(),
+                    session.max_awaiting_rel().min(quota_recv_max),
                     server_max_pkt,
                     req.client_id_assigned.then(|| req.client_id.clone()),
                 );
@@ -889,9 +893,7 @@ fn bind_connection_reply(frame: &BrokerFrame, sessions: &SessionManager) -> Brok
                 let v5 = SessionBindingV5 {
                     granted_expiry: 0,
                     expiry_clamped: false,
-                    server_recv_max: v5_props::advertised_receive_maximum(
-                        sessions.max_awaiting_rel(),
-                    ),
+                    server_recv_max: recv_max,
                     server_max_pkt,
                     reason: v5_reason_string(V5_RC_PROTOCOL_ERROR)
                         .unwrap_or("Connection refused")
@@ -1009,17 +1011,12 @@ fn refusal_for_req(
     frame: &BrokerFrame,
     req: &BindRequest,
     rc: u8,
+    recv_max: u16,
     alias_max: u16,
     server_max_pkt: u32,
 ) -> BrokerFrame {
     if req.protocol_version == 5 {
-        let v5 = v5_props::failure_binding_v5(
-            req,
-            rc,
-            SERVER_V5_RECEIVE_MAXIMUM,
-            server_max_pkt,
-            alias_max,
-        );
+        let v5 = v5_props::failure_binding_v5(req, rc, recv_max, server_max_pkt, alias_max);
         session_binding_reply_with_v5(frame, 0, false, rc, alias_max, &v5)
     } else {
         session_binding_reply(frame, 0, false, rc, alias_max)
@@ -1104,8 +1101,6 @@ struct ChainAllow {
     jwks_subject: Option<String>,
     /// Verified Kerberos principal on success. Stamps the session.
     kerberos_principal: Option<String>,
-    /// Mapped Kerberos role on success. Feeds the role invariant.
-    kerberos_role: Option<String>,
 }
 
 impl ChainAllow {
@@ -1122,7 +1117,6 @@ impl ChainAllow {
             is_superuser: false,
             jwks_subject: None,
             kerberos_principal: None,
-            kerberos_role: None,
         }
     }
 }
@@ -1236,7 +1230,6 @@ async fn decide_chain_auth(
                         let mut allow = ChainAllow::none(entry.id.clone());
                         allow.via_kerberos = true;
                         allow.kerberos_principal = Some(verified.client_principal);
-                        allow.kerberos_role = Some(verified.role);
                         return Ok(allow);
                     }
                     Err(_) if ignore_backend_failures => continue,
@@ -1353,7 +1346,7 @@ async fn apply_bind_request(
     shared: &Shared,
 ) -> Option<BrokerFrame> {
     if let Ok(req) = parsed.as_mut() {
-        if req.client_id.is_empty() && req.clean_start {
+        if req.client_id.is_empty() && req.clean_start && req.protocol_version >= 4 {
             req.client_id = native::generate_auto_client_id();
             req.client_id_assigned = true;
         }
@@ -1420,7 +1413,6 @@ async fn apply_bind_request_inner(
     // without re-verifying the same token (the replay cache would refuse a
     // second verify). CONNECT-only, never on the delivery path.
     let mut kerberos_principal: Option<String> = None;
-    let mut kerberos_role: Option<String> = None;
     // B5-02: verified JWT subject for this CONNECT. Set inside the auth
     // block on JWKS success and read by the ownership stamp below.
     // CONNECT-only, never on the delivery path.
@@ -1433,6 +1425,12 @@ async fn apply_bind_request_inner(
     // `SessionBinding` reply, including refusals, so the client always
     // learns it on the CONNECT event.
     let alias_max = shared.sessions.max_topic_alias();
+    let recv_max = v5_props::advertised_receive_maximum(
+        shared
+            .sessions
+            .max_awaiting_rel()
+            .min(u32::from(shared.quota.receive_maximum())),
+    );
     // P2: the same replies carry the configured server packet limit.
     let server_max_pkt = shared.sessions.max_packet_size();
     // Cache one render per distinct input for this bind.
@@ -1442,7 +1440,9 @@ async fn apply_bind_request_inner(
     let mut cached_verified_tenant: Option<String> = None;
     let mut acquired_slot_user: Option<(String, String)> = None;
     let mut pre_validated_will = None;
-    let mut incumbent_slot_owner: Option<String> = None;
+    let mut incumbent_session_bind: Option<Arc<broker_session::Session>> = None;
+    let mut via_jwks_bind = false;
+    let mut is_external_auth_bind = false;
     let mut same_user_takeover = false;
     if let Ok(req) = parsed.clone() {
         // X1-02: a Receive Maximum of 0 is a protocol error on the wire
@@ -1456,6 +1456,7 @@ async fn apply_bind_request_inner(
                 frame,
                 &req,
                 V5_RC_PROTOCOL_ERROR,
+                recv_max,
                 alias_max,
                 server_max_pkt,
             ));
@@ -1468,7 +1469,10 @@ async fn apply_bind_request_inner(
         // session created and no quota slot consumed. A connect is not
         // the delivery path, so one read lock here costs the message
         // path nothing.
-        let tenant_for_ban = bind_tenant_for_req(shared, &req, None);
+        let tenant_for_ban = match bind_tenant_for_req(shared, &req, None) {
+            Ok(tenant) => tenant,
+            Err(_) => return refuse_reserved_tenant_bind(shared, frame, &req, None),
+        };
         // Store the render for later steps in this bind.
         cached_none_tenant = Some(tenant_for_ban.clone());
         if shared.bans.is_banned_in_tenant(
@@ -1492,6 +1496,7 @@ async fn apply_bind_request_inner(
                 frame,
                 &req,
                 0x8A,
+                recv_max,
                 alias_max,
                 server_max_pkt,
             ));
@@ -1512,6 +1517,7 @@ async fn apply_bind_request_inner(
                 frame,
                 &req,
                 0x87,
+                recv_max,
                 alias_max,
                 server_max_pkt,
             ));
@@ -1529,6 +1535,14 @@ async fn apply_bind_request_inner(
         // code; 0x86 (bad credentials) is the conservative fail-closed
         // choice until the checker pins it.
         let ignore_backend_failures = shared.authn_settings.ignore_backend_failures();
+        let mut via_local = false;
+        let mut via_ldap = false;
+        let mut via_kerberos = false;
+        let mut via_jwks = false;
+        let mut via_db = false;
+        let mut via_webhook = false;
+        let mut local_has_users = false;
+        let mut cred_auth_branch = false;
         if req.enhanced_auth_verified {
             verified_connect_username = req.username.clone();
         } else if shared.authn_chain.all_disabled() {
@@ -1539,6 +1553,7 @@ async fn apply_bind_request_inner(
                     frame,
                     &req,
                     0x86,
+                    recv_max,
                     alias_max,
                     server_max_pkt,
                 ));
@@ -1549,6 +1564,7 @@ async fn apply_bind_request_inner(
                     frame,
                     &req,
                     0x87,
+                    recv_max,
                     alias_max,
                     server_max_pkt,
                 ));
@@ -1588,6 +1604,7 @@ async fn apply_bind_request_inner(
                     frame,
                     &req,
                     0x87,
+                    recv_max,
                     alias_max,
                     server_max_pkt,
                 ));
@@ -1607,7 +1624,8 @@ async fn apply_bind_request_inner(
             // keep the LDAP path. An enabled Kerberos mechanism disables
             // the open mode like LDAP does: non-Kerberos passwords fail
             // closed with 0x86 instead of falling through.
-            let local_has_users = shared.auth.user_count() > 0;
+            cred_auth_branch = true;
+            local_has_users = shared.auth.user_count() > 0;
             // Tenant scope (MT-06): the credential lookup runs in the
             // bind's own tenant, rendered here from the claimed username
             // (the verified Kerberos principal/JWT subject is unknown
@@ -1623,15 +1641,6 @@ async fn apply_bind_request_inner(
                 password.is_some_and(|p| !p.is_empty() && (p[0] == 0x60 || p[0] == 0x6E));
             let jwks_enabled = shared.jwks.as_ref().is_some_and(|j| j.is_enabled());
             let looks_jwt = password.is_some_and(JwksAuthenticator::looks_like_jwt);
-            let mut via_local = false;
-            let mut via_ldap = false;
-            let mut via_kerberos = false;
-            let mut via_jwks = false;
-            let mut via_db = false;
-            // B5-04: set when the webhook casts the deciding credential
-            // verdict below. Like directory and Kerberos users, webhook
-            // users have no local quotas (unlimited).
-            let mut via_webhook = false;
             // MV-09a: chain-driven dispatch. A stored non-empty chain
             // decides in its own order with its own enable flags, never
             // in the fixed order below. An empty chain keeps the fixed
@@ -1659,7 +1668,6 @@ async fn apply_bind_request_inner(
                         webhook_superuser = allow.is_superuser;
                         jwks_subject = allow.jwks_subject;
                         kerberos_principal = allow.kerberos_principal;
-                        kerberos_role = allow.kerberos_role;
                         if via_ldap || via_kerberos || via_jwks || via_db || via_webhook {
                             shared.authn_chain.record_success(&allow.id);
                         }
@@ -1672,6 +1680,7 @@ async fn apply_bind_request_inner(
                                     frame,
                                     &req,
                                     0x87,
+                                    recv_max,
                                     alias_max,
                                     server_max_pkt,
                                 ));
@@ -1687,6 +1696,7 @@ async fn apply_bind_request_inner(
                                 frame,
                                 &req,
                                 deny.reason_code,
+                                recv_max,
                                 alias_max,
                                 server_max_pkt,
                             ));
@@ -1733,6 +1743,7 @@ async fn apply_bind_request_inner(
                         frame,
                         &req,
                         0x86,
+                        recv_max,
                         alias_max,
                         server_max_pkt,
                     ));
@@ -1754,6 +1765,7 @@ async fn apply_bind_request_inner(
                                 frame,
                                 &req,
                                 0x86,
+                                recv_max,
                                 alias_max,
                                 server_max_pkt,
                             ));
@@ -1768,6 +1780,7 @@ async fn apply_bind_request_inner(
                             frame,
                             &req,
                             0x86,
+                            recv_max,
                             alias_max,
                             server_max_pkt,
                         ));
@@ -1780,6 +1793,7 @@ async fn apply_bind_request_inner(
                             frame,
                             &req,
                             0x86,
+                            recv_max,
                             alias_max,
                             server_max_pkt,
                         ));
@@ -1804,7 +1818,6 @@ async fn apply_bind_request_inner(
                             debug_assert_eq!(verified.session_key.len(), 32);
                             via_kerberos = true;
                             kerberos_principal = Some(verified.client_principal);
-                            kerberos_role = Some(verified.role);
                         }
                         Err(_) => {
                             shared.metrics.inc_auth_failures();
@@ -1814,6 +1827,7 @@ async fn apply_bind_request_inner(
                                 frame,
                                 &req,
                                 0x86,
+                                recv_max,
                                 alias_max,
                                 server_max_pkt,
                             ));
@@ -1842,6 +1856,7 @@ async fn apply_bind_request_inner(
                             frame,
                             &req,
                             0x86,
+                            recv_max,
                             alias_max,
                             server_max_pkt,
                         ));
@@ -1872,6 +1887,7 @@ async fn apply_bind_request_inner(
                             frame,
                             &req,
                             0x86,
+                            recv_max,
                             alias_max,
                             server_max_pkt,
                         ));
@@ -1906,6 +1922,7 @@ async fn apply_bind_request_inner(
                             frame,
                             &req,
                             0x86,
+                            recv_max,
                             alias_max,
                             server_max_pkt,
                         ));
@@ -1923,6 +1940,7 @@ async fn apply_bind_request_inner(
                             frame,
                             &req,
                             0x86,
+                            recv_max,
                             alias_max,
                             server_max_pkt,
                         ));
@@ -1934,6 +1952,7 @@ async fn apply_bind_request_inner(
                         frame,
                         &req,
                         0x86,
+                        recv_max,
                         alias_max,
                         server_max_pkt,
                     ));
@@ -1955,6 +1974,7 @@ async fn apply_bind_request_inner(
                             frame,
                             &req,
                             0x86,
+                            recv_max,
                             alias_max,
                             server_max_pkt,
                         ));
@@ -1969,6 +1989,7 @@ async fn apply_bind_request_inner(
                         frame,
                         &req,
                         0x86,
+                        recv_max,
                         alias_max,
                         server_max_pkt,
                     ));
@@ -1981,6 +2002,7 @@ async fn apply_bind_request_inner(
                         frame,
                         &req,
                         0x86,
+                        recv_max,
                         alias_max,
                         server_max_pkt,
                     ));
@@ -2002,7 +2024,6 @@ async fn apply_bind_request_inner(
                         debug_assert_eq!(verified.session_key.len(), 32);
                         via_kerberos = true;
                         kerberos_principal = Some(verified.client_principal);
-                        kerberos_role = Some(verified.role);
                     }
                     Err(_) => {
                         shared.metrics.inc_auth_failures();
@@ -2012,6 +2033,7 @@ async fn apply_bind_request_inner(
                             frame,
                             &req,
                             0x86,
+                            recv_max,
                             alias_max,
                             server_max_pkt,
                         ));
@@ -2040,6 +2062,7 @@ async fn apply_bind_request_inner(
                         frame,
                         &req,
                         0x86,
+                        recv_max,
                         alias_max,
                         server_max_pkt,
                     ));
@@ -2071,6 +2094,7 @@ async fn apply_bind_request_inner(
                         frame,
                         &req,
                         0x86,
+                        recv_max,
                         alias_max,
                         server_max_pkt,
                     ));
@@ -2101,6 +2125,7 @@ async fn apply_bind_request_inner(
                         frame,
                         &req,
                         0x86,
+                        recv_max,
                         alias_max,
                         server_max_pkt,
                     ));
@@ -2115,6 +2140,7 @@ async fn apply_bind_request_inner(
                     frame,
                     &req,
                     0x86,
+                    recv_max,
                     alias_max,
                     server_max_pkt,
                 ));
@@ -2130,6 +2156,7 @@ async fn apply_bind_request_inner(
                     frame,
                     &req,
                     0x86,
+                    recv_max,
                     alias_max,
                     server_max_pkt,
                 ));
@@ -2143,6 +2170,7 @@ async fn apply_bind_request_inner(
                     frame,
                     &req,
                     0x87,
+                    recv_max,
                     alias_max,
                     server_max_pkt,
                 ));
@@ -2151,151 +2179,147 @@ async fn apply_bind_request_inner(
                 // or JWKS. Fall through to the session resolution below
                 // (rc 0).
             }
-            // Effective identity for quotas and takeover: the verified
-            // Kerberos principal when present, the verified JWT subject
-            // for JWT CONNECTs carrying one, else the MQTT username.
-            // TODO(parity): whether a scope/role claim should drive ACLs
-            // is open; JWT claims drive no authorisation today.
-            let effective_username: Option<String> = if via_jwks {
-                jwks_subject.clone()
-            } else {
-                kerberos_principal.clone().or_else(|| req.username.clone())
+        }
+        // Effective identity for quotas and takeover: the verified
+        // Kerberos principal when present, the verified JWT subject
+        // for JWT CONNECTs carrying one, else the MQTT username.
+        // TODO(parity): whether a scope/role claim should drive ACLs
+        // is open; JWT claims drive no authorisation today.
+        let effective_username: Option<String> = if via_jwks {
+            jwks_subject.clone()
+        } else {
+            kerberos_principal.clone().or_else(|| req.username.clone())
+        };
+        // Takeover pre-release: a live session for this client means
+        // the previous holder was orphaned by this very bind. Resolved
+        // through the bind's own tenant (rendered here from this
+        // connection's credentials), so a takeover in another tenant
+        // never releases this tenant's slot. Reuse the earlier render
+        // when the input matches, so one bind counts one rejection.
+        // A verified principal uses a fresh render instead.
+        let tenant_for_quota = if kerberos_principal.is_none() {
+            tenant_for_ban.clone()
+        } else {
+            let resolved = match bind_tenant_for_req(shared, &req, kerberos_principal.as_deref()) {
+                Ok(tenant) => tenant,
+                Err(_) => return refuse_reserved_tenant_bind(shared, frame, &req, None),
             };
-            // Takeover pre-release: a live session for this client means
-            // the previous holder was orphaned by this very bind. Resolved
-            // through the bind's own tenant (rendered here from this
-            // connection's credentials), so a takeover in another tenant
-            // never releases this tenant's slot. Reuse the earlier render
-            // when the input matches, so one bind counts one rejection.
-            // A verified principal uses a fresh render instead.
-            let tenant_for_quota = if kerberos_principal.is_none() {
-                tenant_for_ban.clone()
-            } else {
-                let resolved = bind_tenant_for_req(shared, &req, kerberos_principal.as_deref());
-                cached_verified_tenant = Some(resolved.clone());
-                resolved
-            };
-            let will = match will_from_bind(&req) {
-                Ok(will) => will,
-                Err(_) => {
-                    if req.protocol_version == 5 {
-                        let v5 = v5_props::failure_binding_v5(
-                            &req,
-                            V5_RC_PROTOCOL_ERROR,
-                            v5_props::advertised_receive_maximum(
-                                shared.sessions.max_awaiting_rel(),
-                            ),
-                            server_max_pkt,
-                            shared.sessions.max_topic_alias(),
-                        );
-                        return Some(session_binding_reply_with_v5(
-                            frame,
-                            0,
-                            false,
-                            V5_RC_PROTOCOL_ERROR,
-                            shared.sessions.max_topic_alias(),
-                            &v5,
-                        ));
-                    }
-                    return Some(session_binding_reply(
+            cached_verified_tenant = Some(resolved.clone());
+            resolved
+        };
+        let will = match will_from_bind(&req) {
+            Ok(will) => will,
+            Err(_) => {
+                if req.protocol_version == 5 {
+                    let v5 = v5_props::failure_binding_v5(
+                        &req,
+                        V5_RC_PROTOCOL_ERROR,
+                        recv_max,
+                        server_max_pkt,
+                        shared.sessions.max_topic_alias(),
+                    );
+                    return Some(session_binding_reply_with_v5(
                         frame,
                         0,
                         false,
-                        2u8,
+                        V5_RC_PROTOCOL_ERROR,
                         shared.sessions.max_topic_alias(),
+                        &v5,
                     ));
                 }
-            };
-            if req.client_id.is_empty() && !req.clean_start {
-                let rc = if req.protocol_version == 5 {
-                    V5_RC_CLIENT_ID_REJECTED
-                } else {
-                    2u8
-                };
-                return Some(refusal_for_req(frame, &req, rc, alias_max, server_max_pkt));
+                return Some(session_binding_reply(
+                    frame,
+                    0,
+                    false,
+                    2u8,
+                    shared.sessions.max_topic_alias(),
+                ));
             }
-            pre_validated_will = Some(will);
-            let incumbent_session = shared
-                .sessions
-                .get_in_tenant(&tenant_for_quota, &req.client_id);
-            let is_takeover = incumbent_session
-                .as_ref()
-                .is_some_and(|session| *session.connected.read());
-            incumbent_slot_owner = incumbent_session
-                .as_ref()
-                .filter(|session| *session.connected.read())
-                .and_then(|session| session.username.read().clone());
-            same_user_takeover = incumbent_session.as_ref().is_some_and(|session| {
-                *session.connected.read()
-                    && session.username.read().as_deref() == effective_username.as_deref()
-            });
-            if let Some(username) = &effective_username {
-                debug_assert!(via_kerberos == kerberos_role.is_some());
-                let max = if via_ldap || via_kerberos || via_jwks || via_db || via_webhook {
-                    None
-                } else {
-                    shared
-                        .auth
-                        .get_quotas_in_tenant(&tenant_for_quota, username)
-                        .and_then(|quotas| quotas.max_connections)
-                };
-                if !same_user_takeover {
-                    if !shared.sessions.acquire_connection_slot_in_tenant(
-                        &tenant_for_quota,
-                        username,
-                        max,
-                    ) {
-                        let rc = if req.protocol_version == 5 {
-                            V5_RC_CONNECT_QUOTA
-                        } else {
-                            0x8B
-                        };
-                        return Some(refusal_for_req(frame, &req, rc, alias_max, server_max_pkt));
-                    }
-                    acquired_slot_user = Some((tenant_for_quota.clone(), username.clone()));
-                }
-                if !is_takeover && !tenant_connection_fits(shared, &tenant_for_quota) {
-                    if let Some((slot_tenant, slot_user)) = acquired_slot_user.take() {
-                        shared
-                            .sessions
-                            .release_connection_slot_in_tenant(&slot_tenant, &slot_user);
-                    }
-                    shared.metrics.inc_tenant_conn_refused();
-                    shared.tenant_limits.count_conn_refused();
-                    tracing::warn!(
-                        tenant = %tenant_for_quota,
-                        client_id = %req.client_id,
-                        "tenant connection limit reached: refusing CONNECT"
-                    );
-                    let rc = if req.protocol_version == 5 {
-                        V5_RC_CONNECT_QUOTA
-                    } else {
-                        0x8B
-                    };
-                    return Some(refusal_for_req(frame, &req, rc, alias_max, server_max_pkt));
-                }
+        };
+        if unbind_expiry::client_id_rejected(&req.client_id, req.clean_start, req.protocol_version)
+        {
+            let rc = if req.protocol_version == 5 {
+                V5_RC_CLIENT_ID_REJECTED
             } else {
-                // TM-06: anonymous binds carry no username slot, but the
-                // per-tenant connection bound still applies. A full
-                // tenant refuses with the documented quota code.
-                let tenant_for_anon =
-                    bind_tenant_for_req(shared, &req, kerberos_principal.as_deref());
-                if !tenant_connection_fits(shared, &tenant_for_anon) {
-                    shared.metrics.inc_tenant_conn_refused();
-                    shared.tenant_limits.count_conn_refused();
-                    tracing::warn!(
-                        tenant = %tenant_for_anon,
-                        client_id = %req.client_id,
-                        "tenant connection limit reached: refusing anonymous CONNECT"
-                    );
-                    let rc = if req.protocol_version == 5 {
-                        V5_RC_CONNECT_QUOTA
-                    } else {
-                        0x8B
-                    };
-                    return Some(refusal_for_req(frame, &req, rc, alias_max, server_max_pkt));
-                }
+                2u8
+            };
+            return Some(refusal_for_req(
+                frame,
+                &req,
+                rc,
+                recv_max,
+                alias_max,
+                server_max_pkt,
+            ));
+        }
+        pre_validated_will = Some(will);
+        let incumbent_session = shared
+            .sessions
+            .get_in_tenant(&tenant_for_quota, &req.client_id);
+        let is_takeover = incumbent_session
+            .as_ref()
+            .is_some_and(|session| *session.connected.read());
+        same_user_takeover = incumbent_session.as_ref().is_some_and(|session| {
+            *session.connected.read()
+                && session.username.read().as_deref() == effective_username.as_deref()
+        });
+        let is_external_auth = via_ldap || via_kerberos || via_jwks || via_db || via_webhook;
+        via_jwks_bind = via_jwks;
+        is_external_auth_bind = is_external_auth;
+        incumbent_session_bind = incumbent_session;
+        match quota_enforcement::acquire_bind_slot(
+            shared,
+            &tenant_for_quota,
+            effective_username.as_deref(),
+            &req.client_id,
+            is_external_auth,
+            same_user_takeover,
+        ) {
+            Ok(acquired) => {
+                acquired_slot_user = acquired;
             }
+            Err(()) => {
+                let rc = if req.protocol_version == 5 {
+                    V5_RC_CONNECT_QUOTA
+                } else {
+                    0x8B
+                };
+                return Some(refusal_for_req(
+                    frame,
+                    &req,
+                    rc,
+                    recv_max,
+                    alias_max,
+                    server_max_pkt,
+                ));
+            }
+        }
+        if !is_takeover && !tenant_connection_fits(shared, &tenant_for_quota) {
+            if let Some((slot_tenant, slot_user)) = acquired_slot_user.take() {
+                shared.quota.release_connection(&slot_tenant, &slot_user);
+            }
+            shared.metrics.inc_tenant_conn_refused();
+            shared.tenant_limits.count_conn_refused();
+            tracing::warn!(
+                tenant = %tenant_for_quota,
+                client_id = %req.client_id,
+                "tenant connection limit reached: refusing CONNECT"
+            );
+            let rc = if req.protocol_version == 5 {
+                V5_RC_CONNECT_QUOTA
+            } else {
+                0x8B
+            };
+            return Some(refusal_for_req(
+                frame,
+                &req,
+                rc,
+                recv_max,
+                alias_max,
+                server_max_pkt,
+            ));
+        }
+        if cred_auth_branch {
             // W2-03: record the successful credentialed CONNECT in the
             // node auth cache (one short lock, CONNECT-only; publish and
             // deliver never touch this store).
@@ -2309,7 +2333,7 @@ async fn apply_bind_request_inner(
             // users, no mechanism) record nothing: no verdict exists.
             // CONNECT-only; publish and deliver never touch these
             // counters.
-            if via_ldap || via_kerberos || via_jwks || via_db || via_webhook {
+            if is_external_auth {
                 shared.authn_chain.record_built_in_nomatch();
             } else if local_has_users {
                 shared.authn_chain.record_built_in_success();
@@ -2351,16 +2375,20 @@ async fn apply_bind_request_inner(
             // Reuse the render from this bind when the input matches.
             // A verified principal reuses its own render instead.
             // Fresh renders run only when no cached render fits.
-            if kerberos_principal.is_some() {
-                if let Some(cached) = cached_verified_tenant.clone() {
-                    cached
-                } else {
-                    bind_tenant_for_req(shared, &req, kerberos_principal.as_deref())
-                }
-            } else if let Some(cached) = cached_none_tenant.clone() {
-                cached
+            let cached = if kerberos_principal.is_some() {
+                cached_verified_tenant.clone()
             } else {
-                bind_tenant_for_req(shared, &req, kerberos_principal.as_deref())
+                cached_none_tenant.clone()
+            };
+            match cached {
+                Some(tenant) => tenant,
+                None => match bind_tenant_for_req(shared, &req, kerberos_principal.as_deref()) {
+                    Ok(tenant) => tenant,
+                    Err(_) => {
+                        let slot = acquired_slot_user.take();
+                        return refuse_reserved_tenant_bind(shared, frame, &req, slot);
+                    }
+                },
             }
         }
         Err(_) => broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
@@ -2388,9 +2416,7 @@ async fn apply_bind_request_inner(
             .is_none();
         if is_new_session && !tenant_session_fits(shared, &tenant_for_bind) {
             if let Some((slot_tenant, slot_user)) = acquired_slot_user.take() {
-                shared
-                    .sessions
-                    .release_connection_slot_in_tenant(&slot_tenant, &slot_user);
+                shared.quota.release_connection(&slot_tenant, &slot_user);
             }
             shared.metrics.inc_tenant_sess_refused();
             shared.tenant_limits.count_sess_refused();
@@ -2404,7 +2430,14 @@ async fn apply_bind_request_inner(
             } else {
                 0x8B
             };
-            return Some(refusal_for_req(frame, &req, rc, alias_max, server_max_pkt));
+            return Some(refusal_for_req(
+                frame,
+                &req,
+                rc,
+                recv_max,
+                alias_max,
+                server_max_pkt,
+            ));
         }
     }
     let reply = match parsed.clone() {
@@ -2418,17 +2451,13 @@ async fn apply_bind_request_inner(
                     Ok(will) => will,
                     Err(_) => {
                         if let Some((slot_tenant, slot_user)) = acquired_slot_user.take() {
-                            shared
-                                .sessions
-                                .release_connection_slot_in_tenant(&slot_tenant, &slot_user);
+                            shared.quota.release_connection(&slot_tenant, &slot_user);
                         }
                         if req.protocol_version == 5 {
                             let v5 = v5_props::failure_binding_v5(
                                 &req,
                                 V5_RC_PROTOCOL_ERROR,
-                                v5_props::advertised_receive_maximum(
-                                    shared.sessions.max_awaiting_rel(),
-                                ),
+                                recv_max,
                                 server_max_pkt,
                                 shared.sessions.max_topic_alias(),
                             );
@@ -2456,13 +2485,24 @@ async fn apply_bind_request_inner(
             // forbids it ([MQTT-3.1.3-8] for 3.1.1, section 3.1.3.1
             // for v5 with code 0x85). An empty id with a clean start
             // stays accepted, as before.
-            if req.client_id.is_empty() && !req.clean_start {
+            if unbind_expiry::client_id_rejected(
+                &req.client_id,
+                req.clean_start,
+                req.protocol_version,
+            ) {
                 let rc = if req.protocol_version == 5 {
                     V5_RC_CLIENT_ID_REJECTED
                 } else {
                     2u8
                 };
-                return Some(refusal_for_req(frame, &req, rc, alias_max, server_max_pkt));
+                return Some(refusal_for_req(
+                    frame,
+                    &req,
+                    rc,
+                    recv_max,
+                    alias_max,
+                    server_max_pkt,
+                ));
             }
             // X1-02: a Receive Maximum of 0 is a protocol error on the
             // wire. Fail closed with no session created (see the
@@ -2471,7 +2511,12 @@ async fn apply_bind_request_inner(
                 let v5 = v5_props::failure_binding_v5(
                     &req,
                     V5_RC_PROTOCOL_ERROR,
-                    v5_props::advertised_receive_maximum(shared.sessions.max_awaiting_rel()),
+                    v5_props::advertised_receive_maximum(
+                        shared
+                            .sessions
+                            .max_awaiting_rel()
+                            .min(u32::from(shared.quota.receive_maximum())),
+                    ),
                     server_max_pkt,
                     shared.sessions.max_topic_alias(),
                 );
@@ -2490,17 +2535,15 @@ async fn apply_bind_request_inner(
             // defaults, so pure 3.1.1 flows behave bit for bit as
             // before, while a reconnect in either version drops an
             // elapsed v5 husk instead of resuming it.
-            let effective_username = if let Some(principal) = &kerberos_principal {
-                Some(principal.clone())
-            } else if let Some(subject) = &jwks_subject {
-                Some(subject.clone())
+            let effective_username = if via_jwks_bind {
+                jwks_subject.clone()
             } else {
-                req.username.clone()
+                kerberos_principal.clone().or_else(|| req.username.clone())
             };
             let is_superuser = webhook_superuser
                 || verified_connect_username
                     .as_deref()
-                    .is_some_and(|name| shared.auth.is_superuser(name));
+                    .is_some_and(|name| shared.auth.is_superuser_in_tenant(&tenant_for_bind, name));
             let incumbent_takeover_will = will_delay::take_incumbent_will(
                 shared,
                 &tenant_for_bind,
@@ -2539,15 +2582,19 @@ async fn apply_bind_request_inner(
             if present {
                 prune_revoked_subscriptions(shared, &session, &tenant_for_bind).await;
             }
+            quota_enforcement::commit_bind_slot(
+                shared,
+                &session,
+                incumbent_session_bind.as_ref(),
+                stale_conn,
+                frame.header.conn_id,
+                &tenant_for_bind,
+                is_external_auth_bind,
+                same_user_takeover,
+                acquired_slot_user.take(),
+            );
             if let Some(old_conn_id) = stale_conn {
                 if old_conn_id != frame.header.conn_id {
-                    if !same_user_takeover {
-                        if let Some(old_user) = incumbent_slot_owner.as_deref() {
-                            shared
-                                .sessions
-                                .release_connection_slot_in_tenant(&tenant_for_bind, old_user);
-                        }
-                    }
                     if let Ok(close) = BrokerFrame::new(
                         OpCode::ConnClose,
                         old_conn_id,
@@ -2576,7 +2623,9 @@ async fn apply_bind_request_inner(
                 let v5 = v5_props::success_binding_v5(
                     granted,
                     granted < req.session_expiry,
-                    session.max_awaiting_rel(),
+                    session
+                        .max_awaiting_rel()
+                        .min(u32::from(shared.quota.receive_maximum())),
                     server_max_pkt,
                     req.client_id_assigned.then(|| req.client_id.clone()),
                 );
@@ -2648,7 +2697,10 @@ async fn apply_bind_request_inner(
                     granted_expiry: 0,
                     expiry_clamped: false,
                     server_recv_max: v5_props::advertised_receive_maximum(
-                        shared.sessions.max_awaiting_rel(),
+                        shared
+                            .sessions
+                            .max_awaiting_rel()
+                            .min(u32::from(shared.quota.receive_maximum())),
                     ),
                     server_max_pkt,
                     reason: v5_reason_string(V5_RC_PROTOCOL_ERROR)
@@ -2926,6 +2978,9 @@ pub(crate) async fn prune_revoked_subscriptions(
     let verified = session.verified_username.read().clone();
     let mut revoked = Vec::new();
     for filter in subs {
+        let auth_filter = split_shared_filter(&filter)
+            .map(|(_, inner)| inner)
+            .unwrap_or_else(|| filter.clone());
         let auth_ok = if is_superuser {
             shared
                 .auth
@@ -2933,18 +2988,18 @@ pub(crate) async fn prune_revoked_subscriptions(
                     tenant,
                     &session.client_id,
                     verified.as_deref(),
-                    &filter,
+                    &auth_filter,
                 )
                 .await
                 .is_ok()
         } else {
             shared
                 .auth
-                .authorize_subscribe_in_tenant(tenant, &session.client_id, &filter)
+                .authorize_subscribe_in_tenant(tenant, &session.client_id, &auth_filter)
                 .await
                 .is_ok()
         };
-        if !auth_ok || !session_credential_allows(session, filter.as_str(), false) {
+        if !auth_ok || !session_credential_allows(session, auth_filter.as_str(), false) {
             revoked.push(filter);
         }
     }
@@ -3440,7 +3495,7 @@ fn decode_bind_v5_section(rest: &[u8]) -> Result<(&[u8], BindV5), &'static str> 
     let payload_start = rest.len() - 2 - v5_len;
     let payload = &rest[payload_start..payload_start + v5_len];
     let version = payload[0];
-    if version != 4 && version != 5 {
+    if !matches!(version, 3..=5) {
         return Err("bind v5 version out of range");
     }
     let session_expiry = u32::from_be_bytes([payload[1], payload[2], payload[3], payload[4]]);
@@ -4329,6 +4384,7 @@ fn route_publish_out_deliveries(
 #[derive(Clone)]
 pub(crate) struct Shared {
     sessions: Arc<SessionManager>,
+    quota: Arc<broker_session::quota_store::QuotaStore>,
     will_delay: Arc<will_delay::WillDelayStore>,
     router: Arc<Router>,
     conns: Arc<ConnTable>,
@@ -4766,6 +4822,7 @@ fn seed_factory_rules(engine: &RuleEngine) {
 impl Shared {
     pub(crate) fn new() -> Self {
         let sessions = Arc::new(SessionManager::new());
+        let quota = sessions.quota();
         let router = Arc::new(Router::new());
         let conns = Arc::new(ConnTable::default());
         // Boot default: 1024 is the ingress queue capacity. The window task
@@ -4932,6 +4989,7 @@ impl Shared {
             wss_peer_cert_as_username: "disabled".to_string(),
             wss_peer_cert_as_clientid: "disabled".to_string(),
             psk: Arc::new(broker_auth::PskStore::new()),
+            quota,
             mcp: Arc::new(broker_api::mcp::McpStore::new()),
         };
         // Mirror the boot path: the rule table consults the same settings
@@ -4941,6 +4999,9 @@ impl Shared {
         shared
             .auth
             .set_authz_settings(Arc::clone(&shared.authz_settings));
+        shared
+            .auth
+            .set_authz_node_cache(Arc::clone(&shared.authz_node_cache));
         shared
     }
 
@@ -5861,17 +5922,23 @@ impl BrokerSink for InMemoryBrokerSink {
             &self.engine,
         )
         .await?;
-        let props = v5_props::PublishV5Props {
-            format: message.properties.payload_format,
-            expiry: (message.properties.message_expiry != 0)
-                .then_some(message.properties.message_expiry),
-            users: message
+        let props = v5_props::PublishV5Props::from_parts(
+            message
+                .properties
+                .payload_format
+                .filter(|&v| v <= 1)
+                .unwrap_or(0),
+            message.properties.message_expiry,
+            message.properties.content_type,
+            message.properties.response_topic,
+            message.properties.correlation_data,
+            message
                 .properties
                 .user_properties
                 .into_iter()
                 .map(|(key, value)| (key.into_bytes(), value.into_bytes()))
                 .collect(),
-        };
+        );
         self.fan_out(
             tenant,
             message.topic,
@@ -6065,7 +6132,7 @@ fn count_subscription_stats(sessions: &SessionManager, stats: &StatsStore) {
 /// allocation), so concurrent retained writes self-heal instead of
 /// drifting the way check-then-act deltas would. Single-tenant installs
 /// observe the same count as the old `#`-match read.
-async fn sync_retained_stat(shared: &Shared) {
+pub(crate) async fn sync_retained_stat(shared: &Shared) {
     shared.retain_writer.sync_stat().await;
 }
 
@@ -6649,21 +6716,28 @@ async fn apply_subscribe(
             (*bound.conn_id.read()).map(|_| frame.header.conn_id)
         }
     });
+    let is_v31 = owner.as_ref().is_some_and(|s| s.protocol_version() == 3);
+    if unbind_expiry::has_invalid_legacy_filter(
+        &shared.router,
+        subs.iter().map(|e| (e.has_options, e.filter.clone())),
+    ) {
+        return (unbind_expiry::protocol_error_close(frame), Vec::new());
+    }
+    let deny = |o, q, c| unbind_expiry::suback_deny_code(o, is_v31, q, c);
     for entry in subs {
         if superseded_conn {
-            codes.push(if entry.has_options {
-                V5_SUBACK_NOT_AUTHORIZED
-            } else {
-                V5_SUBACK_UNSPECIFIED
-            });
+            codes.push(deny(
+                entry.has_options,
+                entry.opts_raw & 0x03,
+                V5_SUBACK_NOT_AUTHORIZED,
+            ));
             authz_disconnect = true;
             continue;
         }
         let raw_filter_str = entry.filter;
-        // X1-03: decode the per-filter options. Legacy entries carry a
-        // plain QoS byte; extended entries carry the options byte plus a
-        // subscription identifier. Malformed options fail only this
-        // filter with 0x8F (topic filter invalid), never the whole packet.
+        // MQTT 5.0 [MQTT-3.8.3-5] / §3.8.3.1: reserved option bits (6..7) or
+        // QoS 3 disconnect with 0x81 (Malformed Packet); Retain Handling = 3
+        // disconnects with 0x82 (Protocol Error).
         let (qos_raw, no_local, rap, rh, sub_id) = if entry.has_options {
             match Subscription::decode_options_byte(entry.opts_raw) {
                 Some((qos, nl, rap, rh)) => {
@@ -6674,12 +6748,21 @@ async fn apply_subscribe(
                     (u8::from(qos), nl, rap, rh, entry.subscription_id)
                 }
                 None => {
-                    codes.push(V5_SUBACK_FILTER_INVALID);
-                    continue;
+                    let close = if (entry.opts_raw & 0xC0) != 0 || (entry.opts_raw & 0x03) == 3 {
+                        unbind_expiry::malformed_packet_close(frame)
+                    } else {
+                        unbind_expiry::protocol_error_close(frame)
+                    };
+                    return (close, Vec::new());
                 }
             }
         } else {
-            match QoS::try_from(entry.opts_raw) {
+            let raw_qos = if is_v31 {
+                entry.opts_raw & 0x03
+            } else {
+                entry.opts_raw
+            };
+            match QoS::try_from(raw_qos) {
                 // Non-v5 subscriptions clear RETAIN on live and queued
                 // deliveries (`rap = false`, [MQTT-3.3.1-9], MQTT 3.1 §2.1).
                 // Retained replay on subscribe sets RETAIN=1 independently.
@@ -6701,36 +6784,30 @@ async fn apply_subscribe(
         // Version-4 denies with 0x80 (bytes unchanged); version-5 with
         // 0x8F (topic filter invalid), failing only this filter.
         if strip_delayed_prefix(&filter_str).is_some() {
-            codes.push(if entry.has_options {
-                V5_SUBACK_FILTER_INVALID
-            } else {
-                V5_SUBACK_UNSPECIFIED
-            });
+            codes.push(deny(entry.has_options, qos_raw, V5_SUBACK_FILTER_INVALID));
             continue;
         }
-        let parsed = TopicFilter::new(filter_str).ok().and_then(|filter| {
-            QoS::try_from(qos_raw).ok().and_then(|qos| {
-                split_shared_filter(&filter).map(|(group, inner)| (inner, qos, group))
-            })
+        let Ok(raw_filter) = TopicFilter::new(filter_str) else {
+            if entry.has_options {
+                codes.push(V5_SUBACK_FILTER_INVALID);
+                continue;
+            }
+            return (unbind_expiry::protocol_error_close(frame), Vec::new());
+        };
+        let parsed = QoS::try_from(qos_raw).ok().and_then(|qos| {
+            split_shared_filter(&raw_filter).map(|(group, inner)| (inner, qos, group))
         });
         let (filter, qos, group) = match parsed {
             Some(parts) => parts,
             None => {
-                codes.push(if entry.has_options {
-                    V5_SUBACK_FILTER_INVALID
-                } else {
-                    V5_SUBACK_UNSPECIFIED
-                });
+                codes.push(deny(entry.has_options, qos_raw, V5_SUBACK_FILTER_INVALID));
                 continue;
             }
         };
-        // X1-03: no-local is forbidden on shared subscriptions (protocol
-        // error per the specification). Fail only this filter with 0x8F
-        // (topic filter invalid): the filter carries an option the
-        // specification forbids on shared subscriptions.
+        // MQTT 5.0 [MQTT-3.8.3-4]: No Local = 1 on a shared subscription is a
+        // Protocol Error (DISCONNECT 0x82 + close).
         if no_local && group.is_some() {
-            codes.push(V5_SUBACK_FILTER_INVALID);
-            continue;
+            return (unbind_expiry::protocol_error_close(frame), Vec::new());
         }
         // X1-03: wildcard subscriptions are supported, so the
         // wildcard-not-supported code never applies. No branch returns
@@ -6825,11 +6902,7 @@ async fn apply_subscribe(
             if shared.auth.authz_deny_disconnects() {
                 authz_disconnect = true;
             }
-            codes.push(if entry.has_options {
-                V5_SUBACK_NOT_AUTHORIZED
-            } else {
-                V5_SUBACK_UNSPECIFIED
-            });
+            codes.push(deny(entry.has_options, qos_raw, V5_SUBACK_NOT_AUTHORIZED));
             continue;
         }
         // B5-03: database ACLs for users with no local record (same key
@@ -6891,11 +6964,7 @@ async fn apply_subscribe(
                                 );
                             }
                         }
-                        codes.push(if entry.has_options {
-                            V5_SUBACK_NOT_AUTHORIZED
-                        } else {
-                            V5_SUBACK_UNSPECIFIED
-                        });
+                        codes.push(deny(entry.has_options, qos_raw, V5_SUBACK_NOT_AUTHORIZED));
                         continue;
                     }
                 }
@@ -6907,13 +6976,9 @@ async fn apply_subscribe(
         // subscribe event only; delivery never touches this lock.
         let existed = owner
             .as_ref()
-            .is_some_and(|session| session.subscriptions.read().contains_key(&filter));
+            .is_some_and(|session| session.subscriptions.read().contains_key(&raw_filter));
         if inflight_ctl::subscribe_quota_exceeded(shared, owner.as_ref(), existed) {
-            codes.push(if entry.has_options {
-                V5_SUBACK_QUOTA_EXCEEDED
-            } else {
-                V5_SUBACK_UNSPECIFIED
-            });
+            codes.push(deny(entry.has_options, qos_raw, V5_SUBACK_QUOTA_EXCEEDED));
             continue;
         }
         // Tenant scope (MT-02, MT-03): the subscription carries the
@@ -6951,21 +7016,19 @@ async fn apply_subscribe(
                         || (cur_conn.is_none() && bound.ended_at_ms.read().is_none())
                 };
                 if !still_bound {
-                    codes.push(if entry.has_options {
-                        V5_SUBACK_NOT_AUTHORIZED
-                    } else {
-                        V5_SUBACK_UNSPECIFIED
-                    });
+                    codes.push(deny(entry.has_options, qos_raw, V5_SUBACK_NOT_AUTHORIZED));
                     authz_disconnect = true;
                     continue;
                 }
             }
         }
-        let send_retained = match rh {
-            1 => !existed,
-            2 => false,
-            _ => true,
-        } && retainer_gate::is_enabled(&shared.retainer_config);
+        let send_retained = sub.group.is_none()
+            && match rh {
+                1 => !existed,
+                2 => false,
+                _ => true,
+            }
+            && retainer_gate::is_enabled(&shared.retainer_config);
         let _retained_sub_gate = if send_retained {
             Some(shared.retained_subscribe_gate.read().await)
         } else {
@@ -7049,19 +7112,11 @@ async fn apply_subscribe(
         }
         if superseded_during_retained || quota_exceeded {
             if superseded_during_retained {
-                codes.push(if entry.has_options {
-                    V5_SUBACK_NOT_AUTHORIZED
-                } else {
-                    V5_SUBACK_UNSPECIFIED
-                });
+                codes.push(deny(entry.has_options, qos_raw, V5_SUBACK_NOT_AUTHORIZED));
                 authz_disconnect = true;
             } else {
                 shared.metrics.inc_messages_dropped();
-                codes.push(if entry.has_options {
-                    V5_SUBACK_QUOTA_EXCEEDED
-                } else {
-                    V5_SUBACK_UNSPECIFIED
-                });
+                codes.push(deny(entry.has_options, qos_raw, V5_SUBACK_QUOTA_EXCEEDED));
             }
             continue;
         }
@@ -7254,7 +7309,7 @@ async fn apply_subscribe(
                             &tenant,
                             &client_id,
                             owner.as_ref().map(|s| s.id),
-                            filter.clone(),
+                            raw_filter.clone(),
                             qos,
                             u8::from(no_local),
                             u8::from(rap),
@@ -7274,19 +7329,11 @@ async fn apply_subscribe(
         if commit_superseded || commit_failed_quota {
             rollback_session_retained_credits(owner.as_deref(), &filter_retained);
             if commit_superseded {
-                codes.push(if entry.has_options {
-                    V5_SUBACK_NOT_AUTHORIZED
-                } else {
-                    V5_SUBACK_UNSPECIFIED
-                });
+                codes.push(deny(entry.has_options, qos_raw, V5_SUBACK_NOT_AUTHORIZED));
                 authz_disconnect = true;
             } else {
                 shared.metrics.inc_messages_dropped();
-                codes.push(if entry.has_options {
-                    V5_SUBACK_QUOTA_EXCEEDED
-                } else {
-                    V5_SUBACK_UNSPECIFIED
-                });
+                codes.push(deny(entry.has_options, qos_raw, V5_SUBACK_QUOTA_EXCEEDED));
             }
             continue;
         }
@@ -7371,6 +7418,9 @@ async fn apply_subscribe(
     // close routes immediately; the reply follows the normal path.
     if authz_disconnect {
         order_authz_disconnect(shared, frame.header.conn_id);
+        if is_v31 {
+            return (None, Vec::new());
+        }
     }
 
     (reply, retained)
@@ -7425,10 +7475,10 @@ async fn apply_unsubscribe(frame: &BrokerFrame, shared: &Shared) -> Option<Broke
             Some(rewritten) => rewritten,
             None => raw.clone(),
         };
-        let parsed = TopicFilter::new(filter_str)
-            .ok()
-            .and_then(|filter| split_shared_filter(&filter).map(|(_, inner)| inner));
-        let Some(inner) = parsed else {
+        let parsed = TopicFilter::new(filter_str).ok().and_then(|raw_filter| {
+            split_shared_filter(&raw_filter).map(|(group, inner)| (raw_filter, group, inner))
+        });
+        let Some((raw_filter, group, inner)) = parsed else {
             codes.push(V5_UNSUBACK_FILTER_INVALID);
             continue;
         };
@@ -7436,7 +7486,7 @@ async fn apply_unsubscribe(frame: &BrokerFrame, shared: &Shared) -> Option<Broke
             codes.push(V5_UNSUBACK_NO_SUBSCRIPTION);
             continue;
         };
-        let existed = session.subscriptions.read().contains_key(&inner);
+        let existed = session.subscriptions.read().contains_key(&raw_filter);
         // Fire the event before removal. Rules belong to the default
         // tenant, so another tenant fires nothing. Check flag first.
         if shared
@@ -7459,10 +7509,10 @@ async fn apply_unsubscribe(frame: &BrokerFrame, shared: &Shared) -> Option<Broke
         }
         shared
             .router
-            .unsubscribe_in_tenant(&inner, &client_id, &tenant);
+            .unsubscribe_in_tenant_exact(&inner, &client_id, &tenant, group.as_deref());
         shared
             .sessions
-            .remove_subscription_in_tenant(&tenant, &client_id, &inner);
+            .remove_subscription_in_tenant(&tenant, &client_id, &raw_filter);
         if existed {
             removed_any = true;
             removed.push(inner.clone());
@@ -7824,7 +7874,11 @@ fn replay_queued_offline_locked(
         let downlink_id = match queued.qos {
             QoS::AtMostOnce => 0u16,
             QoS::AtLeastOnce => {
-                let pid = session.next_packet_id();
+                let Some(pid) = session.try_next_packet_id() else {
+                    unrouted.push(queued);
+                    unrouted.extend(retained);
+                    break;
+                };
                 match session.try_reserve_replay_qos1(broker_session::InflightMessage {
                     packet_id: pid,
                     topic: queued.topic.clone(),
@@ -7875,6 +7929,11 @@ fn replay_queued_offline_locked(
                 }
             }
         };
+        if let Some(group) = &queued.shared_group {
+            if downlink_id != 0 {
+                session.record_shared_inflight(downlink_id, group.clone());
+            }
+        }
         let routed = match expiry::encode_offline_publish_out(conn_id, downlink_id, &queued) {
             Some(routed) => routed,
             None => {
@@ -8441,10 +8500,10 @@ async fn apply_publish(
         return (None, Vec::new());
     }
 
-    // Rate policing (INDRA-128): token bucket per publishing client,
-    // configured per user. Over quota the message dies here — QoS 0 is
-    // dropped and counted, QoS 1 gets its PubAck stamped 0x97, QoS 2
-    // gets its PubRec stamped 0x97 and stores nothing.
+    // Rate policing (INDRA-128 / DF-16): shared token bucket per quota key
+    // (username or client_id). Over quota the message drops and counts:
+    // QoS 0 drops silently; MQTT 5.0 QoS 1/2 returns PUBACK/PUBREC 0x97;
+    // MQTT 3.1.1 QoS 1/2 drops and closes without a success ACK.
     if !check_publish_quota(frame, shared).await {
         shared.metrics.inc_messages_dropped();
         shared.metrics.inc_overload_dropped();
@@ -8472,6 +8531,7 @@ async fn apply_publish(
                     topic: topic.to_string(),
                     qos: qos_raw,
                     reason: "quota_exceeded".to_string(),
+                    pub_props: v5_props.to_pub_props_json(),
                 });
         }
         let protocol_version = publisher_session
@@ -8784,8 +8844,8 @@ async fn apply_qos2_publish(
                     Vec::new(),
                 );
             }
-            // MQTT 3.1.1: accept the duplicate, no PUBREC needed.
-            return (None, Vec::new());
+            // MQTT 3.1.1 [MQTT-4.3.3-2]: duplicate QoS 2 PUBLISH still gets PUBREC.
+            return (qos2_reply(OpCode::PubRecOut, frame, packet_id), Vec::new());
         } else {
             // Bound reached: the per-session limit has been exceeded.
             if session.protocol_version() == 5 {
@@ -9084,6 +9144,7 @@ fn decode_qos2_meta_with_reason(meta: &[u8]) -> Option<(u16, u8)> {
 /// by delayed delivery alike. Default-tenant entry; publish paths that
 /// know the publisher call [`ingress_pipeline_with_publisher`] with the
 /// publisher's tenant instead.
+#[cfg(test)]
 async fn ingress_pipeline(
     shared: &Shared,
     topic: &Topic,
@@ -9133,7 +9194,7 @@ async fn ingress_pipeline_with_publisher(
 /// version-5 deliveries observe what the publisher sent; all other
 /// ingress paths pass the default (no properties).
 #[allow(clippy::too_many_arguments)]
-async fn ingress_pipeline_with_publisher_and_props(
+pub(crate) async fn ingress_pipeline_with_publisher_and_props(
     shared: &Shared,
     topic: &Topic,
     qos: QoS,
@@ -9275,7 +9336,7 @@ fn is_default_tenant(tenant: &str) -> bool {
 
 /// Clustered mode: one forward per matching remote node; each remote
 /// fans out locally.
-async fn forward_cluster(
+pub(crate) async fn forward_cluster(
     shared: &Shared,
     topic: &Topic,
     qos: QoS,
@@ -9334,85 +9395,26 @@ const COAP_GATEWAY_CLIENT_ID: &str = "coap-gateway";
 /// - QoS 2 second phase uses the stored publisher (trusted source).
 /// - Last will checks before ingress (trusted source).
 /// - Cluster inbox fans out checked ingress (trusted source).
-async fn apply_coap_publish(
+#[cfg(test)]
+pub(crate) async fn apply_coap_publish(
     shared: &Shared,
     topic_str: &str,
     payload: &Bytes,
 ) -> Option<Vec<(u64, BrokerFrame)>> {
-    let topic = Topic::new(topic_str.to_string()).ok()?;
-    // Authorize the gateway publish before it stores or routes.
-    // The gateway serves the default tenant only.
-    // A denial stores nothing and routes nothing.
-    let tenant = broker_session::tenant::DEFAULT_TENANT_ID;
-    if shared
-        .bans
-        .is_banned_in_tenant(tenant, COAP_GATEWAY_CLIENT_ID, None, None)
-    {
-        warn!("Dropping CoAP publish: gateway identity is banned");
-        shared.metrics.inc_messages_dropped();
-        return None;
-    }
-    if !authorize_coap_publish(shared, &topic).await {
-        warn!("Dropping CoAP publish: access rules deny the topic");
-        shared.metrics.inc_messages_dropped();
-        return None;
-    }
-    shared.metrics.inc_publish_received();
-    shared.metrics.inc_qos0_received();
-    shared.metrics.inc_messages_received();
-    let deliveries = ingress_pipeline(
+    coap_auth::apply_coap_publish_with_options(
         shared,
-        &topic,
-        QoS::AtMostOnce,
-        true,
+        topic_str,
         payload,
-        broker_session::tenant::DEFAULT_TENANT_ID,
+        CoapPublishOptions::default(),
     )
-    .await;
-    forward_cluster(
-        shared,
-        &topic,
-        QoS::AtMostOnce,
-        payload,
-        broker_session::tenant::DEFAULT_TENANT_ID,
-    )
-    .await;
-    Some(deliveries)
+    .await
 }
 
-/// Snapshot this topic's observers and send one NON notification each,
-/// off the hot path.
-///
-/// No-op when the gateway never ran (`coap_socket` is `None`) or when
-/// nobody observes anything (`has_observers` false): a single length
-/// check, no allocation. Otherwise clones at most
-/// `MAX_OBSERVERS_PER_TOPIC` small entries and spawns one task that owns
-/// its socket clone, payload and observer list; the publish path never
-/// awaits the network.
 fn maybe_notify_coap_observers(shared: &Shared, topic_str: &str, payload: &Bytes) {
-    if !shared.coap.has_observers() {
-        return;
-    }
-    let observers = coap_auth::active_observers(shared, topic_str);
-    if observers.is_empty() {
-        return;
-    }
-    let Some(socket) = shared.coap_socket.clone() else {
-        return;
-    };
-    let handler = shared.coap.clone();
-    let payload = payload.clone();
-    tokio::spawn(async move {
-        let seq = handler.next_observe_seq();
-        for observer in &observers {
-            let notify = handler.build_notify(observer, payload.clone(), seq);
-            let bytes = notify.encode();
-            let _ = socket.send_to(&bytes, observer.peer).await;
-        }
-    });
+    coap_auth::notify_coap_observers(shared, topic_str, payload);
 }
 
-async fn authorize_coap_publish(shared: &Shared, topic: &Topic) -> bool {
+pub(crate) async fn authorize_coap_publish(shared: &Shared, topic: &Topic) -> bool {
     let tenant = broker_session::tenant::DEFAULT_TENANT_ID;
     if shared
         .auth
@@ -9443,7 +9445,7 @@ async fn authorize_coap_publish(shared: &Shared, topic: &Topic) -> bool {
     true
 }
 
-async fn authorize_coap_subscribe(shared: &Shared, filter: &TopicFilter) -> bool {
+pub(crate) async fn authorize_coap_subscribe(shared: &Shared, filter: &TopicFilter) -> bool {
     let tenant = broker_session::tenant::DEFAULT_TENANT_ID;
     if shared
         .auth
@@ -9476,161 +9478,8 @@ async fn authorize_coap_subscribe(shared: &Shared, filter: &TopicFilter) -> bool
 /// retained state. Malformed topics answer BAD REQUEST and route
 /// nothing, so a listener that accepts bytes can never silently drop
 /// them: every accepted publish reaches the router.
-async fn run_coap_gateway(shared: Shared, socket: Arc<tokio::net::UdpSocket>) {
-    let mut buf = [0u8; 2048];
-    loop {
-        let (len, peer) = match socket.recv_from(&mut buf).await {
-            Ok(next) => next,
-            Err(e) => {
-                warn!("CoAP gateway recv failed: {e}");
-                continue;
-            }
-        };
-        let req = match CoapMessage::decode(&buf[..len]) {
-            Ok(req) => req,
-            Err(_) => continue,
-        };
-        if req.is_connection_path() {
-            coap_auth::handle_connection(&shared, &req, peer, &socket).await;
-            continue;
-        }
-        if let Some(err_resp) = coap_auth::check_request_auth(&shared, &req).await {
-            let _ = socket.send_to(&err_resp.encode(), peer).await;
-            continue;
-        }
-        match req.code {
-            CoapCode::POST | CoapCode::PUT => {
-                let Some(topic_str) = CoapGatewayHandler::coap_topic(&req) else {
-                    let resp = req.make_ack(
-                        CoapCode::BAD_REQUEST,
-                        Bytes::from_static(b"Topic cannot be empty"),
-                    );
-                    let _ = socket.send_to(&resp.encode(), peer).await;
-                    continue;
-                };
-                if Topic::new(topic_str.clone()).is_err() {
-                    let resp =
-                        req.make_ack(CoapCode::BAD_REQUEST, Bytes::from_static(b"Invalid topic"));
-                    let _ = socket.send_to(&resp.encode(), peer).await;
-                    continue;
-                }
-                let payload = req.payload.clone();
-                let Some(deliveries) = apply_coap_publish(&shared, &topic_str, &payload).await
-                else {
-                    let resp = req.make_ack(CoapCode::UNAUTHORIZED, Bytes::new());
-                    let _ = socket.send_to(&resp.encode(), peer).await;
-                    continue;
-                };
-                let mut enqueued = 0u64;
-                let mut enqueued_bytes = 0u64;
-                for (conn_id, routed) in deliveries {
-                    let len = routed.total_frame_len() as u64;
-                    if shared.conns.route(conn_id, routed) {
-                        enqueued += 1;
-                        enqueued_bytes += len;
-                    }
-                }
-                shared.metrics.inc_messages_forwarded_by(enqueued);
-                shared.metrics.inc_publish_sent_by(enqueued);
-                shared.metrics.inc_delivered_by(enqueued);
-                shared.metrics.inc_bytes_sent_by(enqueued_bytes);
-                let resp = req.make_ack(CoapCode::CHANGED, Bytes::new());
-                let _ = socket.send_to(&resp.encode(), peer).await;
-            }
-            CoapCode::GET => {
-                let Some(topic_str) = CoapGatewayHandler::coap_topic(&req) else {
-                    let resp = req.make_ack(
-                        CoapCode::BAD_REQUEST,
-                        Bytes::from_static(b"Topic cannot be empty"),
-                    );
-                    let _ = socket.send_to(&resp.encode(), peer).await;
-                    continue;
-                };
-                let (Ok(topic), Ok(filter)) =
-                    (Topic::new(topic_str.clone()), TopicFilter::new(&topic_str))
-                else {
-                    let resp =
-                        req.make_ack(CoapCode::BAD_REQUEST, Bytes::from_static(b"Invalid topic"));
-                    let _ = socket.send_to(&resp.encode(), peer).await;
-                    continue;
-                };
-                if !authorize_coap_subscribe(&shared, &filter).await {
-                    let resp = req.make_ack(CoapCode::UNAUTHORIZED, Bytes::new());
-                    let _ = socket.send_to(&resp.encode(), peer).await;
-                    continue;
-                }
-                let Some(registered) =
-                    coap_auth::try_register_observer(&shared, &req, &topic_str, peer, &socket)
-                        .await
-                else {
-                    continue;
-                };
-                let retained = shared
-                    .retained
-                    .get_retained_in_tenant(&topic, broker_session::tenant::DEFAULT_TENANT_ID)
-                    .await
-                    .ok()
-                    .flatten();
-                match retained {
-                    Some(stored) => {
-                        let resp = if registered {
-                            let seq = shared.coap.next_observe_seq();
-                            shared
-                                .coap
-                                .make_observe_response(&req, stored.payload.clone(), seq)
-                        } else {
-                            req.make_ack(CoapCode::CONTENT, stored.payload.clone())
-                        };
-                        let _ = socket.send_to(&resp.encode(), peer).await;
-                    }
-                    None => {
-                        let resp = if registered {
-                            let seq = shared.coap.next_observe_seq();
-                            shared.coap.make_observe_response(&req, Bytes::new(), seq)
-                        } else {
-                            req.make_ack(CoapCode::NOT_FOUND, Bytes::from_static(b"Not Found"))
-                        };
-                        let _ = socket.send_to(&resp.encode(), peer).await;
-                    }
-                }
-            }
-            CoapCode::DELETE => {
-                let Some(topic_str) = CoapGatewayHandler::coap_topic(&req) else {
-                    let resp = req.make_ack(
-                        CoapCode::BAD_REQUEST,
-                        Bytes::from_static(b"Topic cannot be empty"),
-                    );
-                    let _ = socket.send_to(&resp.encode(), peer).await;
-                    continue;
-                };
-                let Ok(topic) = Topic::new(topic_str) else {
-                    let resp =
-                        req.make_ack(CoapCode::BAD_REQUEST, Bytes::from_static(b"Invalid topic"));
-                    let _ = socket.send_to(&resp.encode(), peer).await;
-                    continue;
-                };
-                if !authorize_coap_publish(&shared, &topic).await {
-                    let resp = req.make_ack(CoapCode::UNAUTHORIZED, Bytes::new());
-                    let _ = socket.send_to(&resp.encode(), peer).await;
-                    continue;
-                }
-                if shared
-                    .retained
-                    .clear_retained_in_tenant(&topic, broker_session::tenant::DEFAULT_TENANT_ID)
-                    .await
-                    .is_ok()
-                {
-                    sync_retained_stat(&shared).await;
-                }
-                let resp = req.make_ack(CoapCode::DELETED, Bytes::new());
-                let _ = socket.send_to(&resp.encode(), peer).await;
-            }
-            _ => {
-                let resp = req.make_ack(CoapCode::METHOD_NOT_ALLOWED, Bytes::new());
-                let _ = socket.send_to(&resp.encode(), peer).await;
-            }
-        }
-    }
+pub(crate) async fn run_coap_gateway(shared: Shared, socket: Arc<tokio::net::UdpSocket>) {
+    coap_auth::run_coap_gateway(shared, socket).await
 }
 
 /// Tenant for one bind request (MT-01..MT-03): renders the tenant
@@ -9644,20 +9493,8 @@ fn bind_tenant_for_req(
     shared: &Shared,
     req: &BindRequest,
     kerberos_principal: Option<&str>,
-) -> String {
-    let ctx = broker_session::tenant::ConnectContext {
-        client_id: req.client_id.clone(),
-        username: kerberos_principal
-            .map(str::to_string)
-            .or_else(|| req.username.clone()),
-        peer_host: req.peerhost.clone(),
-        listener: req.listener.clone(),
-        cert_cn: req.cert_cn.clone(),
-        cert_subject: req.cert_subject.clone(),
-        cert_sans: req.cert_sans.clone(),
-        user_properties: req.user_properties.clone(),
-    };
-    shared.tenant_registry.assign(&ctx)
+) -> Result<String, broker_session::tenant::TenantAssignError> {
+    native::resolve_bind_tenant(shared, req, kerberos_principal)
 }
 
 /// True when the listener of this bind must carry a client certificate.
@@ -9709,15 +9546,10 @@ fn effective_tenant_limits(
         tracing::warn!(tenant = %tenant, "tenant limit store is unreachable: denying new use");
         return Err("limit store is unreachable");
     }
-    // The default tenant holds no bound. Only the listener bound
-    // gates it. A tenant with no quota setting reads the file
-    // defaults below, which default to unlimited.
+    // Default tenant resolves from `quotas.*_per_tenant` applied at boot
+    // (or any explicit override on `"default"`).
     if tenant == broker_session::tenant::DEFAULT_TENANT_ID {
-        return Ok(broker_session::tenant_limits::TenantLimits {
-            max_connections: 0,
-            max_sessions: 0,
-            max_retained: 0,
-        });
+        return Ok(shared.tenant_limits.effective(tenant));
     }
     let mut effective = shared.tenant_limits.effective(tenant);
     let Some(entry) = shared.namespaces.get(tenant) else {
@@ -10115,15 +9947,6 @@ fn build_downlink_frames_with_publisher_and_props(
                             if !tracked {
                                 metrics.inc_inflight_dropped();
                             }
-                            if expiry::check_and_drop_expired_qos2_outbound(
-                                &session,
-                                downlink_id,
-                                metrics,
-                                engine.map(|e| &**e),
-                                topic_str,
-                            ) {
-                                continue;
-                            }
                         }
                         // B4-05 outbound aliases: assign (or reuse) one
                         // alias for this topic when the subscriber
@@ -10136,8 +9959,10 @@ fn build_downlink_frames_with_publisher_and_props(
                         // the table with no lock and no allocation.
                         // Driven by the delivery event. The alias rides in
                         // the downlink meta next to the full topic.
-                        if let Some(grp) = sub.group.as_ref() {
-                            session.record_shared_inflight(downlink_id, grp.clone());
+                        if effective == 1 {
+                            if let Some(grp) = sub.group.as_ref() {
+                                session.record_shared_inflight(downlink_id, grp.clone());
+                            }
                         }
                         let alias = if session.outbound_alias_max() == 0 {
                             0
@@ -10217,6 +10042,7 @@ fn build_downlink_frames_with_publisher_and_props(
                                     publish_at_ms: Some(now_ms()),
                                     message_expiry_interval: v5.expiry,
                                     v5_props: v5.to_stored(),
+                                    shared_group: None,
                                 },
                                 sessions.max_offline_queue(),
                             );
@@ -10246,6 +10072,7 @@ fn build_downlink_frames_with_publisher_and_props(
                                                 topic: topic_str.to_string(),
                                                 qos: effective,
                                                 reason: "no_session_clean".to_string(),
+                                                pub_props: v5.to_pub_props_json(),
                                             },
                                         );
                                     }
@@ -10309,82 +10136,15 @@ fn build_downlink_frames_with_publisher_and_props(
     deliveries
 }
 
-/// Token-bucket gate for one publish (INDRA-128). Resolves the owning
-/// client, looks up its user's rate quota, and consumes one token.
-/// True means route; false means drop. Anonymous, unknown, and
-/// unconfigured clients are unlimited.
+/// Token-bucket gate for one publish (INDRA-128 / DF-16). Resolves the owning
+/// client, looks up its user or default rate quota, and consumes one token.
 async fn check_publish_quota(frame: &BrokerFrame, shared: &Shared) -> bool {
-    // Owner session first (MT-03), legacy lookup behind: one tenant's
-    // publishes consume only its own budget, even for identical client
-    // ids. Anonymous, unknown, and unconfigured clients are unlimited.
-    let session = shared
-        .sessions
-        .session_for_conn(frame.header.conn_id)
-        .or_else(|| {
-            shared
-                .sessions
-                .client_id_for_conn(frame.header.conn_id)
-                .as_deref()
-                .and_then(|p| shared.sessions.get(p))
-        });
-    let Some(session) = session else {
-        return true;
-    };
-    let username = session.username.read().clone();
-    let Some(username) = username else {
-        return true;
-    };
-    // Tenant scope (MT-06): quotas are per (tenant, username). Fast path
-    // borrows the default static with one relaxed atomic load (no lock,
-    // no allocation); only a non-default tenant takes the short field
-    // read plus one bounded copy.
-    let quota_tenant_buf: Option<String> = if session
-        .tenant_is_default
-        .load(std::sync::atomic::Ordering::Relaxed)
-    {
-        None
-    } else {
-        Some(session.tenant_id.read().clone())
-    };
-    let quota_tenant: &str = quota_tenant_buf
-        .as_deref()
-        .unwrap_or(broker_session::tenant::DEFAULT_TENANT_ID);
-    let Some(quotas) = shared.auth.get_quotas_in_tenant(quota_tenant, &username) else {
-        return true;
-    };
-    let Some(rate) = quotas.max_publish_rate else {
-        return true;
-    };
-    let burst = quotas.max_publish_burst.unwrap_or(rate);
-    // The budget key is the session's own (tenant, client id): the
-    // connection index already resolved the owning tenant above.
-    // Borrowed lookup takes no per-publish allocation on the
-    // single-tenant fast path (default static plus the session's own
-    // `client_id` borrow). Only a non-default tenant takes one bounded
-    // copy (at most 128 chars per the MT-01 `MAX_TENANT_ID_LEN` bound).
-    if session
-        .tenant_is_default
-        .load(std::sync::atomic::Ordering::Relaxed)
-    {
-        return shared.sessions.check_publish_budget_in_tenant(
-            broker_session::tenant::DEFAULT_TENANT_ID,
-            session.client_id.as_str(),
-            rate,
-            burst,
-        );
-    }
-    let tenant = session.tenant_id.read().clone();
-    shared.sessions.check_publish_budget_in_tenant(
-        tenant.as_str(),
-        session.client_id.as_str(),
-        rate,
-        burst,
-    )
+    quota_enforcement::check_publish_quota(frame, shared)
 }
 
 /// Build the acknowledgement for a denied QoS 1 or QoS 2 publish.
-/// Version 5 carries `reason_code` on the ack. Version 3.1.1 has no ack
-/// reason code, so the reason stays 0 and the edge sends the short form.
+/// MQTT 5.0 carries `reason_code`. MQTT 3.1.1 keeps `V5_RC_QUOTA_EXCEEDED`
+/// so the edge closes the socket without an ACK. Other QoS 2 denials send 0.
 fn denied_publish_ack(
     frame: &BrokerFrame,
     packet_id: u16,
@@ -10398,7 +10158,7 @@ fn denied_publish_ack(
             OpCode::PubRecOut,
             frame,
             packet_id,
-            if protocol_version == 5 {
+            if protocol_version == 5 || reason_code == V5_RC_QUOTA_EXCEEDED {
                 reason_code
             } else {
                 0
@@ -10658,9 +10418,11 @@ fn apply_unbind(frame: &BrokerFrame, shared: &Shared) {
                         session.take_last_will();
                     }
                 }
-                let swept = shared
-                    .sessions
-                    .unbind_connection(&client_id, frame.header.conn_id);
+                let swept = shared.sessions.unbind_connection_in_tenant(
+                    broker_session::tenant::DEFAULT_TENANT_ID,
+                    &client_id,
+                    frame.header.conn_id,
+                );
                 for filter in &swept {
                     unsubscribe_scoped(shared, &client_id, filter);
                 }
@@ -11048,6 +10810,7 @@ type SubscribeMeta = (u16, String, Vec<SubscribeEntry>);
 /// set rides the same byte on version-5 bindings. A malformed filter or
 /// option byte answers 0x8F (topic filter invalid), failing only the
 /// affected filter.
+#[cfg(test)]
 const V5_SUBACK_UNSPECIFIED: u8 = 0x80;
 const V5_SUBACK_NOT_AUTHORIZED: u8 = 0x87;
 const V5_SUBACK_FILTER_INVALID: u8 = 0x8F;
@@ -11271,7 +11034,11 @@ fn order_alias_disconnect(shared: &Shared, conn_id: u64) {
         }
         None => {
             if let Some(client_id) = shared.sessions.client_id_for_conn(conn_id) {
-                let swept = shared.sessions.unbind_connection(&client_id, conn_id);
+                let swept = shared.sessions.unbind_connection_in_tenant(
+                    broker_session::tenant::DEFAULT_TENANT_ID,
+                    &client_id,
+                    conn_id,
+                );
                 for filter in &swept {
                     unsubscribe_scoped(shared, &client_id, filter);
                 }
@@ -11375,7 +11142,11 @@ fn order_authz_disconnect(shared: &Shared, conn_id: u64) {
             }
             None => {
                 if let Some(client_id) = shared.sessions.client_id_for_conn(conn_id) {
-                    let swept = shared.sessions.unbind_connection(&client_id, conn_id);
+                    let swept = shared.sessions.unbind_connection_in_tenant(
+                        broker_session::tenant::DEFAULT_TENANT_ID,
+                        &client_id,
+                        conn_id,
+                    );
                     for filter in &swept {
                         unsubscribe_scoped(shared, &client_id, filter);
                     }
@@ -11665,6 +11436,12 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
     shared
         .auth
         .set_authz_sources(Arc::clone(&shared.authz_sources));
+    shared
+        .auth
+        .set_authz_settings(Arc::clone(&shared.authz_settings));
+    shared
+        .auth
+        .set_authz_node_cache(Arc::clone(&shared.authz_node_cache));
     // Share the management API key directory (W2-25) so validated
     // management mints and revocations are visible to reads without a
     // restart. One `Arc` clone; management-plane only, never on the
@@ -11842,6 +11619,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let matches = <Args as clap::CommandFactory>::command().get_matches();
     let mut args =
         <Args as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
+    if args.jwks_insecure_skip_verify
+        && std::env::var("INDRA_ALLOW_INSECURE_TEST_FLAGS").as_deref() != Ok("1")
+    {
+        return Err(
+            "--jwks-insecure-skip-verify is a test-only flag and requires INDRA_ALLOW_INSECURE_TEST_FLAGS=1"
+                .into(),
+        );
+    }
 
     // Resolve the startup configuration from the layers: the defaults,
     // `indra.toml`, `conf.d`, the `INDRA_` variables and the typed flags.
@@ -12041,6 +11826,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // binds. One store write at boot; the connect path reads the
     // effective triple and the retained store holds the same default.
     apply_tenant_limit_defaults(&shared, &cfg);
+    shared.quota.configure(
+        cfg.quotas.default_max_connections,
+        cfg.quotas.default_max_publish_rate,
+        cfg.quotas.burst_multiplier,
+        cfg.session.max_inflight_messages,
+    );
     // Config registry: create the data dir when missing, then load
     // `state.toml` (missing file yields validated defaults). A corrupt
     // file is a fatal boot error naming the file and the field, never a
@@ -12225,6 +12016,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     shared
         .auth
         .set_authz_settings(Arc::clone(&shared.authz_settings));
+    shared
+        .auth
+        .set_authz_node_cache(Arc::clone(&shared.authz_node_cache));
     // Management API keys (W2-25): seed the shared directory in place
     // (the same instance `serve_api` shares with `ApiState`), so
     // management reads observe the persisted keys from the first
@@ -12280,6 +12074,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // boot; the connect path reads the live table.
     shared.namespaces.seed_from_registry(&shared.config);
     broker_api::v5::mt::apply_stored_retained_caps(&shared.namespaces, &*shared.retained);
+    // Rule-engine settings (W3-10): seed the shared store in place and
+    // apply it before connector replay so boot-replayed connectors and
+    // their probes enforce the persisted SSRF policy from boot.
+    shared.rule_engine_config.seed_from_registry(&shared.config);
+    shared
+        .engine
+        .apply_engine_config(shared.rule_engine_config.get());
     // Connector directory: seed the shared directory in place (the same
     // instance `serve_api` shares with `ApiState`), so management reads
     // observe the persisted connectors from the first connection. An empty
@@ -12315,17 +12116,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    // Rule-engine settings (W3-10): seed the shared store in place (the
-    // same instance `serve_api` shares with `ApiState`), so management
-    // reads observe the persisted knobs from the first connection, then
-    // hot-apply the snapshot to the engine so the fire path observes the
-    // persisted settings from the first publish. An empty snapshot is a
-    // no-op (today's defaults: system messages skipped).
+    // Retainer settings: seed the shared store in place so management
+    // reads observe the persisted knobs from the first connection.
     shared.retainer_config.seed_from_registry(&shared.config);
-    shared.rule_engine_config.seed_from_registry(&shared.config);
-    shared
-        .engine
-        .apply_engine_config(shared.rule_engine_config.get());
     // Transformation chain (W3-32): seed the shared chain in place (the
     // same instance `serve_api` shares with `ApiState`), so management
     // reads observe the persisted order from the first connection, then
@@ -12608,7 +12401,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             cache_max_entries: args.dbauth_cache_size,
             cache_ttl_secs: args.dbauth_cache_ttl_secs,
         };
-        let db_set = DbAuthSet::new(&db_config);
+        let db_set = DbAuthSet::new_with_password_hash(&db_config, &cfg.dbauth.password_hash);
         info!(
             "Database authentication enabled (pool {} per source)",
             db_set.pool_size()
@@ -12750,6 +12543,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     log_licence_lifecycle(&licence_state, args.licence_expiry_warn_days);
+    // DF-41: no MQTT listener means no client to serve, so refuse here,
+    // before the Management API and CoAP binds, with an actionable
+    // listener error instead of a broker that answers only /healthz.
+    native::ensure_any_mqtt_listener_enabled(&cfg.listeners)?;
     shared.licence.refresh_alarms(&shared.alarms, now_licence);
     // MV-11b: clustering stays out of the MVP. The schema refuses its entry.
     // The broker never binds a cluster socket. This check fails closed.
@@ -12769,7 +12566,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // with `enabled = false` wins over a bind value (fail closed).
     if cfg.listeners.api.enabled && !args.api_bind.is_empty() {
         let listener = tokio::net::TcpListener::bind(&args.api_bind).await?;
-        info!("Management API listening on {}", args.api_bind);
+        let bound_api = listener
+            .local_addr()
+            .map(|addr| addr.to_string())
+            .unwrap_or_else(|_| args.api_bind.clone());
+        info!("Management API listening on {}", bound_api);
         // Cluster text (AP-03): name the kept description once at boot,
         // so operators confirm the cluster identity in the log.
         let kept = shared.config.snapshot().cluster_meta.description.clone();
@@ -12781,7 +12582,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // instead of defaults. The api row reports the bound address: the
         // flag is the bind the kernel actually listens on.
         let mut listeners = cfg.listeners.clone();
-        listeners.api.bind = args.api_bind.clone();
+        listeners.api.bind = bound_api;
         update_startup_locks(&shared, listeners, layered.clone());
         let api_shared = shared.clone();
         tokio::spawn(async move {

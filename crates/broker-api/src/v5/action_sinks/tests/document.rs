@@ -205,3 +205,41 @@ fn elasticsearch_sink_uses_the_action_target_and_refuses_the_missing_fields() {
         .expect("a non-JSON document template refuses");
     assert!(error.contains("doc_template"), "{error}");
 }
+
+#[cfg(feature = "mongodb")]
+#[test]
+fn cx05_mongodb_password_escaping_round_trip() {
+    let rec = mv02b_record("act", "mongodb", "mongodb:up", serde_json::json!({}));
+    let doc = serde_json::json!({
+        "server": "mongo.internal:27017",
+        "database": "telemetry",
+        "username": "u@:/#?%n",
+        "password": "p@:/#?%w",
+        "auth_source": "admin@1"
+    });
+    let cfg = mongodb_sink_config(&rec, &doc).expect("special chars in mongo creds must encode");
+    let parsed = reqwest::Url::parse(&cfg.connection_string).expect("encoded mongo URI must parse");
+    assert_eq!(parsed.username(), "u%40%3A%2F%23%3F%25n");
+    assert_eq!(parsed.password(), Some("p%40%3A%2F%23%3F%25w"));
+    assert!(cfg.connection_string.contains("authSource=admin%401"));
+    let sink =
+        build_mongodb_sink(&rec, &doc).expect("build_mongodb_sink with encoded creds succeeds");
+    assert_eq!(sink.kind(), "mongodb");
+
+    // Multi-host replica-set seed list also encodes credentials cleanly.
+    let rs_doc = serde_json::json!({
+        "mongo_type": "rs",
+        "servers": "h1:27017,h2:27017",
+        "database": "telemetry",
+        "username": "u@1",
+        "password": "p@:/#?%w"
+    });
+    let rs_cfg = mongodb_sink_config(&rec, &rs_doc).expect("rs mongo creds must encode");
+    assert!(
+        rs_cfg
+            .connection_string
+            .starts_with("mongodb://u%401:p%40%3A%2F%23%3F%25w@h1:27017,h2:27017"),
+        "unexpected rs connection_string: {}",
+        rs_cfg.connection_string
+    );
+}

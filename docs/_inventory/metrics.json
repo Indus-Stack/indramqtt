@@ -43,6 +43,9 @@
       "name": "indramqtt_puback_deferred_total"
     },
     {
+      "name": "indramqtt_quota_table_full_refusals_total"
+    },
+    {
       "name": "indramqtt_rule_spill_dropped_total"
     },
     {

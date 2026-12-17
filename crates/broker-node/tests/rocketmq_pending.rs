@@ -22,7 +22,7 @@ async fn rocketmq_pending_refuses_create_and_list() {
         .api(
             Method::POST,
             "/api/v5/connectors",
-            json!({"type": "rocketmq", "name": "rmq-1", "servers": "127.0.0.1:9999",
+            json!({"type": "rocketmq", "name": "rmq-1", "servers": "1.2.3.4:9999",
                    "access_key": "k", "secret_key": "s"}),
         )
         .await;

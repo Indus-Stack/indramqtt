@@ -158,8 +158,8 @@ fn free_port() -> u16 {
 }
 
 /// Count of loopback ports for one started broker.
-/// Reason: one port per bind (mqtt, tls, ws, wss, api, cluster, gossip, quic).
-const BROKER_TEST_PORTS: usize = 8;
+/// Reason: one port per bind (mqtt, tls, ws, wss, api).
+const BROKER_TEST_PORTS: usize = 5;
 
 /// Take distinct free loopback ports for one started broker.
 /// Parallel brokers share the host. A repeated value collides inside
@@ -184,14 +184,11 @@ struct Binds {
     ws: u16,
     wss: u16,
     api: u16,
-    cluster: u16,
-    gossip: u16,
-    quic: u16,
 }
 
 /// Move the default binds in a page config to free test ports.
-/// Remap cluster binds to free ports. Parallel brokers share the host.
-/// Fixed ports collide.
+/// Parallel brokers share the host. Fixed ports collide.
+/// Cluster binds stay at their defaults because clustering is not in the MVP.
 fn rewrite_binds(text: &str, binds: Binds) -> String {
     let mut out = text.to_string();
     for (from, to) in [
@@ -200,9 +197,6 @@ fn rewrite_binds(text: &str, binds: Binds) -> String {
         ("0.0.0.0:8083", binds.ws),
         ("0.0.0.0:8084", binds.wss),
         ("0.0.0.0:18083", binds.api),
-        ("127.0.0.1:19883", binds.cluster),
-        ("0.0.0.0:7946", binds.gossip),
-        ("0.0.0.0:9092", binds.quic),
     ] {
         out = out.replace(from, &format!("127.0.0.1:{to}"));
     }
@@ -248,9 +242,6 @@ fn try_start_broker(toml: &str) -> Option<Broker> {
                 ws: ports[2],
                 wss: ports[3],
                 api: ports[4],
-                cluster: ports[5],
-                gossip: ports[6],
-                quic: ports[7],
             },
         ),
     )
@@ -265,17 +256,13 @@ fn try_start_broker(toml: &str) -> Option<Broker> {
              [listeners.tls]\nbind = \"127.0.0.1:{}\"\n\
              [listeners.ws]\nbind = \"127.0.0.1:{}\"\n\
              [listeners.wss]\nbind = \"127.0.0.1:{}\"\n\
-             [listeners.api]\nbind = \"127.0.0.1:{}\"\n\
-             [cluster]\nbind = \"127.0.0.1:{}\"\ngossip_bind = \"127.0.0.1:{}\"\nquic_bind = \"127.0.0.1:{}\"\n",
+             [listeners.api]\nbind = \"127.0.0.1:{}\"\n",
             work.path().join("data").display(),
             ports[0],
             ports[1],
             ports[2],
             ports[3],
             ports[4],
-            ports[5],
-            ports[6],
-            ports[7],
         ),
     )
     .expect("write test fragment");

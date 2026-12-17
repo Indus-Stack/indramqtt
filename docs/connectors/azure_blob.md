@@ -44,6 +44,8 @@ Set `kind` to `azure_blob`. The broker also accepts `azureblob` and `azblob`. It
 | `buffer_capacity` | no | Max waiting messages. Default 10000. When full, the connector rejects new messages. A value of 0 is refused. |
 | `timeout_ms` | no | Request deadline. Default 5000. Values clamp to at least 1. |
 
+Set `resource_opts.batch_size` and `resource_opts.batch_time` on the action to control NDJSON batching. When `batch_size` exceeds 1, the sink packs at most `batch_size` NDJSON lines into one block blob `PUT` request. The action flush worker ticks at `batch_time` and calls `AzureBlobSink::flush`. `AzureBlobSinkConfig.flush_interval_secs` uses whole seconds with a minimum of 1 second for non-zero values. The sink flushes buffered rows on shutdown.
+
 Example:
 
 ```json
@@ -149,7 +151,7 @@ The v1 route accepts `azure_blob`. The v5 route accepts both `azure_blob` and `a
 
 ## Known limits in this release
 
-The broker accepts the fields in this list. The broker does not apply them in this release.
+The broker accepts the connector fields in this list. The broker does not apply them in this release.
 
 - `batch_bytes` (the batch size in bytes)
 - `batch_size` (the batch size)

@@ -389,6 +389,7 @@ async fn mqtt_bridge_tls_fails_closed_through_broker() {
         max_batch_size: Some(1),
         linger_ms: Some(10),
         protocol: broker_connectors::MqttBridgeProtocol::V311,
+        tls: None,
     };
     let transport =
         broker_connectors::RumqttcMqttBridgeTransport::new(&config).expect("transport builds");
@@ -396,13 +397,9 @@ async fn mqtt_bridge_tls_fails_closed_through_broker() {
         .connect()
         .await
         .expect_err("mqtts must fail closed");
-    let message = match error {
-        broker_connectors::ConnectorError::Dispatch(message) => message,
-        other => panic!("expected dispatch failure, got {other}"),
-    };
-    assert_eq!(
-        message,
-        "mqtts TLS transport not enabled in this build; use mqtt:// or terminate TLS in a sidecar proxy"
+    assert!(
+        matches!(error, broker_connectors::ConnectorError::Connection(_)),
+        "expected TLS connection failure against non-TLS target, got {error}"
     );
     broker.finish().await;
 }

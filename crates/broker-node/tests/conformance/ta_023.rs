@@ -551,29 +551,48 @@ async fn t_dispatch_qos2() {
     assert_eq!(recv(&mut pub_sock).await.0, 0x70);
 
     // One of sub1/sub2 receives it at QoS 2; disconnect that receiver without acking.
+    // Per MQTT 5.0 [MQTT-4.8.2-4..5], an already-sent QoS 2 message MUST NOT
+    // be redispatched to another shared-group member.
     let got1 = tokio::time::timeout(Duration::from_millis(400), read_mqtt_packet(&mut sub1)).await;
-    if let Ok(Ok((dh, db))) = got1 {
+    let remaining = if let Ok(Ok((dh, db))) = got1 {
         assert_eq!((dh >> 1) & 0x03, 2);
         assert_eq!(parse_publish5(dh, &db).payload, b"q2-redispatch");
         drop(sub1);
-        let (dh2, db2) = recv(&mut sub2).await;
-        let p2 = parse_publish5(dh2, &db2);
-        assert_eq!(p2.payload, b"q2-redispatch");
-        send(&mut sub2, &ack(0x50, p2.packet_id)).await;
-        assert_eq!(recv(&mut sub2).await.0 & 0xF0, 0x60);
-        send(&mut sub2, &ack(0x70, p2.packet_id)).await;
+        wait_client_detached(kernel.api_port, "ta23-q2-s1").await;
+        &mut sub2
     } else {
         let (dh, db) = recv(&mut sub2).await;
         assert_eq!((dh >> 1) & 0x03, 2);
         assert_eq!(parse_publish5(dh, &db).payload, b"q2-redispatch");
         drop(sub2);
-        let (dh1, db1) = recv(&mut sub1).await;
-        let p1 = parse_publish5(dh1, &db1);
-        assert_eq!(p1.payload, b"q2-redispatch");
-        send(&mut sub1, &ack(0x50, p1.packet_id)).await;
-        assert_eq!(recv(&mut sub1).await.0 & 0xF0, 0x60);
-        send(&mut sub1, &ack(0x70, p1.packet_id)).await;
-    }
+        wait_client_detached(kernel.api_port, "ta23-q2-s2").await;
+        &mut sub1
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_millis(400), read_mqtt_packet(remaining))
+            .await
+            .is_err(),
+        "already-sent QoS 2 shared message must not redispatch to peer"
+    );
+    // Subsequent QoS 2 publish delivers to the remaining active member.
+    send(
+        &mut pub_sock,
+        &publish5("ta23/sh/q2", 2, 2, false, None, b"q2-next"),
+    )
+    .await;
+    let (_, ab2) = recv(&mut pub_sock).await;
+    send(
+        &mut pub_sock,
+        &ack(0x62, u16::from_be_bytes([ab2[0], ab2[1]])),
+    )
+    .await;
+    assert_eq!(recv(&mut pub_sock).await.0, 0x70);
+    let (dh_next, db_next) = recv(remaining).await;
+    let p_next = parse_publish5(dh_next, &db_next);
+    assert_eq!(p_next.payload, b"q2-next");
+    send(remaining, &ack(0x50, p_next.packet_id)).await;
+    assert_eq!(recv(remaining).await.0 & 0xF0, 0x60);
+    send(remaining, &ack(0x70, p_next.packet_id)).await;
     kernel.finish().await;
 }
 

@@ -8,6 +8,7 @@ async fn mv02b_tenant_gate_keeps_connector_forwards_in_default_tenant() {
     let fake = Mv02bFake::start(204, "").await;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{}", fake.port);
 
     // A second namespace owns the tenant-B rules below.
@@ -126,7 +127,7 @@ async fn mv02b_tenant_gate_keeps_connector_forwards_in_default_tenant() {
             .await;
     assert_eq!(status, 201);
     mv02b_publish(&server, &token, "mv02b/ten", "{\"temp\": 21.5}").await;
-    let got = fake.wait_for(1).await;
+    let got = wait_for_non_empty_writes(&fake, 1).await;
     assert!(
         Mv02bFake::body_text(&got[0]).starts_with("m,topic=mv02b/ten "),
         "line: {}",
@@ -151,7 +152,7 @@ async fn mv02b_tenant_gate_keeps_connector_forwards_in_default_tenant() {
     assert_eq!(status, 200);
     assert_eq!(fetched["tenant"], json!("default"));
     mv02b_publish(&server, &token, "mv02b/ten", "{\"temp\": 22.5}").await;
-    let got = fake.wait_for(2).await;
+    let got = wait_for_non_empty_writes(&fake, 2).await;
     assert!(
         Mv02bFake::body_text(&got[1]).starts_with("m,topic=mv02b/ten "),
         "line: {}",
@@ -160,6 +161,27 @@ async fn mv02b_tenant_gate_keeps_connector_forwards_in_default_tenant() {
     mv02b_wait_success(&server, &token, "mv02b-ten-influxdb-act", 2).await;
     drop(server);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+async fn wait_for_non_empty_writes(fake: &Mv02bFake, count: usize) -> Vec<Mv02bCaptured> {
+    for _ in 0..100 {
+        let got: Vec<_> = fake
+            .requests()
+            .into_iter()
+            .filter(|record| !record.body.is_empty())
+            .collect();
+        if got.len() >= count {
+            return got;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!(
+        "fake got {} non-empty write captures, wanted {count}",
+        fake.requests()
+            .iter()
+            .filter(|record| !record.body.is_empty())
+            .count()
+    );
 }
 
 #[tokio::test]
@@ -411,6 +433,7 @@ async fn every_connector_kind_masks_secrets_on_read_and_keeps_them_on_marker_put
     ];
     let (server, state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let mut created = Vec::new();
     let mut unreachable_kinds = Vec::new();
     for row in broker_config::capability::KIND_ROWS {
@@ -426,6 +449,9 @@ async fn every_connector_kind_masks_secrets_on_read_and_keeps_them_on_marker_put
         }
         // Required fields that a generic body cannot guess.
         let extra = match row.name {
+            "azure_eventhubs" => {
+                json!({"bootstrap_hosts": "127.0.0.1:9093", "endpoint": "http://127.0.0.1:1"})
+            }
             "bigquery" => {
                 json!({"authentication": {"private_key": SECRET, "client_email": "a@b.c"}})
             }
@@ -590,7 +616,7 @@ async fn raw_secrets_in_config_history_need_the_full_administrator_scope() {
     let (status, answer) = server
         .post_auth(
             "/api/v5/connectors",
-            json!({"type": "mqtt", "name": "hist-secret", "server": "127.0.0.1:1",
+            json!({"type": "mqtt", "name": "hist-secret", "server": "1.2.3.4:1",
                        "password": SECRET}),
             &token,
         )
@@ -655,7 +681,7 @@ async fn kafka_consumer_connector_keeps_the_type_that_was_sent() {
         let (status, created) = server
             .post_auth(
                 "/api/v5/connectors",
-                json!({"name": name, "type": kind, "bootstrap_hosts": "127.0.0.1:9092"}),
+                json!({"name": name, "type": kind, "bootstrap_hosts": "1.2.3.4:9092"}),
                 &token,
             )
             .await;
@@ -1096,7 +1122,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
         .post_auth(
             "/api/v5/actions",
             json!({"name": "w317-guard-action", "type": "console",
-                       "server": "127.0.0.1:1883", "connector": "w317-guarded"}),
+                       "server": "1.2.3.4:1883", "connector": "w317-guarded"}),
             &token,
         )
         .await;
@@ -1147,7 +1173,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
         .post_auth(
             "/api/v5/actions",
             json!({"name": "w317-fire-conn", "type": "console",
-                       "server": "127.0.0.1:1883"}),
+                       "server": "1.2.3.4:1883"}),
             &token,
         )
         .await;
@@ -1237,7 +1263,7 @@ async fn w318_connector_detail_read_update_round_trip() {
         .post_auth(
             "/api/v5/connectors",
             json!({"name": "w318-detail-conn", "type": "webhook",
-                       "url": "http://127.0.0.1:9"}),
+                       "url": "http://1.2.3.4:9"}),
             &token,
         )
         .await;
@@ -1265,7 +1291,7 @@ async fn w318_connector_detail_read_update_round_trip() {
     assert_eq!(status, 200, "read hit must succeed, got: {body}");
     assert_eq!(body["id"], json!("w318-detail-conn"));
     assert_eq!(body["type"], json!("webhook"));
-    assert_eq!(body["url"], json!("http://127.0.0.1:9"));
+    assert_eq!(body["url"], json!("http://1.2.3.4:9"));
     assert!(body.get("status").and_then(|v| v.as_str()).is_some());
     assert!(body.get("node_status").is_some());
 
@@ -1308,19 +1334,19 @@ async fn w318_connector_detail_read_update_round_trip() {
         .put_auth(
             "/api/v5/connectors/w318-detail-conn",
             json!({"name": "w318-detail-conn", "type": "webhook",
-                       "url": "http://127.0.0.1:10",
+                       "url": "http://1.2.3.4:10",
                        "description": "updated by w318"}),
             &token,
         )
         .await;
     assert_eq!(status, 200, "update must succeed, got: {updated}");
     assert_eq!(updated["id"], json!("w318-detail-conn"));
-    assert_eq!(updated["url"], json!("http://127.0.0.1:10"));
+    assert_eq!(updated["url"], json!("http://1.2.3.4:10"));
     let (status, body) = server
         .get_auth("/api/v5/connectors/w318-detail-conn", &token)
         .await;
     assert_eq!(status, 200);
-    assert_eq!(body["url"], json!("http://127.0.0.1:10"));
+    assert_eq!(body["url"], json!("http://1.2.3.4:10"));
     assert_eq!(body["description"], json!("updated by w318"));
 
     // Update of an unknown id is 404 and creates nothing.
@@ -1328,7 +1354,7 @@ async fn w318_connector_detail_read_update_round_trip() {
         .put_auth(
             "/api/v5/connectors/w318-no-such",
             json!({"name": "w318-no-such", "type": "webhook",
-                       "url": "http://127.0.0.1:9"}),
+                       "url": "http://1.2.3.4:9"}),
             &token,
         )
         .await;
@@ -1367,7 +1393,7 @@ async fn w318_connector_detail_read_update_round_trip() {
     assert_eq!(status, 200);
     assert_eq!(
         body["url"],
-        json!("http://127.0.0.1:10"),
+        json!("http://1.2.3.4:10"),
         "rejected updates must not mutate the entry"
     );
 
@@ -1448,7 +1474,7 @@ async fn ap05_connectors_typed_round_trip() {
         (
             "ap05-conn-webhook",
             json!({"type": "webhook", "name": "ap05-conn-webhook",
-                       "url": "http://127.0.0.1:9"}),
+                       "url": "http://1.2.3.4:9"}),
             "webhook:ap05-conn-webhook",
         ),
         (
@@ -1474,7 +1500,7 @@ async fn ap05_connectors_typed_round_trip() {
         let (status, _) = server
                 .put_auth(
                     &format!("/api/v5/connectors/{key}"),
-                    json!({"type": created["type"].clone(), "name": bare, "description": "ap05", "url": "http://127.0.0.1:9"}),
+                    json!({"type": created["type"].clone(), "name": bare, "description": "ap05", "url": "http://1.2.3.4:9"}),
                     &token,
                 )
                 .await;

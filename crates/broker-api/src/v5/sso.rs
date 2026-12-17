@@ -724,8 +724,18 @@ fn parse_detail_body(path_backend: &str, value: &serde_json::Value) -> Result<Ss
         }
     }
     let enable = match object.get("enable") {
-        None | Some(serde_json::Value::Null) => true,
-        Some(serde_json::Value::Bool(flag)) => *flag,
+        Some(serde_json::Value::Bool(false)) => false,
+        Some(serde_json::Value::Bool(true)) => {
+            return Err(
+                "field `enable` must be false: SSO backends are disabled in production".to_string(),
+            );
+        }
+        None | Some(serde_json::Value::Null) => {
+            return Err(
+                "field `enable` must be explicitly set to false: SSO backends are disabled in production"
+                    .to_string(),
+            );
+        }
         Some(_) => return Err("field `enable` must be a boolean".to_string()),
     };
     let mut fields = match object.get("config") {
@@ -3903,7 +3913,7 @@ mod sso_token_exchange_tests {
         let write = Bytes::from(
             serde_json::to_vec(&serde_json::json!({
                 "backend": "ldap",
-                "enable": true,
+                "enable": false,
                 "server": "127.0.0.1:389",
                 "base_dn": "dc=example,dc=com",
                 "username": "cn=reader",
@@ -3944,7 +3954,7 @@ mod sso_token_exchange_tests {
                 "ldap",
                 serde_json::json!({
                     "backend": "ldap",
-                    "enable": true,
+                    "enable": false,
                     "server": "127.0.0.1:389",
                     "base_dn": "dc=example,dc=com",
                     "username": "cn=reader",
@@ -3954,7 +3964,7 @@ mod sso_token_exchange_tests {
                 "oidc",
                 serde_json::json!({
                     "backend": "oidc",
-                    "enable": true,
+                    "enable": false,
                     "clientid": "conf-oidc-client",
                     "issuer": "https://idp.example.invalid",
                     "secret": "conf-oidc-secret",
@@ -4210,43 +4220,49 @@ mod sso_detail_tests {
         .expect("full body parses");
         assert_eq!(record.backend, "w239-oidc");
         assert!(!record.enable);
-        // Omitted fields default: enabled with no config.
-        let record =
-            parse_detail_body("w239-oidc", &serde_json::json!({})).expect("empty object parses");
-        assert!(record.enable);
+        // Explicit enable: false with no config parses cleanly.
+        let record = parse_detail_body("w239-oidc", &serde_json::json!({"enable": false}))
+            .expect("disabled body parses");
+        assert!(!record.enable);
         assert!(record.config.is_null());
-        // Nulls default the same way.
+        // Null config with explicit enable: false parses cleanly.
         let record = parse_detail_body(
             "w239-oidc",
-            &serde_json::json!({"enable": null, "config": null}),
+            &serde_json::json!({"enable": false, "config": null}),
         )
-        .expect("null fields parse");
-        assert!(record.enable);
+        .expect("disabled null config parses");
+        assert!(!record.enable);
         assert!(record.config.is_null());
         // JSON-text configs parse; blank strings mean no config.
         let record = parse_detail_body(
             "w239-oidc",
-            &serde_json::json!({"config": "{\"issuer\": \"https://idp.example.invalid\"}"}),
+            &serde_json::json!({"enable": false, "config": "{\"issuer\": \"https://idp.example.invalid\"}"}),
         )
         .expect("text config parses");
         assert_eq!(
             record.config,
             serde_json::json!({"issuer": "https://idp.example.invalid"})
         );
-        let record = parse_detail_body("w239-oidc", &serde_json::json!({"config": "   "}))
-            .expect("blank text config parses");
+        let record = parse_detail_body(
+            "w239-oidc",
+            &serde_json::json!({"enable": false, "config": "   "}),
+        )
+        .expect("blank text config parses");
         assert!(record.config.is_null());
-        // Every bad shape is rejected.
+        // Every bad shape (including enable: true, enable: null, and omitted enable) is rejected.
         for bad in [
             serde_json::json!(null),
             serde_json::json!([1, 2]),
             serde_json::json!("w239-oidc"),
-            serde_json::json!({"backend": "w239-other", "enable": true}),
-            serde_json::json!({"backend": 7}),
+            serde_json::json!({}),
+            serde_json::json!({"enable": null}),
+            serde_json::json!({"enable": true}),
+            serde_json::json!({"backend": "w239-other", "enable": false}),
+            serde_json::json!({"backend": 7, "enable": false}),
             serde_json::json!({"enable": "yes"}),
-            serde_json::json!({"config": 7}),
-            serde_json::json!({"config": [1]}),
-            serde_json::json!({"config": "{not json"}),
+            serde_json::json!({"enable": false, "config": 7}),
+            serde_json::json!({"enable": false, "config": [1]}),
+            serde_json::json!({"enable": false, "config": "{not json"}),
         ] {
             assert!(
                 parse_detail_body("w239-oidc", &bad).is_err(),
@@ -4264,7 +4280,7 @@ mod sso_detail_tests {
             "ldap",
             &serde_json::json!({
                 "backend": "ldap",
-                "enable": true,
+                "enable": false,
                 "server": "127.0.0.1:389",
                 "base_dn": "dc=example,dc=com",
                 "username": "cn=reader",
@@ -4272,7 +4288,7 @@ mod sso_detail_tests {
         )
         .expect("flat variant body parses");
         assert_eq!(record.backend, "ldap");
-        assert!(record.enable);
+        assert!(!record.enable);
         assert_eq!(record.config["server"], serde_json::json!("127.0.0.1:389"));
         let row = record.to_json();
         assert_eq!(row["backend"], serde_json::json!("ldap"));
@@ -4285,6 +4301,7 @@ mod sso_detail_tests {
             "oidc",
             &serde_json::json!({
                 "backend": "oidc",
+                "enable": false,
                 "config": {"issuer": "https://idp.example.invalid"},
                 "clientid": "w239-client",
             }),

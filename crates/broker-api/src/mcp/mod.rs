@@ -1344,15 +1344,36 @@ mod tests {
     #[test]
     fn mcp_store_aliases_match_primary_flags() {
         let store = McpStore::default();
+        assert!(store.enabled());
+        assert!(!store.read_only());
+
         store.set_enabled(false);
+        assert!(!store.enabled());
+        assert!(!store.read_only());
+
         store.set_read_only(true);
+        assert!(!store.enabled());
+        assert!(store.read_only());
+
         store.apply(true, false);
+        assert!(store.enabled());
+        assert!(!store.read_only());
+
         let conf = broker_config::schema::McpConf {
             enabled: false,
             read_only: true,
         };
         let seeded = McpStore::from_config(&conf);
-        let _ = seeded;
+        assert!(!seeded.enabled());
+        assert!(seeded.read_only());
+
+        let conf_open = broker_config::schema::McpConf {
+            enabled: true,
+            read_only: false,
+        };
+        let seeded_open = McpStore::from_config(&conf_open);
+        assert!(seeded_open.enabled());
+        assert!(!seeded_open.read_only());
     }
 
     #[test]

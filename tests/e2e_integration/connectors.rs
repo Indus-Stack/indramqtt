@@ -250,7 +250,6 @@ async fn mn05_every_section3_alias_routes_through_http() {
         ("bq", "bigquery"),
         ("gbq", "bigquery"),
         ("snowflake_streaming", "snowflake"),
-        ("snowflake_aggregated", "snowflake"),
         ("ots", "tablestore"),
         ("delta_lake", "databricks"),
         ("opcua", "opc_ua"),

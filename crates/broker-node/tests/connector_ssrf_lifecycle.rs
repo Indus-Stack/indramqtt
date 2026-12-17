@@ -2,8 +2,9 @@
 //!
 //! Boots a real kernel and drives `PUT /api/v5/rule_engine` plus
 //! `POST`/`PUT`/`DELETE /api/v5/connectors` to prove the SSRF request-filter
-//! policy is enforced on create, guarded on update by target change,
-//! toggled by `ssrf.enable`, and bypassed for non-HTTP/MQTT kinds.
+//! policy is enforced on create and every update (even when the target host is
+//! unchanged), toggled by `ssrf.enable`, and applied to all network-target
+//! connector kinds.
 
 #[path = "connector_e2e/e2e_support/mod.rs"]
 #[allow(dead_code)]
@@ -174,8 +175,8 @@ async fn connector_ssrf_update_target_changed_guard() {
     )
     .await;
 
-    // Tighten policy so the stored target (127.0.0.2) is now denied. An
-    // unchanged-target PUT must still answer 200 (target unchanged -> skip).
+    // Tighten policy so the stored target (127.0.0.2) is now denied.
+    // PUT re-validates the target even when unchanged (400).
     put_rule_engine(&broker, ssrf_on(vec!["127.0.0.2", "blocked.internal"])).await;
     let (status, resp) = broker
         .api(
@@ -185,9 +186,10 @@ async fn connector_ssrf_update_target_changed_guard() {
         )
         .await;
     assert_eq!(
-        status, 200,
-        "unchanged target update must skip SSRF: {resp}"
+        status, 400,
+        "unchanged denied target update must be refused: {resp}"
     );
+    assert_eq!(resp["code"], "BAD_REQUEST");
 
     // A changed target to a denied host is refused.
     let (status, resp) = broker
@@ -305,7 +307,7 @@ async fn connector_ssrf_create_deny_hosts_wins_over_allow_cidrs() {
 }
 
 // Toggling `enable` on an existing connector whose target is now denied
-// answers 200 because the target is unchanged (SSRF check skipped).
+// still enforces SSRF and answers 400 even though the target is unchanged.
 #[tokio::test]
 async fn connector_ssrf_update_enable_toggle_on_denied_target() {
     let broker = TestBroker::start("").await;
@@ -330,7 +332,7 @@ async fn connector_ssrf_update_enable_toggle_on_denied_target() {
     // Tighten policy so the stored target (127.0.0.2) is now denied.
     put_rule_engine(&broker, ssrf_on(vec!["127.0.0.2", "blocked.internal"])).await;
 
-    // Same target, toggling enable: target unchanged -> skip SSRF -> 200.
+    // Same target, toggling enable: SSRF still refuses denied target (400).
     let (status, resp) = put_connector(
         &broker,
         "conn-toggle",
@@ -338,20 +340,10 @@ async fn connector_ssrf_update_enable_toggle_on_denied_target() {
     )
     .await;
     assert_eq!(
-        status, 200,
-        "enable toggle on same target must skip SSRF: {resp}"
+        status, 400,
+        "enable toggle on denied target must be refused: {resp}"
     );
-
-    let (status, resp) = put_connector(
-        &broker,
-        "conn-toggle",
-        json!({"type": "http", "name": "conn-toggle", "url": "http://127.0.0.2:18083/x", "enable": true}),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "enable toggle back on same target must skip SSRF: {resp}"
-    );
+    assert_eq!(resp["code"], "BAD_REQUEST");
 }
 
 // Sibling create/delete are independent of SSRF on other connectors.
@@ -387,7 +379,7 @@ async fn connector_ssrf_sibling_create_delete() {
     assert_eq!(status, 204, "delete sibling-2: {status}");
 }
 
-// greptimedb is not HTTP/MQTT, so it bypasses SSRF: create 201, delete 204.
+// greptimedb is a network-target connector and must be refused by SSRF (400).
 #[tokio::test]
 async fn connector_ssrf_greptimedb_bypass_create_delete() {
     let broker = TestBroker::start("").await;
@@ -404,8 +396,6 @@ async fn connector_ssrf_greptimedb_bypass_create_delete() {
         }),
     )
     .await;
-    assert_eq!(status, 201, "greptimedb bypasses SSRF: {resp}");
-
-    let (status, _) = delete_connector(&broker, "conn-greptime").await;
-    assert_eq!(status, 204, "delete greptimedb: {status}");
+    assert_eq!(status, 400, "greptimedb must enforce SSRF: {resp}");
+    assert_eq!(resp["code"], "BAD_REQUEST");
 }

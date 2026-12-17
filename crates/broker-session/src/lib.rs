@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::watch;
 
+pub mod quota_store;
 pub mod tenant;
 pub mod tenant_limits;
 
@@ -249,9 +250,6 @@ pub struct Session {
     retry_state: RwLock<HashMap<u16, (u64, u8)>>,
     /// Tracks which inflight downlink packet ids belong to a shared subscription group.
     shared_inflight_groups: RwLock<HashMap<u16, Arc<str>>>,
-    /// Tracks which topics in the live delivery queue belong to a shared subscription group.
-    /// Bounded by [`MAX_SHARED_MQUEUE_TOPICS`].
-    shared_mqueue_topics: RwLock<HashMap<String, Arc<str>>>,
     /// Inbound topic-alias table (B4-05, T-92): `alias -> topic` for
     /// publishes the client sends with an alias. Index 0 is always
     /// `None` (alias 0 is never valid); once an alias-carrying publish
@@ -378,7 +376,7 @@ pub struct Session {
     authz_cache_hits: AtomicU64,
     authz_cache_misses: AtomicU64,
     authz_cache_inserts: AtomicU64,
-    next_packet_id: AtomicU16,
+    next_packet_id: AtomicU64,
     /// Negotiated protocol level for this session (X1-02): 4 (3.1.1) or
     /// 5. Written on the CONNECT (bind) event from the bind metadata;
     /// read on the disconnect event (expiry policy) and the delivery
@@ -414,6 +412,13 @@ pub struct Session {
     /// Client Request Problem Information flag from the latest v5 CONNECT
     /// (`[MQTT-3.1.2-29]`). Defaults to `true`.
     request_problem_info: AtomicBool,
+    /// Quota key that currently owns a live connection slot in `QuotaStore`,
+    /// if any. Cleared atomically on unbind or takeover so slots never leak
+    /// or double-release.
+    quota_slot_key: RwLock<Option<String>>,
+    /// True when an external auth backend (LDAP, Kerberos, JWKS, DB, webhook)
+    /// authenticated this session. Read lock-free on the publish path.
+    is_external_auth: AtomicBool,
 }
 
 /// Current wall-clock time as millis since the Unix epoch. Read once per
@@ -460,6 +465,10 @@ pub struct QueuedMessage {
     pub message_expiry_interval: Option<u32>,
     /// MQTT 5.0 PUBLISH properties preserved across offline/live queue replay.
     pub v5_props: StoredV5Props,
+    /// Shared-subscription group this queued message belongs to, if any.
+    /// When `Some`, the message is tracked per-message by group instead of
+    /// by topic in the live delivery queue.
+    pub shared_group: Option<Arc<str>>,
 }
 
 impl QueuedMessage {
@@ -749,8 +758,6 @@ pub const DEFAULT_AWAIT_REL_TIMEOUT: u64 = 300;
 /// once but left untracked (counted via `inflight_dropped`), so the live
 /// rate never pays for the window.
 pub const MAX_QOS2_INFLIGHT: usize = 100;
-/// Bound for per-session shared-subscription mqueue topic tracking (R-CLARIFY-1121 #6).
-const MAX_SHARED_MQUEUE_TOPICS: usize = 10_000;
 
 /// One QoS 2 inbound publish held between PUBLISH and PUBREL (D1-01).
 /// Routed exactly once on PUBREL, then released.
@@ -1089,7 +1096,7 @@ impl Session {
             authz_cache_hits: AtomicU64::new(0),
             authz_cache_misses: AtomicU64::new(0),
             authz_cache_inserts: AtomicU64::new(0),
-            next_packet_id: AtomicU16::new(1),
+            next_packet_id: AtomicU64::new(0),
             protocol_version: AtomicU8::new(4),
             session_expiry: AtomicU32::new(DEFAULT_SESSION_EXPIRY_SECS),
             client_receive_max: AtomicU16::new(DEFAULT_CLIENT_RECEIVE_MAXIMUM),
@@ -1100,7 +1107,8 @@ impl Session {
             await_rel_timeout: AtomicU64::new(DEFAULT_AWAIT_REL_TIMEOUT),
             retry_state: RwLock::new(HashMap::new()),
             shared_inflight_groups: RwLock::new(HashMap::new()),
-            shared_mqueue_topics: RwLock::new(HashMap::new()),
+            quota_slot_key: RwLock::new(None),
+            is_external_auth: AtomicBool::new(false),
         }
     }
 
@@ -1132,12 +1140,33 @@ impl Session {
             .store(is_superuser, Ordering::Relaxed);
     }
 
+    /// Record the quota key that owns this session's connection slot (`None`
+    /// when unlimited). Cleared by [`Session::take_quota_slot_key`] on release.
+    pub fn set_quota_slot_key(&self, key: Option<String>) {
+        *self.quota_slot_key.write() = key;
+    }
+
+    /// Take and clear the quota slot key held by this session, if any.
+    pub fn take_quota_slot_key(&self) -> Option<String> {
+        self.quota_slot_key.write().take()
+    }
+
+    /// Record whether an external auth backend authenticated this session.
+    pub fn set_external_auth(&self, external: bool) {
+        self.is_external_auth.store(external, Ordering::Relaxed);
+    }
+
+    /// True when an external auth backend authenticated this session.
+    pub fn is_external_auth(&self) -> bool {
+        self.is_external_auth.load(Ordering::Relaxed)
+    }
+
     /// Verified MQTT principal bound to this session, if authenticated.
     pub fn verified_username(&self) -> Option<String> {
         self.verified_username.read().clone()
     }
 
-    /// Negotiated protocol level for this session (X1-02): 4 or 5.
+    /// Negotiated protocol level for this session (X1-02 / DF-32): 3, 4 or 5.
     /// One relaxed atomic load; bind/disconnect/delivery paths only.
     pub fn protocol_version(&self) -> u8 {
         self.protocol_version.load(Ordering::Relaxed)
@@ -1145,8 +1174,11 @@ impl Session {
 
     /// Record the negotiated protocol level (CONNECT event only).
     pub fn set_protocol_version(&self, version: u8) {
-        self.protocol_version
-            .store(if version == 5 { 5 } else { 4 }, Ordering::Relaxed);
+        let normalized = match version {
+            3..=5 => version,
+            _ => 4,
+        };
+        self.protocol_version.store(normalized, Ordering::Relaxed);
     }
 
     /// Stored Session Expiry Interval in seconds (X1-02). One relaxed
@@ -1268,6 +1300,16 @@ impl Session {
         }
     }
 
+    /// True when a session is detached-expired: no active connection,
+    /// a disconnect timestamp, and the expiry interval has elapsed.
+    /// Used to reject subscription requests and client lookups against
+    /// such sessions.
+    pub fn is_detached_expired(&self, now: u64) -> bool {
+        self.conn_id.read().is_none()
+            && self.ended_at_ms.read().is_some()
+            && self.session_expired(now)
+    }
+
     /// Whether disconnect state for this session must be dropped
     /// (X1-02, detach path only): version-5 sessions drop when their
     /// expiry is 0; version-4 sessions drop when `clean_start` is set.
@@ -1282,28 +1324,41 @@ impl Session {
 
     /// Configured QoS 1 window bound for this session (default
     /// [`DEFAULT_MAX_QOS1_INFLIGHT`]). One relaxed atomic load; safe on
-    /// the publish fast path.
+    /// the publish fast path. Floored at 1 and ceiling at
+    /// `usize::from(u16::MAX)` (65 535).
     pub fn max_inflight(&self) -> usize {
-        self.max_inflight.load(Ordering::Relaxed).max(1)
+        self.max_inflight
+            .load(Ordering::Relaxed)
+            .max(1)
+            .min(u16::MAX as usize)
     }
 
-    /// Override the QoS 1 window bound for this session (floored at 1 so
-    /// the window always holds at least one unacked downlink).
+    /// Override the QoS 1 window bound for this session (floored at 1 and
+    /// ceiling at `usize::from(u16::MAX)` so the window always holds at
+    /// least one unacked downlink, never above the 16-bit ID space).
     /// Management/boot configuration only; never per message.
     pub fn set_max_inflight(&self, limit: usize) {
-        self.max_inflight.store(limit.max(1), Ordering::Relaxed);
+        self.max_inflight
+            .store(limit.max(1).min(u16::MAX as usize), Ordering::Relaxed);
     }
 
     /// Configured QoS 1 spill bound for this session (default
-    /// [`DEFAULT_MAX_QOS1_SPILL`]). Read only on window overflow.
+    /// [`DEFAULT_MAX_QOS1_SPILL`]). Read only on window overflow. Floored at 1
+    /// and ceiling at `usize::from(u16::MAX)` (65 535).
     pub fn max_spill(&self) -> usize {
-        self.max_spill.load(Ordering::Relaxed).max(1)
+        self.max_spill
+            .load(Ordering::Relaxed)
+            .max(1)
+            .min(u16::MAX as usize)
     }
 
-    /// Override the QoS 1 spill bound for this session (floored at 1).
+    /// Override the default QoS 1 spill bound for this session (floored at 1
+    /// and ceiling at `usize::from(u16::MAX)` so the overflow buffer never
+    /// above the 16-bit ID space).
     /// Management/boot configuration only; never per message.
     pub fn set_max_spill(&self, limit: usize) {
-        self.max_spill.store(limit.max(1), Ordering::Relaxed);
+        self.max_spill
+            .store(limit.max(1).min(u16::MAX as usize), Ordering::Relaxed);
     }
 
     /// Configured QoS 2 inbound bound for this session (default
@@ -1327,39 +1382,165 @@ impl Session {
         self.await_rel_timeout.store(timeout, Ordering::Relaxed);
     }
 
-    pub fn next_packet_id(&self) -> u16 {
-        loop {
-            let pid = self.next_packet_id.fetch_add(1, Ordering::SeqCst);
-            if pid == 0 {
-                continue;
-            }
-            // Never hand out an id already held inflight, in spill, or
-            // QoS 2 outbound: a resumed session's unacked ids stay
-            // reserved until their PUBACK/PUBCOMP. All stores are
-            // bounded, so this scan always terminates. The spill scan
-            // (one read lock + O(spill) linear scan, spill <= max_spill)
-            // runs only when spill is non-empty (one relaxed atomic
-            // load); steady-state with empty spill takes the same 2 read
-            // locks as before B4-01. Spill-nonempty id-allocation
-            // throughput is printed by
-            // `test_qos1_inflight_hot_path_timings` (slow-path section).
-            if self.inflight.read().iter().any(|m| m.packet_id == pid) {
-                continue;
-            }
-            if self.spill_count.load(Ordering::Relaxed) != 0
-                && self
-                    .inflight_spill
-                    .read()
-                    .iter()
-                    .any(|m| m.packet_id == pid)
-            {
-                continue;
-            }
-            if self.qos2_outbound.read().iter().any(|m| m.packet_id == pid) {
-                continue;
-            }
-            return pid;
+    /// Sparse packet-ID allocation returning `None` when all 65 535
+    /// non-zero IDs are occupied (instead of looping forever).
+    /// Fast path: skip `inflight_spill.read()` when `spill_count.load(Acquire) == 0`.
+    /// CAS advances `(gen << 16) | cursor` atomically in a loop;
+    /// on exhaustion the value is left unchanged. Strict 1-free-slot
+    /// exclusion belongs to callers holding `send_quota_lock`.
+    #[inline(never)]
+    pub fn try_next_packet_id(&self) -> Option<u16> {
+        // Fast path: spill is empty, only need inflight lock.
+        // Do NOT zero an 8 KiB [u64; 1024] array on this path.
+        if self.spill_count.load(Ordering::Acquire) == 0 {
+            self.try_next_packet_id_fast()
+        } else {
+            // Slow path: spill is non-empty.
+            self.try_next_packet_id_slow()
         }
+    }
+
+    /// Fast path for try_next_packet_id: spill_count is zero.
+    /// No 1024 bitset on this hot path; check inflight and qos2_outbound
+    /// entries linearly against the cursor. CAS in a loop, never recursive.
+    fn try_next_packet_id_fast(&self) -> Option<u16> {
+        let mut current = self.next_packet_id.load(Ordering::Relaxed);
+        let mut cursor = (current & 0xFFFF) as usize;
+        let mut gen = current >> 16;
+
+        let inflight = self.inflight.read();
+        let qos2 = self.qos2_outbound.read();
+
+        loop {
+            let id = self.next_id_from_cursor(cursor, gen, &inflight, &qos2);
+            if let Some(id) = id {
+                let desired = ((gen + 1) << 16) | (id as u64);
+                if self
+                    .next_packet_id
+                    .compare_exchange(current, desired, Ordering::Release, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    drop(qos2);
+                    drop(inflight);
+                    return Some(id);
+                }
+                // CAS failed — another thread advanced it; retry from new value.
+                let new_current = self.next_packet_id.load(Ordering::Relaxed);
+                let new_cursor = (new_current & 0xFFFF) as usize;
+                current = new_current;
+                cursor = new_cursor;
+                gen = new_current >> 16;
+                continue;
+            }
+            // No free ID found in this scan; all IDs are occupied.
+            drop(qos2);
+            drop(inflight);
+            return None;
+        }
+    }
+
+    /// Advance cursor to find the next free packet ID, given inflight and qos2_outbound.
+    /// Returns `Some(id)` when a free ID is found, or `None` if all remaining IDs are occupied.
+    fn next_id_from_cursor(
+        &self,
+        cursor: usize,
+        _gen: u64,
+        inflight: &parking_lot::RwLockReadGuard<'_, VecDeque<InflightMessage>>,
+        qos2: &parking_lot::RwLockReadGuard<'_, VecDeque<Qos2OutboundEntry>>,
+    ) -> Option<u16> {
+        for offset in 1..=65535 {
+            let id = (cursor + offset) % 65536;
+            if id == 0 {
+                continue;
+            }
+            // Check inflight held
+            let held_in_inflight = inflight.iter().any(|m| usize::from(m.packet_id) == id);
+            // Check qos2_outbound held
+            let held_in_qos2 = qos2.iter().any(|m| usize::from(m.packet_id) == id);
+            if !held_in_inflight && !held_in_qos2 {
+                return Some(id as u16);
+            }
+        }
+        None
+    }
+
+    /// Slow path for try_next_packet_id: spill is non-empty.
+    /// Build a `[u64; 1024]` bitset of held IDs (only here on the sparse path)
+    /// and advance via CAS loop. This function is `#[inline(never)]`'d so the
+    /// 1024-bit-map stays off the hot path.
+    fn try_next_packet_id_slow(&self) -> Option<u16> {
+        // Build a bitset of currently held non-zero packet IDs.
+        // Bit 0 is reserved; bits 1..=65535 map to IDs 1..=65535.
+        let mut held: [u64; 1024] = [0; 1024];
+        // Mark IDs held in inflight.
+        let inflight = self.inflight.read();
+        for m in inflight.iter() {
+            let i = m.packet_id as usize;
+            if i > 0 && i <= 65535 {
+                held[(i - 1) / 64] |= 1u64 << ((i - 1) % 64);
+            }
+        }
+        // Mark IDs held in spill.
+        let spill = self.inflight_spill.read();
+        for m in spill.iter() {
+            let i = m.packet_id as usize;
+            if i > 0 && i <= 65535 {
+                held[(i - 1) / 64] |= 1u64 << ((i - 1) % 64);
+            }
+        }
+        // Mark IDs held in QoS 2 outbound.
+        let qos2 = self.qos2_outbound.read();
+        for m in qos2.iter() {
+            let i = m.packet_id as usize;
+            if i > 0 && i <= 65535 {
+                held[(i - 1) / 64] |= 1u64 << ((i - 1) % 64);
+            }
+        }
+        // Read current atomic value: (gen << 16) | cursor, initialized to 1.
+        let mut current = self.next_packet_id.load(Ordering::Relaxed);
+        let mut gen = current >> 16;
+        let mut cursor = (current & 0xFFFF) as usize;
+        // Scan for a free ID via CAS loop (never recursive). Bound the scan
+        // to one full circle over the 16-bit space; on exhaustion return None
+        // instead of looping forever.
+        let mut offset = 1usize;
+        while offset <= 65536 {
+            let id = (cursor + offset) % 65536;
+            offset += 1;
+            if id == 0 {
+                continue;
+            }
+            let bit_idx = (id - 1) / 64;
+            let bit = 1u64 << ((id - 1) % 64);
+            if held[bit_idx] & bit == 0 {
+                let desired = ((gen + 1) << 16) | (id as u64);
+                if self
+                    .next_packet_id
+                    .compare_exchange(current, desired, Ordering::Release, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    return Some(id as u16);
+                }
+                // CAS failed — another thread advanced it; retry from new value.
+                let new_current = self.next_packet_id.load(Ordering::Relaxed);
+                let new_gen = new_current >> 16;
+                let new_cursor = (new_current & 0xFFFF) as usize;
+                current = new_current;
+                cursor = new_cursor;
+                gen = new_gen;
+                offset = (id.wrapping_sub(cursor) & 0xFFFF).wrapping_add(1);
+                continue;
+            }
+        }
+        None
+    }
+
+    /// Monotonic packet-ID allocation. Use
+    /// [`try_next_packet_id`] instead. Kept for 33 test call sites
+    /// compiling under `-D warnings`; delegates to
+    /// `try_next_packet_id().unwrap_or(0)`.
+    pub fn next_packet_id(&self) -> u16 {
+        self.try_next_packet_id().unwrap_or(0)
     }
 
     /// Hold one QoS 1 downlink in the window for redelivery. True means
@@ -1446,6 +1627,14 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Allocate one downlink id and hold the entry (PF-02).
+    /// Reuses [`Session::next_packet_id`] for the id and
+    /// [`Session::track_inflight_or_spill`] for the hold. Both paths
+    /// share one scan set and one insert path. Ids skip 0 and held
+    /// ids. The window fills first, then the spill. Past both, the
+    /// caller still sends live once and counts the drop. All stores
+    /// stay bounded by the window, spill and QoS 2 caps.
+    /// Returns `(0, Dropped)` when no non-zero ID is available.
     pub fn alloc_qos1_downlink_with_props(
         &self,
         topic: Topic,
@@ -1457,6 +1646,9 @@ impl Session {
         v5_props: StoredV5Props,
     ) -> (u16, InflightTrackOutcome) {
         let pid = self.next_packet_id();
+        if pid == 0 {
+            return (0, InflightTrackOutcome::Dropped);
+        }
         let message = InflightMessage {
             packet_id: pid,
             topic,
@@ -2255,7 +2447,6 @@ impl Session {
                 .drain(..)
                 .filter(|m| !m.is_expired())
                 .collect();
-            self.shared_mqueue_topics.write().clear();
             return drained;
         };
         let _persist = self
@@ -2268,7 +2459,6 @@ impl Session {
             .drain(..)
             .filter(|m| !m.is_expired())
             .collect();
-        self.shared_mqueue_topics.write().clear();
         if !drained.is_empty() {
             let tenant = self.offline_tenant();
             store.remove_queue_in_tenant(&tenant, &self.client_id);
@@ -2328,29 +2518,10 @@ impl Session {
         }
     }
 
-    pub fn record_shared_mqueue_topic(&self, topic: &str, group: Arc<str>) {
-        let mut topics = self.shared_mqueue_topics.write();
-        if !topics.contains_key(topic) && topics.len() >= MAX_SHARED_MQUEUE_TOPICS {
-            return;
-        }
-        topics.insert(topic.to_string(), group);
-    }
-
-    fn prune_shared_mqueue_topics(&self, queue: &VecDeque<QueuedMessage>) {
-        let mut topics = self.shared_mqueue_topics.write();
-        if topics.is_empty() {
-            return;
-        }
-        if queue.is_empty() {
-            topics.clear();
-            return;
-        }
-        topics.retain(|topic, _| queue.iter().any(|m| m.topic.as_str() == topic.as_str()));
-    }
-
-    /// Drain all unacknowledged QoS 1, uncompleted QoS 2 (before PUBREC), and
-    /// queued delivery-queue entries that belong to a shared subscription group
-    /// where `has_other_member(group)` returns `true`.
+    /// Drain unacknowledged QoS 1 and queued (not yet transmitted)
+    /// delivery-queue entries that belong to a shared subscription group where
+    /// `has_other_member(group)` returns `true`. Already-sent QoS 2 outbound
+    /// messages are never drained or redispatched (`[MQTT-4.8.2-4..5]`).
     pub fn take_shared_unacked<F>(&self, mut has_other_member: F) -> Vec<SharedUnackedEntry>
     where
         F: FnMut(&str) -> bool,
@@ -2409,59 +2580,32 @@ impl Session {
                 }
                 *spill = kept;
             }
-            {
-                let mut outbound = self.qos2_outbound.write();
-                let mut kept = VecDeque::with_capacity(outbound.len());
-                while let Some(msg) = outbound.pop_front() {
-                    if !msg.rec_received {
-                        if let Some(group) = groups_map.get(&msg.packet_id) {
-                            if has_other_member(group) {
-                                self.retry_state.write().remove(&msg.packet_id);
-                                self.shared_inflight_groups.write().remove(&msg.packet_id);
-                                out.push((
-                                    group.clone(),
-                                    msg.topic,
-                                    QoS::ExactlyOnce,
-                                    msg.retain,
-                                    msg.payload,
-                                    msg.publish_at_ms,
-                                    msg.message_expiry_interval,
-                                    msg.v5_props,
-                                ));
-                                continue;
-                            }
-                        }
-                    }
-                    kept.push_back(msg);
-                }
-                *outbound = kept;
-            }
+            // Already-transmitted QoS 2 outbound entries are never redispatched
+            // to another shared-group member (MQTT 5.0 [MQTT-4.8.2-4..5]).
         }
-        let mqueue_groups = self.shared_mqueue_topics.read().clone();
-        if !mqueue_groups.is_empty() {
-            let mut queue = self.offline_queue.write();
-            let mut kept = VecDeque::with_capacity(queue.len());
-            while let Some(msg) = queue.pop_front() {
-                if let Some(group) = mqueue_groups.get(msg.topic.as_str()) {
-                    if has_other_member(group) {
-                        out.push((
-                            group.clone(),
-                            msg.topic,
-                            msg.qos,
-                            msg.retain,
-                            msg.payload,
-                            msg.publish_at_ms,
-                            msg.message_expiry_interval,
-                            msg.v5_props,
-                        ));
-                        continue;
-                    }
-                }
+        let mut queue = self.offline_queue.write();
+        let mut kept = VecDeque::with_capacity(queue.len());
+        while let Some(msg) = queue.pop_front() {
+            let Some(group) = msg.shared_group.as_ref() else {
                 kept.push_back(msg);
+                continue;
+            };
+            if has_other_member(group) {
+                out.push((
+                    group.clone(),
+                    msg.topic,
+                    msg.qos,
+                    msg.retain,
+                    msg.payload,
+                    msg.publish_at_ms,
+                    msg.message_expiry_interval,
+                    msg.v5_props,
+                ));
+                continue;
             }
-            *queue = kept;
-            self.prune_shared_mqueue_topics(&queue);
+            kept.push_back(msg);
         }
+        *queue = kept;
         out
     }
 
@@ -2510,17 +2654,12 @@ impl Session {
             *inflight = kept;
         }
 
-        // 2. QoS 2 outbound
+        // 2. QoS 2 outbound — MQTT 5.0 [MQTT-4.3.3-7]: never drop an
+        // already-transmitted outbound QoS 2 entry on message expiry.
         {
             let mut outbound = self.qos2_outbound.write();
             let mut kept = VecDeque::with_capacity(outbound.len());
             while let Some(msg) = outbound.pop_front() {
-                if !msg.rec_received && msg.is_expired() {
-                    retry_map.remove(&msg.packet_id);
-                    self.shared_inflight_groups.write().remove(&msg.packet_id);
-                    expired.push((msg.topic, 2));
-                    continue;
-                }
                 if retry_interval_ms > 0 {
                     let entry = retry_map
                         .entry(msg.packet_id)
@@ -2817,7 +2956,7 @@ impl Session {
             return None;
         }
         if self.protocol_version() != 5 {
-            return Some(self.alloc_qos1_downlink_with_props(
+            let result = self.alloc_qos1_downlink_with_props(
                 topic,
                 qos,
                 retain,
@@ -2825,7 +2964,11 @@ impl Session {
                 enqueued_at,
                 message_expiry_interval,
                 v5_props,
-            ));
+            );
+            if result.0 == 0 {
+                return None;
+            }
+            return Some(result);
         }
         let cap = usize::from(self.client_receive_maximum().max(1));
         if self.unacked_on_conn_len() >= cap {
@@ -2840,7 +2983,7 @@ impl Session {
             message_expiry_interval,
             v5_props,
         );
-        if outcome == InflightTrackOutcome::Dropped {
+        if pid == 0 || outcome == InflightTrackOutcome::Dropped {
             return None;
         }
         Some((pid, outcome))
@@ -2926,7 +3069,7 @@ impl Session {
             return None;
         }
         if self.protocol_version() != 5 {
-            let pid = self.next_packet_id();
+            let pid = self.try_next_packet_id()?;
             let tracked = self.track_qos2_outbound(Qos2OutboundEntry {
                 packet_id: pid,
                 topic,
@@ -2943,7 +3086,7 @@ impl Session {
         if self.unacked_on_conn_len() >= cap {
             return None;
         }
-        let pid = self.next_packet_id();
+        let pid = self.try_next_packet_id()?;
         let tracked = self.track_qos2_outbound(Qos2OutboundEntry {
             packet_id: pid,
             topic,
@@ -2992,7 +3135,6 @@ impl Session {
                 queue.extend(unrouted);
                 queue.extend(arrivals);
             }
-            self.prune_shared_mqueue_topics(&queue);
             return;
         };
         // The persist mutex stays held across the merge and the file
@@ -3012,7 +3154,6 @@ impl Session {
                 queue.extend(unrouted);
                 queue.extend(arrivals);
             }
-            self.prune_shared_mqueue_topics(&queue);
             queue
                 .iter()
                 .map(|queued| OfflineRecord {
@@ -3235,6 +3376,8 @@ pub struct SessionManager {
     max_subscriptions: AtomicUsize,
     /// Durable backing for per-session subscriptions.
     subscription_store: RwLock<Option<Arc<SubscriptionStore>>>,
+    /// Shared bounded quota store for native MQTT, `/ws/mqtt`, and unbind paths.
+    quota_store: Arc<quota_store::QuotaStore>,
 }
 
 /// Outcome of [`SessionManager::restore_durable_subscriptions`].
@@ -3325,8 +3468,8 @@ impl SessionManager {
             buckets: RwLock::new(HashMap::new()),
             connected_count: AtomicU64::new(0),
             max_offline_queue: AtomicUsize::new(encode_offline_cap(max_offline_queue)),
-            max_qos1_inflight: AtomicUsize::new(max_qos1_inflight.max(1)),
-            max_qos1_spill: AtomicUsize::new(max_qos1_spill.max(1)),
+            max_qos1_inflight: AtomicUsize::new(max_qos1_inflight.max(1).min(u16::MAX as usize)),
+            max_qos1_spill: AtomicUsize::new(max_qos1_spill.max(1).min(u16::MAX as usize)),
             max_topic_alias: AtomicU16::new(DEFAULT_TOPIC_ALIAS_MAXIMUM),
             max_packet_size: std::sync::atomic::AtomicU32::new(DEFAULT_MAX_PACKET_SIZE),
             max_session_expiry_secs: AtomicU64::new(DEFAULT_MAX_SESSION_EXPIRY_SECS),
@@ -3337,7 +3480,13 @@ impl SessionManager {
             retry_interval_ms: AtomicU64::new(30_000),
             max_subscriptions: AtomicUsize::new(10_000),
             subscription_store: RwLock::new(None),
+            quota_store: Arc::new(quota_store::QuotaStore::default()),
         }
+    }
+
+    /// Shared bounded quota store owned by this session manager.
+    pub fn quota(&self) -> Arc<quota_store::QuotaStore> {
+        Arc::clone(&self.quota_store)
     }
 
     /// Durable offline backing installed by the kernel at boot (`None` =
@@ -3521,6 +3670,7 @@ impl SessionManager {
                     publish_at_ms: record.publish_at_ms,
                     message_expiry_interval: record.message_expiry_interval,
                     v5_props: record.v5_props,
+                    shared_group: None,
                 })
                 .collect();
             let id = SessionId(self.next_session_id.fetch_add(1, Ordering::SeqCst));
@@ -3620,23 +3770,29 @@ impl SessionManager {
     }
 
     /// Override the default QoS 1 window bound for sessions created
-    /// afterwards (floored at 1). Existing sessions keep their own bound
-    /// unless reconfigured via [`Session::set_max_inflight`].
+    /// afterwards (floored at 1 and ceiling at `usize::from(u16::MAX)`).
+    /// Existing sessions keep their own bound unless reconfigured via
+    /// [`Session::set_max_inflight`].
     pub fn set_max_qos1_inflight(&self, limit: usize) {
         self.max_qos1_inflight
-            .store(limit.max(1), Ordering::Relaxed);
+            .store(limit.max(1).min(u16::MAX as usize), Ordering::Relaxed);
     }
 
     /// Default QoS 1 spill bound for sessions created after the last set
-    /// (default [`DEFAULT_MAX_QOS1_SPILL`]).
+    /// (default [`DEFAULT_MAX_QOS1_SPILL`]). Floored at 1 and ceiling at
+    /// `usize::from(u16::MAX)` (65 535) per DF-42.
     pub fn max_qos1_spill(&self) -> usize {
-        self.max_qos1_spill.load(Ordering::Relaxed).max(1)
+        self.max_qos1_spill
+            .load(Ordering::Relaxed)
+            .max(1)
+            .min(u16::MAX as usize)
     }
 
     /// Override the default QoS 1 spill bound for sessions created
-    /// afterwards (floored at 1).
+    /// afterwards (floored at 1 and ceiling at `usize::from(u16::MAX)`).
     pub fn set_max_qos1_spill(&self, limit: usize) {
-        self.max_qos1_spill.store(limit.max(1), Ordering::Relaxed);
+        self.max_qos1_spill
+            .store(limit.max(1).min(u16::MAX as usize), Ordering::Relaxed);
     }
 
     /// Apply this manager's current QoS 1 bounds to one session (new
@@ -4303,12 +4459,40 @@ impl SessionManager {
         rh: u8,
     ) {
         if let Some(session) = self.get_in_tenant(tenant, client_id) {
+            if session.is_detached_expired(now_ms()) {
+                return;
+            }
             session
                 .subscriptions
                 .write()
                 .insert(filter, SubscriptionOptions::new(qos, nl, rap, rh));
             self.persist_session_subscriptions(tenant, client_id, &session);
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_add_subscription_with_options_in_tenant(
+        &self,
+        tenant: &str,
+        client_id: &str,
+        filter: TopicFilter,
+        qos: QoS,
+        nl: u8,
+        rap: u8,
+        rh: u8,
+    ) -> bool {
+        if let Some(session) = self.get_in_tenant(tenant, client_id) {
+            if session.is_detached_expired(now_ms()) {
+                return false;
+            }
+            session
+                .subscriptions
+                .write()
+                .insert(filter, SubscriptionOptions::new(qos, nl, rap, rh));
+            self.persist_session_subscriptions(tenant, client_id, &session);
+            return true;
+        }
+        false
     }
 
     /// Forget one subscription (unsubscribe / connection teardown).
@@ -4944,7 +5128,8 @@ impl SessionManager {
     ) -> Vec<TopicFilter> {
         // Detach path only (never publish/deliver): owned keys are fine.
         let key = SessionKey::new(tenant, client_id);
-        let (username_to_release, swept, did_detach, drop_session_id): (
+        let (username_to_release, quota_slot_to_release, swept, did_detach, drop_session_id): (
+            Option<String>,
             Option<String>,
             Vec<TopicFilter>,
             bool,
@@ -4989,15 +5174,16 @@ impl SessionManager {
                         *session.ended_at_ms.write() = Some(now_ms());
                         (
                             session.username.read().clone(),
+                            session.take_quota_slot_key(),
                             swept,
                             was_connected,
                             if drop_state { Some(session.id) } else { None },
                         )
                     } else {
-                        (None, Vec::new(), false, None)
+                        (None, None, Vec::new(), false, None)
                     }
                 }
-                None => (None, Vec::new(), false, None),
+                None => (None, None, Vec::new(), false, None),
             }
         };
         if let Some(detached_id) = drop_session_id {
@@ -5045,6 +5231,9 @@ impl SessionManager {
         }
         if let Some(username) = username_to_release {
             self.release_connection_slot_in_tenant(tenant, &username);
+        }
+        if let Some(slot_key) = quota_slot_to_release {
+            self.quota_store.release_connection(tenant, &slot_key);
         }
         // Every path that clears `session.conn_id` also prunes the index:
         // remove only entries owned by this exact session key so a racing
@@ -5346,6 +5535,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                shared_group: None,
             });
         }
         assert_eq!(session.offline_len(), 3);
@@ -5411,6 +5601,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                shared_group: None,
             }
         }
 
@@ -5687,6 +5878,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                shared_group: None,
             });
         }
         assert_eq!(session.offline_len(), 3);
@@ -6172,6 +6364,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                shared_group: None,
             });
         }
         assert_eq!(session.offline_len(), MAX_OFFLINE_QUEUE);
@@ -6196,6 +6389,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                shared_group: None,
             }
         }
 
@@ -6654,6 +6848,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                shared_group: None,
             }
         }
 
@@ -6719,6 +6914,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                shared_group: None,
             }
         }
 
@@ -6823,6 +7019,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                shared_group: None,
             }
         ));
         *d.ended_at_ms.write() = Some(past);
@@ -7189,6 +7386,7 @@ mod tests {
             publish_at_ms: None,
             message_expiry_interval: None,
             v5_props: StoredV5Props::default(),
+            shared_group: None,
         });
         assert_eq!(
             store
@@ -7500,5 +7698,26 @@ mod tests {
             !replacement.session_expired(now_ms()),
             "detached v4 CleanSession=0 must not expire"
         );
+    }
+
+    #[test]
+    fn df32_session_preserves_mqtt31_protocol_version() {
+        let mgr = SessionManager::new();
+        let (sess, _, _) = mgr.get_or_create_v5_in_tenant(
+            tenant::DEFAULT_TENANT_ID,
+            "v31-sess-unit",
+            true,
+            3,
+            0,
+            u16::MAX,
+            0,
+        );
+        assert_eq!(sess.protocol_version(), 3);
+        sess.set_protocol_version(4);
+        assert_eq!(sess.protocol_version(), 4);
+        sess.set_protocol_version(3);
+        assert_eq!(sess.protocol_version(), 3);
+        sess.set_protocol_version(5);
+        assert_eq!(sess.protocol_version(), 5);
     }
 }

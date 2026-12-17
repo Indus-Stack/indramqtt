@@ -115,6 +115,10 @@ pub struct DiskLogSinkConfig {
     /// Purge rotated segments older than N days (`None`/0 keeps all).
     #[serde(default)]
     pub max_retention_days: Option<u32>,
+    /// Purge rotated segments older than N milliseconds (`None`/0 keeps all).
+    /// Takes precedence over `max_retention_days` when `Some`.
+    #[serde(default)]
+    pub max_retention_ms: Option<u64>,
     /// Durability contract (default every batch).
     #[serde(default)]
     pub sync_mode: DiskSyncMode,
@@ -182,6 +186,9 @@ impl DiskLogSinkConfig {
     }
 
     pub fn retention_ms(&self) -> Option<i64> {
+        if let Some(ms) = self.max_retention_ms {
+            return (ms > 0).then(|| i64::try_from(ms).unwrap_or(i64::MAX));
+        }
         match self.max_retention_days.unwrap_or(0) {
             0 => None,
             days => Some(i64::from(days).saturating_mul(86_400_000)),
@@ -1007,6 +1014,7 @@ mod tests {
             compression: DiskLogCompression::None,
             max_backup_files: None,
             max_retention_days: None,
+            max_retention_ms: None,
             sync_mode: DiskSyncMode::EveryBatch,
             timeout_ms: None,
         }
@@ -1303,6 +1311,7 @@ mod tests {
             compression: DiskLogCompression::Gzip,
             max_backup_files: Some(8),
             max_retention_days: None,
+            max_retention_ms: None,
             sync_mode: DiskSyncMode::EveryBatch,
             timeout_ms: None,
         };
@@ -1522,5 +1531,14 @@ mod tests {
             "qual temp directory cleaned up: {}",
             path.display()
         );
+    }
+
+    #[test]
+    fn retention_ms_prefers_max_retention_ms_over_days() {
+        let mut cfg = test_config();
+        cfg.max_retention_days = Some(2);
+        assert_eq!(cfg.retention_ms(), Some(2 * 86_400_000));
+        cfg.max_retention_ms = Some(1_800_000);
+        assert_eq!(cfg.retention_ms(), Some(1_800_000));
     }
 }

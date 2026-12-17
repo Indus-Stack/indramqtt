@@ -58,6 +58,7 @@ const CONNACK_QUOTA_EXCEEDED_V5: u8 = 0x97;
 const SUBACK_FAILURE: u8 = 0x80;
 const SUBACK_NOT_AUTHORIZED_V5: u8 = 0x87;
 const PUBACK_NOT_AUTHORIZED_V5: u8 = 0x87;
+const PUBACK_QUOTA_EXCEEDED_V5: u8 = 0x97;
 
 fn encode_connack_for_level(
     level: u8,
@@ -74,7 +75,7 @@ fn encode_connack_for_level(
             &mut out,
         );
     } else {
-        wire::encode_connack(session_present, v3_code, &mut out);
+        wire::encode_connack(session_present, v3_code, level, &mut out);
     }
     out
 }
@@ -494,7 +495,7 @@ async fn handle_packet(
                 Ok(conn) => conn,
                 Err(WireError::Unsupported("protocol level")) => {
                     let mut out = Vec::with_capacity(4);
-                    wire::encode_connack(false, CONNACK_UNACCEPTABLE_PROTOCOL_V3, &mut out);
+                    wire::encode_connack(false, CONNACK_UNACCEPTABLE_PROTOCOL_V3, 4, &mut out);
                     send_bin(socket, out).await;
                     return Err(());
                 }
@@ -602,36 +603,55 @@ async fn handle_packet(
                 state.authn_chain.record_built_in_success();
             }
             // Connection quotas apply to console clients exactly like
-            // edge binds (release happens in teardown via unbind). The
-            // liveness probe must precede get_or_create, which itself
-            // marks resumed sessions connected.
-            if let Some(username) = conn.username.as_deref() {
-                let already_live = state
-                    .sessions
-                    .get(&conn.client_id)
-                    .map(|stored| *stored.connected.read())
-                    .unwrap_or(false);
-                if already_live {
-                    state.sessions.release_connection_slot(username);
+            // native binds through the shared bounded QuotaStore (release
+            // happens in teardown via SessionManager::unbind_connection).
+            // The liveness probe must precede get_or_create, which marks
+            // resumed sessions connected.
+            let incumbent_session = state.sessions.get(&conn.client_id);
+            let same_user_takeover = incumbent_session.as_ref().is_some_and(|stored| {
+                *stored.connected.read()
+                    && stored.username.read().as_deref() == conn.username.as_deref()
+            });
+            let quota_key =
+                broker_session::quota_store::quota_key(conn.username.as_deref(), &conn.client_id);
+            let quota_store = state.sessions.quota();
+            let acquired_slot: Option<String> = if same_user_takeover {
+                None
+            } else {
+                let max = conn
+                    .username
+                    .as_deref()
+                    .and_then(|u| state.auth.get_quotas(u))
+                    .and_then(|quotas| quotas.max_connections)
+                    .map(|limit| (limit > 0).then_some(limit))
+                    .unwrap_or_else(|| quota_store.default_max_connections());
+                match quota_store.acquire_connection(
+                    broker_session::tenant::DEFAULT_TENANT_ID,
+                    quota_key,
+                    max,
+                ) {
+                    broker_session::quota_store::AcquireSlot::Acquired => {
+                        Some(quota_key.to_string())
+                    }
+                    broker_session::quota_store::AcquireSlot::Unlimited => None,
+                    broker_session::quota_store::AcquireSlot::Refused => {
+                        state
+                            .metrics
+                            .set_quota_table_full_refusals(quota_store.table_full_refusals());
+                        send_bin(
+                            socket,
+                            encode_connack_for_level(
+                                conn.level,
+                                false,
+                                CONNACK_SERVER_UNAVAILABLE_V3,
+                                CONNACK_QUOTA_EXCEEDED_V5,
+                            ),
+                        )
+                        .await;
+                        return Err(());
+                    }
                 }
-                let max = state
-                    .auth
-                    .get_quotas(username)
-                    .and_then(|quotas| quotas.max_connections);
-                if !state.sessions.acquire_connection_slot(username, max) {
-                    send_bin(
-                        socket,
-                        encode_connack_for_level(
-                            conn.level,
-                            false,
-                            CONNACK_SERVER_UNAVAILABLE_V3,
-                            CONNACK_QUOTA_EXCEEDED_V5,
-                        ),
-                    )
-                    .await;
-                    return Err(());
-                }
-            }
+            };
             // Only a backend-verified username can select a superuser.
             // Open mode (empty user store) verifies nothing.
             let verified_username = if conn.username.is_some() && state.auth.user_count() > 0 {
@@ -661,6 +681,23 @@ async fn handle_packet(
             *stored.username.write() = conn.username.clone();
             stored.set_protocol_version(conn.level);
             stored.set_verified_identity(verified_username.clone(), verified_is_superuser);
+            stored.set_external_auth(false);
+            if same_user_takeover {
+                if let Some(inc) = incumbent_session.as_ref() {
+                    if !std::sync::Arc::ptr_eq(&stored, inc) {
+                        stored.set_quota_slot_key(inc.take_quota_slot_key());
+                    }
+                }
+            } else {
+                if let Some(old_key) = incumbent_session
+                    .as_ref()
+                    .and_then(|inc| inc.take_quota_slot_key())
+                {
+                    quota_store
+                        .release_connection(broker_session::tenant::DEFAULT_TENANT_ID, &old_key);
+                }
+                stored.set_quota_slot_key(acquired_slot);
+            }
             state.metrics.inc_connections();
             state.conns.register(conn_id, tx.clone());
             // D1-02: label the mailbox for per-client shed accounting and
@@ -899,6 +936,74 @@ async fn handle_publish(
         }
         return Ok(());
     }
+    // Rate policing through the shared bounded QuotaStore (matches native MQTT).
+    let quota_allowed = {
+        let quota_store = state.sessions.quota();
+        let stored_sess = state.sessions.get(&sess.client_id);
+        let username_guard = stored_sess.as_ref().map(|s| s.username.read());
+        let username = username_guard
+            .as_deref()
+            .and_then(|opt| opt.as_deref())
+            .or(sess.username.as_deref());
+        let user_quotas = username.and_then(|u| state.auth.get_quotas(u));
+        let rate = user_quotas
+            .as_ref()
+            .and_then(|q| q.max_publish_rate)
+            .unwrap_or_else(|| quota_store.default_max_publish_rate());
+        if rate == 0 {
+            true
+        } else {
+            let burst = user_quotas
+                .as_ref()
+                .filter(|q| q.max_publish_rate.is_some())
+                .and_then(|q| q.max_publish_burst)
+                .unwrap_or_else(|| {
+                    broker_session::quota_store::compute_burst(rate, quota_store.burst_multiplier())
+                });
+            let key = broker_session::quota_store::quota_key(username, &sess.client_id);
+            let ok = quota_store.check_publish_budget(
+                broker_session::tenant::DEFAULT_TENANT_ID,
+                key,
+                rate,
+                burst,
+            );
+            if !ok {
+                let refusals = quota_store.table_full_refusals();
+                if refusals > 0 {
+                    state.metrics.set_quota_table_full_refusals(refusals);
+                }
+            }
+            ok
+        }
+    };
+    if !quota_allowed {
+        state.metrics.inc_messages_dropped();
+        state.metrics.inc_overload_dropped();
+        match qos {
+            QoS::AtMostOnce => return Ok(()),
+            QoS::AtLeastOnce | QoS::ExactlyOnce => {
+                if sess.level == 5 {
+                    let pkt_kind = if qos == QoS::AtLeastOnce {
+                        kind::PUBACK
+                    } else {
+                        kind::PUBREC
+                    };
+                    let mut out = Vec::with_capacity(5);
+                    wire::encode_ack(
+                        pkt_kind,
+                        publish.packet_id,
+                        PUBACK_QUOTA_EXCEEDED_V5,
+                        sess.level,
+                        &mut out,
+                    );
+                    send_bin(socket, out).await;
+                    return Ok(());
+                }
+                // MQTT 3.1.1 has no PUBACK/PUBREC reason code: drop and close.
+                return Err(());
+            }
+        }
+    }
     state.metrics.inc_messages_received();
     let mut delivered = 0u64;
     // Tenant scope (MT-02, MT-03): console publishes fan out in the
@@ -937,7 +1042,13 @@ async fn handle_publish(
         let downlink_id = if effective == 0 {
             0u16
         } else {
-            target.next_packet_id()
+            match target.try_next_packet_id() {
+                Some(id) => id,
+                None => {
+                    state.metrics.inc_messages_dropped();
+                    continue;
+                }
+            }
         };
         let meta = publish_meta_bytes(publish.topic, downlink_id, effective);
         if let Ok(frame) = BrokerFrame::new(

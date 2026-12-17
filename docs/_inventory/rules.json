@@ -99,7 +99,6 @@
     "scylla",
     "scylladb",
     "snowflake",
-    "snowflake_aggregated",
     "snowflake_streaming",
     "sparkplug",
     "sparkplug_b",
@@ -176,6 +175,9 @@
     },
     {
       "name": "clientip"
+    },
+    {
+      "name": "coalesce"
     },
     {
       "name": "coalesce_ne"
@@ -433,6 +435,9 @@
       "name": "split"
     },
     {
+      "name": "sprintf"
+    },
+    {
       "name": "sprintf_s"
     },
     {
@@ -445,6 +450,9 @@
       "name": "std_base64_encode"
     },
     {
+      "name": "std_coalesce"
+    },
+    {
       "name": "std_concat"
     },
     {
@@ -452,6 +460,9 @@
     },
     {
       "name": "std_length"
+    },
+    {
+      "name": "std_lower"
     },
     {
       "name": "std_replace"
@@ -464,6 +475,12 @@
     },
     {
       "name": "std_substr"
+    },
+    {
+      "name": "std_upper"
+    },
+    {
+      "name": "std_zip"
     },
     {
       "name": "str"

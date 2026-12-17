@@ -46,14 +46,15 @@ flowchart LR
 | `listeners.tls.cert_file` | string | `` | string | Path to the PEM server certificate for the TLS listener. |
 | `listeners.tls.key_file` | string | `` | string | Path to the PEM private key for the TLS listener. |
 | `listeners.tls.native` | boolean | `false` | boolean | Deprecated. Ignored. The kernel always serves this listener. |
-| `listeners.tls.psk_enabled` | boolean | `false` | boolean | Switches the kernel TLS listener to pre-shared-key mode. Off keeps certificate handshakes unchanged. On boots with no certificate. |
-| `listeners.tls.psk_keys_file` | string | `` | string | Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty boots with an empty path. |
+| `listeners.tls.psk_enabled` | boolean | `false` | boolean | Whether the kernel TLS listener accepts pre-shared-key handshakes. Off keeps certificate handshakes unchanged. On serves PSK suites from the identity store with no certificate. |
+| `listeners.tls.psk_keys_file` | string | `` | string | Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty keeps the store empty, so every handshake fails closed. |
 | `listeners.tls.verify_client_cert` | boolean | `false` | boolean | Whether the TLS listener requests and verifies a client certificate. |
 | `listeners.tls.verify` | string | `verify_none` | ["verify_none","verify_peer"] | Client certificate chain check mode of the TLS listener. |
 | `listeners.tls.cacertfile` | string | `` | string | CA file for client certificate checks of the TLS listener. |
 | `listeners.tls.fail_if_no_peer_cert` | boolean | `false` | boolean | Whether the TLS listener refuses a handshake without a certificate. |
 | `listeners.tls.peer_cert_as_username` | string | `disabled` | ["disabled","cn","dn"] | Source for the bind username from the client certificate. |
 | `listeners.tls.peer_cert_as_clientid` | string | `disabled` | ["disabled","cn","dn"] | Source for the bind client identifier from the client certificate. |
+| `listeners.tls.post_quantum` | string | `hybrid` | ["hybrid","required","disabled"] | Post-quantum hybrid key exchange mode for TLS 1.3 handshakes. |
 | `listeners.ws.enabled` | boolean | `true` | boolean | Whether the MQTT-over-WebSocket listener accepts connections. |
 | `listeners.ws.bind` | string | `0.0.0.0:8083` | string | Bind address for the MQTT-over-WebSocket listener. |
 | `listeners.ws.path` | string | `/mqtt` | string | HTTP path serving MQTT-over-WebSocket traffic. |
@@ -62,7 +63,7 @@ flowchart LR
 | `listeners.ws.allow_origin_absence` | boolean | `true` | boolean | Whether WebSocket upgrade requests without an Origin header are accepted. |
 | `listeners.ws.check_origins` | string | `http://localhost:18083, http://127.0.0.1:18083` | string | Comma-separated list of allowed Origin values for WebSocket upgrades. |
 | `listeners.ws.proxy_address_header` | string | `` | string | HTTP header used to resolve the client IP behind trusted proxies. |
-| `listeners.ws.proxy_address_allow` | array | `["0.0.0.0/0","::/0"]` | array | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. |
+| `listeners.ws.proxy_address_allow` | array | `[]` | array | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored. |
 | `listeners.ws.max_frame_size` | integer | `0` | 0..=67108864 | Maximum WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5). |
 | `listeners.wss.enabled` | boolean | `false` | boolean | Whether the secure WebSocket listener accepts connections. |
 | `listeners.wss.bind` | string | `0.0.0.0:8084` | string | Bind address for the secure WebSocket listener. |
@@ -80,21 +81,23 @@ flowchart LR
 | `listeners.wss.allow_origin_absence` | boolean | `true` | boolean | Whether secure WebSocket upgrade requests without an Origin header are accepted. |
 | `listeners.wss.check_origins` | string | `http://localhost:18083, http://127.0.0.1:18083` | string | Comma-separated list of allowed Origin values for secure WebSocket upgrades. |
 | `listeners.wss.proxy_address_header` | string | `` | string | HTTP header used to resolve the client IP behind trusted proxies. |
-| `listeners.wss.proxy_address_allow` | array | `["0.0.0.0/0","::/0"]` | array | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. |
+| `listeners.wss.proxy_address_allow` | array | `[]` | array | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored. |
+| `listeners.wss.post_quantum` | string | `hybrid` | ["hybrid","required","disabled"] | Post-quantum hybrid key exchange mode for secure WebSocket TLS 1.3 handshakes. |
 | `listeners.wss.max_frame_size` | integer | `0` | 0..=67108864 | Maximum secure WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5). |
 | `listeners.api.enabled` | boolean | `true` | boolean | Whether the management REST API and dashboard serve requests. |
 | `listeners.api.bind` | string | `0.0.0.0:18083` | string | Bind address for the management REST API. Empty disables the API. |
+| `listeners.api.post_quantum` | string | `hybrid` | ["hybrid","required","disabled"] | Post-quantum hybrid key exchange mode for management API TLS 1.3 handshakes. |
 
 ## quotas
 
 | Setting | Type | Default | Range | Description |
 |---|---|---|---|---|
-| `quotas.default_max_connections` | integer | `10000` | 0..=1000000 | Default max connections per authenticated username (0 = unlimited). |
-| `quotas.default_max_publish_rate` | integer | `50000` | 0..=10000000 | Default token-bucket publish rate limit in messages per second (0 = unlimited). |
-| `quotas.burst_multiplier` | number | `2.0` | 1.0..=10.0 | Token bucket burst multiplier (allows bursts up to burst times rate). |
-| `quotas.max_connections_per_tenant` | integer | `0` | 0..=1000000 | Default max live connections per tenant (0 = unlimited). |
-| `quotas.max_sessions_per_tenant` | integer | `0` | 0..=100000 | Default max sessions per tenant (0 = unlimited). |
-| `quotas.max_retained_per_tenant` | integer | `0` | 0..=100000 | Default max retained topics per tenant (0 = unlimited). |
+| `quotas.default_max_connections` | integer | `10000` | 0..=1000000 | Default max connections per username or anonymous client_id when no per-user override exists (0 = unlimited). |
+| `quotas.default_max_publish_rate` | integer | `50000` | 0..=10000000 | Default token-bucket publish rate limit in messages per second per username or anonymous client_id (0 = unlimited). |
+| `quotas.burst_multiplier` | number | `2.0` | 1.0..=10.0 | Token bucket burst multiplier; burst equals ceil(rate * burst_multiplier). |
+| `quotas.max_connections_per_tenant` | integer | `0` | 0..=1000000 | Default max live connections per tenant, including the default tenant (0 = unlimited). |
+| `quotas.max_sessions_per_tenant` | integer | `0` | 0..=100000 | Default max sessions per tenant, including the default tenant (0 = unlimited). |
+| `quotas.max_retained_per_tenant` | integer | `0` | 0..=100000 | Default max retained topics per tenant, including the default tenant (0 = unlimited). |
 
 ## session
 
@@ -102,10 +105,10 @@ flowchart LR
 |---|---|---|---|---|
 | `session.max_session_expiry_secs` | integer | `86400` | 0..=4294967295 | Max session expiry interval in seconds. |
 | `session.max_offline_queue` | integer | `50000` | 1..=1000000 | Maximum queued offline messages per session. |
-| `session.max_inflight_messages` | integer | `65535` | 1..=65535 | Maximum inflight unacknowledged QoS 1 and QoS 2 messages. |
+| `session.max_inflight_messages` | integer | `65535` | 1..=65535 | Maximum inflight unacknowledged QoS 1 and QoS 2 messages; bounds MQTT 5.0 CONNACK Receive-Maximum. |
 | `session.max_qos0_backlog` | integer | `1000` | 1..=100000 | Per-subscriber QoS 0 egress backlog bound; past it the oldest queued QoS 0 frame drops. |
-| `session.max_qos1_inflight` | integer | `100` | 1..=100000 | Per-session QoS 1 inflight window bound. |
-| `session.max_qos1_spill` | integer | `1000` | 1..=100000 | Per-session QoS 1 spill bound past the window. |
+| `session.max_qos1_inflight` | integer | `100` | `1..=65535` | Per-session QoS 1 inflight window bound. |
+| `session.max_qos1_spill` | integer | `1000` | `1..=65535` | Per-session QoS 1 spill bound past the window. |
 | `session.topic_alias_maximum` | integer | `10` | 0..=65535 | Inbound topic-alias maximum advertised in CONNACK. |
 | `session.max_packet_size` | integer | `1048576` | 1..=268435455 | Largest MQTT packet in bytes. Sets the read limit and the WS frame cap. Advertised in CONNACK. |
 | `session.keep_alive_grace` | number | `1.5` | 1.0..=5.0 | Keep-alive grace multiplier before disconnect. |
@@ -131,9 +134,9 @@ flowchart LR
 | Setting | Type | Default | Range | Description |
 |---|---|---|---|---|
 | `auth.enabled` | boolean | `true` | boolean | Whether authentication checks apply to client connects. |
-| `auth.password_hash` | string | `sha256` | ["sha256","bcrypt"] | Password hashing algorithm for stored credentials. |
+| `auth.password_hash` | string | `bcrypt` | ["sha256","bcrypt"] | Password hashing algorithm for stored credentials. |
 | `auth.allow_anonymous` | boolean | `false` | boolean | Whether anonymous connections are accepted while no users are configured. |
-| `auth.superusers` | array | `["admin","root"]` | array | Superuser usernames bypassing ACL rules. |
+| `auth.superusers` | array | `[]` | array | Superuser usernames bypassing ACL rules. |
 
 ## cluster
 
@@ -144,6 +147,7 @@ flowchart LR
 | `cluster.gossip_bind` | string | `0.0.0.0:7946` | string | Accepted gossip bind. The broker stores it. It binds clustering from --cluster-bind only. |
 | `cluster.quic_bind` | string | `0.0.0.0:9092` | string | Accepted data plane bind. The broker stores it. It binds clustering from --cluster-bind only. |
 | `cluster.seed_nodes` | array | `[]` | array | Refused seed list. The broker fails boot when not empty. |
+| `cluster.post_quantum` | string | `hybrid` | ["hybrid","required","disabled"] | Post-quantum hybrid key exchange mode for cluster TLS 1.3 handshakes. |
 
 ## licence
 
@@ -161,6 +165,7 @@ flowchart LR
 | Setting | Type | Default | Range | Description |
 |---|---|---|---|---|
 | `gateway.coap_bind` | string | `` | string | CoAP gateway UDP listen address. Empty disables the gateway. |
+| `gateway.coap_allow_insecure_network` | boolean | `false` | boolean | Allow the CoAP gateway to bind a non-loopback address. CoAP uses plain UDP, so passwords and session tokens are readable on the network. Set it only on a trusted network. |
 
 ## persistence
 
@@ -243,6 +248,7 @@ flowchart LR
 | `dbauth.read_timeout_ms` | integer | `3000` | 100..=60000 | Timeout for one authentication lookup in milliseconds. |
 | `dbauth.cache_size` | integer | `1024` | 0..=100000 | Cached database verdicts per source; 0 disables the cache. |
 | `dbauth.cache_ttl_secs` | integer | `60` | 0..=3600 | Seconds a cached database verdict stays valid. |
+| `dbauth.password_hash` | string | `bcrypt` | ["sha256","bcrypt"] | Password hashing algorithm for database authentication. |
 
 ## webhook
 

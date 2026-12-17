@@ -135,6 +135,19 @@ fn eval_match(sql: &str, topic: &str, payload: &Value) -> Value {
     projected.expect("matched SQL returns projected row")
 }
 
+fn assert_t(sql: &str, payload: &Value, expected: Value) {
+    assert_eq!(eval_match(sql, "t/1", payload), expected, "SQL {sql:?}");
+}
+
+fn assert_sel(expr: &str, payload: &Value, want: Value) {
+    let sql = format!(r#"SELECT {expr} AS v FROM "t/#""#);
+    assert_eq!(
+        eval_match(&sql, "t/1", payload),
+        json!({"v": want}),
+        "{expr}"
+    );
+}
+
 async fn dispatch_single(rule_id: &str, sql: &str, topic: &str, payload: &[u8]) -> Value {
     let engine = new_engine();
     let sink = Arc::new(RecordingSink::new());
@@ -784,4 +797,118 @@ async fn tr_105_now_rfc3339_explicit_time_units() {
         .expect("dispatched millisecond timestamp parses");
     DateTime::parse_from_rfc3339(got["ns"].as_str().expect("nanosecond timestamp"))
         .expect("dispatched nanosecond timestamp parses");
+}
+
+#[tokio::test]
+async fn tr_105_row_2_base64_multi_options() {
+    let sql_enc = r#"SELECT base64_encode(payload.s, 'urlsafe', 'unknown_a', 'urlsafe', 'no_padding', 'unknown_b') AS enc FROM "t/#""#;
+    assert_t(sql_enc, &json!({"s": "???!"}), json!({"enc": "Pz8_IQ"}));
+
+    let sql_dec = r#"SELECT base64_decode(payload.b, 'unknown_a', 'no_padding', 'urlsafe', 'unknown_b') AS dec FROM "t/#""#;
+    assert_t(sql_dec, &json!({"b": "Pz8_IQ"}), json!({"dec": "???!"}));
+
+    assert_sel("base64_encode('hello', 123)", &json!({}), Value::Null);
+    assert_sel(
+        "base64_encode('a', 'o1', 'o2', 'o3', 'o4', 'o5', 'o6', 'o7', 'o8', 'o9', 'o10', 'o11', 'o12', 'o13', 'o14', 'o15', 'o16')",
+        &json!({}),
+        json!("YQ=="),
+    );
+    assert_sel(
+        "base64_encode('a', 'o1', 'o2', 'o3', 'o4', 'o5', 'o6', 'o7', 'o8', 'o9', 'o10', 'o11', 'o12', 'o13', 'o14', 'o15', 'o16', 'o17')",
+        &json!({}),
+        Value::Null,
+    );
+
+    let got = dispatch_single("tr105-r2", sql_dec, "t/b64", br#"{"b":"Pz8_IQ"}"#).await;
+    assert_eq!(got, json!({"dec": "???!"}));
+}
+
+#[tokio::test]
+async fn tr_105_row_9_date_to_unix_ts_strftime() {
+    assert_sel(
+        "date_to_unix_ts('second', '%Y-%m-%d %H:%M:%S', '2024-02-29 12:34:56')",
+        &json!({}),
+        json!(1_709_210_096),
+    );
+    assert_sel(
+        "date_to_unix_ts('millisecond', '%Y-%m-%d %H:%M:%S.%3N', '2024-01-01 00:00:00.123')",
+        &json!({}),
+        json!(1_704_067_200_123i64),
+    );
+    assert_sel(
+        "date_to_unix_ts('second', '%y-%m-%d', '68-01-01')",
+        &json!({}),
+        json!(3_092_601_600i64),
+    );
+    assert_sel(
+        "date_to_unix_ts('second', '%y-%m-%d', '69-01-01')",
+        &json!({}),
+        json!(-31_536_000i64),
+    );
+    assert_sel(
+        "date_to_unix_ts('second', '+02:00', '%Y-%m-%d %H:%M:%S%:z', '2024-01-01 08:00:00+08:00')",
+        &json!({}),
+        json!(1_704_067_200),
+    );
+    assert_sel(
+        "date_to_unix_ts('second', '%Y-%m-%d', '2023-02-29')",
+        &json!({}),
+        Value::Null,
+    );
+    assert_sel(
+        "date_to_unix_ts('second', '%Y-%m-%d', '2024-02-30')",
+        &json!({}),
+        Value::Null,
+    );
+    assert_sel(
+        "date_to_unix_ts('second', '%Y-%m-%d', '2022-05-32')",
+        &json!({}),
+        Value::Null,
+    );
+
+    let sql =
+        r#"SELECT date_to_unix_ts('second', '%Y-%m-%d %H:%M:%S%z', payload.s) AS ts FROM "t/#""#;
+    let got = dispatch_single(
+        "tr105-r9",
+        sql,
+        "t/ts",
+        br#"{"s":"2024-01-01 08:00:00+0800"}"#,
+    )
+    .await;
+    assert_eq!(got, json!({"ts": 1_704_067_200}));
+}
+
+#[tokio::test]
+async fn tr_105_row_10_format_date_offsets_and_strftime() {
+    assert_sel(
+        "format_date('second', '+08:00', '%Y-%m-%d %H:%M:%S %:z', 1704067200)",
+        &json!({}),
+        json!("2024-01-01 08:00:00 +08:00"),
+    );
+    assert_sel(
+        "format_date('millisecond', '+04:00', '%Y-%m-%d %H:%M:%S.%3N %z', 1704067200123)",
+        &json!({}),
+        json!("2024-01-01 04:00:00.123 +0400"),
+    );
+    assert_sel(
+        "format_date('second', '+00:02:15', 'yyyy-MM-dd HH:mm:ss', 0)",
+        &json!({}),
+        json!("1970-01-01 00:02:15"),
+    );
+    let sql = r#"SELECT format_date('second', payload.tz, '%Y-%m-%d %H:%M:%S', 0) AS d FROM "t/#""#;
+    let got = dispatch_single("tr105-r10", sql, "t/fmt", br#"{"tz":"+07:00"}"#).await;
+    assert_eq!(got, json!({"d": "1970-01-01 07:00:00"}));
+}
+
+#[tokio::test]
+async fn tr_105_row_17_zip_unzip_roundtrip() {
+    let sql = r#"SELECT unzip(zip(payload.s)) AS out FROM "t/#""#;
+    assert_t(
+        sql,
+        &json!({"s": "hello rule engine"}),
+        json!({"out": "hello rule engine"}),
+    );
+
+    let got = dispatch_single("tr105-r17", sql, "t/zip", br#"{"s":"roundtrip-payload"}"#).await;
+    assert_eq!(got, json!({"out": "roundtrip-payload"}));
 }

@@ -232,11 +232,17 @@ async fn rule_sql_forwards_to_http_webhook() {
     let shared = test_shared();
     // Rule projects telemetry and forwards to the webhook sink: no
     // MQTT subscribers are involved at all.
-    let sink = Arc::new(HttpWebhookSink::new(
-        format!("http://127.0.0.1:{hook_port}/hook"),
-        reqwest::header::HeaderMap::new(),
-        reqwest::Client::new(),
-    ));
+    let sink = Arc::new(
+        HttpWebhookSink::new(
+            format!("http://127.0.0.1:{hook_port}/hook"),
+            reqwest::header::HeaderMap::new(),
+            reqwest::Client::new(),
+        )
+        .with_ssrf(broker_config::SsrfConf {
+            allow_cidrs: vec!["127.0.0.1/32".to_string()],
+            ..broker_config::SsrfConf::default()
+        }),
+    );
     shared.engine.connectors().register("webhook-1", sink);
     shared
         .engine
@@ -917,6 +923,125 @@ async fn rq04_message_dropped_quota_through_broker() {
     assert_eq!(got[0]["clientid"], "rq04-throttled");
     assert_eq!(got[0]["topic"], "data/drop");
     assert_eq!(got[0]["reason"], "quota_exceeded");
+}
+
+#[tokio::test]
+async fn trf04_message_dropped_no_session_clean_pub_props_through_broker() {
+    let shared = test_shared();
+    let mut rx = rq04_mailbox(&shared, 1015);
+    rq04_bind(&shared, 1015, 1, "trf04-watcher").await;
+    rq04_subscribe(&shared, 1015, 2, "trf04-watcher", "out/dropped-clean").await;
+
+    let action = broker_rules::functions::parse_function_action(
+        "republish",
+        Some(&serde_json::json!({
+            "topic": "out/dropped-clean",
+            "payload": "${.}",
+            "user_properties": "${pub_props.'User-Property'}"
+        })),
+    )
+    .expect("republish action parses");
+    shared
+        .engine
+        .create_rule(
+            "trf04-dropped-clean".to_string(),
+            TopicFilter::new("#").expect("filter parses"),
+            Some("SELECT * FROM \"$events/message_dropped\"".to_string()),
+            true,
+            vec![action],
+        )
+        .expect("no_session_clean rule registers");
+
+    // Stage a detached clean subscriber whose router subscription remains
+    // matched (same setup as downlink_detached_clean_session_counts_drop_only).
+    let filter = TopicFilter::new("drop/clean/topic").expect("valid filter");
+    shared.router.subscribe(
+        &filter,
+        Subscription::new("trf04-ghost-clean", 1016, QoS::AtMostOnce),
+    );
+    let (ghost, _) = shared.sessions.get_or_create("trf04-ghost-clean", true);
+    *ghost.connected.write() = false;
+    *ghost.conn_id.write() = None;
+
+    // Bind a publisher and send a v5 PUBLISH frame carrying all five properties.
+    rq04_bind(&shared, 1017, 1, "trf04-clean-pub").await;
+    let topic = "drop/clean/topic";
+    let mut meta = Vec::new();
+    meta.extend_from_slice(&(topic.len() as u16).to_be_bytes());
+    meta.extend_from_slice(topic.as_bytes());
+    meta.extend_from_slice(&1u16.to_be_bytes());
+    meta.push(0u8); // qos
+    meta.push(0u8); // retain
+    meta.push(0u8); // dup
+    meta.extend_from_slice(&0u16.to_be_bytes()); // topic alias
+    meta.push(1u8); // Payload-Format-Indicator = 1
+    meta.extend_from_slice(&90u32.to_be_bytes()); // Message-Expiry-Interval = 90
+    meta.extend_from_slice(&2u16.to_be_bytes()); // 2 User-Property entries
+    for (k, v) in [("k", "v1"), ("k", "v2")] {
+        meta.extend_from_slice(&(k.len() as u16).to_be_bytes());
+        meta.extend_from_slice(k.as_bytes());
+        meta.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        meta.extend_from_slice(v.as_bytes());
+    }
+    for opt in [
+        Some(b"text/plain".as_slice()),
+        Some(b"reply/clean-drop".as_slice()),
+        Some(b"cd-clean-drop".as_slice()),
+    ] {
+        match opt {
+            Some(bytes) => {
+                meta.push(1u8);
+                meta.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+                meta.extend_from_slice(bytes);
+            }
+            None => meta.push(0u8),
+        }
+    }
+    let frame = publish_frame(1017, 2, Bytes::from(meta), Bytes::from_static(b"three"));
+    let (_, deliveries) = apply_publish(&frame, &shared).await;
+    route_publish_out_deliveries(&shared, &frame, deliveries);
+    assert_eq!(shared.metrics.detached_clean_dropped(), 1);
+
+    // Drain queued rule events via an unrelated publish.
+    rq04_publish(&shared, 1015, 3, "probe/drain", b"{}").await;
+
+    let mut frames = Vec::new();
+    while let Ok(f) = rx.try_recv() {
+        frames.push(f);
+    }
+    while let Some(f) = shared.conns.pop_qos0(1015) {
+        frames.push(f);
+    }
+    let matching: Vec<_> = frames
+        .into_iter()
+        .filter(|f| {
+            f.header.opcode == OpCode::PublishOut
+                && decode_publish_meta_parts(&f.metadata).0 == "out/dropped-clean"
+        })
+        .collect();
+    assert_eq!(matching.len(), 1, "one no_session_clean event fires");
+
+    let ev: serde_json::Value = serde_json::from_slice(&matching[0].payload).expect("event json");
+    assert_eq!(ev["clientid"], "trf04-ghost-clean");
+    assert_eq!(ev["topic"], "drop/clean/topic");
+    assert_eq!(ev["reason"], "no_session_clean");
+    assert_eq!(ev["pub_props"]["Payload-Format-Indicator"], 1);
+    assert_eq!(ev["pub_props"]["Message-Expiry-Interval"], 90);
+    assert_eq!(ev["pub_props"]["Content-Type"], "text/plain");
+    assert_eq!(ev["pub_props"]["Response-Topic"], "reply/clean-drop");
+    assert_eq!(ev["pub_props"]["Correlation-Data"], "cd-clean-drop");
+    assert_eq!(
+        ev["pub_props"]["User-Property"],
+        serde_json::json!({"k": "v2"})
+    );
+
+    let out_props =
+        v5_props::decode_publish_out_props(&matching[0].metadata).expect("republished v5 props");
+    assert_eq!(
+        out_props.users,
+        vec![(b"k".to_vec(), b"v2".to_vec())],
+        "republish forwards pub_props User-Property"
+    );
 }
 
 #[tokio::test]

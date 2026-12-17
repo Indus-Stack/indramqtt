@@ -36,6 +36,7 @@ Connector settings:
 | `username` | yes | Login name. |
 | `password` | yes | Login secret. |
 | `virtual_host` | no | Virtual host, default `/`. |
+| `pool_size` | no | AMQP channel pool size (`1..=64`), default `8`. |
 
 Action settings:
 
@@ -45,7 +46,7 @@ Action settings:
 | `exchange` | no | Exchange template, default `""` (the default exchange). |
 | `delivery_mode` | no | `non_persistent` (default) or `persistent`. |
 | `headers_template` | no | Array of `{key, value}` templates. Values support `${topic}` and `${payload}`. |
-| `properties_template` | no | Only the empty list is supported. |
+| `properties_template` | no | Array of `{key, value}` templates for AMQP properties (`content_type`, `content_encoding`, `correlation_id`, `reply_to`, `message_id`, `expiration`, `app_id`, `kind`, `user_id`). Values support `${topic}` and `${payload}`. |
 | `payload_template` | no | Body template, `${topic}` and `${payload}` supported. Absent forwards raw bytes. |
 
 Example:
@@ -102,6 +103,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -132,7 +142,8 @@ ok
 ## Limits
 
 - The broker checks the publisher confirm for each message. A refused message counts a failed forward.
-- `properties_template` accepts only `[]`. The broker sets content type, delivery mode, and timestamp.
+- `pool_size` bounds concurrent pooled AMQP channels (`1..=64`, default `8`) on the shared connection.
+- `properties_template` renders `${topic}` and `${payload}` into AMQP `BasicProperties`.
 - Tune `publish_confirmation_timeout` is not supported. Delivery always awaits the broker ack.
 
 ## Next steps
@@ -174,6 +185,8 @@ Set `kind` to `rabbitmq`. The broker also accepts the aliases `rabbit` and `amqp
 | `exchange` | yes | Exchange name with 1..255 bytes. An empty value is refused. A value above 255 bytes is refused. |
 | `routing_key_template` | yes | Routing key with `${topic}`. Slashes in the topic become dots. An empty value is refused. A rendered key above 255 bytes is refused. |
 | `delivery_mode` | yes | `1` or `2`. Other values are refused. |
+| `pool_size` | no | AMQP channel pool size in `1..=64`. Default is `8`. The broker refuses values outside `1..=64`. |
+| `properties_template` | no | Array of `[key, value]` string pairs on `/api/v1/connectors`. Supported keys are `content_type`, `content_encoding`, `correlation_id`, `reply_to`, `message_id`, `expiration`, `app_id`, `kind` or `type`, and `user_id`. Values render `${topic}` and `${payload}`. The broker refuses empty, whitespace-padded, or unsupported keys. |
 
 Example:
 

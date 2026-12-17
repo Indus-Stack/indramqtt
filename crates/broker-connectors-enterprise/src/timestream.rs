@@ -32,6 +32,7 @@ pub const TIMESTREAM_CONTENT_TYPE: &str = "application/x-amz-json-1.0";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum TimestreamTimeUnit {
+    Seconds,
     #[default]
     Milliseconds,
     Microseconds,
@@ -41,6 +42,7 @@ pub enum TimestreamTimeUnit {
 impl TimestreamTimeUnit {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Seconds => "SECONDS",
             Self::Milliseconds => "MILLISECONDS",
             Self::Microseconds => "MICROSECONDS",
             Self::Nanoseconds => "NANOSECONDS",
@@ -51,6 +53,7 @@ impl TimestreamTimeUnit {
     pub fn render(self, millis: i64) -> String {
         let millis = millis.max(0) as u64;
         match self {
+            Self::Seconds => (millis / 1_000).to_string(),
             Self::Milliseconds => millis.to_string(),
             Self::Microseconds => millis.saturating_mul(1_000).to_string(),
             Self::Nanoseconds => millis.saturating_mul(1_000_000).to_string(),
@@ -1031,6 +1034,11 @@ mod tests {
 
     #[test]
     fn test_time_unit_rendering() {
+        assert_eq!(
+            TimestreamTimeUnit::Seconds.render(1_789_211_889_123),
+            "1789211889"
+        );
+        assert_eq!(TimestreamTimeUnit::Seconds.as_str(), "SECONDS");
         assert_eq!(
             TimestreamTimeUnit::Milliseconds.render(1_789_211_889_123),
             "1789211889123"

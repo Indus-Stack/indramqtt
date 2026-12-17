@@ -249,3 +249,48 @@ async fn tr_113_trim_ltrim_rtrim_strip_edge_whitespace() {
     let got = dispatch_single("trim-whitespace", sql, "t/1", br#"{"s":" xyz "}"#).await;
     assert_eq!(got, json!({"t": "xyz", "l": "xyz ", "r": " xyz"}));
 }
+
+#[tokio::test]
+async fn tr_113_row_2_timezone_to_offset() {
+    assert_sel("timezone_to_offset_seconds()", &json!({}), Value::Null);
+    assert_sel("timezone_to_offset_seconds(null)", &json!({}), json!(0));
+    assert_sel(
+        "timezone_to_offset_seconds(payload.missing)",
+        &json!({}),
+        json!(0),
+    );
+    assert_sel("timezone_to_offset_seconds(55)", &json!({}), json!(55));
+    assert_sel("timezone_to_second(123)", &json!({}), json!(123));
+    assert_sel("timezone_to_offset_seconds('z')", &json!({}), json!(0));
+    assert_sel(
+        "timezone_to_offset_seconds('+03:00:00')",
+        &json!({}),
+        json!(10_800),
+    );
+    assert_sel(
+        "timezone_to_second('-03:00:00')",
+        &json!({}),
+        json!(-10_800),
+    );
+    assert_sel(
+        "timezone_to_offset_seconds('+00:02:15')",
+        &json!({}),
+        json!(135),
+    );
+    assert_sel(
+        "timezone_to_offset_seconds(payload.zone)",
+        &json!({"zone": "Mars/Olympus"}),
+        Value::Null,
+    );
+
+    let local_off = i64::from(chrono::Local::now().offset().local_minus_utc());
+    assert_sel(
+        "timezone_to_offset_seconds('local')",
+        &json!({}),
+        json!(local_off),
+    );
+
+    let sql = r#"SELECT timezone_to_offset_seconds(payload.tz) AS a, timezone_to_second(payload.miss) AS b FROM "t/#""#;
+    let got = dispatch_single("tr113-r2", sql, "t/tz", br#"{"tz":"+03:00:00"}"#).await;
+    assert_eq!(got, json!({"a": 10_800, "b": 0}));
+}

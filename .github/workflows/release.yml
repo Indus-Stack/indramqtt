@@ -3,16 +3,123 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      - 'v[0-9]*.[0-9]*.[0-9]*'
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  verify:
+    name: Verify release tag and gates
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+      docker_channel: ${{ steps.check.outputs.docker_channel }}
+      release_notes: ${{ steps.check.outputs.release_notes }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify release invariants
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCKERHUBKEY: ${{ secrets.DOCKERHUBKEY }}
+        run: |
+          set -euo pipefail
+
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$ ]]; then
+            echo "error: tag '$GITHUB_REF_NAME' does not match v<major>.<minor>.<patch>[-(beta|rc).<n>]" >&2
+            exit 1
+          fi
+
+          workspace_version="$(awk '
+            /^\[workspace\.package\]$/ { in_section = 1; next }
+            /^\[/ { in_section = 0 }
+            in_section && /^version[[:space:]]*=/ {
+              gsub(/.*=[[:space:]]*"/, "")
+              gsub(/".*/, "")
+              print
+              exit
+            }
+          ' Cargo.toml)"
+          if [ "$version" != "$workspace_version" ]; then
+            echo "error: tag version '$version' != Cargo.toml [workspace.package] version '$workspace_version'" >&2
+            exit 1
+          fi
+
+          if ! grep -Fq "indusstack/indramqtt:${version}" docker-compose.yml; then
+            echo "error: docker-compose.yml does not reference indusstack/indramqtt:${version}" >&2
+            exit 1
+          fi
+
+          test -n "$DOCKERHUBKEY"
+
+          series="$(printf '%s' "$version" | cut -d. -f1,2)"
+          release_notes="RELEASE_NOTES_${series}.md"
+          if [ ! -f "$release_notes" ]; then
+            echo "error: missing release notes file '$release_notes'" >&2
+            exit 1
+          fi
+
+          git fetch --no-tags origin main
+          commit="$(git rev-parse HEAD)"
+          main_head="$(git rev-parse origin/main)"
+          if [ "$commit" != "$main_head" ]; then
+            echo "error: tag commit '$commit' is not origin/main HEAD '$main_head'" >&2
+            exit 1
+          fi
+
+          ci_ok="$(gh run list \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow ci.yml \
+            --commit "$commit" \
+            --limit 20 \
+            --json status,conclusion \
+            --jq 'any(.[]; .status == "completed" and .conclusion == "success")')"
+          if [ "$ci_ok" != "true" ]; then
+            echo "error: no completed successful ci.yml run found for commit '$commit'" >&2
+            exit 1
+          fi
+
+          case "$version" in
+            *-beta.*)
+              prerelease="true"
+              docker_channel="beta"
+              ;;
+            *-rc.*)
+              prerelease="true"
+              docker_channel="rc"
+              ;;
+            *)
+              prerelease="false"
+              docker_channel="latest"
+              ;;
+          esac
+
+          {
+            echo "version=${version}"
+            echo "prerelease=${prerelease}"
+            echo "docker_channel=${docker_channel}"
+            echo "release_notes=${release_notes}"
+          } >> "$GITHUB_OUTPUT"
+
   build-binaries:
     name: Build Binary (${{ matrix.target }})
+    needs: verify
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -20,19 +127,19 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             artifact_name: indramqtt-x86_64-unknown-linux-gnu
-            binary_path: target/x86_64-unknown-linux-gnu/release/broker-node
+            binary_path: target/x86_64-unknown-linux-gnu/release/indramqtt
           - os: ubuntu-latest
             target: aarch64-unknown-linux-gnu
             artifact_name: indramqtt-aarch64-unknown-linux-gnu
-            binary_path: target/aarch64-unknown-linux-gnu/release/broker-node
+            binary_path: target/aarch64-unknown-linux-gnu/release/indramqtt
           - os: macos-latest
             target: x86_64-apple-darwin
             artifact_name: indramqtt-x86_64-apple-darwin
-            binary_path: target/x86_64-apple-darwin/release/broker-node
+            binary_path: target/x86_64-apple-darwin/release/indramqtt
           - os: macos-latest
             target: aarch64-apple-darwin
             artifact_name: indramqtt-aarch64-apple-darwin
-            binary_path: target/aarch64-apple-darwin/release/broker-node
+            binary_path: target/aarch64-apple-darwin/release/indramqtt
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -46,20 +153,150 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         run: |
           sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> $GITHUB_ENV
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }} -p broker-node --features full
+        run: cargo build --release --locked --target ${{ matrix.target }} -p broker-node --features full --bin indramqtt
 
       - name: Package release artifact
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          BINARY_PATH: ${{ matrix.binary_path }}
         run: |
-          mkdir dist
-          cp ${{ matrix.binary_path }} dist/indramqtt
-          tar -czf ${{ matrix.artifact_name }}.tar.gz -C dist indramqtt
+          set -euo pipefail
+          mkdir -p dist
+          cp "${BINARY_PATH}" dist/indramqtt
+          chmod +x dist/indramqtt
+          if [ "$TARGET" = "x86_64-unknown-linux-gnu" ] || [ "$TARGET" = "aarch64-apple-darwin" ]; then
+            ./dist/indramqtt --version
+          fi
+          tar -czf "dist/indramqtt-${VERSION}-${TARGET}.tar.gz" -C dist indramqtt
 
-      - name: Upload release asset
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: indramqtt-${{ matrix.target }}
+          path: dist/indramqtt-*.tar.gz
+          if-no-files-found: error
+
+  publish-image:
+    name: Publish container image
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: indusstack
+          password: ${{ secrets.DOCKERHUBKEY }}
+
+      - name: Build and push container image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            indusstack/indramqtt:${{ needs.verify.outputs.version }}
+            indusstack/indramqtt:${{ needs.verify.outputs.docker_channel }}
+
+      - name: Sync Docker Hub description
+        uses: peter-evans/dockerhub-description@v4
+        continue-on-error: true
+        with:
+          username: indusstack
+          password: ${{ secrets.DOCKERHUBKEY }}
+          repository: indusstack/indramqtt
+          readme-filepath: ./deploy/docker/README.md
+
+  smoke-published-image:
+    name: Smoke test published container image
+    needs: [verify, publish-image]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Pull published image and start compose stack
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          DIGEST: ${{ needs.publish-image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker pull "indusstack/indramqtt@${DIGEST}"
+          docker tag "indusstack/indramqtt@${DIGEST}" "indusstack/indramqtt:${VERSION}"
+          docker compose up -d --no-build
+
+      - name: Wait for health check
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 60); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' indramqtt-broker)"
+            [ "$status" = healthy ] && exit 0
+            sleep 2
+          done
+          docker logs indramqtt-broker
+          exit 1
+
+      - name: Run image smoke script
+        run: bash tools/image_smoke.sh indramqtt-broker 1883 8083
+
+      - name: Stop compose stack
+        if: always()
+        run: docker compose down -v
+
+  github-release:
+    name: Publish GitHub Release
+    needs: [verify, publish-image, smoke-published-image, build-binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download binary artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: indramqtt-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum indramqtt-*.tar.gz > SHA256SUMS)
+
+      - name: Build release body
+        env:
+          RELEASE_NOTES: ${{ needs.verify.outputs.release_notes }}
+          DIGEST: ${{ needs.publish-image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          {
+            cat "${RELEASE_NOTES}"
+            printf '\n## Published image digest\n\n`indusstack/indramqtt@%s`\n' "${DIGEST}"
+          } > "${RUNNER_TEMP}/release-body.md"
+
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          files: ${{ matrix.artifact_name }}.tar.gz
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: IndraMQTT ${{ needs.verify.outputs.version }}
+          body_path: ${{ runner.temp }}/release-body.md
+          prerelease: ${{ needs.verify.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.verify.outputs.prerelease != 'true' }}
+          files: |
+            dist/indramqtt-*.tar.gz
+            dist/SHA256SUMS

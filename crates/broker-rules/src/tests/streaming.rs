@@ -47,7 +47,7 @@ async fn test_rule_fans_out_to_five_analytical_sinks() {
                 topic_template: "out-${topic}".to_string(),
                 partition_key_field: None,
                 key_template: None,
-                partitions: 4,
+                partitions: Some(4),
                 client_id: "test".to_string(),
                 acks: "1".to_string(),
                 batch_max_records: 100,
@@ -56,6 +56,9 @@ async fn test_rule_fans_out_to_five_analytical_sinks() {
                 headers_template: None,
                 extra_headers: Vec::new(),
                 header_encode_mode: KafkaHeaderEncodeMode::None,
+                sasl: None,
+                tls: Default::default(),
+                compression: Default::default(),
             },
             kafka_transport.clone(),
         )
@@ -126,7 +129,7 @@ async fn test_rule_fans_out_to_five_analytical_sinks() {
     let influx_body = Arc::new(parking_lot::Mutex::new(String::new()));
     let influx_port = serve_capture("/api/v2/write", influx_body.clone()).await;
     let influx = Arc::new(
-        InfluxDbSink::new(
+        InfluxDbSink::with_client_and_ssrf(
             InfluxDbSinkConfig {
                 endpoint: format!("http://127.0.0.1:{influx_port}"),
                 bucket: "mqtt".to_string(),
@@ -139,6 +142,10 @@ async fn test_rule_fans_out_to_five_analytical_sinks() {
                 request_timeout_ms: None,
             },
             reqwest::Client::new(),
+            broker_config::SsrfConf {
+                allow_cidrs: vec!["127.0.0.1/32".to_string()],
+                ..broker_config::SsrfConf::default()
+            },
         )
         .expect("valid sink"),
     );
@@ -305,6 +312,7 @@ async fn test_into_fans_out_to_industrial_sinks() {
                 max_batch_size: Some(1),
                 linger_ms: Some(10),
                 protocol: broker_connectors::MqttBridgeProtocol::V311,
+                tls: None,
             },
             bridge_transport.clone(),
         )
@@ -326,6 +334,7 @@ async fn test_into_fans_out_to_industrial_sinks() {
             compression: broker_connectors::DiskLogCompression::None,
             max_backup_files: None,
             max_retention_days: None,
+            max_retention_ms: None,
             sync_mode: broker_connectors::DiskSyncMode::OsDefault,
             timeout_ms: None,
         })
@@ -343,6 +352,7 @@ async fn test_into_fans_out_to_industrial_sinks() {
                 compression: broker_connectors::DiskLogCompression::None,
                 max_backup_files: None,
                 max_retention_days: None,
+                max_retention_ms: None,
                 sync_mode: broker_connectors::DiskSyncMode::OsDefault,
                 timeout_ms: None,
             },

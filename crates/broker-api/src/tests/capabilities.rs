@@ -348,7 +348,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
         .post_auth(
             "/api/v5/connectors",
             json!({"id": "pending-keep-conn", "type": "webhook",
-                       "url": "http://127.0.0.1:9"}),
+                       "url": "http://1.2.3.4:9"}),
             &token,
         )
         .await;
@@ -387,7 +387,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["type"], json!("webhook"));
-    assert_eq!(body["url"], json!("http://127.0.0.1:9"));
+    assert_eq!(body["url"], json!("http://1.2.3.4:9"));
 
     let (status, body) = server
         .put_auth(
@@ -1094,4 +1094,44 @@ async fn mn24_v1_aliases_and_accepted_family_tickets_through_api() {
             row.owner
         );
     }
+}
+
+#[tokio::test]
+async fn cx01_snowflake_aggregated_refused() {
+    let (server, state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (s1, b1) = server
+        .post_auth(
+            "/api/v5/connectors",
+            json!({"id": "sf-agg", "type": "snowflake_aggregated", "config": {}}),
+            &token,
+        )
+        .await;
+    assert_eq!(s1, 400, "v5 connector: {b1}");
+    let (s2, b2) = server
+        .post_auth(
+            "/api/v5/actions",
+            json!({"name": "sf-agg-act", "type": "snowflake_aggregated", "connector": "sf-agg"}),
+            &token,
+        )
+        .await;
+    assert_eq!(s2, 400, "v5 action: {b2}");
+    let mut cand = state.config.snapshot().as_ref().clone();
+    cand.connectors
+        .connectors
+        .push(broker_config::ConnectorEntry {
+            id: "sf-agg-r".into(),
+            connector_type: "snowflake_aggregated".into(),
+            enable: true,
+            tenant: "default".into(),
+            config: "{}".into(),
+        });
+    let (s3, b3) = server
+        .post_auth(
+            "/api/v1/config/reload",
+            json!({"snapshot": cand, "actor": "cx01", "summary": "refuse"}),
+            &token,
+        )
+        .await;
+    assert_eq!(s3, 400, "reload: {b3}");
 }

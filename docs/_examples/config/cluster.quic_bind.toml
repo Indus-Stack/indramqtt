@@ -3,12 +3,12 @@ area = "config"
 item = "cluster.quic_bind"
 kind = "setting"
 expect = "ok"
-expected = "The broker accepts the data plane bind address and starts."
-source = "`crates/broker-config/src/schema.rs` documents `cluster.quic_bind` as the accepted data plane bind address."
-action = "Start the broker with a data plane bind address and check that `/healthz` answers OK."
+expected = "The broker starts with the default QUIC bind address; non-default values are refused in single-node mode."
+source = "`crates/broker-config/src/schema.rs` keeps the default `cluster.quic_bind` and refuses non-default values while clustering is out of the MVP."
+action = "Start the broker with the default `cluster.quic_bind` and check that `/healthz` answers OK."
 config = '''
 [cluster]
-quic_bind = "127.0.0.1:9992"
+quic_bind = "0.0.0.0:9092"
 '''
 script = '''
 from config_probe import *

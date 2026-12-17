@@ -604,8 +604,10 @@ async fn test_into_fans_out_to_lakehouse_sinks() {
                 user: "indra_loader".to_string(),
                 database: "IOT".to_string(),
                 schema: "PUBLIC".to_string(),
+                pipe: "TELEMETRY_PIPE".to_string(),
                 table_template: "TELEMETRY_${topic}".to_string(),
                 private_key_pem: SNOWFLAKE_TEST_KEY.to_string(),
+                jwt: None,
                 endpoint: None,
                 role: None,
                 channel: "INDRA_CHANNEL".to_string(),
@@ -674,6 +676,7 @@ async fn test_into_fans_out_to_lakehouse_sinks() {
             DorisSinkConfig {
                 fe_host: "127.0.0.1".to_string(),
                 http_port: 8030,
+                use_tls: false,
                 database: "telemetry".to_string(),
                 table_template: "events".to_string(),
                 auth: broker_connectors_enterprise::DorisAuth {

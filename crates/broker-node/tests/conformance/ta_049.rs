@@ -127,10 +127,8 @@ async fn ta_049_will_not_set_but_qos1_closes_socket() {
     let kernel = spawn_kernel("ta049-will-qos1", None).await;
     let mut sock = dial(kernel.mqtt_port).await;
 
-    // Protocol name "MQIsdp", level 3, flags 0x08 (will flag 0, will QoS 1), keepalive 60.
-    let mut rest = vec![
-        0x00, 0x06, b'M', b'Q', b'I', b's', b'd', b'p', 0x03, 0x08, 0x00, 0x3C,
-    ];
+    // Protocol name "MQTT", level 4, flags 0x08 (will flag 0, will QoS 1), keepalive 60.
+    let mut rest = vec![0x00, 0x04, b'M', b'Q', b'T', b'T', 0x04, 0x08, 0x00, 0x3C];
     rest.extend_from_slice(&mqtt_str("ta49-cid"));
     let mut packet = vec![0x10];
     packet.extend_from_slice(&rl(rest.len()));
@@ -154,10 +152,8 @@ async fn ta_049_will_not_set_but_qos2_closes_socket() {
     let kernel = spawn_kernel("ta049-will-qos2", None).await;
     let mut sock = dial(kernel.mqtt_port).await;
 
-    // Protocol name "MQIsdp", level 3, flags 0x10 (will flag 0, will QoS 2), keepalive 60.
-    let mut rest = vec![
-        0x00, 0x06, b'M', b'Q', b'I', b's', b'd', b'p', 0x03, 0x10, 0x00, 0x3C,
-    ];
+    // Protocol name "MQTT", level 4, flags 0x10 (will flag 0, will QoS 2), keepalive 60.
+    let mut rest = vec![0x00, 0x04, b'M', b'Q', b'T', b'T', 0x04, 0x10, 0x00, 0x3C];
     rest.extend_from_slice(&mqtt_str("ta49-cid"));
     let mut packet = vec![0x10];
     packet.extend_from_slice(&rl(rest.len()));
@@ -181,10 +177,8 @@ async fn ta_049_will_not_set_but_will_retain_closes_socket() {
     let kernel = spawn_kernel("ta049-will-ret", None).await;
     let mut sock = dial(kernel.mqtt_port).await;
 
-    // Protocol name "MQIsdp", level 3, flags 0x20 (will flag 0, will retain set), keepalive 60.
-    let mut rest = vec![
-        0x00, 0x06, b'M', b'Q', b'I', b's', b'd', b'p', 0x03, 0x20, 0x00, 0x3C,
-    ];
+    // Protocol name "MQTT", level 4, flags 0x20 (will flag 0, will retain set), keepalive 60.
+    let mut rest = vec![0x00, 0x04, b'M', b'Q', b'T', b'T', 0x04, 0x20, 0x00, 0x3C];
     rest.extend_from_slice(&mqtt_str("ta49-cid"));
     let mut packet = vec![0x10];
     packet.extend_from_slice(&rl(rest.len()));

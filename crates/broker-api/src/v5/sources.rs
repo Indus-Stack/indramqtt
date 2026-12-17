@@ -1021,6 +1021,15 @@ pub async fn create_source(
         Ok(entry) => entry,
         Err(reason) => return ApiError::AlreadyExists(reason).into_response(),
     };
+    if entry.source_type == "mqtt" {
+        if let Err(reason) = crate::v5::tls_parse::validate_mqtt_source_tls(
+            state.connectors.get(&entry.connector).as_ref(),
+            &body,
+            &entry.connector,
+        ) {
+            return ApiError::BadRequest(reason).into_response();
+        }
+    }
     let id = entry.id.clone();
     let enable = entry.enable;
     let inserted = {
@@ -1182,6 +1191,15 @@ pub async fn update_source(
         Ok(entry) => entry,
         Err(reason) => return ApiError::BadRequest(reason).into_response(),
     };
+    if entry.source_type == "mqtt" {
+        if let Err(reason) = crate::v5::tls_parse::validate_mqtt_source_tls(
+            state.connectors.get(&entry.connector).as_ref(),
+            &body,
+            &entry.connector,
+        ) {
+            return ApiError::BadRequest(reason).into_response();
+        }
+    }
     let replaced = {
         let _guard = state
             .sources

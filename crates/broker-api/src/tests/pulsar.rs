@@ -223,6 +223,14 @@ struct Mv03aPulsarMessage {
     properties: Vec<(String, String)>,
 }
 
+/// Recorded `CommandConnect` auth metadata observed by the fake server.
+#[derive(Clone, Debug)]
+#[cfg(test)]
+struct Mv03aPulsarAuth {
+    method: Option<String>,
+    data: Option<Vec<u8>>,
+}
+
 /// Minimal Pulsar broker for the MV-03a delivery tests: answers
 /// Connect, PartitionedMetadata (zero partitions), Lookup
 /// (Connect to self), Producer and Send with canned receipts.
@@ -232,6 +240,7 @@ struct Mv03aPulsarMessage {
 struct Mv03aPulsarFake {
     port: u16,
     received: std::sync::Arc<std::sync::Mutex<Vec<Mv03aPulsarMessage>>>,
+    auths: std::sync::Arc<std::sync::Mutex<Vec<Mv03aPulsarAuth>>>,
     error_sends: std::sync::Arc<std::sync::Mutex<bool>>,
     _task: tokio::task::JoinHandle<()>,
     connections: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
@@ -259,7 +268,15 @@ impl Mv03aPulsarFake {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind fake");
-        Self::serve(listener).await
+        Self::serve(listener, None).await
+    }
+
+    #[cfg(test)]
+    async fn start_with_token(expected_token: &str) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind fake");
+        Self::serve(listener, Some(expected_token.to_string())).await
     }
 
     #[cfg(test)]
@@ -267,27 +284,32 @@ impl Mv03aPulsarFake {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
             .await
             .expect("rebind fake");
-        Self::serve(listener).await
+        Self::serve(listener, None).await
     }
 
     #[cfg(test)]
-    async fn serve(listener: tokio::net::TcpListener) -> Self {
+    async fn serve(listener: tokio::net::TcpListener, expected_token: Option<String>) -> Self {
         use tokio::io::AsyncWriteExt;
         let port = listener.local_addr().expect("fake addr").port();
         let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let auths = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let error_sends = std::sync::Arc::new(std::sync::Mutex::new(false));
         let connections: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
             std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let task_connections = std::sync::Arc::clone(&connections);
         let task_received = std::sync::Arc::clone(&received);
+        let task_auths = std::sync::Arc::clone(&auths);
         let task_errors = std::sync::Arc::clone(&error_sends);
+        let task_expected = std::sync::Arc::new(expected_token);
         let task = tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     break;
                 };
                 let received = std::sync::Arc::clone(&task_received);
+                let auths = std::sync::Arc::clone(&task_auths);
                 let error_sends = std::sync::Arc::clone(&task_errors);
+                let expected_token = std::sync::Arc::clone(&task_expected);
                 let connection = tokio::spawn(async move {
                     let mut stream = stream;
                     let mut last_topic = String::new();
@@ -312,7 +334,26 @@ impl Mv03aPulsarFake {
                             mv03a_pb_find_varint(&frame, 1).expect("command carries a type");
                         match message_type as u32 {
                             2 => {
-                                // Connect: Connected with a version.
+                                // Connect: record and optionally verify token auth.
+                                let connect_inner = mv03a_pb_find_bytes(&frame, 2).unwrap_or(&[]);
+                                let method = mv03a_pb_find_bytes(connect_inner, 5)
+                                    .map(|b| String::from_utf8_lossy(b).into_owned());
+                                let data =
+                                    mv03a_pb_find_bytes(connect_inner, 3).map(<[u8]>::to_vec);
+                                auths
+                                    .lock()
+                                    .expect("fake records auth")
+                                    .push(Mv03aPulsarAuth {
+                                        method: method.clone(),
+                                        data: data.clone(),
+                                    });
+                                if let Some(expected) = expected_token.as_deref() {
+                                    let ok = method.as_deref() == Some("token")
+                                        && data.as_deref() == Some(expected.as_bytes());
+                                    if !ok {
+                                        break;
+                                    }
+                                }
                                 let mut body = Vec::new();
                                 mv03a_pb_string(1, "pulsar-fake-3.0", &mut body);
                                 mv03a_pb_varint(2, 12, &mut body);
@@ -505,10 +546,16 @@ impl Mv03aPulsarFake {
         Self {
             port,
             received,
+            auths,
             error_sends,
             _task: task,
             connections,
         }
+    }
+
+    #[cfg(test)]
+    fn recorded_auths(&self) -> Vec<Mv03aPulsarAuth> {
+        self.auths.lock().expect("fake reads auth").clone()
     }
 
     #[cfg(test)]
@@ -540,6 +587,7 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
     let fake = Mv03aPulsarFake::start().await;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let servers = format!("pulsar://127.0.0.1:{}", fake.port);
 
     let (status, _) = server
@@ -560,7 +608,7 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
         .await;
     assert_eq!(
         status, 400,
-        "token auth is refused at the setting's home: {body}"
+        "bare-string \"token\" authentication is refused: {body}"
     );
     assert!(
         body["message"]
@@ -737,4 +785,405 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
     drop(_state);
     drop(server);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Verify Pulsar token auth through the v5 HTTP API (`/api/v5/connectors` and
+/// `/api/v5/actions`) and confirm wire token delivery through rules.
+#[tokio::test]
+async fn cx07_pulsar_token_auth_http_api() {
+    let _connector_guard = CONNECTOR_TEST_SERIAL.lock().await;
+    let dir = unique_data_dir("cx07-pulsar-http");
+    let registry = Arc::new(ConfigRegistry::load(&dir).expect("fresh data dir loads defaults"));
+    let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
+    let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
+
+    // 1. Plain token auth creates connector and action and delivers authenticated traffic.
+    let fake_plain = Mv03aPulsarFake::start_with_token("cx07-plain-jwt").await;
+    let plain_servers = format!("pulsar://127.0.0.1:{}", fake_plain.port);
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            json!({
+                "type": "pulsar",
+                "name": "cx07-pu-plain",
+                "servers": plain_servers,
+                "authentication": {"type": "token", "token": "cx07-plain-jwt"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "plain token connector must create: {body}");
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/actions",
+            json!({
+                "type": "pulsar",
+                "name": "cx07-act-plain",
+                "connector": "cx07-pu-plain",
+                "parameters": {"pulsar_topic": "plain-events"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "plain token action must create: {body}");
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rules",
+            json!({
+                "id": "cx07-rule-plain",
+                "name": "cx07-rule-plain",
+                "sql": "SELECT * FROM \"cx07/plain\"",
+                "actions": ["cx07-act-plain"]
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "plain token rule must create: {body}");
+    mv02b_publish(&server, &token, "cx07/plain", "{\"v\":1}").await;
+    let got = fake_plain.wait_for(1).await;
+    assert_eq!(
+        got[0].topic_path,
+        "persistent://public/default/plain-events"
+    );
+    let auths = fake_plain.recorded_auths();
+    assert!(!auths.is_empty(), "fake must observe Connect auth");
+    assert_eq!(auths[0].method.as_deref(), Some("token"));
+    assert_eq!(auths[0].data.as_deref(), Some(b"cx07-plain-jwt".as_slice()));
+
+    // 2. file: secret ref trims trailing CR/LF and never double-resolves secret text.
+    let secret_dir = dir.join("secrets");
+    std::fs::create_dir_all(&secret_dir).unwrap();
+    let tok_file = secret_dir.join("pulsar.tok");
+    std::fs::write(&tok_file, "env:CX07_NOT_DOUBLE_RESOLVED\r\n").unwrap();
+    let fake_file = Mv03aPulsarFake::start_with_token("env:CX07_NOT_DOUBLE_RESOLVED").await;
+    let file_servers = format!("pulsar://127.0.0.1:{}", fake_file.port);
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            json!({
+                "type": "pulsar",
+                "name": "cx07-pu-file",
+                "servers": file_servers,
+                "authentication": {"type": "token", "token": format!("file:{}", tok_file.display())}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "file: token connector must create: {body}");
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/actions",
+            json!({
+                "type": "pulsar",
+                "name": "cx07-act-file",
+                "connector": "cx07-pu-file",
+                "parameters": {"pulsar_topic": "file-events"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "file: token action must create: {body}");
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rules",
+            json!({
+                "id": "cx07-rule-file",
+                "name": "cx07-rule-file",
+                "sql": "SELECT * FROM \"cx07/file\"",
+                "actions": ["cx07-act-file"]
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "file: token rule must create: {body}");
+    mv02b_publish(&server, &token, "cx07/file", "{\"v\":2}").await;
+    let got = fake_file.wait_for(1).await;
+    assert_eq!(got[0].topic_path, "persistent://public/default/file-events");
+    let auths = fake_file.recorded_auths();
+    assert!(!auths.is_empty());
+    assert_eq!(auths[0].method.as_deref(), Some("token"));
+    assert_eq!(
+        auths[0].data.as_deref(),
+        Some(b"env:CX07_NOT_DOUBLE_RESOLVED".as_slice())
+    );
+
+    // 3. env: secret ref keeps trailing LF verbatim and delivers authenticated traffic.
+    std::env::set_var("CX07_HTTP_PULSAR_ENV_TOK", "cx07-env-jwt\n");
+    let fake_env = Mv03aPulsarFake::start_with_token("cx07-env-jwt\n").await;
+    let env_servers = format!("pulsar://127.0.0.1:{}", fake_env.port);
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            json!({
+                "type": "pulsar",
+                "name": "cx07-pu-env",
+                "servers": env_servers,
+                "authentication": {"type": "token", "token": "env:CX07_HTTP_PULSAR_ENV_TOK"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "env: token connector must create: {body}");
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/actions",
+            json!({
+                "type": "pulsar",
+                "name": "cx07-act-env",
+                "connector": "cx07-pu-env",
+                "parameters": {"pulsar_topic": "env-events"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "env: token action must create: {body}");
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rules",
+            json!({
+                "id": "cx07-rule-env",
+                "name": "cx07-rule-env",
+                "sql": "SELECT * FROM \"cx07/env\"",
+                "actions": ["cx07-act-env"]
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "env: token rule must create: {body}");
+    mv02b_publish(&server, &token, "cx07/env", "{\"v\":3}").await;
+    let got = fake_env.wait_for(1).await;
+    assert_eq!(got[0].topic_path, "persistent://public/default/env-events");
+    let auths = fake_env.recorded_auths();
+    assert!(!auths.is_empty());
+    assert_eq!(auths[0].method.as_deref(), Some("token"));
+    assert_eq!(auths[0].data.as_deref(), Some(b"cx07-env-jwt\n".as_slice()));
+    std::env::remove_var("CX07_HTTP_PULSAR_ENV_TOK");
+
+    // 4. {"type":"none"} creates and PUT /api/v5/connectors/:id validates updates.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            json!({
+                "type": "pulsar",
+                "name": "cx07-pu-none",
+                "servers": plain_servers,
+                "authentication": {"type": "none"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "none auth object must create: {body}");
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/connectors/cx07-pu-none",
+            json!({
+                "type": "pulsar",
+                "name": "cx07-pu-none",
+                "servers": plain_servers,
+                "authentication": {"type": "token", "token": "cx07-updated-jwt"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "valid token update must succeed: {body}");
+    for bad_auth in [
+        json!({"type": "token", "token": ""}),
+        json!({"type": "basic"}),
+        json!("token"),
+    ] {
+        let (status, body) = server
+            .put_auth(
+                "/api/v5/connectors/cx07-pu-none",
+                json!({
+                    "type": "pulsar",
+                    "name": "cx07-pu-none",
+                    "servers": plain_servers,
+                    "authentication": bad_auth
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 400, "bad update auth must fail: {body}");
+        assert_eq!(body["code"], json!("BAD_REQUEST"), "{body}");
+    }
+
+    // 5. Invalid and unresolvable auth forms return HTTP 400 BAD_REQUEST on POST /api/v5/connectors.
+    let bad_utf8_file = secret_dir.join("bad-utf8.bin");
+    std::fs::write(&bad_utf8_file, [0xFF, 0xFE, 0xFD]).unwrap();
+    let empty_file = secret_dir.join("empty.tok");
+    std::fs::write(&empty_file, "  \r\n").unwrap();
+    std::env::set_var("CX07_HTTP_EMPTY_ENV", " \t\n ");
+    let bad_connector_auths = [
+        ("bare-token", json!("token")),
+        ("basic", json!({"type": "basic"})),
+        ("missing-token", json!({"type": "token"})),
+        ("empty-token", json!({"type": "token", "token": ""})),
+        ("ws-token", json!({"type": "token", "token": "  \t\n"})),
+        (
+            "missing-file",
+            json!({"type": "token", "token": "file:/definitely/missing/cx07.tok"}),
+        ),
+        (
+            "dir-file",
+            json!({"type": "token", "token": format!("file:{}", secret_dir.display())}),
+        ),
+        (
+            "bad-utf8-file",
+            json!({"type": "token", "token": format!("file:{}", bad_utf8_file.display())}),
+        ),
+        (
+            "empty-file",
+            json!({"type": "token", "token": format!("file:{}", empty_file.display())}),
+        ),
+        (
+            "missing-env",
+            json!({"type": "token", "token": "env:CX07_HTTP_UNSET_9F3A"}),
+        ),
+        (
+            "empty-env",
+            json!({"type": "token", "token": "env:CX07_HTTP_EMPTY_ENV"}),
+        ),
+    ];
+    for (suffix, bad_auth) in bad_connector_auths {
+        let (status, body) = server
+            .post_auth(
+                "/api/v5/connectors",
+                json!({
+                    "type": "pulsar",
+                    "name": format!("cx07-bad-{suffix}"),
+                    "servers": plain_servers,
+                    "authentication": bad_auth
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 400, "case {suffix} must return 400: {body}");
+        assert_eq!(
+            body["code"],
+            json!("BAD_REQUEST"),
+            "case {suffix} must return BAD_REQUEST: {body}"
+        );
+    }
+    std::env::remove_var("CX07_HTTP_EMPTY_ENV");
+
+    // 6. POST /api/v5/actions returns HTTP 400 BAD_REQUEST (not ALREADY_EXISTS) when
+    // the referenced connector secret becomes empty, non-UTF-8, missing, or unreadable.
+    let mut_file = secret_dir.join("rotatable.tok");
+    std::fs::write(&mut_file, "initial-valid-token\n").unwrap();
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            json!({
+                "type": "pulsar",
+                "name": "cx07-pu-mut-file",
+                "servers": plain_servers,
+                "authentication": {"type": "token", "token": format!("file:{}", mut_file.display())}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "mutable file connector must create: {body}");
+
+    for (name, action_fn) in [
+        ("cx07-act-empty-file", 0u8),
+        ("cx07-act-utf8-file", 1u8),
+        ("cx07-act-missing-file", 2u8),
+        ("cx07-act-dir-file", 3u8),
+    ] {
+        match action_fn {
+            0 => std::fs::write(&mut_file, "  \r\n").unwrap(),
+            1 => std::fs::write(&mut_file, [0xFF, 0xFE]).unwrap(),
+            2 => std::fs::remove_file(&mut_file).unwrap(),
+            _ => std::fs::create_dir_all(&mut_file).unwrap(),
+        }
+        let (status, body) = server
+            .post_auth(
+                "/api/v5/actions",
+                json!({
+                    "type": "pulsar",
+                    "name": name,
+                    "connector": "cx07-pu-mut-file",
+                    "parameters": {"pulsar_topic": "events"}
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 400, "action {name} must return 400: {body}");
+        assert_eq!(body["code"], json!("BAD_REQUEST"), "{body}");
+    }
+
+    std::env::set_var("CX07_ACTION_MUT_ENV", "initial-env-token");
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            json!({
+                "type": "pulsar",
+                "name": "cx07-pu-mut-env",
+                "servers": plain_servers,
+                "authentication": {"type": "token", "token": "env:CX07_ACTION_MUT_ENV"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "mutable env connector must create: {body}");
+
+    for (name, val) in [
+        ("cx07-act-ws-env", Some("   ")),
+        ("cx07-act-unset-env", None),
+    ] {
+        match val {
+            Some(v) => std::env::set_var("CX07_ACTION_MUT_ENV", v),
+            None => std::env::remove_var("CX07_ACTION_MUT_ENV"),
+        }
+        let (status, body) = server
+            .post_auth(
+                "/api/v5/actions",
+                json!({
+                    "type": "pulsar",
+                    "name": name,
+                    "connector": "cx07-pu-mut-env",
+                    "parameters": {"pulsar_topic": "events"}
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 400, "action {name} must return 400: {body}");
+        assert_eq!(body["code"], json!("BAD_REQUEST"), "{body}");
+    }
+
+    drop(fake_plain);
+    drop(fake_file);
+    drop(fake_env);
+    drop(_state);
+    drop(server);
+    drop(registry);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn mn31_pulsar_post_schema_exposes_token_authentication_http() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    let (status, raw_body) = server.get_auth("/api/v5/schemas/pulsar.post", &token).await;
+    assert_eq!(
+        status, 200,
+        "GET /api/v5/schemas/pulsar.post must return 200: {raw_body}"
+    );
+    let schema_text = raw_body
+        .as_str()
+        .expect("schema response body must be a JSON string");
+    let schema: Value =
+        serde_json::from_str(schema_text).expect("schema body string must parse as JSON");
+
+    let auth = &schema["properties"]["authentication"];
+    assert_eq!(auth["type"], json!("object"));
+    assert_eq!(auth["properties"]["type"]["type"], json!("string"));
+    assert_eq!(auth["properties"]["type"]["enum"], json!(["none", "token"]));
+    assert_eq!(auth["properties"]["type"]["default"], json!("none"));
+    assert_eq!(auth["properties"]["token"]["type"], json!("string"));
+    assert_eq!(auth["properties"]["token"]["format"], json!("password"));
+    assert_eq!(auth["properties"]["token"]["default"], json!(""));
+    assert_eq!(schema["required"], json!(["name", "servers"]));
 }

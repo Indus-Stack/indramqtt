@@ -29,6 +29,7 @@ pub(crate) struct ReconcileGuard<'a> {
     rules_applied: bool,
     admin_users_applied: bool,
     connector_undo: Option<ConnectorLiveUndo>,
+    engine_config_applied: bool,
     pending_live: Vec<String>,
     zone_applied: bool,
 }
@@ -37,6 +38,11 @@ impl<'a> ReconcileGuard<'a> {
     /// Roll back every pre-commit store already updated in this call to
     /// `previous`, and re-evaluate stored-kind alarms.
     pub(crate) fn rollback_pre_commit(self, state: &ApiState) {
+        if self.engine_config_applied {
+            state
+                .engine
+                .apply_engine_config(self.previous.rule_engine.clone());
+        }
         if self.zone_applied {
             apply_zone_live(&state.sessions, &self.previous.global_zone);
         }
@@ -71,7 +77,11 @@ impl<'a> ReconcileGuard<'a> {
         // 4. Connectors directory + enable flags.
         state
             .connectors
-            .reconcile(&previous.connectors, &candidate.connectors)
+            .reconcile(
+                &previous.connectors,
+                &candidate.connectors,
+                &candidate.rule_engine.ssrf,
+            )
             .await;
         for entry in &candidate.connectors.connectors {
             state.engine.set_action_enabled(&entry.id, entry.enable);
@@ -198,6 +208,13 @@ impl<'a> ReconcileGuard<'a> {
         for old in replaced {
             let _ = old.flush().await;
         }
+        let authz_changed = candidate.authz_node_cache != previous.authz_node_cache
+            || candidate.authz_settings != previous.authz_settings
+            || candidate.authz_sources != previous.authz_sources
+            || candidate.mqtt_users != previous.mqtt_users;
+        if authz_changed {
+            state.sessions.clear_all_authz_caches();
+        }
         state.raise_unavailable_stored_kinds();
         pending_live
     }
@@ -220,6 +237,7 @@ pub(crate) async fn stage_pre_commit<'a>(
         rules_applied: false,
         admin_users_applied: false,
         connector_undo: None,
+        engine_config_applied: false,
         pending_live: Vec::new(),
         zone_applied: false,
     };
@@ -252,6 +270,13 @@ pub(crate) async fn stage_pre_commit<'a>(
         return Err(format!("admin_users backend refused: {err}"));
     }
     guard.admin_users_applied = true;
+
+    if candidate.rule_engine != previous.rule_engine {
+        state
+            .engine
+            .apply_engine_config(candidate.rule_engine.clone());
+        guard.engine_config_applied = true;
+    }
 
     let (connector_undo, pending_live) = apply_connectors_live(
         &state.engine,

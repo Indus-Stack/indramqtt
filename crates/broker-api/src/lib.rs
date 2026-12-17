@@ -442,6 +442,22 @@ impl ApiState {
         // standalone engines report here; memory-only inputs only ever
         // count refusals.
         engine.set_metrics(&metrics);
+        // Boot seeding (W3-10): route the loaded rule-engine settings
+        // into a shared store so management reads observe the persisted
+        // knobs from the first connection, and hot-apply every validated
+        // write to the engine's fire-path snapshot through the subscriber
+        // (no restart; the fire path never touches the registry or this
+        // store). Defaults skip system messages from the first publish.
+        let rule_engine_config = Arc::new(broker_rules::EngineConfigStore::from_registry(&config));
+        engine.apply_engine_config(rule_engine_config.get());
+        {
+            let engine_handle = Arc::clone(&engine);
+            rule_engine_config.set_subscriber(Arc::new(
+                move |next: &broker_config::RuleEngineConf| {
+                    engine_handle.apply_engine_config(next.clone());
+                },
+            ));
+        }
         // Boot replay (W0-23): route the loaded connectors into a shared
         // directory so management reads observe the persisted connectors
         // from the first connection, and re-register every live sink
@@ -605,22 +621,6 @@ impl ApiState {
             let ids: Vec<String> = enables.iter().map(|(id, _)| id.clone()).collect();
             engine.sync_source_metrics(&ids);
         }
-        // Boot seeding (W3-10): route the loaded rule-engine settings
-        // into a shared store so management reads observe the persisted
-        // knobs from the first connection, and hot-apply every validated
-        // write to the engine's fire-path snapshot through the subscriber
-        // (no restart; the fire path never touches the registry or this
-        // store). Defaults skip system messages from the first publish.
-        let rule_engine_config = Arc::new(broker_rules::EngineConfigStore::from_registry(&config));
-        engine.apply_engine_config(rule_engine_config.get());
-        {
-            let engine_handle = Arc::clone(&engine);
-            rule_engine_config.set_subscriber(Arc::new(
-                move |next: &broker_config::RuleEngineConf| {
-                    engine_handle.apply_engine_config(next.clone());
-                },
-            ));
-        }
         // Boot seeding (W3-32): route the loaded transformation chain
         // into a shared chain so management reads observe the persisted
         // order from the first connection, and mirror it once into the
@@ -647,6 +647,8 @@ impl ApiState {
         // attribute to the built-in counters and honour the stored
         // enable flag and order without a restart. One `Arc` clone.
         auth.set_authz_sources(Arc::clone(&authz_sources));
+        auth.set_authz_settings(Arc::clone(&authz_settings));
+        auth.set_authz_node_cache(Arc::clone(&authz_node_cache));
         let state = Self {
             engine,
             sessions,
@@ -763,10 +765,12 @@ impl ApiState {
         ));
         let auth = Arc::new(MemoryAuth::new());
         let authz_sources = Arc::new(broker_auth::AuthzSourceRegistry::new());
-        // Link the standalone registry into the standalone rule table
-        // (AP-06): handler tests that publish through `MemoryAuth`
-        // attribute to the built-in counters. One `Arc` clone.
+        let authz_node_cache = Arc::new(broker_auth::AuthzNodeCache::new());
+        let authz_settings = Arc::new(broker_auth::AuthzSettingsStore::new());
+        // Link the standalone registry, settings, and node cache into `MemoryAuth`.
         auth.set_authz_sources(Arc::clone(&authz_sources));
+        auth.set_authz_settings(Arc::clone(&authz_settings));
+        auth.set_authz_node_cache(Arc::clone(&authz_node_cache));
         Self {
             engine,
             sessions: Arc::new(SessionManager::new()),
@@ -803,8 +807,8 @@ impl ApiState {
             authn_chain: Arc::new(broker_auth::AuthnChain::new()),
             authn_node_cache,
             authn_settings,
-            authz_node_cache: Arc::new(broker_auth::AuthzNodeCache::new()),
-            authz_settings: Arc::new(broker_auth::AuthzSettingsStore::new()),
+            authz_node_cache,
+            authz_settings,
             authz_sources,
             api_keys: Arc::new(crate::v5::api_keys::ApiKeyStore::new()),
             audit: Arc::new(crate::v5::audit::AuditLog::new()),
@@ -1742,23 +1746,20 @@ async fn create_connector(
             return bad_request(message);
         }
     }
-    let ssrf_kind = match kind.as_str() {
-        "webhook" | "http" | "rest" => Some("webhook"),
-        "mqtt_bridge" | "mqtt-bridge" | "bridge" => Some("mqtt"),
-        _ => None,
-    };
-    if let Some(ssrf_kind) = ssrf_kind {
+    let is_ssrf_checked_kind = matches!(
+        kind.as_str(),
+        "webhook" | "http" | "rest" | "mqtt_bridge" | "mqtt-bridge" | "bridge"
+    );
+    if is_ssrf_checked_kind {
         let settings = state.rule_engine_config.get();
-        if let Some(host) =
-            v5::connector_ssrf::refused_target(&req.config, ssrf_kind, &settings.ssrf)
-        {
+        if let Some(host) = v5::connector_ssrf::refused_target(&req.config, &settings.ssrf) {
             return bad_request(format!(
                 "connector {:?} target {host} is denied by the SSRF request-filter policy",
                 req.id
             ));
         }
     }
-    let built = build_connector(&req).await;
+    let built = build_connector_with_ssrf(&req, &state.rule_engine_config.get().ssrf).await;
     match built {
         Ok((kind, sink)) => {
             // The v1 path keeps its own name space: its sinks live in the
@@ -1794,6 +1795,14 @@ async fn create_connector(
 /// directory (hence async). Qualification calls this entry directly.
 pub async fn build_connector(
     req: &CreateConnectorRequest,
+) -> Result<(String, std::sync::Arc<dyn broker_connectors::Sink>), String> {
+    build_connector_with_ssrf(req, &broker_config::SsrfConf::default()).await
+}
+
+/// Build one streaming connector with connect-time SSRF enforcement.
+pub async fn build_connector_with_ssrf(
+    req: &CreateConnectorRequest,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<(String, std::sync::Arc<dyn broker_connectors::Sink>), String> {
     let kind = req.kind.to_ascii_lowercase();
     match kind.as_str() {
@@ -1832,7 +1841,7 @@ pub async fn build_connector(
                 // driver; the hand-written TCP framing stays for offline
                 // unit tests only.
                 let transport = std::sync::Arc::new(
-                    broker_connectors::LapinRabbitTransport::new(&config.endpoint)
+                    broker_connectors::LapinRabbitTransport::with_pool_size(&config.endpoint, config.pool_size)
                         .map_err(|e| format!("invalid rabbitmq transport: {e}"))?,
                 );
                 let sink = broker_connectors::RabbitMqSink::new(config, transport)
@@ -1932,7 +1941,7 @@ pub async fn build_connector(
                 config
                     .validate()
                     .map_err(|e| format!("invalid influxdb config: {e}"))?;
-                let sink = broker_connectors::InfluxDbSink::new(config, reqwest::Client::new())
+                let sink = broker_connectors::InfluxDbSink::new_with_ssrf(config, ssrf)
                     .map_err(|e| format!("invalid influxdb sink: {e}"))?;
                 Ok(("influxdb".to_string(), std::sync::Arc::new(sink)
                     as std::sync::Arc<dyn broker_connectors::Sink>))
@@ -2003,9 +2012,7 @@ pub async fn build_connector(
                 config
                     .validate()
                     .map_err(|e| format!("invalid webhook config: {e}"))?;
-                let client = reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
+                let client = broker_connectors::http_ssrf::build_webhook_http_client(ssrf, None)
                     .map_err(|e| format!("invalid webhook client: {e}"))?;
                 let transport = std::sync::Arc::new(
                     broker_connectors::ReqwestHttpTransport::new(&config, client)
@@ -2651,7 +2658,8 @@ pub async fn build_connector(
                     .validate()
                     .map_err(|e| format!("invalid greptimedb config: {e}"))?;
                 let transport = std::sync::Arc::new(
-                    broker_connectors::HttpGreptimeDbTransport::new(&config),
+                    broker_connectors::HttpGreptimeDbTransport::new_with_ssrf(&config, ssrf)
+                        .map_err(|e| format!("invalid greptimedb transport: {e}"))?,
                 );
                 let sink = std::sync::Arc::new(
                     broker_connectors::GreptimeDbSink::new(config, transport)

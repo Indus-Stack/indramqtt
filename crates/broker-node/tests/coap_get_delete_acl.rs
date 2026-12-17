@@ -592,10 +592,10 @@ async fn coap_bad_request_topics_fail_closed() {
     let resp_missing = send_and_recv_coap(&client, gateway_addr, &req_missing).await;
     assert_eq!(resp_missing.code, CoapCode::BAD_REQUEST);
 
-    // Invalid topic with '+' wildcard
-    let req_wildcard_plus = build_coap_req(CoapCode::GET, 302, b"m2", "sensors/+/temp", false);
-    let resp_wildcard_plus = send_and_recv_coap(&client, gateway_addr, &req_wildcard_plus).await;
-    assert_eq!(resp_wildcard_plus.code, CoapCode::BAD_REQUEST);
+    // Invalid topic filter ('#' not at end)
+    let req_invalid_filter = build_coap_req(CoapCode::GET, 302, b"m2", "sensors/#/temp", false);
+    let resp_invalid_filter = send_and_recv_coap(&client, gateway_addr, &req_invalid_filter).await;
+    assert_eq!(resp_invalid_filter.code, CoapCode::BAD_REQUEST);
 
     // Invalid topic with '#' wildcard on DELETE
     let req_wildcard_hash = build_coap_req(CoapCode::DELETE, 303, b"m3", "sensors/#", false);

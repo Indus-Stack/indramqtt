@@ -84,7 +84,7 @@ async fn mv00_projection_order_through_mqtt_and_http() {
             "indexed",
             "SELECT p[1], q[1:2]",
             r#"{"p":[7,8],"q":[4,5,6]}"#,
-            &[r#"{"kuiper_field_0":7,"kuiper_field_1":[5]}"#],
+            &[r#"{"p":[7],"kuiper_field_1":[5]}"#],
         ),
         (
             "foreach-indexed",
@@ -114,7 +114,7 @@ async fn mv00_projection_order_through_mqtt_and_http() {
             "dotted-missing",
             "SELECT b AS z, payload.a, missing",
             r#"{"a":1,"b":2}"#,
-            &[r#"{"z":2,"a":1,"missing":null}"#],
+            &[r#"{"z":2,"payload":{"a":1},"missing":null}"#],
         ),
         (
             "foreach-guards",
@@ -126,22 +126,28 @@ async fn mv00_projection_order_through_mqtt_and_http() {
     let mut failures = Vec::new();
     for (id, fields, input, expected) in cases {
         let sql = format!("{fields} FROM \"mv00/in/{id}\"");
-        let (status, body) = mv00_api(
-            &kernel,
-            reqwest::Method::POST,
-            "/api/v5/rules",
-            mv00_rule(id, &sql),
-        )
-        .await;
+        let mut rule = mv00_rule(id, &sql);
+        rule["actions"][0]["args"]["payload"] = serde_json::json!("${.}");
+        let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/rules", rule).await;
         assert_eq!(status, 201, "create {id}: {body}");
         let repeats = if *id == "explicit" { 50 } else { 1 };
         for _ in 0..repeats {
             let messages =
                 mv00_publish_outputs(&mut publisher, &mut subscriber, id, input, expected.len())
                     .await;
-            let want: Vec<&[u8]> = expected.iter().map(|row| row.as_bytes()).collect();
-            if messages != want {
-                failures.push(format!("MQTT {id}: {messages:?} != {want:?}"));
+            if *id == "foreach" {
+                let parsed: Vec<serde_json::Value> = messages
+                    .iter()
+                    .map(|m| serde_json::from_slice(m).expect("MQTT foreach JSON"))
+                    .collect();
+                if let Err(err) = check_mv00_foreach_rows(&parsed, expected, "foreach", true) {
+                    failures.push(format!("MQTT {id}: {err}"));
+                }
+            } else {
+                let want: Vec<&[u8]> = expected.iter().map(|row| row.as_bytes()).collect();
+                if messages != want {
+                    failures.push(format!("MQTT {id}: {messages:?} != {want:?}"));
+                }
             }
         }
         let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/rule_test", serde_json::json!({
@@ -154,15 +160,29 @@ async fn mv00_projection_order_through_mqtt_and_http() {
         } else {
             expected[0].to_string()
         };
-        let projected_bytes = body["projected"].to_string();
-        if projected_bytes != want {
-            failures.push(format!("HTTP {id}: {} != {want}", body["projected"]));
+        if *id == "foreach" {
+            let rows = body["projected"]
+                .as_array()
+                .expect("HTTP foreach projected array");
+            if let Err(err) = check_mv00_foreach_rows(rows, expected, "dry-run", false) {
+                failures.push(format!("HTTP {id}: {err}"));
+            }
+            assert_eq!(
+                body["output"].to_string(),
+                body["projected"].to_string(),
+                "HTTP {id} output alias bytes"
+            );
+        } else {
+            let projected_bytes = body["projected"].to_string();
+            if projected_bytes != want {
+                failures.push(format!("HTTP {id}: {} != {want}", body["projected"]));
+            }
+            assert_eq!(
+                body["output"].to_string(),
+                want,
+                "HTTP {id} output alias bytes"
+            );
         }
-        assert_eq!(
-            body["output"].to_string(),
-            want,
-            "HTTP {id} output alias bytes"
-        );
         let (status, rpc) = mv00_api(&kernel, reqwest::Method::POST, "/mcp", serde_json::json!({
             "jsonrpc": "2.0", "id": id, "method": "tools/call",
             "params": {"name": "post_api_v5_rule_test", "arguments": {"body": {
@@ -176,9 +196,18 @@ async fn mv00_projection_order_through_mqtt_and_http() {
             .as_str()
             .expect("MCP result text");
         let forwarded: serde_json::Value = serde_json::from_str(text).expect("MCP forwarded JSON");
-        let forwarded_bytes = forwarded["projected"].to_string();
-        if forwarded_bytes != want {
-            failures.push(format!("MCP {id}: {} != {want}", forwarded["projected"]));
+        if *id == "foreach" {
+            let rows = forwarded["projected"]
+                .as_array()
+                .expect("MCP foreach projected array");
+            if let Err(err) = check_mv00_foreach_rows(rows, expected, "dry-run", false) {
+                failures.push(format!("MCP {id}: {err}"));
+            }
+        } else {
+            let forwarded_bytes = forwarded["projected"].to_string();
+            if forwarded_bytes != want {
+                failures.push(format!("MCP {id}: {} != {want}", forwarded["projected"]));
+            }
         }
     }
     kernel.finish().await;
@@ -187,6 +216,78 @@ async fn mv00_projection_order_through_mqtt_and_http() {
         "projection mismatches:\n{}",
         failures.join("\n")
     );
+}
+
+fn check_mv00_foreach_rows(
+    rows: &[serde_json::Value],
+    expected_items: &[&str],
+    rule_id: &str,
+    expect_qos: bool,
+) -> Result<(), String> {
+    if rows.len() != expected_items.len() {
+        return Err(format!(
+            "row count {} != {}",
+            rows.len(),
+            expected_items.len()
+        ));
+    }
+    let want_keys: &[&str] = if expect_qos {
+        &[
+            "items",
+            "payload",
+            "topic",
+            "qos",
+            "timestamp",
+            "metadata",
+            "user_properties",
+            "item",
+        ]
+    } else {
+        &[
+            "items",
+            "payload",
+            "topic",
+            "timestamp",
+            "metadata",
+            "user_properties",
+            "item",
+        ]
+    };
+    for (row, want_row_str) in rows.iter().zip(expected_items.iter()) {
+        let obj = row
+            .as_object()
+            .ok_or_else(|| format!("row is not an object: {row}"))?;
+        let keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+        if keys != want_keys {
+            return Err(format!("keys {keys:?} != {want_keys:?}"));
+        }
+        if obj["items"] != serde_json::json!([{"b": 2, "a": 1}, {"b": 4, "a": 3}]) {
+            return Err(format!("items {}", obj["items"]));
+        }
+        if obj["payload"] != serde_json::json!({"items": [{"b": 2, "a": 1}, {"b": 4, "a": 3}]}) {
+            return Err(format!("payload {}", obj["payload"]));
+        }
+        if obj["topic"] != "mv00/in/foreach" {
+            return Err(format!("topic {}", obj["topic"]));
+        }
+        if expect_qos && obj["qos"] != 0 {
+            return Err(format!("qos {}", obj["qos"]));
+        }
+        if !obj["timestamp"].as_i64().is_some_and(|ts| ts > 0) {
+            return Err(format!("timestamp {}", obj["timestamp"]));
+        }
+        if obj["metadata"] != serde_json::json!({"rule_id": rule_id}) {
+            return Err(format!("metadata {}", obj["metadata"]));
+        }
+        if obj["user_properties"] != serde_json::json!({}) {
+            return Err(format!("user_properties {}", obj["user_properties"]));
+        }
+        let item_wrapped = format!(r#"{{"item":{}}}"#, obj["item"]);
+        if item_wrapped != *want_row_str {
+            return Err(format!("item {item_wrapped} != {want_row_str}"));
+        }
+    }
+    Ok(())
 }
 
 /// Window aliases keep their first position and use the last value.
@@ -727,9 +828,9 @@ async fn mv00_foreach_no_match_and_refused_update_keep_state() {
     let mut subscriber = mv00_connect(&kernel, "mv00-negative-sub").await;
     mv00_subscribe(&mut subscriber).await;
     let mut publisher = mv00_connect(&kernel, "mv00-negative-pub").await;
-    for input in [
-        r#"{"allow":false,"items":[{"b":2,"a":1}]}"#,
-        r#"{"allow":true,"items":2}"#,
+    for (input, expect_not_match) in [
+        (r#"{"allow":false,"items":[{"b":2,"a":1}]}"#, true),
+        (r#"{"allow":true,"items":2}"#, false),
     ] {
         send_mqtt(
             &mut publisher,
@@ -750,8 +851,15 @@ async fn mv00_foreach_no_match_and_refused_update_keep_state() {
         let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/rule_test", serde_json::json!({
             "sql": sql, "context": {"event_type": "message_publish", "topic": format!("mv00/in/{id}"), "payload": input},
         })).await;
-        assert_eq!(status, 412, "unmatched HTTP: {body}");
-        assert_eq!(body["code"], "NOT_MATCH");
+        if expect_not_match {
+            assert_eq!(status, 412, "unmatched HTTP: {body}");
+            assert_eq!(body["code"], "NOT_MATCH");
+        } else {
+            assert_eq!(status, 200, "empty FOREACH HTTP: {body}");
+            assert_eq!(body["matched"], serde_json::json!(true));
+            assert_eq!(body["projected"], serde_json::json!([]));
+            assert_eq!(body["output"], serde_json::json!([]));
+        }
     }
     for invalid in [
         "FOREACH payload.items DO * FROM \"mv00/in/foreach-negative\"",

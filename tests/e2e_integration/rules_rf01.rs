@@ -510,7 +510,7 @@ async fn rf01_rule_clauses_operators_and_actions_through_broker() {
             "rf01/ext/badtype",
             r#"{"s":"not_a_number"}"#,
             "rf01/ext/out/badtype",
-            0,
+            1,
         ),
     ];
 
@@ -589,6 +589,9 @@ async fn rf01_rule_clauses_operators_and_actions_through_broker() {
                 val.get("missing").is_none_or(serde_json::Value::is_null),
                 "missing must be absent or JSON null: {val}"
             );
+        } else if cid == "wrong_types_fail_closed" {
+            let val: serde_json::Value = serde_json::from_slice(&got[0].payload).expect("json");
+            assert!(val["bad"].is_null(), "bad must be JSON null: {val}");
         }
 
         let _ = mv00_api(

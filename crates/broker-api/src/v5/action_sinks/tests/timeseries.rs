@@ -1,5 +1,27 @@
 use super::*;
 
+#[cfg(feature = "clickhouse")]
+fn build_clickhouse_sink(
+    record: &ActionRecord,
+    connector_doc: &serde_json::Value,
+) -> Result<Arc<dyn broker_connectors::Sink>, String> {
+    super::build_clickhouse_sink(record, connector_doc, &broker_config::SsrfConf::default())
+}
+
+fn build_influxdb_sink(
+    record: &ActionRecord,
+    connector_doc: &serde_json::Value,
+) -> Result<Arc<dyn broker_connectors::Sink>, String> {
+    super::build_influxdb_sink(record, connector_doc, &broker_config::SsrfConf::default())
+}
+
+fn build_greptimedb_sink(
+    record: &ActionRecord,
+    connector_doc: &serde_json::Value,
+) -> Result<Arc<dyn broker_connectors::Sink>, String> {
+    super::build_greptimedb_sink(record, connector_doc, &broker_config::SsrfConf::default())
+}
+
 #[test]
 fn canonical_action_kind_maps_every_mv02b_alias() {
     assert_eq!(canonical_action_kind("aws_timestream"), "timestream");
@@ -203,35 +225,53 @@ async fn greptimedb_sink_uses_the_connector_settings_and_refuses_the_missing_fie
 
 #[test]
 fn greptimedb_endpoint_applies_the_reference_default() {
-    // No server field: the reference default applies.
+    // Omitted/empty server uses GreptimeDB HTTP port 4000.
     assert_eq!(
-        greptimedb_endpoint(None),
-        "http://127.0.0.1:4001",
-        "absent server uses 127.0.0.1:4001"
+        greptimedb_endpoint(None, None).expect("absent server resolves"),
+        "http://127.0.0.1:4000",
+        "absent server uses 127.0.0.1:4000"
     );
     assert_eq!(
-        greptimedb_endpoint(Some("")),
-        "http://127.0.0.1:4001",
-        "blank server uses 127.0.0.1:4001"
+        greptimedb_endpoint(Some(""), None).expect("blank server resolves"),
+        "http://127.0.0.1:4000",
+        "blank server uses 127.0.0.1:4000"
     );
-    // A bare host gains the documented 8086 port.
     assert_eq!(
-        greptimedb_endpoint(Some("example.com")),
-        "http://example.com:8086",
-        "bare host gains port 8086"
+        greptimedb_endpoint(None, Some(true)).expect("absent server with ssl resolves"),
+        "https://127.0.0.1:4000",
+        "absent server with ssl.enable=true uses https://127.0.0.1:4000"
     );
-    // A host with a port keeps it.
+    // A bare host gains GreptimeDB HTTP port 4000 (never 8086 or 4001).
     assert_eq!(
-        greptimedb_endpoint(Some("example.com:4001")),
+        greptimedb_endpoint(Some("greptime.local"), None).expect("bare host resolves"),
+        "http://greptime.local:4000",
+        "bare host gains port 4000"
+    );
+    assert_eq!(
+        greptimedb_endpoint(Some("greptime.local"), Some(true))
+            .expect("bare host with ssl resolves"),
+        "https://greptime.local:4000",
+        "bare host with ssl.enable=true uses https and port 4000"
+    );
+    // A host with an explicit port keeps it.
+    assert_eq!(
+        greptimedb_endpoint(Some("example.com:4001"), None).expect("host:port resolves"),
         "http://example.com:4001",
         "host with port keeps its port"
     );
     // A full URL stays unchanged.
     assert_eq!(
-        greptimedb_endpoint(Some("https://example.com:7443/db")),
+        greptimedb_endpoint(Some("https://example.com:7443/db"), None).expect("full URL resolves"),
         "https://example.com:7443/db",
         "full URL stays unchanged"
     );
+    // Conflicting scheme + ssl.enable fails closed.
+    let err = greptimedb_endpoint(Some("http://greptime.local:4000"), Some(true))
+        .expect_err("http:// + ssl.enable=true must fail");
+    assert!(err.contains("conflicting"), "{err}");
+    let err = greptimedb_endpoint(Some("https://greptime.local:4000"), Some(false))
+        .expect_err("https:// + ssl.enable=false must fail");
+    assert!(err.contains("conflicting"), "{err}");
 }
 
 #[test]
@@ -386,7 +426,7 @@ async fn mv02b_connector_level_settings_apply_and_refuse() {
         &trec,
         &serde_json::json!({"database": "db", "table": "m", "region": "r",
             "access_key_id": "k", "secret_access_key": "s",
-            "measures": {"f": "DOUBLE"}, "precision": "s"}),
+            "measures": {"f": "DOUBLE"}, "precision": "fortnight"}),
     )
     .err()
     .expect("an unknown connector precision refuses");
@@ -564,7 +604,7 @@ async fn timestream_sink_uses_the_connector_settings_and_refuses_the_missing_fie
     let error = invalid_action_shape(
         "timestream",
         "timestream:up",
-        serde_json::json!({"table": "t", "measures": {"m": "DOUBLE"}, "precision": "s"}),
+        serde_json::json!({"table": "t", "measures": {"m": "DOUBLE"}, "precision": "fortnight"}),
     );
     assert!(error.contains("precision"), "{error}");
     let sink = build_timestream_sink(
@@ -642,4 +682,241 @@ async fn mv02b_stage_builds_the_sink_live_through_the_connector_store() {
     assert_eq!(stage.wiring, ActionWiring::Live);
     let sink = stage.sink.expect("live wiring carries the sink");
     assert_eq!(sink.kind(), "influxdb");
+}
+
+#[test]
+fn cx03_doris_scheme_port_and_ssl_resolution() {
+    use crate::v5::doris_greptime_endpoint::resolve_doris_endpoint;
+
+    // Explicit https:// with port preserves TLS and port 8030.
+    let ep = resolve_doris_endpoint("https://doris.corp:8030", &serde_json::json!({}), "doris")
+        .expect("https://doris.corp:8030 resolves");
+    assert!(ep.use_tls);
+    assert_eq!(ep.fe_host, "doris.corp");
+    assert_eq!(ep.http_port, 8030);
+
+    // Bare host with ssl.enable=true enables TLS and defaults port to 443.
+    let ep = resolve_doris_endpoint(
+        "doris.corp",
+        &serde_json::json!({"ssl": {"enable": true}}),
+        "doris",
+    )
+    .expect("bare host with ssl.enable=true resolves");
+    assert!(ep.use_tls);
+    assert_eq!(ep.fe_host, "doris.corp");
+    assert_eq!(ep.http_port, 443);
+
+    // Bare host without TLS defaults port to 8030.
+    let ep = resolve_doris_endpoint("doris.corp", &serde_json::json!({}), "doris")
+        .expect("bare host without ssl resolves");
+    assert!(!ep.use_tls);
+    assert_eq!(ep.fe_host, "doris.corp");
+    assert_eq!(ep.http_port, 8030);
+
+    // Conflicting scheme and ssl.enable fail closed.
+    let err = resolve_doris_endpoint(
+        "http://doris.corp:8030",
+        &serde_json::json!({"ssl": {"enable": true}}),
+        "doris",
+    )
+    .expect_err("http:// + ssl.enable=true must fail");
+    assert!(err.contains("conflicting"), "{err}");
+
+    let err = resolve_doris_endpoint(
+        "https://doris.corp:8030",
+        &serde_json::json!({"ssl": {"enable": false}}),
+        "doris",
+    )
+    .expect_err("https:// + ssl.enable=false must fail");
+    assert!(err.contains("conflicting"), "{err}");
+
+    // Unsupported scheme fails closed.
+    let err = resolve_doris_endpoint("ftp://doris.corp:8030", &serde_json::json!({}), "doris")
+        .expect_err("ftp:// must fail");
+    assert!(err.contains("unsupported"), "{err}");
+
+    // Custom ssl cert files fail closed before CXP-04 wires http_tls.
+    for field in ["cacertfile", "certfile", "keyfile"] {
+        let err = resolve_doris_endpoint(
+            "https://doris.corp:8030",
+            &serde_json::json!({"ssl": {"enable": true, field: "/etc/ssl/test.pem"}}),
+            "doris",
+        )
+        .expect_err("custom ssl cert file must fail closed");
+        assert!(err.contains(field), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn cx03_operator_http_api_doris_and_greptimedb_tls_and_ports() {
+    let (server, _state) = crate::tests::support::TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/rule_engine",
+            serde_json::json!({"ssrf": {"enable": false}}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "disable ssrf for synthetic fqdn: {body}");
+
+    // Doris: conflicting http:// + ssl.enable: true -> HTTP 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "doris",
+                "name": "cx03-doris-conflict",
+                "server": "http://doris.corp:8030",
+                "database": "telemetry",
+                "table": "events",
+                "ssl": {"enable": true}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "conflicting Doris scheme/ssl must 400: {body}");
+
+    // Doris: custom ssl.cacertfile -> HTTP 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "doris",
+                "name": "cx03-doris-cacert",
+                "server": "https://doris.corp:8030",
+                "database": "telemetry",
+                "table": "events",
+                "ssl": {"enable": true, "cacertfile": "/etc/ssl/ca.pem"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "custom Doris ssl.cacertfile must 400: {body}");
+
+    // Doris: valid https://doris.corp:8030 and bare host + ssl.enable: true -> HTTP 201.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "doris",
+                "name": "cx03-doris-https",
+                "server": "https://doris.corp:8030",
+                "database": "telemetry",
+                "table": "events"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "valid HTTPS Doris connector must 201: {body}");
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "doris",
+                "name": "cx03-doris-tls-443",
+                "server": "doris.corp",
+                "database": "telemetry",
+                "table": "events",
+                "ssl": {"enable": true}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "bare host + ssl.enable=true Doris must 201: {body}"
+    );
+
+    // GreptimeDB: conflicting http:// + ssl.enable: true -> HTTP 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "greptimedb",
+                "name": "cx03-gt-conflict",
+                "server": "http://greptime.local:4000",
+                "database": "public",
+                "table": "events",
+                "ssl": {"enable": true}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "conflicting GreptimeDB scheme/ssl must 400: {body}"
+    );
+
+    // GreptimeDB: omitted server, bare host, and bare host + ssl.enable=true -> HTTP 201
+    // with resolved endpoint URL in response and stored connector state.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "greptimedb",
+                "name": "cx03-gt-default",
+                "database": "public",
+                "table": "events"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "omitted server GreptimeDB must 201: {body}");
+    assert_eq!(
+        body["server"], "http://127.0.0.1:4000",
+        "omitted server must resolve to http://127.0.0.1:4000: {body}"
+    );
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "greptimedb",
+                "name": "cx03-gt-bare",
+                "server": "greptime.local",
+                "database": "public",
+                "table": "events"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "bare host GreptimeDB must 201: {body}");
+    assert_eq!(
+        body["server"], "http://greptime.local:4000",
+        "bare host must resolve to http://greptime.local:4000: {body}"
+    );
+
+    let (status, stored) = server
+        .get_auth("/api/v5/connectors/cx03-gt-bare", &token)
+        .await;
+    assert_eq!(status, 200, "GET stored GreptimeDB connector: {stored}");
+    assert_eq!(
+        stored["server"], "http://greptime.local:4000",
+        "stored connector must persist resolved endpoint: {stored}"
+    );
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "greptimedb",
+                "name": "cx03-gt-tls",
+                "server": "greptime.local",
+                "database": "public",
+                "table": "events",
+                "ssl": {"enable": true}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "bare host + ssl.enable=true GreptimeDB must 201: {body}"
+    );
+    assert_eq!(
+        body["server"], "https://greptime.local:4000",
+        "bare host + ssl.enable=true must resolve to https://greptime.local:4000: {body}"
+    );
 }

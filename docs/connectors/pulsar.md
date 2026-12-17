@@ -22,7 +22,7 @@ flowchart LR
 
 - Run a Pulsar broker. Note its `pulsar://host:6650` service URL.
 - Create the namespace, or use `public/default`.
-- Authentication holds `none` only. A token or basic value is refused.
+- The connector supports `none` and `token` authentication. Provide a plain JWT, a `file:` path, or an `env:` variable for token auth.
 
 ## Settings
 
@@ -35,7 +35,7 @@ Connector settings:
 | `servers` | yes | Service URL, `pulsar://host:6650`. Alias `service_url`. |
 | `tenant` | no | Tenant, default `public`. |
 | `namespace` | no | Namespace, default `default`. |
-| `authentication` | no | Only `none` is supported. |
+| `authentication` | no | Auth object. The broker defaults to `{"type": "none"}`. The broker accepts `{"type": "none"}` or `{"type": "token", "token": "<jwt-or-secret-ref>"}`. The token holds a plain string, `file:/path`, or `env:VAR`. The broker rejects missing, unreadable, non-UTF-8, or empty tokens. |
 
 Action settings:
 
@@ -59,6 +59,15 @@ Example:
 ```json
 {
   "type": "pulsar",
+  "name": "pulsar-out-token",
+  "servers": "pulsar://127.0.0.1:6650",
+  "authentication": {"type": "token", "token": "eyJhbGciOiJIUzI1NiJ9..."}
+}
+```
+
+```json
+{
+  "type": "pulsar",
   "name": "pulsar-act",
   "connector": "pulsar-out",
   "parameters": {
@@ -74,7 +83,7 @@ Example:
 
 ## Check that it works
 
-Create the connector. The broker answers 201. A body without a service URL answers 400 naming the field. Both answers print `ok`.
+Create connectors with `none` and `token` authentication. The broker answers 201 for valid bodies. The broker answers 400 for a missing service URL or an empty token. The check prints `ok`.
 
 ```toml test
 [node]
@@ -98,6 +107,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -111,8 +129,21 @@ status, created = post({"name": "pulsar-run-ok", "type": "pulsar",
                         "servers": "pulsar://127.0.0.1:6650"})
 assert status == 201, (status, created)
 assert created.get("type") == "pulsar", created
+status, created_tok = post({"name": "pulsar-out-token", "type": "pulsar",
+                            "servers": "pulsar://127.0.0.1:6650",
+                            "authentication": {"type": "token", "token": "eyJhbGciOiJIUzI1NiJ9..."}})
+assert status == 201, (status, created_tok)
+assert created_tok.get("type") == "pulsar", created_tok
+status, created_none = post({"name": "pulsar-out-none", "type": "pulsar",
+                             "servers": "pulsar://127.0.0.1:6650",
+                             "authentication": {"type": "none"}})
+assert status == 201, (status, created_none)
 status, body = post({"name": "pulsar-run-bad", "type": "pulsar"})
 assert status == 400 and "servers" in body["message"], body
+status, body = post({"name": "pulsar-bad-tok", "type": "pulsar",
+                     "servers": "pulsar://127.0.0.1:6650",
+                     "authentication": {"type": "token", "token": ""}})
+assert status == 400 and body.get("code") == "BAD_REQUEST", body
 print("ok")
 PY
 ```
@@ -123,7 +154,8 @@ ok
 
 ## Limits
 
-- No authentication yet. A token or basic value is refused with a clear error.
+- The connector supports `none` and `token` authentication, including `file:` and `env:` secret references. The broker refuses basic authentication.
+- The transport caches up to 128 per-topic producers and evicts the least recently used entry. Dynamic topic templates stay bounded in memory.
 - Producer tuning (`batch_size`, `compression`, timeouts) belongs to `resource_opts`. A present value is refused.
 - `message.value` supports only the whole message. A custom value is refused.
 - An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
@@ -163,11 +195,11 @@ Set `kind` to `pulsar`.
 
 | Setting | Required | Meaning |
 |---|---|---|
-| `service_url` | yes | Service address as `pulsar://host:port`, `http://host:port`, or bare `host:port`. Default port is 6650, or 8080 for `http(s)://`. An empty value is refused. An unknown scheme is refused. A value with `/` is refused. An empty host is refused. A bad port or port 0 is refused. |
+| `service_url` | yes | Service address as `pulsar://host:port`, `http(s)://host:port`, or bare `host:port`. Default port is 6650, or 8080 for `http(s)://`. The broker refuses empty values, unknown schemes, and `/`. The broker also refuses empty hosts, bad ports, and port 0. |
 | `tenant` | no | Pulsar tenant. Default is `public`. It must match `[A-Za-z0-9._-]`. |
 | `namespace` | no | Pulsar namespace. Default is `default`. It must match `[A-Za-z0-9._-]`. |
 | `topic` | yes | Topic name or template with `${topic}`, `${qos}`, `${timestamp}`. An empty value is refused. A resolved name with `/` or a space is refused. The destination is `persistent://{tenant}/{namespace}/{name}`. |
-| `auth` | no | Auth object. Default is `{"type": "none"}`. `{"type": "token", "token": "..."}` needs a non-empty token. The driver refuses a token and fails closed. Use no auth against standalone. |
+| `auth` | no | Auth object. The broker defaults to `{"type": "none"}`. Token auth (`{"type": "token", "token": "..."}`) accepts a plain JWT, `file:` path, or `env:` variable. The broker rejects missing, unreadable, non-UTF-8, or empty tokens. |
 | `partition_key_template` | no | Partition key template with `${topic}`, `${client_id}`, `${qos}`, `${timestamp}`. Default is none. A missing `${client_id}` reads as empty. |
 | `properties` | no | Custom property map. Default is empty. Each name must be non-empty. Each value is a template with the same variables as the partition key. Every message also carries `mqtt_topic` and `mqtt_qos`. |
 | `batch_size` | no | Messages per produce call. Default is 200. A value of 0 is refused. `null` means no count bound. |
@@ -259,17 +291,18 @@ pulsar
 ### Limits
 
 - An empty `service_url` or `topic` is refused with 400.
-- A scheme outside `pulsar://`, `http://`, and `https://` is refused.
+- The broker refuses any scheme outside `pulsar://`, `http://`, and `https://`.
 - An empty host, a bad port, or port 0 is refused.
 - A `tenant` or `namespace` outside `[A-Za-z0-9._-]` is refused.
 - A resolved topic with `/` or a space is refused.
-- An empty token is refused at validation. A non-empty token fails closed at produce time; the driver is not qualified for tokens.
-- An `http(s)://` address names the admin entry, not the binary entry. The driver fails it closed; it needs a `pulsar://` address.
+- Token authentication accepts a plain JWT, `file:` path, or `env:` variable. The broker rejects missing, unreadable, non-UTF-8, or empty tokens.
+- An `http(s)://` address names the admin entry, not the binary entry. The driver fails it closed and requires `pulsar://`.
 - A `batch_size` of 0 is refused. A `batch_bytes` of 0 is refused.
 - A `/` in the MQTT topic becomes `.` in the resolved name. A char outside `[A-Za-z0-9._-+]` becomes `-`. `+` stays verbatim.
 - Mixed MQTT topics group by destination path in first-seen order.
 - Each message carries a monotonic sequence id and an event time from the ingest clock.
 - A failed flush restores rows in order and engages backoff. Flushes fail fast during backoff.
+- The transport caches up to 128 per-topic producers and evicts the least recently used entry. Dynamic topic templates stay bounded in memory.
 - The production path uses `DriverPulsarTransport` through the maintained driver. The hand-written framing path serves offline unit tests only.
 - The connector runs behind the rule engine bounded queue. A slow cluster sheds load; it never stalls publishers.
 - The tier is enterprise. The kind ships in the default build.

@@ -272,15 +272,24 @@ fn kafka_sink_uses_the_connector_settings_and_refuses_the_missing_fields() {
         "kafka:up",
         serde_json::json!({"topic": "events"}),
     );
-    let error = build_kafka_sink(
+    let sink = build_kafka_sink(
         &sasl,
         &serde_json::json!({
             "bootstrap_hosts": "h:9092",
             "authentication": {"mechanism": "plain", "username": "u", "password": "p"},
         }),
     )
+    .expect("a valid SASL connector builds");
+    assert_eq!(sink.kind(), "kafka");
+    let error = build_kafka_sink(
+        &sasl,
+        &serde_json::json!({
+            "bootstrap_hosts": "h:9092",
+            "authentication": {"mechanism": "plain", "username": "u"},
+        }),
+    )
     .err()
-    .expect("a SASL connector refuses");
+    .expect("a half-configured SASL connector refuses");
     assert!(error.contains("authentication"), "{error}");
     let cfg = kafka_sink_config(
         &mv02b_record(
@@ -325,6 +334,7 @@ fn kafka_sink_uses_the_connector_settings_and_refuses_the_missing_fields() {
     )
     .expect("defaults build");
     assert!(cfg.random_partition);
+    assert_eq!(cfg.partitions, None);
     assert_eq!(cfg.acks, "all");
     assert_eq!(cfg.key_template.as_deref(), Some("${.clientid}"));
 }
@@ -492,13 +502,39 @@ fn pulsar_sink_uses_the_connector_settings_and_refuses_the_missing_fields() {
         .err()
         .expect("an admin URL refuses");
     assert!(error.contains("pulsar://"), "{error}");
+
+    // Accept a token auth object.
+    let cfg = pulsar_sink_config(
+        &rec,
+        &serde_json::json!({
+            "servers": "pulsar://h:6650",
+            "authentication": {"type": "token", "token": "my-jwt-token"}
+        }),
+    )
+    .expect("token auth object builds");
+    assert!(matches!(
+        cfg.auth,
+        broker_connectors_enterprise::pulsar::PulsarAuth::Token { .. }
+    ));
+
+    // Refuse a bare "token" string.
     let error = build_pulsar_sink(
         &rec,
         &serde_json::json!({"servers": "pulsar://h:6650", "authentication": "token"}),
     )
     .err()
-    .expect("a token auth refuses");
+    .expect("a bare string token auth refuses");
     assert!(error.contains("authentication"), "{error}");
+
+    // Refuse basic authentication.
+    let error = build_pulsar_sink(
+        &rec,
+        &serde_json::json!({"servers": "pulsar://h:6650", "authentication": {"type": "basic"}}),
+    )
+    .err()
+    .expect("basic auth refuses");
+    assert!(error.contains("authentication"), "{error}");
+
     let cfg = pulsar_sink_config(
         &rec,
         &serde_json::json!({"servers": "pulsar://h:6650", "tenant": "t", "namespace": "n"}),
@@ -512,6 +548,174 @@ fn pulsar_sink_uses_the_connector_settings_and_refuses_the_missing_fields() {
     let sink = build_pulsar_sink(&rec, &serde_json::json!({"servers": "pulsar://h:6650"}))
         .expect("a full pulsar pair builds");
     assert_eq!(sink.kind(), "pulsar");
+}
+
+#[test]
+fn pulsar_sink_token_auth_file_env_secret_refs() {
+    let rec = mv02b_record(
+        "act",
+        "pulsar",
+        "pulsar:up",
+        serde_json::json!({"pulsar_topic": "events"}),
+    );
+
+    // Keep raw file: reference intact after validation (no double resolution).
+    let dir = std::env::temp_dir().join(format!("pulsar-token-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("token.txt");
+    std::fs::write(&path, "env:UNSET_NOT_DOUBLE_RESOLVED\r\n").unwrap();
+    let file_ref = format!("file:{}", path.display());
+
+    let cfg = pulsar_sink_config(
+        &rec,
+        &serde_json::json!({
+            "servers": "pulsar://h:6650",
+            "authentication": {"type": "token", "token": file_ref}
+        }),
+    )
+    .expect("file: secret ref builds");
+    assert!(
+        matches!(cfg.auth, broker_connectors_enterprise::pulsar::PulsarAuth::Token { ref token } if token == &file_ref),
+        "raw file: reference must stay intact, got {:?}",
+        cfg.auth
+    );
+    std::fs::remove_dir_all(&dir).ok();
+
+    // Keep raw env: reference intact after validation and keep trailing LF verbatim.
+    std::env::set_var("PULSAR_TEST_TOKEN_ENV", "env-token-value\n");
+    let cfg = pulsar_sink_config(
+        &rec,
+        &serde_json::json!({
+            "servers": "pulsar://h:6650",
+            "authentication": {"type": "token", "token": "env:PULSAR_TEST_TOKEN_ENV"}
+        }),
+    )
+    .expect("env: secret ref builds");
+    assert!(
+        matches!(cfg.auth, broker_connectors_enterprise::pulsar::PulsarAuth::Token { ref token } if token == "env:PULSAR_TEST_TOKEN_ENV"),
+        "raw env: reference must stay intact, got {:?}",
+        cfg.auth
+    );
+    std::env::remove_var("PULSAR_TEST_TOKEN_ENV");
+
+    // Keep trailing CR/LF verbatim on plain tokens.
+    let cfg = pulsar_sink_config(
+        &rec,
+        &serde_json::json!({
+            "servers": "pulsar://h:6650",
+            "authentication": {"type": "token", "token": "plain-token\n"}
+        }),
+    )
+    .expect("plain token with trailing LF builds");
+    assert!(
+        matches!(cfg.auth, broker_connectors_enterprise::pulsar::PulsarAuth::Token { ref token } if token == "plain-token\n"),
+        "plain token must stay verbatim, got {:?}",
+        cfg.auth
+    );
+}
+
+#[test]
+fn pulsar_sink_token_auth_fail_closed() {
+    let rec = mv02b_record(
+        "act",
+        "pulsar",
+        "pulsar:up",
+        serde_json::json!({"pulsar_topic": "events"}),
+    );
+
+    let error = pulsar_sink_config(
+        &rec,
+        &serde_json::json!({
+            "servers": "pulsar://h:6650",
+            "authentication": {"type": "token", "token": "file:/definitely/not/here"}
+        }),
+    )
+    .expect_err("missing file: ref fails closed");
+    assert!(error.contains("file:"), "{error}");
+
+    let dir = std::env::temp_dir().join(format!("pulsar-token-fail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let error = pulsar_sink_config(
+        &rec,
+        &serde_json::json!({
+            "servers": "pulsar://h:6650",
+            "authentication": {"type": "token", "token": format!("file:{}", dir.display())}
+        }),
+    )
+    .expect_err("directory file: ref fails closed");
+    assert!(error.contains("file:"), "{error}");
+
+    let bad_utf8 = dir.join("bad.bin");
+    std::fs::write(&bad_utf8, [0xFF, 0xFE, 0xFD]).unwrap();
+    let error = pulsar_sink_config(
+        &rec,
+        &serde_json::json!({
+            "servers": "pulsar://h:6650",
+            "authentication": {"type": "token", "token": format!("file:{}", bad_utf8.display())}
+        }),
+    )
+    .expect_err("non-UTF-8 file: ref fails closed");
+    assert!(error.contains("UTF-8"), "{error}");
+
+    let empty_file = dir.join("empty.txt");
+    std::fs::write(&empty_file, "  \r\n").unwrap();
+    let error = pulsar_sink_config(
+        &rec,
+        &serde_json::json!({
+            "servers": "pulsar://h:6650",
+            "authentication": {"type": "token", "token": format!("file:{}", empty_file.display())}
+        }),
+    )
+    .expect_err("whitespace file: ref fails closed");
+    assert!(error.contains("empty"), "{error}");
+    std::fs::remove_dir_all(&dir).ok();
+
+    let error = pulsar_sink_config(
+        &rec,
+        &serde_json::json!({
+            "servers": "pulsar://h:6650",
+            "authentication": {"type": "token", "token": "env:PULSAR_DEFINITELY_UNSET_VAR_9F3A"}
+        }),
+    )
+    .expect_err("missing env: ref fails closed");
+    assert!(
+        error.contains("PULSAR_DEFINITELY_UNSET_VAR_9F3A"),
+        "{error}"
+    );
+
+    std::env::set_var("PULSAR_TEST_TOKEN_ENV_EMPTY", "  \t\n");
+    let error = pulsar_sink_config(
+        &rec,
+        &serde_json::json!({
+            "servers": "pulsar://h:6650",
+            "authentication": {"type": "token", "token": "env:PULSAR_TEST_TOKEN_ENV_EMPTY"}
+        }),
+    )
+    .expect_err("whitespace env: ref fails closed");
+    std::env::remove_var("PULSAR_TEST_TOKEN_ENV_EMPTY");
+    assert!(error.contains("empty"), "{error}");
+
+    for auth in [
+        serde_json::json!({"type": "token", "token": ""}),
+        serde_json::json!({"type": "token", "token": "   "}),
+    ] {
+        let error = pulsar_sink_config(
+            &rec,
+            &serde_json::json!({"servers": "pulsar://h:6650", "authentication": auth}),
+        )
+        .expect_err("empty or whitespace token fails closed");
+        assert!(error.contains("empty"), "{error}");
+    }
+
+    let error = pulsar_sink_config(
+        &rec,
+        &serde_json::json!({
+            "servers": "pulsar://h:6650",
+            "authentication": {"type": "token"}
+        }),
+    )
+    .expect_err("missing token field fails closed");
+    assert!(error.contains("token"), "{error}");
 }
 
 #[test]
@@ -601,4 +805,592 @@ async fn mv03c_sparkplug_b_sink_uses_connector_and_action_fields() {
     bad_prefix.parameters = serde_json::json!({"topic_prefix": "spBv1.0/a/#/x"});
     let error = required_action_parameters(&bad_prefix).expect_err("a wildcard prefix refuses");
     assert!(error.contains("topic_prefix"), "{error}");
+}
+
+#[cfg(feature = "kafka")]
+#[tokio::test]
+async fn cx04_operator_http_api_kafka_sasl_tls_compression_and_partitions() {
+    let (server, _state) = crate::tests::support::TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/rule_engine",
+            serde_json::json!({"ssrf": {"enable": false}}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "disable ssrf for synthetic fqdn: {body}");
+
+    // Half-configured SASL (mechanism without username/password) -> HTTP 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "kafka",
+                "name": "cx04-half-sasl",
+                "bootstrap_hosts": "kafka.corp:9092",
+                "authentication": {"mechanism": "scram_sha_256"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "half-configured SASL must 400: {body}");
+
+    // Half-configured mTLS (certfile without keyfile) -> HTTP 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "kafka",
+                "name": "cx04-half-mtls",
+                "bootstrap_hosts": "kafka.corp:9092",
+                "ssl": {"enable": true, "certfile": "/etc/ssl/client.pem"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "half-configured mTLS must 400: {body}");
+
+    // Valid SASL + TLS/mTLS connector -> HTTP 201.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "kafka",
+                "name": "cx04-kafka-sec",
+                "bootstrap_hosts": "kafka.corp:9093",
+                "authentication": {
+                    "mechanism": "scram_sha_256",
+                    "username": "alice",
+                    "password": "secret"
+                },
+                "ssl": {
+                    "enable": true,
+                    "cacertfile": "/etc/ssl/ca.pem",
+                    "certfile": "/etc/ssl/client.pem",
+                    "keyfile": "/etc/ssl/client.key",
+                    "verify": true
+                }
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "valid SASL+TLS kafka connector must 201: {body}"
+    );
+
+    // Reject partitions: 0 -> HTTP 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/actions",
+            serde_json::json!({
+                "type": "kafka",
+                "name": "cx04-bad-part",
+                "connector": "cx04-kafka-sec",
+                "parameters": {"topic": "events", "partitions": 0}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "partitions: 0 must 400: {body}");
+
+    // Reject unknown compression -> HTTP 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/actions",
+            serde_json::json!({
+                "type": "kafka",
+                "name": "cx04-bad-comp",
+                "connector": "cx04-kafka-sec",
+                "parameters": {"topic": "events", "compression": "brotli"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "unknown compression must 400: {body}");
+
+    // Valid action with compression=snappy and default partitions (None) -> HTTP 201.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/actions",
+            serde_json::json!({
+                "type": "kafka",
+                "name": "cx04-good-act",
+                "connector": "cx04-kafka-sec",
+                "parameters": {
+                    "topic": "events",
+                    "compression": "snappy",
+                    "partition_strategy": "key_dispatch"
+                }
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "valid kafka action with snappy must 201: {body}"
+    );
+}
+
+#[cfg(feature = "confluent")]
+#[tokio::test]
+async fn cx04_operator_http_api_confluent_compression_and_partitions() {
+    let (server, _state) = crate::tests::support::TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/rule_engine",
+            serde_json::json!({"ssrf": {"enable": false}}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "disable ssrf for synthetic fqdn: {body}");
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "confluent",
+                "name": "cx04-cf-conn",
+                "bootstrap_hosts": "pkc-test.confluent.cloud:9092",
+                "api_key": "cf-key",
+                "api_secret": "cf-secret"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "valid confluent connector must 201: {body}");
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/actions",
+            serde_json::json!({
+                "type": "confluent",
+                "name": "cx04-cf-bad-part",
+                "connector": "cx04-cf-conn",
+                "parameters": {"topic": "events", "partitions": 0}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "confluent partitions: 0 must 400: {body}");
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/actions",
+            serde_json::json!({
+                "type": "confluent",
+                "name": "cx04-cf-bad-comp",
+                "connector": "cx04-cf-conn",
+                "parameters": {"topic": "events", "compression": "bzip2"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "confluent unknown compression must 400: {body}"
+    );
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/actions",
+            serde_json::json!({
+                "type": "confluent",
+                "name": "cx04-cf-good",
+                "connector": "cx04-cf-conn",
+                "parameters": {"topic": "events", "compression": "zstd"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "valid confluent action with zstd must 201: {body}"
+    );
+}
+
+#[test]
+fn cx05_redis_tls_and_password_escaping() {
+    let rec = mv02b_record(
+        "act",
+        "redis",
+        "redis:up",
+        serde_json::json!({"command_template": ["SET", "k:${topic}", "${payload}"]}),
+    );
+
+    // ssl.enable: true selects rediss://
+    let cfg = redis_sink_config(
+        &rec,
+        &serde_json::json!({"servers": "cache.internal:6379", "ssl": {"enable": true}}),
+    )
+    .expect("ssl.enable=true must build rediss:// endpoint");
+    assert!(
+        cfg.endpoint.starts_with("rediss://cache.internal:6379/"),
+        "expected rediss://, got {}",
+        cfg.endpoint
+    );
+
+    // Conflicting scheme + ssl.enable fails closed.
+    assert!(redis_sink_config(
+        &rec,
+        &serde_json::json!({"servers": "redis://cache.internal:6379", "ssl": {"enable": true}}),
+    )
+    .is_err());
+    assert!(redis_sink_config(
+        &rec,
+        &serde_json::json!({"servers": "rediss://cache.internal:6379", "ssl": {"enable": false}}),
+    )
+    .is_err());
+
+    // Unsupported custom PEM fields fail closed.
+    for field in ["cacertfile", "certfile", "keyfile"] {
+        assert!(
+            redis_sink_config(
+                &rec,
+                &serde_json::json!({"servers": "rediss://cache.internal:6379", "ssl": {"enable": true, field: "/etc/ssl/test.pem"}}),
+            )
+            .is_err(),
+            "custom ssl.{field} must fail closed"
+        );
+    }
+
+    // Comma-separated multi-server string fails closed.
+    assert!(
+        redis_sink_config(&rec, &serde_json::json!({"servers": "h1:6379,h2:6379"})).is_err(),
+        "multi-server string must fail closed"
+    );
+
+    // Passwords and usernames containing @:/#?% round-trip intact.
+    let doc = serde_json::json!({
+        "servers": "cache.internal:6379",
+        "username": "u@:/#?%n",
+        "password": "p@:/#?%w",
+        "ssl": {"enable": true}
+    });
+    let cfg = redis_sink_config(&rec, &doc).expect("special chars in credentials must encode");
+    let parsed = reqwest::Url::parse(&cfg.endpoint).expect("encoded redis URL must parse");
+    assert_eq!(parsed.scheme(), "rediss");
+    assert_eq!(parsed.username(), "u%40%3A%2F%23%3F%25n");
+    assert_eq!(parsed.password(), Some("p%40%3A%2F%23%3F%25w"));
+    let sink = build_redis_sink(&rec, &doc).expect("build_redis_sink with encoded creds succeeds");
+    assert_eq!(sink.kind(), "redis");
+}
+
+#[tokio::test]
+async fn cx05_operator_http_api_redis_tls_and_multi_server() {
+    let (server, _state) = crate::tests::support::TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/rule_engine",
+            serde_json::json!({"ssrf": {"enable": false}}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "disable ssrf for synthetic fqdn: {body}");
+
+    // Valid ssl.enable: true -> 201.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "redis",
+                "name": "cx05-redis-tls",
+                "servers": "redis.corp:6379",
+                "ssl": {"enable": true}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "valid redis ssl.enable=true must 201: {body}");
+
+    // Conflicting redis:// + ssl.enable: true -> 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "redis",
+                "name": "cx05-redis-conflict",
+                "servers": "redis://redis.corp:6379",
+                "ssl": {"enable": true}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "conflicting redis:// + ssl.enable=true must 400: {body}"
+    );
+
+    // Conflicting rediss:// + ssl.enable: false -> 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "redis",
+                "name": "cx05-rediss-conflict",
+                "servers": "rediss://redis.corp:6379",
+                "ssl": {"enable": false}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "conflicting rediss:// + ssl.enable=false must 400: {body}"
+    );
+
+    // Custom PEM field -> 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "redis",
+                "name": "cx05-redis-pem",
+                "servers": "rediss://redis.corp:6379",
+                "ssl": {"enable": true, "cacertfile": "/etc/ssl/ca.pem"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "custom ssl.cacertfile must 400: {body}");
+
+    // Multi-server string -> 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "redis",
+                "name": "cx05-redis-multi",
+                "servers": "h1:6379,h2:6379"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "multi-server redis must 400: {body}");
+}
+
+#[tokio::test]
+async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
+    let (server, _state) = crate::tests::support::TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/rule_engine",
+            serde_json::json!({"ssrf": {"enable": false}}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "disable ssrf for synthetic fqdn: {body}");
+
+    let tmp_ca = std::env::temp_dir().join(format!("cx06-api-ca-{}.pem", std::process::id()));
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_pem = ca_params.self_signed(&ca_key).unwrap().pem();
+    std::fs::write(&tmp_ca, ca_pem).unwrap();
+    let ca_ref = format!("file:{}", tmp_ca.display());
+
+    // 1. Valid mqtts:// + ssl on mqtt_bridge -> 201
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "mqtt_bridge",
+                "name": "cx06-mb-tls",
+                "server": "mqtts://broker.corp:8883",
+                "ssl": {
+                    "enable": true,
+                    "verify": "verify_peer",
+                    "cacertfile": ca_ref
+                }
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "valid mqtt_bridge mqtts + ssl must 201: {body}"
+    );
+
+    // 2. Valid mqtts:// + ssl on sparkplug_b -> 201
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "sparkplug_b",
+                "name": "cx06-spb-tls",
+                "mqtt_url": "mqtts://spb.corp:8883",
+                "ssl": {
+                    "enable": true,
+                    "verify": "verify_none"
+                }
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "valid sparkplug_b mqtts + ssl must 201: {body}"
+    );
+
+    // 3. Conflicting mqtt:// + ssl.enable: true -> 400 BAD_REQUEST
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "mqtt_bridge",
+                "name": "cx06-mb-conflict1",
+                "server": "mqtt://broker.corp:1883",
+                "ssl": {"enable": true}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "mqtt:// + ssl.enable=true must 400: {body}");
+    assert_eq!(body["code"], "BAD_REQUEST");
+
+    // 4. Conflicting mqtts:// + ssl.enable: false -> 400 BAD_REQUEST
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "mqtt_bridge",
+                "name": "cx06-mb-conflict2",
+                "server": "mqtts://broker.corp:8883",
+                "ssl": {"enable": false}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "mqtts:// + ssl.enable=false must 400: {body}");
+    assert_eq!(body["code"], "BAD_REQUEST");
+
+    // 5. Half-configured mTLS (certfile without keyfile) -> 400 BAD_REQUEST
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "mqtt_bridge",
+                "name": "cx06-mb-half-mtls",
+                "server": "mqtts://broker.corp:8883",
+                "ssl": {"enable": true, "certfile": "/etc/ssl/client.pem"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "half-configured mTLS must 400: {body}");
+    assert_eq!(body["code"], "BAD_REQUEST");
+
+    // 6. Conflicting mqtt:// + ssl.enable: true on sparkplug_b -> 400 BAD_REQUEST
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "sparkplug_b",
+                "name": "cx06-spb-conflict",
+                "mqtt_url": "mqtt://spb.corp:1883",
+                "ssl": {"enable": true}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "sparkplug_b mqtt:// + ssl.enable=true must 400: {body}"
+    );
+    assert_eq!(body["code"], "BAD_REQUEST");
+
+    // 7. Missing file: secret ref -> 400 BAD_REQUEST
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "mqtt_bridge",
+                "name": "cx06-mb-bad-secret",
+                "server": "mqtts://broker.corp:8883",
+                "ssl": {"enable": true, "cacertfile": "file:/nonexistent/cx06_ca.pem"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "missing file: secret ref must 400: {body}");
+    assert_eq!(body["code"], "BAD_REQUEST");
+
+    // 8. POST /api/v5/actions for mqtt_bridge and sparkplug_b with mqtts:// connectors -> 201
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/actions",
+            serde_json::json!({
+                "type": "mqtt_bridge",
+                "name": "cx06-act-mb",
+                "connector": "mqtt_bridge:cx06-mb-tls",
+                "parameters": {"topic": "fwd/${topic}", "qos": 1}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "mqtt_bridge action with mqtts connector must 201: {body}"
+    );
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/actions",
+            serde_json::json!({
+                "type": "sparkplug_b",
+                "name": "cx06-act-spb",
+                "connector": "sparkplug_b:cx06-spb-tls",
+                "parameters": {"topic_prefix": "spBv1.0/plant1"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "sparkplug_b action with mqtts connector must 201: {body}"
+    );
+
+    // 9. POST /api/v5/sources for mqtt with mqtts:// connector -> 201
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/sources",
+            serde_json::json!({
+                "type": "mqtt",
+                "name": "cx06-src-tls",
+                "connector": "mqtt_bridge:cx06-mb-tls",
+                "parameters": {"topic": "sensors/#", "qos": 1}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "mqtt source with mqtts connector must 201: {body}"
+    );
+
+    // 10. POST /api/v5/sources with half-configured mTLS -> 400 BAD_REQUEST
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/sources",
+            serde_json::json!({
+                "type": "mqtt",
+                "name": "cx06-src-bad-mtls",
+                "connector": "mqtt_bridge:cx06-mb-tls",
+                "ssl": {"enable": true, "certfile": "/etc/ssl/client.pem"},
+                "parameters": {"topic": "sensors/#", "qos": 1}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "mqtt source with half-configured mTLS must 400: {body}"
+    );
+    assert_eq!(body["code"], "BAD_REQUEST");
+
+    let _ = std::fs::remove_file(&tmp_ca);
 }

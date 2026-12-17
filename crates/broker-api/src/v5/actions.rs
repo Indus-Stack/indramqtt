@@ -780,6 +780,9 @@ pub async fn create_action(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    if let Err(message) = super::action_validation::reject_non_empty_fallback_actions(&body) {
+        return ApiError::BadRequest(message).into_response();
+    }
     // KC-00: create of a known kind that is not `ready` keeps the
     // reference error code for this operation, `ALREADY_EXISTS`.
     if let Some(kind) = body.get("type").and_then(|v| v.as_str()) {
@@ -825,6 +828,16 @@ pub async fn create_action(
                 return ApiError::BadRequest(msg).into_response();
             }
         }
+    }
+    if let Err(message) =
+        crate::v5::action_sinks::ActionResourceOpts::parse(&entry.id, &entry.resource_opts)
+    {
+        return ApiError::BadRequest(message).into_response();
+    }
+    if let Err(message) =
+        super::action_validation::validate_action_create(&state.connectors, &entry)
+    {
+        return ApiError::BadRequest(message).into_response();
     }
     let staged = match crate::v5::action_sinks::stage_action_sink(&state.connectors, &entry) {
         Ok(staged) => staged,
@@ -1174,6 +1187,9 @@ pub async fn update_action(
             map.insert("parameters".to_string(), stored.parameters.clone());
         }
         broker_config::secrets::restore_masked_secrets(&mut body, &old);
+    }
+    if let Err(message) = super::action_validation::reject_non_empty_fallback_actions(&body) {
+        return ApiError::BadRequest(message).into_response();
     }
     let mut entry = match split_action_body(&body, Some(&bare)) {
         Ok(entry) => entry,

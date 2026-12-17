@@ -796,3 +796,167 @@ async fn tr_106_nested_mix_map_and_index_paths() {
     .await;
     assert_eq!(got, json!({"v": 30}));
 }
+
+#[tokio::test]
+async fn tr_106_row_3_date_to_unix_ts_validation() {
+    assert_sel(
+        "date_to_unix_ts('second', '%H:%M:%S', '12:00:00')",
+        &json!({}),
+        Value::Null,
+    );
+    assert_sel(
+        "date_to_unix_ts('second', '%Y-%m-%d', '24-01-01')",
+        &json!({}),
+        Value::Null,
+    );
+    let sql = r#"SELECT date_to_unix_ts('second', '%Y-%m-%d', payload.s) AS ts FROM "t/#""#;
+    let got = dispatch_single("tr106-r3", sql, "t/d", br#"{"s":"2024-02-29"}"#).await;
+    assert_eq!(got, json!({"ts": 1_709_164_800}));
+}
+
+#[tokio::test]
+async fn tr_106_row_8_find_empty_pattern() {
+    assert_sel("find('hello', '')", &json!({}), json!(""));
+    assert_sel("find('hello', '', 'leading')", &json!({}), json!(""));
+    assert_sel("find('hello', '', 'trailing')", &json!({}), json!(""));
+    let sql = r#"SELECT find(payload.s, '') AS a, find(payload.s, '', 'trailing') AS b FROM "t/#""#;
+    let got = dispatch_single("tr106-r8", sql, "t/f", br#"{"s":"abc"}"#).await;
+    assert_eq!(got, json!({"a": "", "b": ""}));
+}
+
+#[tokio::test]
+async fn tr_106_row_11_coalesce_ne_list() {
+    assert_sel(
+        "coalesce_ne(payload.items)",
+        &json!({"items": [null, "", "ok", "later"]}),
+        json!("ok"),
+    );
+    assert_sel(
+        "coalesce_ne(payload.items)",
+        &json!({"items": [null, ""]}),
+        Value::Null,
+    );
+    assert_sel(
+        "coalesce_ne(payload.items)",
+        &json!({"items": []}),
+        Value::Null,
+    );
+    let sql = r#"SELECT coalesce_ne(payload.items) AS out FROM "t/#""#;
+    let got = dispatch_single("tr106-r11", sql, "t/cne", br#"{"items":[null,"","hit"]}"#).await;
+    assert_eq!(got, json!({"out": "hit"}));
+}
+
+#[tokio::test]
+async fn tr_106_row_12_coalesce_list() {
+    assert_sel(
+        "coalesce(payload.items)",
+        &json!({"items": [null, "ok", "later"]}),
+        json!("ok"),
+    );
+    assert_sel(
+        "coalesce(payload.items)",
+        &json!({"items": [null, null]}),
+        Value::Null,
+    );
+    assert_sel(
+        "coalesce(payload.items)",
+        &json!({"items": []}),
+        Value::Null,
+    );
+    assert_sel("coalesce(null, 'fallback')", &json!({}), json!("fallback"));
+    let sql = r#"SELECT coalesce(payload.items) AS out FROM "t/#""#;
+    let got = dispatch_single("tr106-r12", sql, "t/coal", br#"{"items":[null,42]}"#).await;
+    assert_eq!(got, json!({"out": 42}));
+}
+
+#[tokio::test]
+async fn tr_106_row_16_lz4_uncompress_rejects_truncation() {
+    use base64::Engine as _;
+    use std::io::Write as _;
+
+    let mut enc = lz4_flex::frame::FrameEncoder::new(Vec::new());
+    enc.write_all(b"lz4-frame-check").expect("write lz4");
+    let full = enc.finish().expect("finish lz4");
+    let full_b64 = base64::engine::general_purpose::STANDARD.encode(&full);
+    let trunc_b64 = base64::engine::general_purpose::STANDARD.encode(&full[..full.len() - 1]);
+
+    assert_sel(
+        "lz4_uncompress(payload.b)",
+        &json!({"b": trunc_b64}),
+        Value::Null,
+    );
+
+    let mut enc_nul = lz4_flex::frame::FrameEncoder::new(Vec::new());
+    enc_nul.write_all(b"hello\0").expect("write lz4 nul");
+    let full_nul = enc_nul.finish().expect("finish lz4 nul");
+    let full_nul_b64 = base64::engine::general_purpose::STANDARD.encode(&full_nul);
+    let trunc_nul_b64 =
+        base64::engine::general_purpose::STANDARD.encode(&full_nul[..full_nul.len() - 1]);
+    assert_sel(
+        "lz4_uncompress(payload.b)",
+        &json!({"b": trunc_nul_b64}),
+        Value::Null,
+    );
+    assert_sel(
+        "lz4_uncompress(payload.b)",
+        &json!({"b": full_nul_b64}),
+        json!("hello\0"),
+    );
+
+    let frame_info = lz4_flex::frame::FrameInfo::new().content_checksum(true);
+    let mut enc_ck = lz4_flex::frame::FrameEncoder::with_frame_info(frame_info, Vec::new());
+    enc_ck.write_all(b"lz4-frame-check").expect("write lz4");
+    let full_ck = enc_ck.finish().expect("finish lz4");
+    let full_ck_b64 = base64::engine::general_purpose::STANDARD.encode(&full_ck);
+    let trunc_ck_b64 =
+        base64::engine::general_purpose::STANDARD.encode(&full_ck[..full_ck.len() - 1]);
+    let mut bad_ck = full_ck.clone();
+    if let Some(last) = bad_ck.last_mut() {
+        *last ^= 0x01;
+    }
+    let bad_ck_b64 = base64::engine::general_purpose::STANDARD.encode(&bad_ck);
+    assert_sel(
+        "lz4_uncompress(payload.b)",
+        &json!({"b": trunc_ck_b64}),
+        Value::Null,
+    );
+    assert_sel(
+        "lz4_uncompress(payload.b)",
+        &json!({"b": bad_ck_b64}),
+        Value::Null,
+    );
+    assert_sel(
+        "lz4_uncompress(payload.b)",
+        &json!({"b": full_ck_b64}),
+        json!("lz4-frame-check"),
+    );
+    let sql = r#"SELECT lz4_uncompress(payload.b) AS out FROM "t/#""#;
+    let got = dispatch_single(
+        "tr106-r16",
+        sql,
+        "t/lz4",
+        serde_json::to_vec(&json!({"b": full_b64}))
+            .expect("json")
+            .as_slice(),
+    )
+    .await;
+    assert_eq!(got, json!({"out": "lz4-frame-check"}));
+}
+
+#[tokio::test]
+async fn tr_106_row_19_is_empty_json_object_string() {
+    assert_sel("is_empty(' {} ')", &json!({}), json!(true));
+    assert_sel("is_empty('{\"k\" : \"v\"}')", &json!({}), json!(false));
+    assert_sel("is_empty([])", &json!({}), json!(true));
+    assert_sel("is_empty('')", &json!({}), json!(true));
+    assert_sel("is_empty(null)", &json!({}), json!(true));
+    let sql = r#"SELECT is_empty(payload.a) AS a, is_empty(payload.b) AS b FROM "t/#""#;
+    let got = dispatch_single(
+        "tr106-r19",
+        sql,
+        "t/empty",
+        br#"{"a":"{}","b":"{\"k\":\"v\"}"}"#,
+    )
+    .await;
+    assert_eq!(got, json!({"a": true, "b": false}));
+}

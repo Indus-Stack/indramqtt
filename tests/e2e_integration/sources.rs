@@ -590,7 +590,7 @@ async fn sb17_mqtt_source_refuses_tls_and_v5_with_a_reason() {
                 "type": "mqtt",
                 "server": "mqtts://127.0.0.1:1",
             }),
-            "TLS",
+            "mqtts",
         ),
         (
             "sb17-v5",

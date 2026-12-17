@@ -460,8 +460,8 @@ fn resolve_params_secrets_in_place(
 ///
 /// Removed ids are unregistered (their sinks are held in `undo` for
 /// rollback). Added ids go through the same probe-then-register path as
-/// boot (`probe_connector_reachable` + `try_register_live_sink`): reachable
-/// targets get a live sink immediately; unreachable ones stay
+/// boot (`probe_connector_reachable_with_ssrf` + `try_register_live_sink`):
+/// reachable targets get a live sink immediately; unreachable ones stay
 /// persist-only (versioned, replayed by the boot probe) and are reported
 /// in `pending_live`. Secret references in the stored params resolve at
 /// use time; an unresolvable secret fails closed into `pending_live`.
@@ -539,7 +539,12 @@ pub(crate) async fn apply_connectors_live(
                 continue;
             }
         }
-        if !super::v5::rules::probe_connector_reachable(&params).await {
+        if !crate::v5::action_validation::probe_connector_reachable_with_ssrf(
+            &params,
+            &candidate.rule_engine.ssrf,
+        )
+        .await
+        {
             pending_live.push(entry.id.clone());
             continue;
         }
@@ -2291,6 +2296,15 @@ mod tests {
 
         let harness = Harness::start().await;
         let token = harness.login_as_admin().await;
+        let (status, body) = harness
+            .send(
+                "PUT",
+                "/api/v5/rule_engine",
+                Some(json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"]}})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, 200, "allow loopback ssrf: {body}");
         let secret_dir = unique_dir("mv01-reload-secret");
         std::fs::create_dir_all(&secret_dir).expect("secret dir");
         let secret = secret_dir.join("url");

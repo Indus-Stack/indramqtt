@@ -666,3 +666,19 @@ async fn tr_112_substr_extracts_zero_based_slices() {
     .await;
     assert_eq!(got, json!({"out": "xy"}));
 }
+
+#[tokio::test]
+async fn tr_112_row_6_unescape_bell_and_multidigit_hex() {
+    assert_sel(
+        r#"unescape('\\a\\x41\\x1f600')"#,
+        &json!({}),
+        json!("\u{0007}A\u{1f600}"),
+    );
+    assert_sel(r#"unescape('\\xG1')"#, &json!({}), Value::Null);
+    assert_sel(r#"unescape('\\x11000000')"#, &json!({}), Value::Null);
+    assert_sel(r#"unescape('\\x000000041')"#, &json!({}), Value::Null);
+
+    let sql = r#"SELECT unescape(payload.s) AS out FROM "t/#""#;
+    let got = dispatch_single("tr112-r6", sql, "t/un", br#"{"s":"\\a\\x41\\x1f600"}"#).await;
+    assert_eq!(got, json!({"out": "\u{0007}A\u{1f600}"}));
+}

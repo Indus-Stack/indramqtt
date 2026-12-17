@@ -126,6 +126,7 @@ def call(method, path, body=None):
         raw = res.read().decode()
         return res.status, (json.loads(raw) if raw else None)
 
+assert call("PUT", "/api/v5/rule_engine", {"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}})[0] == 200
 status, created = call("POST", "/api/v1/connectors", {
     "id": "docs-hook", "kind": "webhook",
     "config": {"url": f"http://127.0.0.1:{hook_port}/hook", "batch_size": 1}})
@@ -214,6 +215,15 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 mqtt_port = int(os.environ.get("MQTT_PORT", "1883"))
 api_port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{api_port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 
 def call(method, path, body=None):
     req = urllib.request.Request(

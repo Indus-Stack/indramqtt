@@ -13,14 +13,14 @@ describe('connector catalogue tests', () => {
     );
   });
 
-  it('verifies connectors.json has exactly 50 entries and valid schema', () => {
+  it('verifies connectors.json has exactly 51 entries and valid schema', () => {
     const jsonPath = path.resolve('src/data/connectors.json');
     assert.ok(existsSync(jsonPath), 'connectors.json must exist');
 
     const raw = readFileSync(jsonPath, 'utf8');
     const data = JSON.parse(raw);
 
-    assert.equal(data.length, 50, 'catalogue must have exactly 50 entries');
+    assert.equal(data.length, 51, 'catalogue must have exactly 51 entries');
 
     const repoRoot = path.resolve('..');
     const connectorsDir = path.join(repoRoot, 'docs', 'connectors');

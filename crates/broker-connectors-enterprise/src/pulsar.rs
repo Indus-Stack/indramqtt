@@ -6,9 +6,9 @@
 //! custom properties (`mqtt_topic` / `mqtt_qos` always injected).
 //!
 //! The production write path runs on the maintained `pulsar` driver
-//! ([`DriverPulsarTransport`] below): binary protocol through the
-//! driver client (no auth against standalone; token auth stays
-//! unqualified, see below).
+//! ([`DriverPulsarTransport`] below). It speaks the binary protocol,
+//! supports `none` and `token` authentication, and caches up to 128
+//! producers per transport.
 //!
 //! The codec is a clean-room subset of the Pulsar binary protocol:
 //! `[totalSize u32][commandSize u32][Command][0x0E01][CRC32C][metaSize
@@ -87,10 +87,6 @@ fn default_max_backoff_ms() -> Option<u64> {
 fn default_strategy() -> String {
     "random".to_string()
 }
-
-/// One short TCP handshake per publish bounds the down check to 1 s.
-// A closed listener fails closed even when an old connection still lives.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
 fn is_tenant_segment(value: &str) -> bool {
     !value.is_empty()
@@ -848,27 +844,20 @@ fn map_driver_error(context: &str, error: pulsar::Error) -> ConnectorError {
 
 /// Production transport on the maintained `pulsar` driver.
 ///
-/// The client is created lazily on first publish and cached; the
-/// driver dials on first use. Creation validates our config only,
-/// so management-plane validation stays offline-safe: creating the
-/// sink never touches the network. Each `produce` call builds one
-/// producer for its topic and drops it after the batch, so the
-/// transport caches one client and no per-topic state: nothing
-/// accumulates on the publish path.
+/// The transport builds the client on first publish and caches up to
+/// 128 per-topic producers with LRU eviction. Token authentication uses
+/// the driver token provider. Sink creation validates offline only.
 pub struct DriverPulsarTransport {
     config: PulsarSinkConfig,
-    client: tokio::sync::Mutex<Option<pulsar::Pulsar<pulsar::TokioExecutor>>>,
-    probe_target: String,
+    pool: tokio::sync::Mutex<Option<Arc<crate::pulsar_pool::PulsarClientPool>>>,
 }
 
 impl DriverPulsarTransport {
     pub fn new(config: &PulsarSinkConfig) -> Result<Self> {
         config.validate()?;
-        let endpoint = parse_service_url(&config.service_url)?;
         Ok(Self {
             config: config.clone(),
-            client: tokio::sync::Mutex::new(None),
-            probe_target: format!("{}:{}", endpoint.host, endpoint.port),
+            pool: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -876,69 +865,30 @@ impl DriverPulsarTransport {
         &self.config
     }
 
-    async fn client(&self) -> Result<pulsar::Pulsar<pulsar::TokioExecutor>> {
-        let mut guard = self.client.lock().await;
-        if let Some(client) = guard.clone() {
-            // Probe the listener before reusing the cached client. A
-            // refused port clears the cache and fails closed, so the
-            // action counts one failed forward.
-            let reachable = tokio::time::timeout(
-                PROBE_TIMEOUT,
-                tokio::net::TcpStream::connect(&self.probe_target),
-            )
-            .await
-            .ok()
-            .and_then(|result| result.ok())
-            .is_some();
-            if !reachable {
-                *guard = None;
-                return Err(ConnectorError::Connection(format!(
-                    "pulsar server unreachable: {}",
-                    self.probe_target
-                )));
-            }
-            return Ok(client);
+    async fn pool(&self) -> Result<Arc<crate::pulsar_pool::PulsarClientPool>> {
+        let mut guard = self.pool.lock().await;
+        if let Some(pool) = guard.as_ref() {
+            return Ok(Arc::clone(pool));
         }
-        // Reason: the driver speaks `pulsar://` only. An `http(s)://`
-        // address names the admin entry, not the binary entry, so it
-        // fails closed here instead of dialing the wrong port.
-        let url = self.config.service_url.clone();
-        if !url.starts_with("pulsar://") && !url.starts_with("pulsar+ssl://") {
-            return Err(ConnectorError::Dispatch(format!(
-                "pulsar driver needs a pulsar:// service_url, got {url:?}"
-            )));
-        }
-        let builder = pulsar::Pulsar::builder(url.as_str(), pulsar::TokioExecutor);
-        // Reason: token auth against a secured server stays
-        // unqualified (see the test docs), so the driver refuses a
-        // token here instead of sending a token the server may
-        // ignore. TODO(parity): wire the driver token
-        // authenticator once a secured server is available.
-        if let PulsarAuth::Token { .. } = &self.config.auth {
-            return Err(ConnectorError::Dispatch(
-                "pulsar driver token auth is not qualified yet; use no auth".to_string(),
-            ));
-        }
-        // Bound the broker handshake with the configured timeout, so a
-        // downed server fails closed instead of hanging the send path.
-        let build_timeout = self.config.timeout();
-        let client = tokio::time::timeout(build_timeout, builder.build())
-            .await
-            .map_err(|_| {
-                ConnectorError::Connection(format!(
-                    "pulsar driver connect timed out after {build_timeout:?}"
-                ))
-            })?
-            .map_err(|e| map_driver_error("connect", e))?;
-        *guard = Some(client.clone());
-        Ok(client)
+        let client = crate::pulsar_pool::build_authenticated_client(&self.config).await?;
+        let pool = Arc::new(crate::pulsar_pool::PulsarClientPool::with_timeout(
+            client,
+            self.config.timeout(),
+        ));
+        *guard = Some(Arc::clone(&pool));
+        Ok(pool)
     }
 
-    /// Drop the cached driver client so the next publish redials
-    /// with the current configuration.
+    async fn clear_pool(&self) {
+        if let Some(pool) = self.pool.lock().await.take() {
+            pool.clear().await;
+        }
+    }
+
+    /// Drop the cached client and producers so the next publish redials.
     pub async fn reconnect(&self) -> Result<()> {
-        *self.client.lock().await = None;
-        self.client().await.map(|_| ())
+        self.clear_pool().await;
+        Ok(())
     }
 }
 
@@ -948,36 +898,46 @@ impl PulsarTransport for DriverPulsarTransport {
         if batch.is_empty() {
             return Ok(());
         }
-        let client = self.client().await?;
+        let pool = self.pool().await?;
         let timeout = self.config.timeout();
-        // Bound the producer handshake with the send timeout, so a
-        // downed server fails closed instead of hanging the send path.
-        let mut producer =
-            tokio::time::timeout(timeout, client.producer().with_topic(topic_path).build())
-                .await
-                .map_err(|_| {
-                    ConnectorError::Connection(format!(
-                        "pulsar driver producer timed out after {timeout:?}"
-                    ))
-                })?
-                .map_err(|e| map_driver_error("producer", e))?;
+        let producer = match pool.get_or_create_producer(topic_path).await {
+            Ok(producer) => producer,
+            Err(err) => {
+                self.clear_pool().await;
+                return Err(err);
+            }
+        };
         for message in &batch {
+            let producer = Arc::clone(&producer);
             let send = async {
-                producer
+                let receipt = producer
+                    .lock()
+                    .await
                     .send_non_blocking(QualSend {
                         payload: message.payload.clone(),
                         properties: message.properties.iter().cloned().collect(),
                         partition_key: message.partition_key.clone(),
                         event_time: Some(message.event_time_ms),
                     })
-                    .await
-                    .map_err(|e| map_driver_error("send", e))?
-                    .await
-                    .map_err(|e| map_driver_error("send", e))
+                    .await?;
+                receipt.await
             };
-            tokio::time::timeout(timeout, send).await.map_err(|_| {
-                ConnectorError::Connection("pulsar driver send timed out".to_string())
-            })??;
+            match tokio::time::timeout(timeout, send).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => {
+                    pool.evict_producer(topic_path).await;
+                    if crate::pulsar_pool::is_transport_error(&err) {
+                        self.clear_pool().await;
+                    }
+                    return Err(map_driver_error("send", err));
+                }
+                Err(_) => {
+                    self.clear_pool().await;
+                    return Err(ConnectorError::Connection(
+                        "pulsar driver send timed out".to_string(),
+                    ));
+                }
+            }
         }
         Ok(())
     }

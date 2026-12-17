@@ -448,22 +448,40 @@ fn latency_histogram_memory_is_constant() {
 
 #[test]
 fn test_idle_broker_memory_baseline() {
+    // Reason: keep Router stack footprint under one 4 KiB memory page.
+    const MAX_IDLE_ROUTER_STACK_BYTES: usize = 4_096;
+    // Reason: cap idle test-runner RSS at 512 MiB to catch unexpected heap bloat.
+    const MAX_IDLE_BROKER_RSS_KIB: usize = 512 * 1024;
+
     let router = Router::new();
     let engine = RuleEngine::new(1024, BackpressurePolicy::DropOldest);
     black_box(&router);
     black_box(&engine);
 
-    // On Linux systems with procfs, verify actual RSS is minimal
+    assert!(
+        std::mem::size_of::<Router>() <= MAX_IDLE_ROUTER_STACK_BYTES,
+        "Router stack size {} exceeds {}",
+        std::mem::size_of::<Router>(),
+        MAX_IDLE_ROUTER_STACK_BYTES
+    );
+    assert!(engine.list_rules().is_empty());
+
+    // On Linux systems with procfs, verify actual RSS stays within the ceiling.
     #[cfg(target_os = "linux")]
     {
-        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
-            let parts: Vec<&str> = statm.split_whitespace().collect();
-            if parts.len() >= 2 {
-                if let Ok(resident_pages) = parts[1].parse::<usize>() {
-                    let rss_kb = (resident_pages * 4096) / 1024;
-                    println!("Measured test runner process RSS: {rss_kb} KB");
-                }
-            }
-        }
+        let statm =
+            std::fs::read_to_string("/proc/self/statm").expect("read /proc/self/statm on Linux");
+        let resident_pages: usize = statm
+            .split_whitespace()
+            .nth(1)
+            .expect("resident page count column in /proc/self/statm")
+            .parse()
+            .expect("parse resident page count");
+        let rss_kib = (resident_pages * 4096) / 1024;
+        assert!(rss_kib > 0, "expected positive RSS in KiB");
+        assert!(
+            rss_kib <= MAX_IDLE_BROKER_RSS_KIB,
+            "idle RSS {rss_kib} KiB exceeds {MAX_IDLE_BROKER_RSS_KIB} KiB"
+        );
     }
 }

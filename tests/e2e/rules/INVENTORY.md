@@ -4,7 +4,7 @@ Generated from `crates/broker-rules` by `tools/rule_inventory.py`. Do not edit b
 
 - Clauses: 17
 - Operators: 27
-- Functions: 193
+- Functions: 194
 - Actions: 5
 - Events: 11
 
@@ -284,4 +284,5 @@ Generated from `crates/broker-rules` by `tools/rule_inventory.py`. Do not edit b
 | `div(...)` | `any...` | new | stdlib |
 | `spb_decode(...)` | `any...` | new | stdlib |
 | `spb_encode(...)` | `any...` | new | stdlib |
+| `sprintf(...)` | `any...` | new | stdlib |
 | `topic_match(...)` | `any...` | new | stdlib |

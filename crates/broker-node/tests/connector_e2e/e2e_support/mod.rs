@@ -880,7 +880,7 @@ impl TestBroker {
             let _ = std::fs::remove_dir_all(&config_dir);
             return Err(error);
         }
-        Ok(Self {
+        let broker = Self {
             child,
             mqtt_port,
             api_port,
@@ -892,7 +892,21 @@ impl TestBroker {
                 .collect(),
             http: reqwest::Client::new(),
             api_key: API_KEY.to_string(),
-        })
+        };
+        let (status, body) = broker
+            .api(
+                reqwest::Method::PUT,
+                "/api/v5/rule_engine",
+                serde_json::json!({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}),
+            )
+            .await;
+        if status != 200 {
+            return Err((
+                false,
+                format!("PUT /api/v5/rule_engine failed ({status}): {body}"),
+            ));
+        }
+        Ok(broker)
     }
 
     async fn wait_until_ready(

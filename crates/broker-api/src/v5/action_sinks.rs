@@ -30,12 +30,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use broker_connectors::{Sink, SinkBatchItem, SinkHealth};
+use broker_connectors::{Sink, SinkHealth};
 use broker_protocol::{QoS, Topic};
 use broker_rules::ActionMetrics;
 use bytes::Bytes;
 
 use super::actions::{ActionRecord, ActionStore, ActionWiring};
+use super::pulsar_auth::parse_pulsar_action_auth;
 use super::rules::ConnectorStore;
 
 /// Default batch size from the reference action resource options. Reason:
@@ -200,14 +201,13 @@ const MV03B_OCI_BACKOFF_MAX_MS: u64 = 2_000;
 /// fake reports twelve partitions in Metadata, and the driver hashes
 /// with this count when broker Metadata is unavailable.
 #[cfg(any(feature = "kafka", feature = "confluent"))]
-const MV03A_DEFAULT_PARTITIONS: u32 = 12;
 /// Message-broker batch ceiling. Reason: one Kafka batch caps at
 /// 1 MiB in the reference producer buffer.
 #[cfg(any(feature = "kafka", feature = "confluent", feature = "rabbitmq"))]
-const MV03A_BATCH_MAX_BYTES: usize = 1_048_576;
+pub(super) const MV03A_BATCH_MAX_BYTES: usize = 1_048_576;
 /// Message-broker rows per send. Reason: one row per send keeps the
 /// runtime in charge of batching (RO-01).
-const MV03A_BATCH_SIZE_ONE: usize = 1;
+pub(super) const MV03A_BATCH_SIZE_ONE: usize = 1;
 /// Message-broker batch bytes for Pulsar. Reason: the Pulsar driver
 /// defaults one batch to 2 MiB.
 const MV03A_PULSAR_BATCH_BYTES: usize = 2_097_152;
@@ -228,7 +228,7 @@ const MV03A_BACKOFF_MAX_MS: u64 = 2_000;
 const MV03A_MAX_INFLIGHT: usize = 1_000;
 /// Message-broker proxy buffer rows. Reason: 1024 rows cap the memory
 /// the proxy client holds while the runtime owns batching (RO-01).
-const MV03A_PROXY_BUFFER_ROWS: usize = 1_024;
+pub(super) const MV03A_PROXY_BUFFER_ROWS: usize = 1_024;
 /// MQTT bridge keep-alive. Reason: the reference connector_mqtt
 /// defaults keepalive to 160 s.
 const MV03A_MQTT_KEEPALIVE_SECS: u16 = 160;
@@ -249,6 +249,11 @@ pub(crate) enum ActionQueryMode {
     /// A send flushes the partial batch before it returns.
     Sync,
 }
+
+/// Upper bound for action `batch_size`. Reason: caps per-flush batch memory.
+const MAX_ACTION_BATCH_SIZE: usize = 10_000;
+/// Upper bound for action `inflight_window`. Reason: matches MQTT 16-bit packet-id space.
+const MAX_ACTION_INFLIGHT_WINDOW: usize = 65_535;
 
 /// Parsed and validated `resource_opts` of one action. The action runtime
 /// owns these values; the management store keeps the raw object so a read
@@ -309,7 +314,9 @@ impl ActionResourceOpts {
         }
         for (key, value) in obj {
             match key.as_str() {
-                "batch_size" => opts.batch_size = parse_usize(id, key, value, 1, usize::MAX)?,
+                "batch_size" => {
+                    opts.batch_size = parse_usize(id, key, value, 1, MAX_ACTION_BATCH_SIZE)?
+                }
                 "batch_time" => {
                     opts.batch_time = parse_duration(id, key, value)?.ok_or_else(|| {
                         format!(
@@ -320,7 +327,7 @@ impl ActionResourceOpts {
                 "batch_timeout_ms" => {}
                 "inflight_window" => {
                     opts.inflight_window =
-                        parse_usize(id, key, value, 1, tokio::sync::Semaphore::MAX_PERMITS)?
+                        parse_usize(id, key, value, 1, MAX_ACTION_INFLIGHT_WINDOW)?
                 }
                 "max_buffer_bytes" => {
                     let bytes = parse_bytes(id, key, value)?;
@@ -586,7 +593,7 @@ pub(crate) fn canonical_action_kind(kind: &str) -> &str {
         "dynamo" | "ddb" => "dynamodb",
         "rabbit" | "amqp" => "rabbitmq",
         "bq" | "gbq" => "bigquery",
-        "snowflake_streaming" | "snowflake_aggregated" => "snowflake",
+        "snowflake_streaming" => "snowflake",
         "ots" => "tablestore",
         "delta_lake" => "databricks",
         "opcua" => "opc_ua",
@@ -710,11 +717,12 @@ pub(crate) fn action_targets_connector(
 }
 
 /// One message waiting in an action buffer.
-struct QueuedMessage {
-    topic: Topic,
-    payload: Bytes,
-    qos: QoS,
+pub(super) struct QueuedMessage {
+    pub(super) topic: Topic,
+    pub(super) payload: Bytes,
+    pub(super) qos: QoS,
     enqueued: Instant,
+    pub(super) rule_counters: Option<broker_rules::action_counters::RuleActionCounters>,
 }
 
 /// Bounded FIFO buffer of one action runtime.
@@ -722,6 +730,7 @@ struct QueuedMessage {
 struct RuntimeBuffer {
     rows: VecDeque<QueuedMessage>,
     bytes: usize,
+    deferred: Arc<super::action_metrics_sync::DeferredInnerCounters>,
 }
 
 /// Per-row byte overhead counted in `max_buffer_bytes`. Reason: each queued
@@ -926,9 +935,15 @@ async fn run_health_worker(
             break;
         };
         let ssrf = (current.ssrf_reader)();
-        current
-            .health
-            .record(probe_target_with_ssrf(&target, timeout, &ssrf).await);
+        let result = probe_target_with_ssrf(&target, timeout, &ssrf).await;
+        // Sinks that run their own authenticated probe (e.g. influxdb)
+        // delegate after the TCP dial succeeds.
+        let result = if result.is_ok() && current.inner.kind() == "influxdb" {
+            current.inner.probe().await
+        } else {
+            result
+        };
+        current.health.record(result);
     }
 }
 
@@ -948,11 +963,7 @@ async fn probe_target_with_ssrf(
     broker_rules::ssrf_guard::validate_probe_target(target, ssrf)?;
     let dial = broker_rules::ssrf_guard::probe_dial_target(target);
     let limit = timeout.unwrap_or(Duration::from_secs(5));
-    match tokio::time::timeout(limit, tokio::net::TcpStream::connect(&dial)).await {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(e)) => Err(format!("connection refused: {e}")),
-        Err(_) => Err("health check timed out".to_string()),
-    }
+    broker_connectors::http_ssrf::probe_tcp_dial(&dial, limit, ssrf).await
 }
 
 async fn run_flush_worker(
@@ -968,6 +979,9 @@ async fn run_flush_worker(
             _ = ticker.tick() => {
                 let Some(state) = state.upgrade() else { break };
                 let _ = state.flush_pending(false).await;
+                if let Err(error) = state.deferred().flush_if_pending(state.inner.as_ref(), &state.metrics).await {
+                    tracing::warn!(error = %error, "action periodic inner flush failed");
+                }
             }
             message = receiver.recv() => {
                 if message.is_none() {
@@ -981,6 +995,11 @@ async fn run_flush_worker(
 }
 
 impl ActionRuntimeState {
+    fn deferred(&self) -> Arc<super::action_metrics_sync::DeferredInnerCounters> {
+        let buf = self.buffer.lock().unwrap_or_else(|p| p.into_inner());
+        Arc::clone(&buf.deferred)
+    }
+
     /// Move ready rows out of the buffer and send them. `force_all` sends a
     /// partial batch (the sync mode and the zero-time mode use it); without
     /// it only a full or stale batch moves.
@@ -1072,6 +1091,9 @@ impl ActionRuntimeState {
             return 0;
         }
         let count = buffer.len() as u64;
+        super::action_metrics_sync::record_discarded_iter(
+            buffer.rows.iter().map(|row| row.rule_counters.as_ref()),
+        );
         buffer.rows.clear();
         buffer.bytes = 0;
         sub_saturating(&self.metrics.queuing, count);
@@ -1101,6 +1123,7 @@ impl ActionRuntimeState {
                     .request_ttl
                     .is_some_and(|ttl| row.enqueued.elapsed() >= ttl);
                 if expired_now {
+                    super::action_metrics_sync::record_discarded(row.rule_counters.as_ref());
                     self.metrics.dropped.fetch_add(1, Ordering::Relaxed);
                     self.metrics.dropped_other.fetch_add(1, Ordering::Relaxed);
                 } else {
@@ -1117,6 +1140,11 @@ impl ActionRuntimeState {
             let permit = match Arc::clone(&self.inflight).acquire_owned().await {
                 Ok(permit) => permit,
                 Err(_) => {
+                    super::action_metrics_sync::record_discarded_iter(
+                        live.iter()
+                            .chain(batch.iter())
+                            .map(|row| row.rule_counters.as_ref()),
+                    );
                     // Rows in `live` were already taken off `queuing` when drained into `chunk`.
                     sub_saturating(&self.metrics.queuing, batch.len() as u64);
                     let remaining = (live.len() + batch.len()) as u64;
@@ -1135,6 +1163,7 @@ impl ActionRuntimeState {
             if let Some(ttl) = self.opts.request_ttl {
                 live.retain(|row| {
                     if row.enqueued.elapsed() >= ttl {
+                        super::action_metrics_sync::record_discarded(row.rule_counters.as_ref());
                         self.metrics.dropped.fetch_add(1, Ordering::Relaxed);
                         self.metrics.dropped_other.fetch_add(1, Ordering::Relaxed);
                         false
@@ -1147,29 +1176,23 @@ impl ActionRuntimeState {
                     continue;
                 }
             }
-            let live: Vec<SinkBatchItem> = live
-                .into_iter()
-                .map(|row| SinkBatchItem {
-                    topic: row.topic,
-                    payload: row.payload,
-                    qos: row.qos,
-                })
-                .collect();
+            let (live, live_counters) = super::action_metrics_sync::split_batch(live);
             let state = Arc::clone(self);
             tasks.spawn(async move {
                 let _permit = permit;
                 let rows = live.len() as u64;
                 state.metrics.inflight.fetch_add(rows, Ordering::Relaxed);
-                let outcome = state.inner.send_batch(&live).await;
+                let outcome = state
+                    .deferred()
+                    .send_and_settle(
+                        state.inner.as_ref(),
+                        &live,
+                        live_counters,
+                        state.opts.batch_size > 1,
+                        &state.metrics,
+                    )
+                    .await;
                 sub_saturating(&state.metrics.inflight, rows);
-                match &outcome {
-                    Ok(()) => {
-                        state.metrics.success.fetch_add(rows, Ordering::Relaxed);
-                    }
-                    Err(_) => {
-                        state.metrics.failed.fetch_add(rows, Ordering::Relaxed);
-                    }
-                }
                 outcome.err()
             });
         }
@@ -1200,32 +1223,38 @@ impl ActionRuntimeState {
 
 impl Drop for ActionRuntimeState {
     fn drop(&mut self) {
-        // Backstop: rows that still wait at drop count as dropped. An
-        // explicit discard before a swap empties the queue first, so this
-        // adds nothing on the replace paths.
-        let mut buffer = self
-            .buffer
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if buffer.is_empty() {
-            return;
+        // Count queued and inner-buffered rows as dropped when the runtime drops.
+        let (rows, deferred) = {
+            let mut buf = self.buffer.lock().unwrap_or_else(|p| p.into_inner());
+            buf.bytes = 0;
+            (std::mem::take(&mut buf.rows), Arc::clone(&buf.deferred))
+        };
+        let count = rows.len() as u64;
+        if count > 0 {
+            super::action_metrics_sync::record_discarded_iter(
+                rows.iter().map(|row| row.rule_counters.as_ref()),
+            );
+            sub_saturating(&self.metrics.queuing, count);
+            self.metrics.dropped.fetch_add(count, Ordering::Relaxed);
+            self.metrics
+                .dropped_other
+                .fetch_add(count, Ordering::Relaxed);
         }
-        let count = buffer.len() as u64;
-        buffer.rows.clear();
-        buffer.bytes = 0;
-        drop(buffer);
-        sub_saturating(&self.metrics.queuing, count);
-        self.metrics.dropped.fetch_add(count, Ordering::Relaxed);
-        self.metrics
-            .dropped_other
-            .fetch_add(count, Ordering::Relaxed);
+        deferred.drop_remaining(&self.metrics);
     }
 }
 
 #[async_trait::async_trait]
 impl Sink for ActionRuntimeSink {
     async fn flush(&self) -> broker_connectors::Result<()> {
-        self.state.flush_pending(true).await
+        let pending_err = self.state.flush_pending(true).await.err();
+        let inner_err = self
+            .state
+            .deferred()
+            .flush_inner(self.state.inner.as_ref(), &self.state.metrics)
+            .await
+            .err();
+        pending_err.or(inner_err).map_or(Ok(()), Err)
     }
 
     async fn probe(&self) -> std::result::Result<(), String> {
@@ -1237,6 +1266,14 @@ impl Sink for ActionRuntimeSink {
         };
         let ssrf = (self.state.ssrf_reader)();
         let result = probe_target_with_ssrf(target, self.state.health_timeout, &ssrf).await;
+        // Sinks that run their own authenticated probe (e.g. influxdb)
+        // delegate after the TCP dial succeeds so the management read path
+        // sees the real target state, not just reachability.
+        let result = if result.is_ok() && self.state.inner.kind() == "influxdb" {
+            self.state.inner.probe().await
+        } else {
+            result
+        };
         self.state.health.record(result.clone());
         result
     }
@@ -1248,6 +1285,7 @@ impl Sink for ActionRuntimeSink {
         qos: QoS,
     ) -> broker_connectors::Result<()> {
         let now = Instant::now();
+        let rule_counters = super::action_metrics_sync::claim_current_rule_counters();
         let size = row_footprint(topic, payload);
         let mut overflowed = false;
         let mut expired = false;
@@ -1274,6 +1312,7 @@ impl Sink for ActionRuntimeSink {
                 let Some(row) = buffer.rows.pop_front() else {
                     break;
                 };
+                super::action_metrics_sync::record_discarded(row.rule_counters.as_ref());
                 buffer.bytes = buffer
                     .bytes
                     .saturating_sub(row_footprint(&row.topic, &row.payload));
@@ -1290,12 +1329,14 @@ impl Sink for ActionRuntimeSink {
                 payload: payload.clone(),
                 qos,
                 enqueued: now,
+                rule_counters: rule_counters.clone(),
             });
             self.state.metrics.queuing.fetch_add(1, Ordering::Relaxed);
         }
         self.state.metrics.matched.fetch_add(1, Ordering::Relaxed);
         self.state.metrics.total.fetch_add(1, Ordering::Relaxed);
         if overflowed {
+            super::action_metrics_sync::record_discarded(rule_counters.as_ref());
             self.state.metrics.dropped.fetch_add(1, Ordering::Relaxed);
             self.state
                 .metrics
@@ -1304,6 +1345,7 @@ impl Sink for ActionRuntimeSink {
             return Ok(());
         }
         if expired {
+            super::action_metrics_sync::record_discarded(rule_counters.as_ref());
             self.state.metrics.dropped.fetch_add(1, Ordering::Relaxed);
             self.state
                 .metrics
@@ -1478,7 +1520,9 @@ pub(crate) fn stage_action_sink(
         });
     };
     required_action_parameters(record)?;
-    let sink = build_action_sink_with_dir(record, &doc, &resource_opts, &connectors.data_dir())?;
+    let ssrf = connectors.ssrf();
+    let sink =
+        build_action_sink_with_dir(record, &doc, &resource_opts, &connectors.data_dir(), &ssrf)?;
     let has_sink = sink.is_some();
     // A console sink logs locally and dials no target. It keeps no
     // health target, so it never reports the connector target state.
@@ -1515,7 +1559,13 @@ pub(crate) fn build_action_sink(
     connector_doc: &serde_json::Value,
     opts: &ActionResourceOpts,
 ) -> Result<Option<Arc<dyn broker_connectors::Sink>>, String> {
-    build_action_sink_with_dir(record, connector_doc, opts, std::path::Path::new("./data"))
+    build_action_sink_with_dir(
+        record,
+        connector_doc,
+        opts,
+        std::path::Path::new("./data"),
+        &broker_config::SsrfConf::default(),
+    )
 }
 
 /// Build one action sink inside `data_dir`. Only `disk_log` uses the
@@ -1525,6 +1575,7 @@ pub(crate) fn build_action_sink_with_dir(
     connector_doc: &serde_json::Value,
     opts: &ActionResourceOpts,
     data_dir: &std::path::Path,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Option<Arc<dyn broker_connectors::Sink>>, String> {
     match canonical_action_kind(record.action_type.as_str()) {
         "pgsql" => build_pgsql_sink(record, connector_doc, opts).map(Some),
@@ -1534,23 +1585,25 @@ pub(crate) fn build_action_sink_with_dir(
         "alloydb" => build_pg_family_sink("alloydb", record, connector_doc).map(Some),
         "cockroachdb" => build_pg_family_sink("cockroachdb", record, connector_doc).map(Some),
         "redshift" => build_pg_family_sink("redshift", record, connector_doc).map(Some),
-        "webhook" | "http" => build_webhook_sink(record, connector_doc, opts).map(Some),
-        "clickhouse" => build_clickhouse_sink(record, connector_doc).map(Some),
-        "influxdb" => build_influxdb_sink(record, connector_doc).map(Some),
-        "greptimedb" => build_greptimedb_sink(record, connector_doc).map(Some),
+        "webhook" | "http" => build_webhook_sink(record, connector_doc, opts, ssrf).map(Some),
+        "clickhouse" => build_clickhouse_sink(record, connector_doc, ssrf).map(Some),
+        "influxdb" => build_influxdb_sink(record, connector_doc, ssrf).map(Some),
+        "greptimedb" => build_greptimedb_sink(record, connector_doc, ssrf).map(Some),
         "opentsdb" => build_opentsdb_sink(record, connector_doc).map(Some),
         "tdengine" => build_tdengine_sink(record, connector_doc).map(Some),
         "iotdb" => build_iotdb_sink(record, connector_doc).map(Some),
         "doris" => build_doris_sink(record, connector_doc).map(Some),
         "datalayers" => build_datalayers_sink(record, connector_doc).map(Some),
-        "timestream" => build_timestream_sink(record, connector_doc).map(Some),
+        "timestream" => build_timestream_sink(record, connector_doc)
+            .map(|sink| Some(sink as Arc<dyn broker_connectors::Sink>)),
         "cassandra" => build_cassandra_sink(record, connector_doc).map(Some),
         "mongodb" => build_mongodb_sink(record, connector_doc).map(Some),
         "couchbase" => build_couchbase_sink(record, connector_doc).map(Some),
         "elasticsearch" => build_elasticsearch_sink(record, connector_doc).map(Some),
         "s3" => build_s3_object_sink(record, connector_doc, opts).map(Some),
         "azure_blob" => build_azure_blob_sink(record, connector_doc, opts).map(Some),
-        "dynamodb" => build_dynamodb_action_sink(record, connector_doc, opts).map(Some),
+        "dynamodb" => build_dynamodb_sink(record, connector_doc)
+            .map(|s| Some(s as Arc<dyn broker_connectors::Sink>)),
         "rabbitmq" => build_rabbitmq_sink(record, connector_doc).map(Some),
         "bigquery" => build_bigquery_sink(record, connector_doc, opts).map(Some),
         "disk_log" => build_disk_log_action_sink_with_dir(record, connector_doc, data_dir, opts)
@@ -1609,7 +1662,10 @@ fn first_string<'a>(
 /// `parameters` object first, the legacy flat extras (`params`) as
 /// fallback. `None` when absent from both (an empty value reads as
 /// unconfigured, never as a target).
-fn param_value<'a>(record: &'a ActionRecord, key: &str) -> Option<&'a serde_json::Value> {
+pub(super) fn param_value<'a>(
+    record: &'a ActionRecord,
+    key: &str,
+) -> Option<&'a serde_json::Value> {
     record
         .parameters
         .get(key)
@@ -1620,7 +1676,7 @@ fn param_value<'a>(record: &'a ActionRecord, key: &str) -> Option<&'a serde_json
 
 /// Read one string parameter of the action record. `None` when absent
 /// or blank (an empty value reads as unconfigured, never as a target).
-fn param_string(record: &ActionRecord, key: &str) -> Option<String> {
+pub(super) fn param_string(record: &ActionRecord, key: &str) -> Option<String> {
     param_value(record, key)
         .and_then(|v| v.as_str())
         .map(str::trim)
@@ -1668,7 +1724,7 @@ fn is_non_empty_string_list(value: &serde_json::Value) -> bool {
 
 /// Read one string field of the reference `message` object of the
 /// action record. `None` when the object or the field is absent.
-fn param_message_field(record: &ActionRecord, key: &str) -> Option<String> {
+pub(super) fn param_message_field(record: &ActionRecord, key: &str) -> Option<String> {
     for source in [&record.parameters, &record.params] {
         if let Some(text) = source
             .get("message")
@@ -1791,10 +1847,10 @@ pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), St
         }
         "timestream" => {
             if let Some(precision) = param_string(record, "precision") {
-                if !["ms", "us", "ns"].contains(&precision.as_str()) {
+                if !super::action_validation::is_valid_timestream_precision(&precision) {
                     return Err(bad(
                         "precision",
-                        format!("must be one of ms, us, ns: the driver has no second resolution ({precision:?})"),
+                        format!("must be one of s, ms, us, ns ({precision:?})"),
                     ));
                 }
             }
@@ -1946,27 +2002,7 @@ pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), St
             }
         }
         "tablestore" => {
-            for field in ["table_name", "measurement"] {
-                if param_string(record, field).is_none() {
-                    return Err(format!(
-                        "action {:?} is missing required field: {field} (field `parameters.{field}`)",
-                        record.id
-                    ));
-                }
-            }
-            if let Some(fields) = param_value(record, "fields") {
-                if !fields.as_array().is_some_and(|items| !items.is_empty()) {
-                    return Err(bad(
-                        "fields",
-                        "must be a non-empty list of {column, value} objects".to_string(),
-                    ));
-                }
-            } else {
-                return Err(format!(
-                    "action {:?} is missing required field: fields (field `parameters.fields`)",
-                    record.id
-                ));
-            }
+            super::tablestore_builder::validate_tablestore_parameters(record)?;
         }
         "elasticsearch" => {
             let action = param_string(record, "action").ok_or_else(|| {
@@ -2136,13 +2172,8 @@ pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), St
                 }
             }
             if let Some(compression) = param_string(record, "compression") {
-                if compression != "no_compression" {
-                    return Err(bad(
-                        "compression",
-                        "only no_compression is supported: the driver sends uncompressed"
-                            .to_string(),
-                    ));
-                }
+                broker_connectors::KafkaCompression::parse(&compression)
+                    .map_err(|err| bad("compression", err.to_string()))?;
             }
         }
         "rabbitmq" => {
@@ -2183,14 +2214,10 @@ pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), St
                 }
             }
             if let Some(props) = param_value(record, "properties_template") {
-                let empty = props.as_array().is_some_and(|items| items.is_empty());
-                if !empty {
-                    return Err(bad(
-                        "properties_template",
-                        "only the empty list is supported: the broker sets content type, delivery mode and timestamp"
-                            .to_string(),
-                    ));
-                }
+                super::object_storage_batch::parse_rabbitmq_properties_template(
+                    props,
+                    &format!("action {:?}", record.id),
+                )?;
             }
             // Confirmation tuning belongs to the driver call, which
             // always awaits the broker ack. A present value is refused
@@ -2308,13 +2335,8 @@ pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), St
                 }
             }
             if let Some(compression) = param_string(record, "compression") {
-                if compression != "no_compression" {
-                    return Err(bad(
-                        "compression",
-                        "only no_compression is supported: the driver sends uncompressed"
-                            .to_string(),
-                    ));
-                }
+                broker_connectors::KafkaCompression::parse(&compression)
+                    .map_err(|err| bad("compression", err.to_string()))?;
             }
         }
         "rocketmq" => {
@@ -2418,7 +2440,7 @@ fn clean_server(server: &str) -> String {
 pub(crate) fn build_pgsql_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
-    _opts: &ActionResourceOpts,
+    opts: &ActionResourceOpts,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     let connector = record.connector.trim().to_string();
     let named = |field: &str| {
@@ -2465,7 +2487,17 @@ pub(crate) fn build_pgsql_sink(
     if host.is_empty() {
         return Err(named("server"));
     }
-    let use_tls = pgsql_tls_enabled(connector_doc, &connector, &record.id)?;
+    let tls = crate::v5::tls_parse::parse_ssl_client_options(
+        connector_doc,
+        None,
+        &format!("connector {connector:?} (action {:?})", record.id),
+    )?;
+    super::action_validation::reject_pgsql_unimplemented_fields(
+        &record.id,
+        &connector,
+        connector_doc,
+    )?;
+    let use_tls = tls.as_ref().is_some_and(|t| t.enable);
     let sql = param_string(record, "sql").ok_or_else(|| {
         format!(
             "action {:?} is missing required field: sql (field `parameters.sql`)",
@@ -2477,10 +2509,14 @@ pub(crate) fn build_pgsql_sink(
         .and_then(serde_json::Value::as_u64)
         .map(|v| v as usize)
         .unwrap_or(8);
-    // One row and no linger: the action runtime groups rows and calls
-    // `send_batch`, so this driver must not batch a second time.
-    let batch_size = 1;
-    let batch_timeout_ms = 0;
+    if opts.batch_size > 1 {
+        broker_connectors::postgres::validate_batch_sql(&sql).map_err(|e| {
+            format!(
+                "action {:?} cannot build its pgsql sink: row-returning SQL rejected: {e}",
+                record.id
+            )
+        })?;
+    }
     let settings = broker_connectors::postgres::PgConnectionSettings {
         host,
         port,
@@ -2488,6 +2524,7 @@ pub(crate) fn build_pgsql_sink(
         password,
         database: database.to_string(),
         use_tls,
+        tls,
     };
     let transport =
         broker_connectors::postgres::DriverPgTransport::from_settings(settings, pool_size)
@@ -2513,8 +2550,8 @@ pub(crate) fn build_pgsql_sink(
         connection_url: display_url,
         sql_template: sql,
         pool_size,
-        batch_size,
-        batch_timeout_ms,
+        batch_size: 1,
+        batch_timeout_ms: 0,
     };
     let sink = broker_connectors::postgres::PostgreSqlSink::new(config, Arc::new(transport))
         .map_err(|e| format!("action {:?} cannot build its pgsql sink: {e}", record.id))?;
@@ -2702,22 +2739,6 @@ pub(crate) fn build_mysql_sink(
             record.id
         )
     };
-    if connector_doc
-        .get("ssl")
-        .and_then(|v| v.as_object())
-        .and_then(|ssl| ssl.get("enable"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-    {
-        // TODO(parity): the reference documents `ssl` for MySQL. The
-        // rulebook does not decide whether the action runtime must
-        // offer TLS; the current choice refuses it instead of
-        // silently running plaintext against a TLS-only server.
-        return Err(format!(
-            "connector {connector:?} field `ssl.enable` is not supported for kind `mysql` (action {:?})",
-            record.id
-        ));
-    }
     let raw_server =
         first_string(connector_doc, &["server", "host"]).ok_or_else(|| named("server"))?;
     let (host, port) = parse_host_port(&record.id, &connector, "server", &raw_server, 3306)?;
@@ -2727,6 +2748,11 @@ pub(crate) fn build_mysql_sink(
         .unwrap_or_else(|| "root".to_string());
     let password = connector_password(&record.id, &connector, connector_doc)?;
     let pool_size = connector_pool_size(&record.id, &connector, connector_doc)?;
+    let tls = crate::v5::tls_parse::parse_ssl_client_options(
+        connector_doc,
+        None,
+        &format!("connector {connector:?} (action {:?})", record.id),
+    )?;
     let sql = action_sql(record)?;
     refuse_undefined_vars_as_null(record)?;
     // Display URL only: the credential travels as a driver value
@@ -2744,7 +2770,13 @@ pub(crate) fn build_mysql_sink(
         .validate()
         .map_err(|e| format!("action {:?} cannot build its mysql sink: {e}", record.id))?;
     let transport = broker_connectors::DriverMySqlTransport::from_parts(
-        &host, port, &username, &password, &database, pool_size,
+        &host,
+        port,
+        &username,
+        &password,
+        &database,
+        pool_size,
+        tls.as_ref(),
     )
     .map_err(|e| {
         format!(
@@ -2843,72 +2875,6 @@ fn pg_family_tls(
                 "connector {connector:?} field `ssl.{key}` is not supported: this action runtime verifies with the system roots only (action {action_id:?})"
             ));
         }
-    }
-    Ok(true)
-}
-
-/// Map the connector `ssl` object onto the PostgreSQL transport. TLS is
-/// on only when `ssl.enable` is true. The transport verifies the server
-/// certificate against the system roots; a client certificate and a
-/// custom CA file are refused here because this transport does not load
-/// them, so the broker never accepts a setting it does not apply.
-fn pgsql_tls_enabled(
-    connector_doc: &serde_json::Value,
-    connector: &str,
-    action_id: &str,
-) -> Result<bool, String> {
-    let Some(ssl) = connector_doc.get("ssl") else {
-        return Ok(false);
-    };
-    if !ssl.is_object() {
-        return Err(format!(
-            "connector {connector:?} field `ssl` must be an object (action {action_id:?})"
-        ));
-    }
-    let enabled = ssl.get("enable").and_then(|v| v.as_bool()).unwrap_or(false);
-    if !enabled {
-        return Ok(false);
-    }
-    // The transport always verifies the server certificate against the
-    // system trust store. Accept only the value that it applies and
-    // refuse `verify_none` instead of accepting it and ignoring it.
-    if let Some(verify) = ssl.get("verify").and_then(|v| v.as_str()) {
-        match verify {
-            "verify_peer" => {}
-            "verify_none" => {
-                return Err(format!(
-                    "connector {connector:?} field `ssl.verify` value \"verify_none\" is not supported: this transport always verifies the server certificate (action {action_id:?})"
-                ));
-            }
-            other => {
-                return Err(format!(
-                    "connector {connector:?} field `ssl.verify` value {other:?} is not supported (action {action_id:?})"
-                ));
-            }
-        }
-    }
-    for (field, value) in [
-        ("cacertfile", ssl.get("cacertfile")),
-        ("certfile", ssl.get("certfile")),
-        ("keyfile", ssl.get("keyfile")),
-    ] {
-        if value
-            .and_then(|v| v.as_str())
-            .is_some_and(|v| !v.trim().is_empty())
-        {
-            return Err(format!(
-                "connector {connector:?} field `ssl.{field}` is not supported by this transport (action {action_id:?})"
-            ));
-        }
-    }
-    if let Some(name) = ssl
-        .get("server_name_indication")
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty() && *v != "disable")
-    {
-        return Err(format!(
-            "connector {connector:?} field `ssl.server_name_indication` value {name:?} is not supported by this transport (action {action_id:?})"
-        ));
     }
     Ok(true)
 }
@@ -3046,12 +3012,10 @@ pub(crate) fn build_mssql_sink(
             ));
         }
     }
-    let trust_server_certificate = !connector_doc
-        .get("ssl")
-        .and_then(|v| v.as_object())
-        .and_then(|ssl| ssl.get("enable"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let (trust_server_certificate, encryption_off) = crate::v5::tls_parse::parse_mssql_tls(
+        connector_doc,
+        &format!("connector {connector:?} (action {:?})", record.id),
+    )?;
     let pool_size = connector_pool_size(&record.id, &connector, connector_doc)?;
     let sql = action_sql(record)?;
     refuse_undefined_vars_as_null(record)?;
@@ -3074,13 +3038,17 @@ pub(crate) fn build_mssql_sink(
     config
         .validate()
         .map_err(|e| format!("action {:?} cannot build its mssql sink: {e}", record.id))?;
-    let transport =
-        enterprise_mssql::PooledMssqlTransport::new(&config, pool_size).map_err(|e| {
-            format!(
-                "action {:?} cannot build its mssql transport: {e}",
-                record.id
-            )
-        })?;
+    let transport = enterprise_mssql::PooledMssqlTransport::new_with_encryption_off(
+        &config,
+        pool_size,
+        encryption_off,
+    )
+    .map_err(|e| {
+        format!(
+            "action {:?} cannot build its mssql transport: {e}",
+            record.id
+        )
+    })?;
     let sink = enterprise_mssql::MssqlSink::new(config, Arc::new(transport))
         .map_err(|e| format!("action {:?} cannot build its mssql sink: {e}", record.id))?;
     Ok(Arc::new(sink))
@@ -3146,6 +3114,11 @@ pub(crate) fn build_oracle_sink(
             ));
         }
     }
+    let tls = crate::v5::tls_parse::parse_ssl_client_options(
+        connector_doc,
+        None,
+        &format!("connector {connector:?} (action {:?})", record.id),
+    )?;
     let pool_size = connector_pool_size(&record.id, &connector, connector_doc)?;
     let sql = action_sql(record)?;
     refuse_undefined_vars_as_null(record)?;
@@ -3164,6 +3137,7 @@ pub(crate) fn build_oracle_sink(
                 &host, port, &service, &username, &password, timeout,
             )
         }
+        .and_then(|t| t.with_tls(tls.clone()))
         .map_err(|e| {
             format!(
                 "action {:?} cannot build its oracle transport: {e}",
@@ -3194,6 +3168,7 @@ pub(crate) fn build_webhook_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
     opts: &ActionResourceOpts,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     let connector = record.connector.trim().to_string();
     let named = |field: &str| {
@@ -3266,19 +3241,16 @@ pub(crate) fn build_webhook_sink(
             headers.insert(name, value);
         }
     }
-    let mut client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
-    if let Some(ttl) = opts.request_ttl {
-        client = client.timeout(ttl);
-    }
-    let client = client.build().map_err(|_| {
-        format!(
-            "action {:?} cannot build its webhook client (field `resource_opts.request_ttl`)",
-            record.id
-        )
-    })?;
-    Ok(Arc::new(broker_connectors::HttpWebhookSink::new(
-        target, headers, client,
-    )))
+    let client = broker_connectors::http_ssrf::build_webhook_http_client(ssrf, opts.request_ttl)
+        .map_err(|_| {
+            format!(
+                "action {:?} cannot build its webhook client (field `resource_opts.request_ttl`)",
+                record.id
+            )
+        })?;
+    Ok(Arc::new(
+        broker_connectors::HttpWebhookSink::new(target, headers, client).with_ssrf(ssrf.clone()),
+    ))
 }
 
 /// Build the action's `opc_ua` sink: the endpoint comes from the
@@ -3463,14 +3435,23 @@ pub(crate) fn build_sparkplug_b_sink(
     // edge node? The rulebook does not decide. The current choice
     // guards on the optional `topic_prefix` only and forwards the
     // event topic unchanged.
-    let transport =
-        enterprise_spb::RumqttcSparkplugTransport::new(&mqtt_url, config.client_id.as_deref())
-            .map_err(|error| {
-                format!(
-                    "action {:?} cannot build its sparkplug_b transport: {error}",
-                    record.id
-                )
-            })?;
+    let tls = crate::v5::tls_parse::parse_ssl_client_options(
+        connector_doc,
+        Some(&mqtt_url),
+        &format!("action {:?}", record.id),
+    )?;
+    let mqtt_url = crate::v5::tls_parse::ensure_mqtts_url(&mqtt_url, tls.as_ref());
+    let transport = enterprise_spb::RumqttcSparkplugTransport::new_with_tls(
+        &mqtt_url,
+        config.client_id.as_deref(),
+        tls,
+    )
+    .map_err(|error| {
+        format!(
+            "action {:?} cannot build its sparkplug_b transport: {error}",
+            record.id
+        )
+    })?;
     let sink =
         enterprise_spb::SparkplugBSink::new(config, Arc::new(transport)).map_err(|error| {
             format!(
@@ -3546,7 +3527,7 @@ fn first_string_nested<'a>(
 /// Read one string from the connector document, top-level or inside
 /// the reference `parameters` object. Message-broker connectors
 /// accept both shapes.
-fn nested_field<'a>(
+pub(super) fn nested_field<'a>(
     doc: &'a serde_json::Value,
     keys: &[&str],
 ) -> Option<std::borrow::Cow<'a, str>> {
@@ -3559,7 +3540,7 @@ fn nested_field<'a>(
 /// Read one required connector field through its accepted key
 /// aliases, top-level or inside `parameters`. A missing value fails
 /// with the connector and the field named.
-fn required_nested_field(
+pub(super) fn required_nested_field(
     connector_doc: &serde_json::Value,
     connector: &str,
     action_id: &str,
@@ -3587,20 +3568,12 @@ fn http_endpoint(raw: &str) -> String {
     }
 }
 
-/// Endpoint for one GreptimeDB target. Reason: the reference default
-/// is `127.0.0.1:4001`; a bare host keeps the documented 8086 port.
-pub(crate) fn greptimedb_endpoint(raw_server: Option<&str>) -> String {
-    let raw = raw_server
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("127.0.0.1:4001");
-    if raw.contains("://") {
-        raw.to_string()
-    } else if raw.contains(':') {
-        format!("http://{raw}")
-    } else {
-        format!("http://{raw}:8086")
-    }
+/// Endpoint for one GreptimeDB HTTP target (default port 4000).
+pub(crate) fn greptimedb_endpoint(
+    raw_server: Option<&str>,
+    ssl_enable: Option<bool>,
+) -> Result<String, String> {
+    crate::v5::doris_greptime_endpoint::greptimedb_endpoint_with_ssl(raw_server, ssl_enable)
 }
 
 /// Endpoint for one Datalayers target. Reason: the reference default
@@ -3637,7 +3610,7 @@ pub(crate) fn iotdb_endpoint(raw: &str) -> String {
 /// Reads `timeout_ms`, `timeout`, `request_timeout_ms` and the reference
 /// `connect_timeout` (milliseconds or a duration string such as `15s`),
 /// top-level or inside `parameters`. `None` keeps the driver default.
-fn connector_timeout_ms(connector_doc: &serde_json::Value) -> Option<u64> {
+pub(super) fn connector_timeout_ms(connector_doc: &serde_json::Value) -> Option<u64> {
     let params = connector_doc.get("parameters");
     for key in ["timeout_ms", "timeout", "request_timeout_ms"] {
         if let Some(value) = connector_doc
@@ -3687,44 +3660,49 @@ fn duration_str_to_ms(text: &str) -> Option<u64> {
     Some(millis as u64)
 }
 
-/// Refuse the pooled-connection and TLS fields of one document-store
-/// connector. The timeout knob above is the applied one. The official
-/// drivers own their pools and TLS, so an explicit pool, pipelining or
-/// `ssl` value fails closed with 400 instead of being ignored.
+/// Refuse unsupported pooled-connection fields of a connector.
+/// The timeout knob above is the applied one, so an explicit pool or
+/// pipelining value fails closed with 400 instead of being ignored.
+pub(crate) fn validate_connector_pool_bounds(
+    connector_doc: &serde_json::Value,
+    connector: &str,
+    context: &str,
+) -> Result<(), String> {
+    let refused = |field: &str| {
+        format!("connector {connector:?} field `{field}` is not supported; remove it ({context})")
+    };
+    let params = connector_doc.get("parameters");
+    for key in [
+        "pool_size",
+        "pipelining",
+        "enable_pipelining",
+        "max_inactive",
+    ] {
+        let present = connector_doc
+            .get(key)
+            .or_else(|| params.and_then(|p| p.get(key)));
+        if present.is_some_and(|v| !v.is_null()) {
+            return Err(refused(key));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_connector_io_bounds(
     connector_doc: &serde_json::Value,
     connector: &str,
     context: &str,
 ) -> Result<(), String> {
-    let refused = |field: &str, why: &str| {
-        format!("connector {connector:?} field `{field}` {why} ({context})")
-    };
+    validate_connector_pool_bounds(connector_doc, connector, context)?;
     let params = connector_doc.get("parameters");
-    for key in ["pool_size", "pipelining", "enable_pipelining"] {
-        let present = connector_doc
-            .get(key)
-            .or_else(|| params.and_then(|p| p.get(key)));
-        if let Some(value) = present {
-            if !value.is_null() {
-                return Err(refused(key, "is not supported; remove it"));
-            }
-        }
-    }
-    if let Some(value) = connector_doc
-        .get("max_inactive")
-        .or_else(|| params.and_then(|p| p.get("max_inactive")))
-    {
-        if !value.is_null() {
-            return Err(refused("max_inactive", "is not supported; remove it"));
-        }
-    }
-    if let Some(value) = connector_doc
+    if connector_doc
         .get("ssl")
         .or_else(|| params.and_then(|p| p.get("ssl")))
+        .is_some_and(|v| !v.is_null())
     {
-        if !value.is_null() {
-            return Err(refused("ssl", "is not supported; remove it"));
-        }
+        return Err(format!(
+            "connector {connector:?} field `ssl` is not supported; remove it ({context})"
+        ));
     }
     Ok(())
 }
@@ -3852,6 +3830,7 @@ fn parse_iotdb_data_type(name: &str) -> Option<broker_connectors_enterprise::iot
 pub(crate) fn build_clickhouse_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     let connector = record.connector.trim().to_string();
     let raw_url = connector_field(
@@ -3893,16 +3872,13 @@ pub(crate) fn build_clickhouse_sink(
         request_timeout_ms: connector_timeout_ms(connector_doc),
     };
     let transport: std::sync::Arc<dyn broker_connectors::ClickHouseTransport> = std::sync::Arc::new(
-        broker_connectors::clickhouse::HttpClickHouseTransport::new(
-            &config,
-            reqwest::Client::new(),
-        )
-        .map_err(|error| {
-            format!(
-                "action {:?} cannot build its clickhouse transport: {error}",
-                record.id
-            )
-        })?,
+        broker_connectors::clickhouse::HttpClickHouseTransport::new_with_ssrf(&config, ssrf)
+            .map_err(|error| {
+                format!(
+                    "action {:?} cannot build its clickhouse transport: {error}",
+                    record.id
+                )
+            })?,
     );
     let sink =
         broker_connectors::clickhouse::ClickHouseSink::new(config, transport).map_err(|error| {
@@ -3922,6 +3898,7 @@ pub(crate) fn build_clickhouse_sink(
 pub(crate) fn build_clickhouse_sink(
     record: &ActionRecord,
     _connector_doc: &serde_json::Value,
+    _ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     Err(format!(
         "action {:?} needs cargo feature `clickhouse` (disabled in this build)",
@@ -3948,6 +3925,7 @@ pub(crate) fn build_clickhouse_sink(
 pub(crate) fn build_influxdb_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     let connector = record.connector.trim().to_string();
     let raw_server = first_string(connector_doc, &["server", "url", "endpoint"])
@@ -3981,13 +3959,12 @@ pub(crate) fn build_influxdb_sink(
         batch_timeout_ms: 10,
         request_timeout_ms: connector_timeout_ms(connector_doc),
     };
-    let sink =
-        broker_connectors::InfluxDbSink::new(config, reqwest::Client::new()).map_err(|error| {
-            format!(
-                "action {:?} cannot build its influxdb sink: {error}",
-                record.id
-            )
-        })?;
+    let sink = broker_connectors::InfluxDbSink::new_with_ssrf(config, ssrf).map_err(|error| {
+        format!(
+            "action {:?} cannot build its influxdb sink: {error}",
+            record.id
+        )
+    })?;
     Ok(Arc::new(sink))
 }
 
@@ -4023,6 +4000,7 @@ pub(crate) fn build_influxdb_sink(
 pub(crate) fn build_greptimedb_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors::greptimedb::{
         GreptimeDbConfig, GreptimeDbSink, GreptimeFormat, GreptimePrecision,
@@ -4031,7 +4009,11 @@ pub(crate) fn build_greptimedb_sink(
     let connector = record.connector.trim().to_string();
     let raw_server = first_string(connector_doc, &["server", "url", "endpoint", "host"])
         .map(|value| value.into_owned());
-    let endpoint = greptimedb_endpoint(raw_server.as_deref());
+    let endpoint = crate::v5::doris_greptime_endpoint::resolve_greptimedb_endpoint(
+        raw_server.as_deref(),
+        connector_doc,
+        &format!("connector {connector:?} (action {:?})", record.id),
+    )?;
     let database = connector_field(
         connector_doc,
         &connector,
@@ -4115,7 +4097,14 @@ pub(crate) fn build_greptimedb_sink(
         timeout_ms: connector_timeout_ms(connector_doc),
         collision_seq_column,
     };
-    let transport = Arc::new(HttpGreptimeDbTransport::new(&config));
+    let transport = Arc::new(
+        HttpGreptimeDbTransport::new_with_ssrf(&config, ssrf).map_err(|error| {
+            format!(
+                "action {:?} cannot build its greptimedb transport: {error}",
+                record.id
+            )
+        })?,
+    );
     let sink = GreptimeDbSink::new(config, transport).map_err(|error| {
         format!(
             "action {:?} cannot build its greptimedb sink: {error}",
@@ -4529,39 +4518,12 @@ pub(crate) fn build_doris_sink(
         &["server", "fe_host", "host", "endpoint"],
         "server",
     )?;
-    let no_scheme = raw_server
-        .trim_start_matches("http://")
-        .trim_start_matches("https://");
-    let fe_host = no_scheme
-        .split([':', '/'])
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if fe_host.is_empty() {
-        return Err(format!(
-            "connector {connector:?} is missing required field: server (action {:?})",
-            record.id
-        ));
-    }
-    // The port rides in `server` (`host:port`); an explicit
-    // `http_port` (alias `port`) wins, else the server port
-    // applies, else the Doris front-end default HTTP port.
-    let server_port = no_scheme
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .split(':')
-        .nth(1)
-        .and_then(|port| port.trim().parse::<u16>().ok());
-    let http_port = connector_doc
-        .get("http_port")
-        .or_else(|| connector_doc.get("port"))
-        .and_then(|value| value.as_u64())
-        .map(|port| port as u16)
-        .or(server_port)
-        .unwrap_or(8030);
-    // Default `8030`: the Doris front-end default HTTP port.
+    let resolved = crate::v5::doris_greptime_endpoint::resolve_doris_endpoint(
+        &raw_server,
+        connector_doc,
+        &format!("connector {connector:?} (action {:?})", record.id),
+    )?;
+    let (fe_host, http_port, use_tls) = (resolved.fe_host, resolved.http_port, resolved.use_tls);
     let database = connector_field(
         connector_doc,
         &connector,
@@ -4592,6 +4554,7 @@ pub(crate) fn build_doris_sink(
     let config = DorisSinkConfig {
         fe_host,
         http_port,
+        use_tls,
         database,
         table_template: table,
         auth: DorisAuth { username, password },
@@ -4817,13 +4780,21 @@ pub(crate) fn build_datalayers_sink(
 /// - Batching belongs to the action runtime, not this driver. The
 ///   inner sink keeps one row per send with a short linger, so the
 ///   runtime owns the batch size and the batch timer.
-pub(crate) fn build_timestream_sink(
+pub fn build_timestream_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
-) -> Result<Arc<dyn broker_connectors::Sink>, String> {
+) -> Result<Arc<broker_connectors_enterprise::timestream::TimestreamSink>, String> {
     use broker_connectors_enterprise::timestream::{
-        HttpTimestreamTransport, TimestreamSink, TimestreamSinkConfig, TimestreamTimeUnit,
+        HttpTimestreamTransport, TimestreamSink, TimestreamSinkConfig,
     };
+    super::action_validation::reject_timestream_influxdb_fields(
+        &record.action_type,
+        connector_doc,
+    )?;
+    super::action_validation::reject_timestream_influxdb_fields(
+        &record.action_type,
+        &record.parameters,
+    )?;
     let connector = record.connector.trim().to_string();
     let database = connector_field(
         connector_doc,
@@ -4878,26 +4849,11 @@ pub(crate) fn build_timestream_sink(
             .map(|value| value.into_owned())
     });
     let param_prec = param_string(record, "precision");
-    let raw_prec = param_prec
-        .clone()
-        .or_else(|| first_string(connector_doc, &["precision"]).map(|v| v.into_owned()))
-        .unwrap_or_else(|| "ms".to_string());
-    let time_unit = match raw_prec.as_str() {
-        "ms" => TimestreamTimeUnit::Milliseconds,
-        "us" => TimestreamTimeUnit::Microseconds,
-        "ns" => TimestreamTimeUnit::Nanoseconds,
-        other => {
-            let target = if param_prec.is_some() {
-                "field `parameters.precision`"
-            } else {
-                "connector setting `precision`"
-            };
-            return Err(format!(
-                "action {:?} {target} must be one of ms, us, ns: the driver has no second resolution ({other:?})",
-                record.id
-            ));
-        }
-    };
+    let time_unit = super::action_validation::parse_timestream_precision(
+        param_prec.as_deref(),
+        connector_doc,
+        &record.id,
+    )?;
     let dimensions = merged_map(record, connector_doc, "dimensions", &["dimensions"]);
     let config = TimestreamSinkConfig {
         database_name: database,
@@ -5114,7 +5070,7 @@ pub(crate) fn mongodb_sink_config(
 ) -> Result<broker_connectors_enterprise::MongoDbSinkConfig, String> {
     use broker_connectors_enterprise::{MongoDbSinkConfig, MongoOperation};
     let connector = record.connector.trim().to_string();
-    validate_connector_io_bounds(
+    validate_connector_pool_bounds(
         connector_doc,
         &connector,
         &format!("action {:?}", record.id),
@@ -5168,27 +5124,21 @@ pub(crate) fn mongodb_sink_config(
             format!("mongodb://{raw_server}")
         };
     if let Some((username, password)) = &credentials {
-        let scheme = if connection_string.starts_with("mongodb+srv://") {
-            "mongodb+srv://"
-        } else {
-            "mongodb://"
-        };
-        if !connection_string[scheme.len()..].contains('@') {
-            connection_string = format!(
-                "{scheme}{username}:{password}@{}",
-                &connection_string[scheme.len()..]
-            );
-        }
+        connection_string = super::url_escape::apply_credentials(
+            &connection_string,
+            Some(username.as_str()),
+            Some(password.as_str()),
+        )?;
     }
     if let Some(auth_source) = &auth_source {
-        let separator = if connection_string.contains('?') {
+        let sep = if connection_string.contains('?') {
             '&'
         } else {
             '?'
         };
-        connection_string.push(separator);
+        connection_string.push(sep);
         connection_string.push_str("authSource=");
-        connection_string.push_str(auth_source);
+        connection_string.push_str(&super::url_escape::encode_query_component(auth_source));
     }
     let collection = param_string(record, "collection")
         .or_else(|| {
@@ -5264,13 +5214,13 @@ pub(crate) fn build_mongodb_sink(
 ///   both required. The key is the documented template.
 /// - `content`: only the documented default `${.}` is supported. The
 ///   driver writes the projected event body (see `refuse_object_upload_overrides`).
-/// - Batching belongs to the action runtime (RO-01). The driver keeps
-///   one row per send with no linger.
+/// - Batching uses `opts.batch_size` and `opts.batch_time` via
+///   `s3_batch_params` (default 1 row, 0 ms linger; 60 s when batched).
 #[cfg(feature = "s3")]
 pub(crate) fn build_s3_object_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
-    _opts: &ActionResourceOpts,
+    opts: &ActionResourceOpts,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors::s3::{S3Compression, S3Sink, S3SinkConfig, SdkS3Transport};
     let connector = record.connector.trim().to_string();
@@ -5302,6 +5252,7 @@ pub(crate) fn build_s3_object_sink(
         &record.id,
         &["bucket", "key_template", "session_token"],
     )?;
+    let s3_batch = super::object_storage_batch::s3_batch_params(opts);
     let config = S3SinkConfig {
         endpoint,
         bucket,
@@ -5316,12 +5267,9 @@ pub(crate) fn build_s3_object_sink(
             .unwrap_or_default(),
         key_template: key,
         compression,
-        // One row per send with no linger: the action runtime owns
-        // batching (RO-01). Cap the buffer at 5 MiB (under the 5 GiB
-        // single-PUT limit).
-        batch_size: 1,
+        batch_size: s3_batch.batch_size,
         batch_bytes: 5 * 1024 * 1024,
-        batch_timeout_ms: 0,
+        batch_timeout_ms: s3_batch.batch_timeout_ms,
         timeout_ms: connector_timeout_ms(connector_doc),
     };
     let transport = SdkS3Transport::new(&config).map_err(|error| {
@@ -5416,13 +5364,13 @@ fn azure_blob_auth(
 /// endpoint come from the connector; the container and blob come from
 /// the action. The driver never invents a container or blob name.
 ///
-/// Batching belongs to the action runtime (RO-01). The driver keeps
-/// one blob per send.
+/// Batching uses `opts.batch_size` and `opts.batch_time` via `azure_blob_batch_params`.
+/// Default is 1 row, 0 s flush, or 5 s linger when `batch_size > 1` and `batch_time` is zero.
 #[cfg(feature = "azure_blob")]
 pub(crate) fn build_azure_blob_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
-    _opts: &ActionResourceOpts,
+    opts: &ActionResourceOpts,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors_enterprise::azure_blob::{
         AzureBlobCompression, AzureBlobSink, AzureBlobSinkConfig, HttpAzureBlobTransport,
@@ -5475,6 +5423,7 @@ pub(crate) fn build_azure_blob_sink(
             format!("http://{raw}")
         }
     });
+    let az_batch = super::object_storage_batch::azure_blob_batch_params(opts);
     let config = AzureBlobSinkConfig {
         account_name,
         container_name: container,
@@ -5482,19 +5431,21 @@ pub(crate) fn build_azure_blob_sink(
         auth,
         blob_path_template: blob,
         compression,
-        // One blob per send: the action runtime owns batching (RO-01).
-        // Cap the blob at 10 MiB (under the block-blob staging limit
-        // for small rows). Keep one batch buffered to bound memory.
-        max_records_per_blob: Some(1),
+        max_records_per_blob: az_batch.max_records_per_blob,
         max_bytes_per_blob: Some(10_485_760),
-        flush_interval_secs: 0,
-        buffer_capacity: Some(1),
+        flush_interval_secs: az_batch.flush_interval_secs,
+        buffer_capacity: az_batch.buffer_capacity,
         timeout_ms: connector_timeout_ms(connector_doc),
     };
     let client = reqwest::Client::builder()
         .timeout(config.timeout())
         .build()
-        .unwrap_or_default();
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its azure_blob http client: {error}",
+                record.id
+            )
+        })?;
     let transport = HttpAzureBlobTransport::new(&config, client).map_err(|error| {
         format!(
             "action {:?} cannot build its azure_blob transport: {error}",
@@ -5670,11 +5621,10 @@ pub(crate) fn build_couchbase_sink(
 /// Batching belongs to the action runtime (RO-01). The driver keeps
 /// one item per send with no linger.
 #[cfg(feature = "dynamodb")]
-pub(crate) fn build_dynamodb_action_sink(
+pub fn build_dynamodb_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
-    _opts: &ActionResourceOpts,
-) -> Result<Arc<dyn broker_connectors::Sink>, String> {
+) -> Result<Arc<broker_connectors_enterprise::dynamodb::DynamoDbSink>, String> {
     use broker_connectors_enterprise::dynamodb::{
         DynamoDbSink, DynamoDbSinkConfig, DynamoKeyConfig, SdkDynamoDbTransport,
     };
@@ -5706,6 +5656,7 @@ pub(crate) fn build_dynamodb_action_sink(
     let hash_key = param_string(record, "hash_key")
         .ok_or_else(|| format!("action {:?} is missing required field: hash_key", record.id))?;
     let range_key = param_string(record, "range_key");
+    let key_types = super::action_validation::parse_dynamodb_key_config(record)?;
     let mut attributes = std::collections::HashMap::new();
     let mut hash_template = format!("${{payload.{hash_key}}}");
     let mut range_template = None;
@@ -5783,12 +5734,12 @@ pub(crate) fn build_dynamodb_action_sink(
         partition_key: DynamoKeyConfig {
             name: hash_key,
             template: hash_template,
-            key_type: "S".to_string(),
+            key_type: key_types.partition_key_type,
         },
         sort_key: range_key.map(|name| DynamoKeyConfig {
             name,
             template: range_template.unwrap_or_else(|| "${timestamp}".to_string()),
-            key_type: "S".to_string(),
+            key_type: key_types.sort_key_type,
         }),
         ttl_attribute: None,
         ttl_secs: None,
@@ -5832,10 +5783,9 @@ pub(crate) fn build_couchbase_sink(
 }
 
 #[cfg(not(feature = "dynamodb"))]
-pub(crate) fn build_dynamodb_action_sink(
+pub fn build_dynamodb_sink(
     record: &ActionRecord,
     _connector_doc: &serde_json::Value,
-    _opts: &ActionResourceOpts,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     Err(format!(
         "action {:?} needs cargo feature `dynamodb` (disabled in this build)",
@@ -6327,6 +6277,19 @@ pub(crate) fn build_disk_log_action_sink(
 ///
 /// It returns the concrete sink. Tests read its config and drive
 /// exact timestamps through it.
+pub fn build_disk_log_sink_for_dir(
+    record: &ActionRecord,
+    connector_doc: &serde_json::Value,
+    data_dir: &std::path::Path,
+) -> Result<Arc<broker_connectors::disk_log::DiskLogSink>, String> {
+    build_disk_log_action_sink_with_dir(
+        record,
+        connector_doc,
+        data_dir,
+        &ActionResourceOpts::default(),
+    )
+}
+
 pub(crate) fn build_disk_log_action_sink_with_dir(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
@@ -6378,15 +6341,15 @@ pub(crate) fn build_disk_log_action_sink_with_dir(
             "day" => Some(86_400),
             _ => None,
         });
-    let max_retention_days = rotation
-        .and_then(|value| value.get("retention_period"))
-        .and_then(|value| match value {
-            serde_json::Value::Number(number) => {
-                number.as_u64().and_then(|days| u32::try_from(days).ok())
-            }
-            serde_json::Value::String(text) if text != "infinity" => text.parse().ok(),
-            _ => None,
-        });
+    super::action_validation::reject_disk_log_unsupported(record, &connector, connector_doc)?;
+    let max_retention_ms = super::action_validation::parse_disk_log_retention_ms(
+        &record.id,
+        &connector,
+        connector_doc,
+    )?;
+    let max_retention_days = max_retention_ms
+        .and_then(|ms| u32::try_from(ms / 86_400_000).ok())
+        .filter(|days| *days > 0);
     let sync_mode = match param_string(record, "write_mode").as_deref() {
         Some("async") => DiskSyncMode::OsDefault,
         _ => DiskSyncMode::EveryBatch,
@@ -6401,6 +6364,7 @@ pub(crate) fn build_disk_log_action_sink_with_dir(
         compression: DiskLogCompression::None,
         max_backup_files: Some(max_file_number),
         max_retention_days,
+        max_retention_ms,
         sync_mode,
         timeout_ms: connector_timeout_ms(connector_doc),
     };
@@ -6577,82 +6541,15 @@ fn parse_size(text: &str) -> Option<u64> {
 pub(crate) fn build_snowflake_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
-    _opts: &ActionResourceOpts,
+    opts: &ActionResourceOpts,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
-    use broker_connectors_enterprise::snowflake::{
-        HttpSnowflakeTransport, SnowflakeSink, SnowflakeSinkConfig,
-    };
-    let connector = record.connector.trim().to_string();
-    let account = connector_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["account"],
-        "account",
-    )?;
-    let user = connector_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["pipe_user", "user", "username"],
-        "pipe_user",
-    )?;
-    let private_key_pem = connector_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["private_key", "private_key_pem"],
-        "private_key",
-    )?;
-    let database = param_string(record, "database")
-        .ok_or_else(|| format!("action {:?} is missing required field: database", record.id))?;
-    let schema = param_string(record, "schema")
-        .ok_or_else(|| format!("action {:?} is missing required field: schema", record.id))?;
-    let pipe = param_string(record, "pipe")
-        .ok_or_else(|| format!("action {:?} is missing required field: pipe", record.id))?;
-    let endpoint = first_string(connector_doc, &["server", "endpoint", "url"])
-        .map(|value| http_endpoint(&value));
-    let config = SnowflakeSinkConfig {
-        account,
-        user,
-        database,
-        schema,
-        table_template: pipe.clone(),
-        private_key_pem,
-        endpoint,
-        role: None,
-        channel: pipe,
-        column_mappings: std::collections::HashMap::new(),
-        // One row per send with no linger: the action runtime owns
-        // batching (RO-01). Cap the batch at 4 MiB (under the 16 MiB
-        // streaming limit). Retry 3 times.
-        batch_size: Some(1),
-        batch_bytes: Some(4_194_304),
-        linger_ms: Some(0),
-        max_retries: Some(3),
-        initial_backoff_ms: Some(100),
-        max_backoff_ms: Some(2_000),
-        timeout_ms: connector_timeout_ms(connector_doc),
-    };
-    let client = reqwest::Client::builder()
-        .timeout(config.timeout())
-        .build()
-        .unwrap_or_default();
-    let transport = HttpSnowflakeTransport::new(&config, client).map_err(|error| {
-        format!(
-            "action {:?} cannot build its snowflake transport: {error}",
-            record.id
-        )
-    })?;
-    let sink = SnowflakeSink::new(config, Arc::new(transport)).map_err(|error| {
-        format!(
-            "action {:?} cannot build its snowflake sink: {error}",
-            record.id
-        )
-    })?;
-    Ok(Arc::new(sink))
+    super::snowflake_builder::build_snowflake_sink(record, connector_doc, opts)
 }
 
+#[cfg(all(test, feature = "confluent"))]
+pub(crate) use super::kafka_builder::confluent_sink_config;
+#[cfg(all(test, feature = "kafka"))]
+pub(crate) use super::kafka_builder::kafka_sink_config;
 /// Build the action's `kafka` sink: the connection comes from the
 /// connector; the topic, key, headers and strategy come from the
 /// action.
@@ -6673,448 +6570,7 @@ pub(crate) fn build_snowflake_sink(
 /// - `kafka_headers`, `kafka_ext_headers`,
 ///   `kafka_header_value_encode_mode`: the reference header fields.
 /// - Batching belongs to the action runtime, not this driver. The
-///   inner sink keeps one row per send with no linger, so the runtime
-///   owns the batch size and the batch timer.
-#[cfg(feature = "kafka")]
-pub(crate) fn kafka_sink_config(
-    record: &ActionRecord,
-    connector_doc: &serde_json::Value,
-) -> Result<broker_connectors::kafka::KafkaSinkConfig, String> {
-    use broker_connectors::kafka::{KafkaHeaderEncodeMode, KafkaSinkConfig};
-    let connector = record.connector.trim().to_string();
-    validate_connector_io_bounds(
-        connector_doc,
-        &connector,
-        &format!("action {:?}", record.id),
-    )?;
-    let bootstrap = required_nested_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["bootstrap_hosts", "bootstrap_servers", "servers"],
-        "bootstrap_hosts",
-    )?;
-    let auth = connector_doc.get("authentication").or_else(|| {
-        connector_doc
-            .get("parameters")
-            .and_then(|params| params.get("authentication"))
-    });
-    let auth_none = match auth {
-        None => true,
-        Some(value) if value.is_null() => true,
-        Some(serde_json::Value::String(text)) => text.trim().is_empty() || text.trim() == "none",
-        Some(serde_json::Value::Object(map)) => map.is_empty(),
-        Some(_) => false,
-    };
-    if !auth_none {
-        return Err(format!(
-            "connector {connector:?} field `authentication` only supports `none` for kind `kafka`: the driver dials plaintext with no SASL wiring (action {:?})",
-            record.id
-        ));
-    }
-    let topic = param_string(record, "topic").ok_or_else(|| {
-        format!(
-            "action {:?} is missing required field: topic (field `parameters.topic`)",
-            record.id
-        )
-    })?;
-    let strategy =
-        param_string(record, "partition_strategy").unwrap_or_else(|| "random".to_string());
-    let random_partition = match strategy.as_str() {
-        "random" => true,
-        "key_dispatch" => false,
-        other => {
-            return Err(format!(
-                "action {:?} field `parameters.partition_strategy` must be one of random, key_dispatch: {other:?}",
-                record.id
-            ));
-        }
-    };
-    let acks = match param_string(record, "required_acks")
-        .unwrap_or_else(|| "all_isr".to_string())
-        .as_str()
-    {
-        "all_isr" => "all",
-        "leader_only" => "1",
-        "none" => "0",
-        other => {
-            return Err(format!(
-                "action {:?} field `parameters.required_acks` must be one of all_isr, leader_only, none: {other:?}",
-                record.id
-            ));
-        }
-    };
-    let encode_mode = match param_string(record, "kafka_header_value_encode_mode")
-        .unwrap_or_else(|| "none".to_string())
-        .as_str()
-    {
-        "none" => KafkaHeaderEncodeMode::None,
-        "json" => KafkaHeaderEncodeMode::Json,
-        other => {
-            return Err(format!(
-                "action {:?} field `parameters.kafka_header_value_encode_mode` must be one of none, json: {other:?}",
-                record.id
-            ));
-        }
-    };
-    let mut ext_headers = Vec::new();
-    if let Some(items) = param_value(record, "kafka_ext_headers") {
-        let items = items.as_array().ok_or_else(|| {
-            format!(
-                "action {:?} field `parameters.kafka_ext_headers` must be an array",
-                record.id
-            )
-        })?;
-        for item in items {
-            let key = item
-                .get("kafka_ext_header_key")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    format!(
-                        "action {:?} field `parameters.kafka_ext_headers` needs a non-empty `kafka_ext_header_key`",
-                        record.id
-                    )
-                })?;
-            let value = item
-                .get("kafka_ext_header_value")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    format!(
-                        "action {:?} field `parameters.kafka_ext_headers` needs a string `kafka_ext_header_value`",
-                        record.id
-                    )
-                })?;
-            ext_headers.push((key.to_string(), value.to_string()));
-        }
-    }
-    let config = KafkaSinkConfig {
-        bootstrap_servers: bootstrap,
-        topic_template: topic,
-        partition_key_field: None,
-        // Reference kafka_message.key defaults to `${.clientid}`.
-        key_template: param_message_field(record, "key")
-            .or_else(|| Some("${.clientid}".to_string())),
-        // Twelve partitions match the loopback fake Metadata. The
-        // driver hashes with this count. Real topics report their own
-        // count through broker Metadata.
-        partitions: MV03A_DEFAULT_PARTITIONS,
-        client_id: format!("indramqtt-{}", record.id),
-        acks: acks.to_string(),
-        batch_max_records: MV03A_BATCH_SIZE_ONE,
-        batch_max_bytes: MV03A_BATCH_MAX_BYTES,
-        random_partition,
-        headers_template: param_string(record, "kafka_headers"),
-        extra_headers: ext_headers,
-        header_encode_mode: encode_mode,
-    };
-    Ok(config)
-}
-
-/// Build the action's `kafka` sink from its config. The config
-/// carries the applied defaults; the transport and sink add no new
-/// values.
-#[cfg(feature = "kafka")]
-pub(crate) fn build_kafka_sink(
-    record: &ActionRecord,
-    connector_doc: &serde_json::Value,
-) -> Result<Arc<dyn broker_connectors::Sink>, String> {
-    use broker_connectors::kafka::{KafkaSink, RdkafkaKafkaTransport};
-    let config = kafka_sink_config(record, connector_doc)?;
-    // Production write path on the maintained `rdkafka` driver; the
-    // hand-written TCP framing stays for offline unit tests only.
-    let transport = RdkafkaKafkaTransport::new(&config).map_err(|error| {
-        format!(
-            "action {:?} cannot build its kafka transport: {error}",
-            record.id
-        )
-    })?;
-    let sink = KafkaSink::new(config, Arc::new(transport)).map_err(|error| {
-        format!(
-            "action {:?} cannot build its kafka sink: {error}",
-            record.id
-        )
-    })?;
-    Ok(Arc::new(sink))
-}
-
-#[cfg(not(feature = "kafka"))]
-pub(crate) fn build_kafka_sink(
-    record: &ActionRecord,
-    _connector_doc: &serde_json::Value,
-) -> Result<Arc<dyn broker_connectors::Sink>, String> {
-    Err(format!(
-        "action {:?} needs cargo feature `kafka` (disabled in this build)",
-        record.id
-    ))
-}
-
-/// Build the action's `confluent` sink: the Cloud endpoints and API
-/// credentials come from the connector; the topic, key, headers and
-/// strategy come from the action.
-///
-/// Values and defaults:
-/// - `bootstrap_hosts`: the connector's hosts (aliases
-///   `bootstrap_servers`, `servers`); required, no invented default.
-/// - `api_key`/`api_secret` (aliases `username`/`password`): the
-///   connector pair; required, both parts.
-/// - `ssl.enable`: the connector flag, default true. It maps to the
-///   driver `SASL_SSL`/`SASL_PLAINTEXT` protocol. Reason: the hosted
-///   endpoints need TLS; local qualification has no certificate.
-/// - `authentication`: the reference object form is stored opaquely;
-///   the driver always uses SASL with the API pair above.
-/// - `topic`: the action parameter, required.
-/// - `message.key`: the partition key template; absent means a null
-///   key. The reference default `${.clientid}` reads the payload
-///   `client_id` field.
-/// - `partition_strategy`: `random` (default) or `key_dispatch`.
-/// - `required_acks`: `all_isr` (default), `leader_only` or `none`.
-/// - `kafka_headers`, `kafka_ext_headers`,
-///   `kafka_header_value_encode_mode`: the reference header fields.
-/// - Batching belongs to the action runtime, not this driver. The
-///   inner sink keeps one row per send in a bounded buffer, so the
-///   runtime owns the batch size and the batch timer.
-#[cfg(feature = "confluent")]
-pub(crate) fn confluent_sink_config(
-    record: &ActionRecord,
-    connector_doc: &serde_json::Value,
-) -> Result<broker_connectors_enterprise::confluent::ConfluentKafkaConfig, String> {
-    use broker_connectors_enterprise::confluent::{
-        ConfluentHeaderEncodeMode, ConfluentKafkaConfig, ConfluentSecurityProtocol,
-    };
-    let connector = record.connector.trim().to_string();
-    for key in [
-        "pool_size",
-        "pipelining",
-        "enable_pipelining",
-        "max_inactive",
-    ] {
-        let present = connector_doc.get(key).or_else(|| {
-            connector_doc
-                .get("parameters")
-                .and_then(|params| params.get(key))
-        });
-        if present.is_some_and(|v| !v.is_null()) {
-            return Err(format!(
-                "connector {connector:?} field `{key}` is not supported; remove it (action {:?})",
-                record.id
-            ));
-        }
-    }
-    let bootstrap = required_nested_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["bootstrap_hosts", "bootstrap_servers", "servers"],
-        "bootstrap_hosts",
-    )?;
-    // Credentials: top-level or `parameters` first (the console
-    // shape), then the reference `authentication` object.
-    let nested_auth = connector_doc
-        .get("authentication")
-        .or_else(|| {
-            connector_doc
-                .get("parameters")
-                .and_then(|params| params.get("authentication"))
-        })
-        .and_then(|auth| auth.as_object());
-    let api_key = nested_field(connector_doc, &["api_key", "username"])
-        .map(|value| value.into_owned())
-        .or_else(|| {
-            nested_auth
-                .and_then(|auth| auth.get("username"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })
-        .ok_or_else(|| {
-            format!(
-                "connector {connector:?} is missing required field: api_key (action {:?})",
-                record.id
-            )
-        })?;
-    let api_secret = nested_field(connector_doc, &["api_secret", "password"])
-        .map(|value| value.into_owned())
-        .or_else(|| {
-            nested_auth
-                .and_then(|auth| auth.get("password"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })
-        .ok_or_else(|| {
-            format!(
-                "connector {connector:?} is missing required field: api_secret (action {:?})",
-                record.id
-            )
-        })?;
-    let tls_on = connector_doc
-        .get("ssl")
-        .or_else(|| {
-            connector_doc
-                .get("parameters")
-                .and_then(|params| params.get("ssl"))
-        })
-        .and_then(|ssl| ssl.get("enable"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let topic = param_string(record, "topic").ok_or_else(|| {
-        format!(
-            "action {:?} is missing required field: topic (field `parameters.topic`)",
-            record.id
-        )
-    })?;
-    let strategy =
-        param_string(record, "partition_strategy").unwrap_or_else(|| "random".to_string());
-    let random_partition = match strategy.as_str() {
-        "random" => true,
-        "key_dispatch" => false,
-        other => {
-            return Err(format!(
-                "action {:?} field `parameters.partition_strategy` must be one of random, key_dispatch: {other:?}",
-                record.id
-            ));
-        }
-    };
-    let acks = match param_string(record, "required_acks")
-        .unwrap_or_else(|| "all_isr".to_string())
-        .as_str()
-    {
-        "all_isr" => "all",
-        "leader_only" => "1",
-        "none" => "0",
-        other => {
-            return Err(format!(
-                "action {:?} field `parameters.required_acks` must be one of all_isr, leader_only, none: {other:?}",
-                record.id
-            ));
-        }
-    };
-    let encode_mode = match param_string(record, "kafka_header_value_encode_mode")
-        .unwrap_or_else(|| "none".to_string())
-        .as_str()
-    {
-        "none" => ConfluentHeaderEncodeMode::None,
-        "json" => ConfluentHeaderEncodeMode::Json,
-        other => {
-            return Err(format!(
-                "action {:?} field `parameters.kafka_header_value_encode_mode` must be one of none, json: {other:?}",
-                record.id
-            ));
-        }
-    };
-    let mut ext_headers = Vec::new();
-    if let Some(items) = param_value(record, "kafka_ext_headers") {
-        let items = items.as_array().ok_or_else(|| {
-            format!(
-                "action {:?} field `parameters.kafka_ext_headers` must be an array",
-                record.id
-            )
-        })?;
-        for item in items {
-            let key = item
-                .get("kafka_ext_header_key")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    format!(
-                        "action {:?} field `parameters.kafka_ext_headers` needs a non-empty `kafka_ext_header_key`",
-                        record.id
-                    )
-                })?;
-            let value = item
-                .get("kafka_ext_header_value")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    format!(
-                        "action {:?} field `parameters.kafka_ext_headers` needs a string `kafka_ext_header_value`",
-                        record.id
-                    )
-                })?;
-            ext_headers.push((key.to_string(), value.to_string()));
-        }
-    }
-    Ok(ConfluentKafkaConfig {
-        bootstrap_servers: bootstrap
-            .split(',')
-            .map(|part| part.trim().to_string())
-            .filter(|part| !part.is_empty())
-            .collect(),
-        api_key,
-        api_secret,
-        auth_mechanism: broker_connectors_enterprise::confluent::SaslMechanism::Plain,
-        security_protocol: if tls_on {
-            ConfluentSecurityProtocol::SaslSsl
-        } else {
-            ConfluentSecurityProtocol::SaslPlaintext
-        },
-        topic_template: topic,
-        // Reference kafka_message.key defaults to `${.clientid}`.
-        partition_key_template: param_message_field(record, "key")
-            .or_else(|| Some("${.clientid}".to_string())),
-        schema_registry: None,
-        // Twelve partitions match the loopback fake Metadata. The
-        // driver hashes with this count. Real topics report their own
-        // count through broker Metadata.
-        partitions: MV03A_DEFAULT_PARTITIONS,
-        acks: acks.to_string(),
-        random_partition,
-        headers_template: param_string(record, "kafka_headers"),
-        extra_headers: ext_headers,
-        header_encode_mode: encode_mode,
-        batch_size: Some(MV03A_BATCH_SIZE_ONE),
-        // Bounded inner buffer: 1024 rows cap the memory the driver
-        // holds while the runtime owns batching (RO-01).
-        buffer_capacity: Some(MV03A_PROXY_BUFFER_ROWS),
-        timeout_ms: connector_timeout_ms(connector_doc),
-    })
-}
-
-/// Build the action's `confluent` sink from its config. The config
-/// carries the applied defaults; the transport and sink add no new
-/// values.
-#[cfg(feature = "confluent")]
-pub(crate) fn build_confluent_sink(
-    record: &ActionRecord,
-    connector_doc: &serde_json::Value,
-) -> Result<Arc<dyn broker_connectors::Sink>, String> {
-    use broker_connectors_enterprise::confluent::{ConfluentKafkaSink, RdkafkaConfluentTransport};
-    let config = confluent_sink_config(record, connector_doc)?;
-    if config.bootstrap_servers.is_empty() {
-        return Err(format!(
-            "action {:?} is missing required field: bootstrap_hosts (connector {:?})",
-            record.id, record.connector
-        ));
-    }
-    let transport = RdkafkaConfluentTransport::new(&config).map_err(|error| {
-        format!(
-            "action {:?} cannot build its confluent transport: {error}",
-            record.id
-        )
-    })?;
-    let sink = ConfluentKafkaSink::new(config, Arc::new(transport)).map_err(|error| {
-        format!(
-            "action {:?} cannot build its confluent sink: {error}",
-            record.id
-        )
-    })?;
-    Ok(Arc::new(sink))
-}
-
-#[cfg(not(feature = "confluent"))]
-pub(crate) fn build_confluent_sink(
-    record: &ActionRecord,
-    _connector_doc: &serde_json::Value,
-) -> Result<Arc<dyn broker_connectors::Sink>, String> {
-    Err(format!(
-        "action {:?} needs cargo feature `confluent` (disabled in this build)",
-        record.id
-    ))
-}
+pub(crate) use super::kafka_builder::{build_confluent_sink, build_kafka_sink};
 
 /// Build the action's `rabbitmq` sink: the connection comes from the
 /// connector; the exchange, routing key, headers and body come from
@@ -7127,6 +6583,7 @@ pub(crate) fn build_confluent_sink(
 ///   invented default.
 /// - `virtual_host`: the connector value; default `/`, the reference
 ///   default.
+/// - `pool_size`: connector integer in `1..=64`; default `8`.
 /// - `exchange`: the action value; default `""` (the default
 ///   exchange), the reference action default. An empty exchange with
 ///   a queue in `routing_key` publishes direct.
@@ -7135,6 +6592,7 @@ pub(crate) fn build_confluent_sink(
 /// - `delivery_mode`: `non_persistent` (default) or `persistent`.
 /// - `headers_template`: array of `{key, value}` templates; the
 ///   values render `${topic}` and `${payload}`.
+/// - `properties_template`: action array of `{key, value}` string templates.
 /// - `payload_template`: the body template; absent forwards the raw
 ///   event bytes.
 /// - Batching belongs to the action runtime: each send is one
@@ -7146,7 +6604,7 @@ pub(crate) fn rabbitmq_sink_config(
 ) -> Result<broker_connectors::rabbitmq::RabbitMqSinkConfig, String> {
     use broker_connectors::rabbitmq::RabbitMqSinkConfig;
     let connector = record.connector.trim().to_string();
-    validate_connector_io_bounds(
+    let pool_size = super::object_storage_batch::validate_rabbitmq_connector(
         connector_doc,
         &connector,
         &format!("action {:?}", record.id),
@@ -7244,6 +6702,13 @@ pub(crate) fn rabbitmq_sink_config(
             extra_headers.push((key.to_string(), value.to_string()));
         }
     }
+    let properties_template = match param_value(record, "properties_template") {
+        Some(value) => super::object_storage_batch::parse_rabbitmq_properties_template(
+            value,
+            &format!("action {:?}", record.id),
+        )?,
+        None => Vec::new(),
+    };
     Ok(RabbitMqSinkConfig {
         endpoint,
         exchange: param_string(record, "exchange").unwrap_or_default(),
@@ -7251,6 +6716,8 @@ pub(crate) fn rabbitmq_sink_config(
         delivery_mode,
         extra_headers,
         payload_template: param_string(record, "payload_template"),
+        pool_size,
+        properties_template,
     })
 }
 
@@ -7280,12 +6747,13 @@ pub(crate) fn build_rabbitmq_sink(
     let config = rabbitmq_sink_config(record, connector_doc)?;
     // Production write path on the maintained `lapin` driver; the
     // hand-written TCP framing stays for offline unit tests only.
-    let transport = LapinRabbitTransport::new(&config.endpoint).map_err(|error| {
-        format!(
-            "action {:?} cannot build its rabbitmq transport: {error}",
-            record.id
-        )
-    })?;
+    let transport = LapinRabbitTransport::with_pool_size(&config.endpoint, config.pool_size)
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its rabbitmq transport: {error}",
+                record.id
+            )
+        })?;
     let sink = RabbitMqSink::new(config, Arc::new(transport)).map_err(|error| {
         format!(
             "action {:?} cannot build its rabbitmq sink: {error}",
@@ -7321,69 +6789,57 @@ pub(crate) fn build_rabbitmq_sink(
 ///   RESP argument rendered per event (`${topic}`, `${payload}`); a
 ///   value with spaces stays one argument and never becomes a second
 ///   command.
+///
+/// Validate Redis connector settings (`servers`, `ssl`, `database`,
+/// credentials) and build the `redis://` or `rediss://` endpoint URL.
+pub(crate) fn resolve_redis_endpoint(
+    connector_doc: &serde_json::Value,
+    connector: &str,
+    context: &str,
+) -> Result<String, String> {
+    validate_connector_pool_bounds(connector_doc, connector, context)?;
+    let raw = nested_field(connector_doc, &["servers", "server", "host"])
+        .map(|v| v.into_owned())
+        .ok_or_else(|| {
+            format!("connector {connector:?} is missing required field: servers ({context})")
+        })?;
+    let default_db = connector_doc
+        .get("database")
+        .or_else(|| {
+            connector_doc
+                .get("parameters")
+                .and_then(|p| p.get("database"))
+        })
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let password = nested_field(connector_doc, &["password", "pass"])
+        .map(|v| v.into_owned())
+        .filter(|v| !v.is_empty());
+    let username = nested_field(connector_doc, &["username", "user"])
+        .map(|v| v.into_owned())
+        .filter(|v| !v.is_empty());
+    super::doris_greptime_endpoint::resolve_redis_url(
+        &raw,
+        default_db,
+        username.as_deref(),
+        password.as_deref(),
+        connector_doc,
+        connector,
+        context,
+    )
+}
+
 pub(crate) fn redis_sink_config(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
 ) -> Result<broker_connectors::redis::RedisSinkConfig, String> {
     use broker_connectors::redis::{RedisCommandKind, RedisSinkConfig};
     let connector = record.connector.trim().to_string();
-    validate_connector_io_bounds(
+    let endpoint = resolve_redis_endpoint(
         connector_doc,
         &connector,
         &format!("action {:?}", record.id),
     )?;
-    let servers = required_nested_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["servers", "server", "host"],
-        "servers",
-    )?;
-    let password = nested_field(connector_doc, &["password", "pass"])
-        .map(|value| value.into_owned())
-        .unwrap_or_default();
-    let username = nested_field(connector_doc, &["username", "user"])
-        .map(|value| value.into_owned())
-        .unwrap_or_default();
-    let database = connector_doc
-        .get("database")
-        .or_else(|| {
-            connector_doc
-                .get("parameters")
-                .and_then(|params| params.get("database"))
-        })
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let mut authority = String::new();
-    if !username.is_empty() {
-        authority.push_str(&username);
-        authority.push(':');
-    } else if !password.is_empty() {
-        authority.push(':');
-    }
-    if !password.is_empty() {
-        authority.push_str(&password);
-        authority.push('@');
-    } else if !username.is_empty() {
-        authority.push('@');
-    }
-    let (host, port) = match servers.trim().rsplit_once(':') {
-        Some((host, port)) => (host.trim(), port.trim()),
-        None => (servers.trim(), "6379"),
-    };
-    if host.is_empty() {
-        return Err(format!(
-            "connector {connector:?} is missing required field: servers (action {:?})",
-            record.id
-        ));
-    }
-    let port: u16 = port.parse().map_err(|_| {
-        format!(
-            "connector {connector:?} field `servers` holds a bad port (action {:?})",
-            record.id
-        )
-    })?;
-    let endpoint = format!("redis://{authority}{host}:{port}/{database}");
     let argv = param_value(record, "command_template")
         .and_then(|v| v.as_array())
         .ok_or_else(|| {
@@ -7470,7 +6926,7 @@ pub(crate) fn mqtt_bridge_sink_config(
 ) -> Result<broker_connectors::MqttBridgeSinkConfig, String> {
     use broker_connectors::{MqttBridgeProtocol, MqttBridgeSinkConfig};
     let connector = record.connector.trim().to_string();
-    validate_connector_io_bounds(
+    validate_connector_pool_bounds(
         connector_doc,
         &connector,
         &format!("action {:?}", record.id),
@@ -7581,8 +7037,13 @@ pub(crate) fn mqtt_bridge_sink_config(
             record.id
         ));
     }
+    let tls = crate::v5::tls_parse::parse_ssl_client_options(
+        connector_doc,
+        Some(&server),
+        &format!("action {:?}", record.id),
+    )?;
     Ok(MqttBridgeSinkConfig {
-        broker_address: server,
+        broker_address: crate::v5::tls_parse::ensure_mqtts_url(&server, tls.as_ref()),
         client_id: nested_field(connector_doc, &["clientid_prefix"])
             .map(|value| value.into_owned())
             .unwrap_or_else(|| connector.clone()),
@@ -7601,6 +7062,7 @@ pub(crate) fn mqtt_bridge_sink_config(
         max_batch_size: Some(MV03A_BATCH_SIZE_ONE),
         linger_ms: Some(MV03A_LINGER_MS),
         protocol,
+        tls,
     })
 }
 
@@ -7641,8 +7103,10 @@ pub(crate) fn build_mqtt_bridge_sink(
 ///   the binary entry the driver dials.
 /// - `tenant`/`namespace`: the connector values; defaults `public`
 ///   and `default`, the reference-less driver defaults.
-/// - `authentication`: absent or `none` only; token and basic forms
-///   are refused with the field named.
+/// - `authentication`: absent, `null`, `""`, `"none"`, or `{}` maps to
+///   no auth. `{"type": "token", "token": "<raw-or-secret-ref>"}` enables
+///   token auth with `file:` and `env:` secret validation. The broker
+///   refuses bare `"token"` and `"basic"`.
 /// - `pulsar_topic`: the action topic template, required.
 /// - `message.key`: the partition key template; absent means no key.
 /// - `strategy`: `random` (default), `roundrobin` or `key_dispatch`.
@@ -7655,7 +7119,7 @@ pub(crate) fn pulsar_sink_config(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
 ) -> Result<broker_connectors_enterprise::pulsar::PulsarSinkConfig, String> {
-    use broker_connectors_enterprise::pulsar::{PulsarAuth, PulsarSinkConfig};
+    use broker_connectors_enterprise::pulsar::PulsarSinkConfig;
     let connector = record.connector.trim().to_string();
     validate_connector_io_bounds(
         connector_doc,
@@ -7675,24 +7139,7 @@ pub(crate) fn pulsar_sink_config(
             record.id
         ));
     }
-    let auth_value = connector_doc.get("authentication").or_else(|| {
-        connector_doc
-            .get("parameters")
-            .and_then(|params| params.get("authentication"))
-    });
-    let auth_none = match auth_value {
-        None => true,
-        Some(value) if value.is_null() => true,
-        Some(serde_json::Value::String(text)) => text.trim().is_empty() || text.trim() == "none",
-        Some(serde_json::Value::Object(map)) => map.is_empty(),
-        Some(_) => false,
-    };
-    if !auth_none {
-        return Err(format!(
-            "connector {connector:?} field `authentication` only supports `none` for kind `pulsar`: token and basic forms are not qualified (action {:?})",
-            record.id
-        ));
-    }
+    let auth = parse_pulsar_action_auth(connector_doc, &connector, &record.id)?;
     let topic = param_string(record, "pulsar_topic").ok_or_else(|| {
         format!(
             "action {:?} is missing required field: pulsar_topic (field `parameters.pulsar_topic`)",
@@ -7716,7 +7163,7 @@ pub(crate) fn pulsar_sink_config(
             .map(|value| value.into_owned())
             .unwrap_or_else(|| "default".to_string()),
         topic,
-        auth: PulsarAuth::None,
+        auth,
         partition_key_template,
         strategy,
         properties: std::collections::HashMap::new(),
@@ -7760,168 +7207,13 @@ pub(crate) fn build_pulsar_sink(
 /// access keys come from the connector; the table, fields, tags,
 /// measurement and timestamp come from the action.
 ///
-/// The action `tags` object becomes the primary-key columns, and
-/// `fields` become the attribute columns. When `tags` is empty, the
-/// `timestamp` parameter is the primary key.
+/// Build the action's `tablestore` sink via [`super::tablestore_builder`].
 pub(crate) fn build_tablestore_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
-    _opts: &ActionResourceOpts,
+    opts: &ActionResourceOpts,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
-    use broker_connectors_enterprise::tablestore::{
-        AttributeColumnMapping, AttributeColumnType, HttpTablestoreTransport, PrimaryKeyMapping,
-        PrimaryKeyType, TablestoreSink, TablestoreSinkConfig,
-    };
-    let connector = record.connector.trim().to_string();
-    let endpoint = connector_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["endpoint", "url"],
-        "endpoint",
-    )?;
-    let instance_name = connector_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["instance_name", "instance"],
-        "instance_name",
-    )?;
-    let access_key_id = connector_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["access_key_id", "ak"],
-        "access_key_id",
-    )?;
-    let access_key_secret = connector_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["access_key_secret", "sk"],
-        "access_key_secret",
-    )?;
-    let table_name = param_string(record, "table_name").ok_or_else(|| {
-        format!(
-            "action {:?} is missing required field: table_name",
-            record.id
-        )
-    })?;
-    // The accepted `measurement` value travels into the sink config
-    // and is stored on every row, so it is applied, not ignored.
-    let measurement = param_string(record, "measurement").ok_or_else(|| {
-        format!(
-            "action {:?} is missing required field: measurement",
-            record.id
-        )
-    })?;
-    let tags = param_string_map(record, "tags");
-    let mut primary_keys = Vec::new();
-    for (name, source) in &tags {
-        primary_keys.push(PrimaryKeyMapping {
-            name: name.clone(),
-            source: source.clone(),
-            data_type: PrimaryKeyType::String,
-        });
-    }
-    if primary_keys.is_empty() {
-        if let Some(timestamp) = param_string(record, "timestamp") {
-            if timestamp.starts_with("${") {
-                // The `${timestamp}` source resolves to millis as a number.
-                // Type it as integer so the strict string check still holds.
-                primary_keys.push(PrimaryKeyMapping {
-                    name: "timestamp".to_string(),
-                    source: timestamp,
-                    data_type: PrimaryKeyType::Integer,
-                });
-            }
-        }
-    }
-    if primary_keys.is_empty() {
-        return Err(format!(
-            "action {:?} needs a primary key: set `parameters.tags` or a `${{...}}` `parameters.timestamp`",
-            record.id
-        ));
-    }
-    let mut attribute_columns = Vec::new();
-    let fields = param_value(record, "fields")
-        .and_then(|value| value.as_array())
-        .ok_or_else(|| format!("action {:?} is missing required field: fields", record.id))?;
-    for field in fields {
-        let column = field
-            .get("column")
-            .and_then(|value| value.as_str())
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| {
-                format!(
-                    "action {:?} field `parameters.fields` entry is missing column",
-                    record.id
-                )
-            })?;
-        let source = field
-            .get("value")
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| {
-                format!(
-                    "action {:?} field `parameters.fields` entry {column:?} is missing a string value template",
-                    record.id
-                )
-            })?;
-        let is_binary = field
-            .get("isbinary")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-        let is_int = field
-            .get("isint")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-        let data_type = if is_binary {
-            AttributeColumnType::Binary
-        } else if is_int {
-            AttributeColumnType::Integer
-        } else {
-            AttributeColumnType::String
-        };
-        attribute_columns.push(AttributeColumnMapping {
-            name: column.to_string(),
-            source: source.to_string(),
-            data_type,
-        });
-    }
-    let config = TablestoreSinkConfig {
-        endpoint,
-        instance_name,
-        table_name,
-        access_key_id,
-        access_key_secret,
-        primary_keys,
-        attribute_columns,
-        measurement,
-        // One row per send with no linger: the action runtime owns
-        // batching (RO-01). Keep 10_000 rows buffered (fifty 200-row
-        // flushes) to bound memory.
-        batch_size: Some(1),
-        buffer_capacity: Some(10_000),
-        linger_ms: Some(0),
-        timeout_ms: connector_timeout_ms(connector_doc),
-    };
-    let client = reqwest::Client::builder()
-        .timeout(config.timeout())
-        .build()
-        .unwrap_or_default();
-    let transport = HttpTablestoreTransport::new(&config, client).map_err(|error| {
-        format!(
-            "action {:?} cannot build its tablestore transport: {error}",
-            record.id
-        )
-    })?;
-    let sink = TablestoreSink::new(config, Arc::new(transport)).map_err(|error| {
-        format!(
-            "action {:?} cannot build its tablestore sink: {error}",
-            record.id
-        )
-    })?;
-    Ok(Arc::new(sink))
+    super::tablestore_builder::build_tablestore_sink(record, connector_doc, opts)
 }
 
 /// Build the action's `kinesis` sink. Connection (endpoint, region,

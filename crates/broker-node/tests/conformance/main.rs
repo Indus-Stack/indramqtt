@@ -4,6 +4,7 @@
 //! Every later TA ticket adds one `mod ta_NNN;` line here.
 
 mod df_30_v5_props;
+mod df_33_qos2_shared;
 mod df_34;
 mod support;
 mod ta_000;
@@ -107,3 +108,9 @@ mod ta_100;
 mod ta_101;
 mod ta_102;
 mod ta_103;
+mod ta_104;
+mod ta_105;
+mod ta_106;
+mod ta_107;
+mod ta_108;
+mod ta_109;

@@ -9,3 +9,7 @@ repository.workspace = true
 bytes = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
+
+[[test]]
+name = "rust_equivalents"
+path = "tests/rust_equivalents/main.rs"

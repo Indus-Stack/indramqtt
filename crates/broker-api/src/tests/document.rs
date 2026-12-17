@@ -39,6 +39,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
     let fake = Mv02bFake::start(200, "{}").await;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{}", fake.port);
 
     let (status, _) = server
@@ -205,6 +206,7 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let target = format!("127.0.0.1:{port}");
 
     let (status, _) = server
@@ -373,6 +375,7 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let target = format!("127.0.0.1:{port}");
 
     let (status, _) = server
@@ -579,6 +582,7 @@ async fn mv02a_oracle_delivers_bound_rows_through_broker() {
     let registry = Arc::new(ConfigRegistry::load(&dir).expect("fresh data dir loads defaults"));
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     broker_connectors_enterprise::oracle::clear_oracle_driver_attempts();
 
     // A dead port fails the dial fast. The attempt record stays.
@@ -685,6 +689,7 @@ async fn mv02c_two_actions_on_one_connector_keep_delivering() {
     let fake = Mv02bFake::start(200, "{}").await;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{}", fake.port);
 
     let (status, _) = server

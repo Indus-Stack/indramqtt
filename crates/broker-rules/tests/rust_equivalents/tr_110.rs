@@ -550,3 +550,110 @@ async fn tr_110_join_to_string_formats_lists_maps_and_json() {
     .await;
     assert_eq!(got, json!({"k": "x, y, z", "v": "px, 9, rz"}));
 }
+
+#[tokio::test]
+async fn tr_110_row_2_hexstr2bin_odd_length() {
+    assert_sel(
+        "hexstr2bin('5152d')",
+        &json!({}),
+        json!("\u{0005}\u{0015}\u{002d}"),
+    );
+    assert_sel("hexstr2bin('a')", &json!({}), json!("\u{000a}"));
+    assert_sel("hexstr2bin(0)", &json!({}), Value::Null);
+    let sql = r#"SELECT hexstr2bin(payload.h) AS out FROM "t/#""#;
+    let got = dispatch_single("tr110-r2", sql, "t/hex", br#"{"h":"5152d"}"#).await;
+    assert_eq!(got, json!({"out": "\u{0005}\u{0015}\u{002d}"}));
+}
+
+#[tokio::test]
+async fn tr_110_row_4_int_float_strings() {
+    assert_sel("int('1.0')", &json!({}), json!(1));
+    assert_sel("int(' -42.9 ')", &json!({}), json!(-42));
+    assert_sel("int('NaN')", &json!({}), Value::Null);
+    assert_sel("int('Inf')", &json!({}), Value::Null);
+    assert_sel("int('1e30')", &json!({}), Value::Null);
+    assert_sel("int('abc')", &json!({}), Value::Null);
+    assert_sel("int(payload.obj)", &json!({"obj": {"a": 1}}), Value::Null);
+    let sql = r#"SELECT int(payload.s) AS out FROM "t/#""#;
+    let got = dispatch_single("tr110-r4", sql, "t/int", br#"{"s":"1.0"}"#).await;
+    assert_eq!(got, json!({"out": 1}));
+}
+
+#[tokio::test]
+async fn tr_110_row_5_hexstr2bin_prefixes() {
+    assert_sel(
+        "hexstr2bin('0x5152d', '0x')",
+        &json!({}),
+        json!("\u{0005}\u{0015}\u{002d}"),
+    );
+    assert_sel("hexstr2bin('0Xa', '0X')", &json!({}), json!("\u{000a}"));
+    assert_sel("hexstr2bin('0bf', '0b')", &json!({}), json!("\u{000f}"));
+    assert_sel("hexstr2bin('0B5', '0B')", &json!({}), json!("\u{0005}"));
+    assert_sel("hexstr2bin('0x51', '0b')", &json!({}), Value::Null);
+    assert_sel("hexstr2bin('zz')", &json!({}), Value::Null);
+    let sql = r#"SELECT hexstr2bin(payload.h, '0x') AS out FROM "t/#""#;
+    let got = dispatch_single("tr110-r5", sql, "t/hexp", br#"{"h":"0x5152d"}"#).await;
+    assert_eq!(got, json!({"out": "\u{0005}\u{0015}\u{002d}"}));
+}
+
+#[tokio::test]
+async fn tr_110_row_8_map_size_variants() {
+    assert_sel(
+        "map_size(payload.a)",
+        &json!({"a": {"x": 1, "y": 2}}),
+        json!(2),
+    );
+    assert_sel("map_size(payload.s)", &json!({"s": "{\"x\":1}"}), json!(1));
+    assert_sel("map_size(payload.e)", &json!({"e": []}), json!(0));
+    assert_sel("map_size(payload.p)", &json!({"p": [["k", "v"]]}), json!(1));
+    let sql = r#"SELECT map_size(payload.p) AS sz FROM "t/#""#;
+    let got = dispatch_single("tr110-r8", sql, "t/msz", br#"{"p":[["k","v"]]}"#).await;
+    assert_eq!(got, json!({"sz": 1}));
+}
+
+#[tokio::test]
+async fn tr_110_row_18_join_to_sql_values_string_nested_arrays() {
+    let sql = r#"SELECT join_to_sql_values_string(payload.items) AS out FROM "t/#""#;
+    let input = json!({"items": [[4, 5, 6], [{"k": 1, "v": 2}]]});
+    assert_t(
+        sql,
+        &input,
+        json!({"out": "'[4,5,6]', '[{\"k\":1,\"v\":2}]'"}),
+    );
+    let got = dispatch_single(
+        "tr110-r18",
+        sql,
+        "t/sqlv",
+        br#"{"items":[[4,5,6],[{"k":1,"v":2}]]}"#,
+    )
+    .await;
+    assert_eq!(got, json!({"out": "'[4,5,6]', '[{\"k\":1,\"v\":2}]'"}));
+}
+
+#[tokio::test]
+async fn tr_110_row_12_sql_is_null_undefined_vs_null() {
+    let sql = concat!(
+        "SELECT is_null(payload.missing) AS miss, is_null(payload.v) AS expl, ",
+        "is_null(null) AS lit, is_null_var(payload.v) AS var_expl ",
+        r#"FROM "t/#""#,
+    );
+    let input = json!({"v": null});
+    let expected = json!({"miss": true, "expl": false, "lit": false, "var_expl": true});
+    assert_t(sql, &input, expected.clone());
+    let got = dispatch_single("tr110-r12", sql, "t/isnull", br#"{"v":null}"#).await;
+    assert_eq!(got, expected);
+}
+
+#[tokio::test]
+async fn tr_110_row_14_sql_is_not_null_undefined_vs_null() {
+    let sql = concat!(
+        "SELECT is_not_null(payload.missing) AS miss, is_not_null(payload.v) AS expl, ",
+        "is_not_null(null) AS lit, is_not_null_var(payload.v) AS var_expl ",
+        r#"FROM "t/#""#,
+    );
+    let input = json!({"v": null});
+    let expected = json!({"miss": false, "expl": true, "lit": true, "var_expl": false});
+    assert_t(sql, &input, expected.clone());
+    let got = dispatch_single("tr110-r14", sql, "t/isnotnull", br#"{"v":null}"#).await;
+    assert_eq!(got, expected);
+}

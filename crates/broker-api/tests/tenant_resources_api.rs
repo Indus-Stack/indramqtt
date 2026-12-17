@@ -58,6 +58,14 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     let (base, state) = start_server().await;
     let admin_token = create_global_admin_token(&state);
     let client = reqwest::Client::new();
+    let res = client
+        .put(format!("{base}/api/v5/rule_engine"))
+        .bearer_auth(&admin_token)
+        .json(&json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"]}}))
+        .send()
+        .await
+        .expect("allow loopback ssrf");
+    assert_eq!(res.status(), StatusCode::OK);
 
     // Create two tenants.
     for ns in ["tenant-alpha", "tenant-beta"] {

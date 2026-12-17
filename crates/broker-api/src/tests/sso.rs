@@ -224,7 +224,7 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
         .put_auth(
             "/api/v5/sso/w239-oidc",
             json!({
-                "enable": true,
+                "enable": false,
                 "config": {
                     "issuer": "https://idp.example.invalid",
                     "client_secret": "w239-live-secret",
@@ -235,7 +235,7 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
         .await;
     assert_eq!(status, 200);
     assert_eq!(written["backend"], json!("w239-oidc"));
-    assert_eq!(written["enable"], json!(true));
+    assert_eq!(written["enable"], json!(false));
     assert_eq!(
         written["config"]["issuer"],
         json!("https://idp.example.invalid")
@@ -289,8 +289,8 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
     // Invalid writes are client errors and apply nothing.
     for bad in [
         json!({"enable": "yes"}),
-        json!({"enable": true, "config": 7}),
-        json!({"backend": "w239-other", "enable": true}),
+        json!({"enable": false, "config": 7}),
+        json!({"backend": "w239-other", "enable": false}),
     ] {
         let (status, err) = server.put_auth("/api/v5/sso/w239-oidc", bad, &token).await;
         assert_eq!(status, 400);
@@ -314,7 +314,7 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
         .put_auth(
             "/api/v5/sso/w239-oidc",
             json!({
-                "enable": true,
+                "enable": false,
                 "config": {
                     "issuer": "https://idp.example.invalid",
                     "client_secret": "w239-restart-secret",
@@ -341,7 +341,7 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
     let (status, body) = server.get_auth("/api/v5/sso/w239-oidc", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["backend"], json!("w239-oidc"));
-    assert_eq!(body["enable"], json!(true));
+    assert_eq!(body["enable"], json!(false));
     assert_eq!(body["config"]["client_secret"], json!("******"));
     let text = serde_json::to_string(&body).expect("restarted row serialises");
     assert!(

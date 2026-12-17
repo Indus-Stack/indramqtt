@@ -16,6 +16,10 @@
 //! ([`MemoryKafkaTransport`]).
 
 use super::{BackoffState, ConnectorError, Result, Sink};
+use crate::kafka_security::{
+    apply_rdkafka_security, build_future_record, is_terminal_kafka_error, KafkaCompression,
+    KafkaSaslConfig, KafkaTlsConfig,
+};
 use async_trait::async_trait;
 use broker_protocol::{QoS, Topic};
 use bytes::Bytes;
@@ -28,10 +32,6 @@ use tokio::sync::RwLock as AsyncRwLock;
 /// One short TCP handshake per publish bounds the down check to 1 s.
 // A closed listener fails closed even when an old producer still lives.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-
-fn default_partitions() -> u32 {
-    1
-}
 
 fn default_batch_max_records() -> usize {
     500
@@ -52,8 +52,8 @@ pub struct KafkaSinkConfig {
     /// `message.key` action field.
     #[serde(default)]
     pub key_template: Option<String>,
-    #[serde(default = "default_partitions")]
-    pub partitions: u32,
+    #[serde(default)]
+    pub partitions: Option<u32>,
     pub client_id: String,
     pub acks: String,
     #[serde(default = "default_batch_max_records")]
@@ -81,6 +81,12 @@ pub struct KafkaSinkConfig {
     /// `kafka_header_value_encode_mode` action field.
     #[serde(default)]
     pub header_encode_mode: KafkaHeaderEncodeMode,
+    #[serde(default)]
+    pub sasl: Option<KafkaSaslConfig>,
+    #[serde(default)]
+    pub tls: KafkaTlsConfig,
+    #[serde(default)]
+    pub compression: KafkaCompression,
 }
 
 /// Encoding of extra header values on the wire.
@@ -104,11 +110,15 @@ impl KafkaSinkConfig {
                 "kafka topic_template must not be empty".to_string(),
             ));
         }
-        if self.partitions == 0 {
+        if self.partitions == Some(0) {
             return Err(ConnectorError::Dispatch(
                 "kafka partitions must be >= 1".to_string(),
             ));
         }
+        if let Some(sasl) = &self.sasl {
+            sasl.validate()?;
+        }
+        self.tls.validate()?;
         match self.acks.as_str() {
             "all" | "-1" | "1" | "0" => {}
             other => {
@@ -521,6 +531,12 @@ pub fn rdkafka_client_config(config: &KafkaSinkConfig) -> rdkafka::config::Clien
                 _ => "false",
             },
         );
+    let _ = apply_rdkafka_security(
+        &mut client,
+        config.sasl.as_ref(),
+        &config.tls,
+        config.compression,
+    );
     client
 }
 
@@ -546,7 +562,7 @@ pub fn is_terminal_driver_message(message: &str) -> bool {
 /// terminal failures become `Dispatch` (drop, never retry), everything
 /// else becomes `Connection` (restore the batch, back off, retry).
 pub fn classify_driver_error(error: &rdkafka::error::KafkaError) -> ConnectorError {
-    if is_terminal_driver_message(&format!("{error:?}")) {
+    if is_terminal_kafka_error(error, is_terminal_driver_message) {
         ConnectorError::Dispatch(format!("kafka driver delivery failed terminally: {error}"))
     } else {
         ConnectorError::Connection(format!("kafka driver delivery failed retryably: {error}"))
@@ -664,15 +680,14 @@ impl KafkaTransport for RdkafkaKafkaTransport {
                     value: Some(content),
                 });
             }
-            let mut wire: rdkafka::producer::FutureRecord<'_, [u8], [u8]> =
-                rdkafka::producer::FutureRecord::to(record.topic.as_str())
-                    .partition(record.partition)
-                    .payload(payload)
-                    .headers(headers);
-            if let Some(key) = record.key.as_ref() {
-                let key_bytes: &[u8] = key.as_ref();
-                wire = wire.key(key_bytes);
-            }
+            let wire = build_future_record(
+                record.topic.as_str(),
+                record.partition,
+                payload,
+                record.key.as_deref(),
+                headers,
+                self.config.random_partition,
+            );
             producer
                 .send(wire, rdkafka::util::Timeout::After(timeout))
                 .await
@@ -748,12 +763,10 @@ impl KafkaSink {
         // One means unconfigured. Pass -1 so the driver assigns
         // the partition from real broker Metadata. Explicit counts
         // stay for offline unit tests with fixed topics.
-        let partition = if self.config.partitions <= 1 {
-            -1
-        } else if self.config.random_partition {
-            (rand::random::<u32>() % self.config.partitions.max(1)) as i32
-        } else {
-            partition_for_key(key.as_deref(), self.config.partitions)
+        let partition = match self.config.partitions {
+            None | Some(1) => -1,
+            Some(n) if self.config.random_partition => (rand::random::<u32>() % n) as i32,
+            Some(n) => partition_for_key(key.as_deref(), n),
         };
         let mut headers = vec![
             (
@@ -913,7 +926,7 @@ mod tests {
             topic_template: "kafka-telemetry-${topic}".to_string(),
             partition_key_field: Some("device_id".to_string()),
             key_template: None,
-            partitions: 12,
+            partitions: Some(12),
             client_id: "indra-test".to_string(),
             acks: "all".to_string(),
             batch_max_records: 500,
@@ -922,6 +935,9 @@ mod tests {
             headers_template: None,
             extra_headers: Vec::new(),
             header_encode_mode: KafkaHeaderEncodeMode::None,
+            sasl: None,
+            tls: KafkaTlsConfig::default(),
+            compression: KafkaCompression::None,
         }
     }
 
@@ -947,9 +963,9 @@ mod tests {
             assert!(config.validate().is_ok(), "acks {good:?} must pass");
         }
 
-        config.partitions = 0;
+        config.partitions = Some(0);
         assert!(config.validate().is_err());
-        config.partitions = 12;
+        config.partitions = Some(12);
 
         config.batch_max_records = 0;
         assert!(config.validate().is_err());
@@ -1269,7 +1285,7 @@ mod tests {
             topic_template: topic.clone(),
             partition_key_field: Some("device_id".to_string()),
             key_template: None,
-            partitions: PARTITIONS,
+            partitions: Some(PARTITIONS),
             client_id: "indra-qual-b324-admin".to_string(),
             acks: "all".to_string(),
             batch_max_records: 500,
@@ -1278,6 +1294,9 @@ mod tests {
             headers_template: None,
             extra_headers: Vec::new(),
             header_encode_mode: KafkaHeaderEncodeMode::None,
+            sasl: None,
+            tls: KafkaTlsConfig::default(),
+            compression: KafkaCompression::None,
         };
         let admin: rdkafka::admin::AdminClient<rdkafka::client::DefaultClientContext> =
             rdkafka_client_config(&admin_config)
@@ -1314,7 +1333,7 @@ mod tests {
             topic_template: topic.clone(),
             partition_key_field: Some("device_id".to_string()),
             key_template: None,
-            partitions: PARTITIONS,
+            partitions: Some(PARTITIONS),
             client_id: "indra-qual-b324".to_string(),
             acks: "all".to_string(),
             batch_max_records: 500,
@@ -1323,6 +1342,9 @@ mod tests {
             headers_template: None,
             extra_headers: Vec::new(),
             header_encode_mode: KafkaHeaderEncodeMode::None,
+            sasl: None,
+            tls: KafkaTlsConfig::default(),
+            compression: KafkaCompression::None,
         };
         config.validate().expect("qual config validates");
         let transport = Arc::new(RdkafkaKafkaTransport::new(&config).expect("qual transport"));

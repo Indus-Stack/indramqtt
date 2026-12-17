@@ -38,9 +38,10 @@ Set `kind` to `sparkplug_b`. The broker also accepts `sparkplug` and `spb`. It s
 | `batch_size` | no | Flush trigger row count. Default is 100. A value of 0 is refused. `null` means no count bound. |
 | `linger_ms` | no | Linger flush window in ms. Default is 100. `null` means no time bound. |
 | `buffer_capacity` | no | Max waiting messages. Default is 10000. When full, the connector rejects new messages. |
-| `mqtt_url` | yes | MQTT server that carries the frames, such as `mqtt://127.0.0.1:1883`. The create step needs it. A missing or blank value is refused. An `mqtts://` address fails closed. Use plain TCP or a sidecar proxy. |
+| `mqtt_url` | yes | MQTT server that carries the frames, such as `mqtt://127.0.0.1:1883`. The create step needs it. A missing or blank value is refused. Use `mqtts://` or `ssl.enable: true` for TLS with custom CA (`ssl.cacertfile`) and optional mTLS (`ssl.certfile`, `ssl.keyfile`). |
 | `client_id` | no | MQTT client id for the driver. Default derives `indra-spb-<pid>` per process, so two kernels never evict each other. An empty value is refused. |
 | `max_aliases` | no | Edge-side alias-table ceiling: distinct ingress metric names kept. Default is 10_000. It bounds the table near 1 MiB. A value of 0 is refused. `null` is an explicit opt-in to unbounded. |
+| `ssl` | no | Optional TLS object with `enable` (boolean), `verify` (`verify_peer` or `verify_none`), `cacertfile`, `certfile`, and `keyfile` (supports `file:` and `env:` references). |
 
 Example:
 
@@ -68,17 +69,26 @@ Target MQTT broker URL for Sparkplug B frames.
 
 - Name: `mqtt_url`
 - Type: text
-- Range: URL starting with `mqtt://`
+- Range: URL starting with `mqtt://` or `mqtts://`
 - Default: none (required by management API builder)
 - Missing-value behaviour: returns HTTP status 400 naming `mqtt_url`
 
-The setting specifies the destination broker URL. Only plain `mqtt://` is accepted. An `mqtts://` value returns HTTP status 400.
+The setting specifies the destination broker URL (`mqtt://` or `mqtts://`). Conflicting scheme and `ssl.enable` values return HTTP `400 BAD_REQUEST`.
 
 ```sh test
 python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 body = json.dumps({
     "name": "spb-mqtt-conn",
@@ -126,6 +136,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 body = json.dumps({
     "name": "spb-client-conn",
@@ -174,6 +193,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 conn_body = json.dumps({
     "name": "spb-prefix-conn",
@@ -269,7 +297,7 @@ sparkplug_b
 - A `tier` outside `enterprise` is refused with 400.
 - Without `mqtt_url` the create step is refused with 400. A blank value is refused too.
 - A `topic_prefix` with `+` or `#`, without the `spBv1.0/` head, or with an empty part is refused with 400.
-- An `mqtts://` address fails closed with a clear error. Use plain TCP today or terminate TLS in a sidecar proxy.
+- Use `mqtts://` with `ssl` (`enable`, `verify`, `cacertfile`, `certfile`, `keyfile`) for TLS and mTLS delivery.
 - A `batch_size` of 0 is refused. A `max_aliases` of 0 is refused. An empty `client_id` is refused.
 - A row whose topic leaves the prefix never becomes a frame. A row whose topic is not a Sparkplug topic never becomes a frame. A payload without UTF-8 JSON or without a `metrics` object never becomes a frame. Each failure closes the send with an error.
 - Each payload metric keeps the alias it first received. Birth frames carry the name plus the alias, so the host cache never flaps. A full alias table refuses new metric names.

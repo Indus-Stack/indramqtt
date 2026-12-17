@@ -1,6 +1,8 @@
 //! v5 REST API compatibility router for IndraMQTT.
 
+pub(crate) mod action_metrics_sync;
 pub mod action_sinks;
+pub(crate) mod action_validation;
 pub mod actions;
 pub mod alarms;
 pub mod api_keys;
@@ -27,10 +29,12 @@ pub mod connector_ssrf;
 pub mod connectors;
 pub mod data;
 pub mod delayed;
+pub(crate) mod doris_greptime_endpoint;
 pub mod empty_states;
 pub mod error_codes;
 pub mod features;
 pub mod gateways;
+pub(crate) mod kafka_builder;
 pub mod license;
 pub mod listeners;
 pub mod mfa;
@@ -38,7 +42,9 @@ pub mod monitor;
 pub mod monitoring;
 pub mod mt;
 pub mod nodes;
+pub(crate) mod object_storage_batch;
 pub mod prometheus;
+pub(crate) mod pulsar_auth;
 pub mod retainer;
 pub mod rewrite;
 pub mod rule_engine;
@@ -49,15 +55,19 @@ pub mod schema_registry;
 pub mod schema_validation;
 pub mod schemas;
 pub mod slow_subscriptions;
+pub(crate) mod snowflake_builder;
 pub mod sources;
 pub mod sso;
 pub(crate) mod state_file;
 pub mod status;
+pub(crate) mod tablestore_builder;
+pub(crate) mod tls_parse;
 pub mod topic_metrics;
 pub mod trace;
 pub mod tracing;
 pub mod transformations;
 pub mod typed;
+pub(crate) mod url_escape;
 
 use crate::ApiState;
 use axum::{

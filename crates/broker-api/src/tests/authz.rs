@@ -1507,6 +1507,14 @@ async fn mv09b_changed_client_rule_applies_without_reconnect() {
     // rule, the next subscribe on the same connection follows it.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    let (status, _) = server
+        .put_auth(
+            "/api/v5/authorization/settings",
+            json!({"no_match": "allow", "deny_action": "ignore"}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200);
 
     let mut client = WsClient::connect(server.port).await;
     client
@@ -1834,4 +1842,568 @@ async fn authz_settings_round_trip_rejection_and_restart() {
     assert_eq!(body["ignore_backend_failures"], json!(true));
     drop(server);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn df18_unapplied_config_knobs_refused_with_bad_request() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    // 1. PUT /api/v5/authorization/settings refuses include_mountpoint = true
+    // while ignore_backend_failures = true remains accepted.
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/authorization/settings",
+            json!({"include_mountpoint": true}),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "include_mountpoint=true must be refused: {body}"
+    );
+    assert_eq!(body["code"], json!("BAD_REQUEST"));
+
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/authorization/settings",
+            json!({"ignore_backend_failures": true}),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "ignore_backend_failures=true stays accepted: {body}"
+    );
+    assert_eq!(body["ignore_backend_failures"], json!(true));
+
+    // 2. PUT /api/v5/rule_engine refuses limit_selects_in_namespace = false.
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/rule_engine",
+            json!({"limit_selects_in_namespace": false}),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "limit_selects_in_namespace=false must be refused: {body}"
+    );
+    assert_eq!(body["code"], json!("BAD_REQUEST"));
+
+    // 3. PUT /api/v5/sso/{backend} refuses enable=true, omitted enable, and null enable
+    // across all backend names, while explicit enable=false succeeds.
+    for backend in ["ldap", "oidc", "saml", "custom-sso"] {
+        for bad in [
+            json!({"enable": true}),
+            json!({"server": "127.0.0.1:389"}),
+            json!({"enable": null}),
+        ] {
+            let (status, body) = server
+                .put_auth(&format!("/api/v5/sso/{backend}"), bad.clone(), &token)
+                .await;
+            assert_eq!(
+                status, 400,
+                "sso {backend} with {bad} must be refused: {body}"
+            );
+            assert_eq!(body["code"], json!("BAD_REQUEST"));
+        }
+        let (status, body) = server
+            .put_auth(
+                &format!("/api/v5/sso/{backend}"),
+                json!({"enable": false}),
+                &token,
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "sso {backend} with explicit enable=false must succeed: {body}"
+        );
+        assert_eq!(body["enable"], json!(false));
+    }
+
+    // 4. PUT /api/v5/prometheus refuses push_gateway.enable = true (both shapes).
+    for bad in [
+        json!({"push_gateway": {"enable": true}}),
+        json!({"enable": true}),
+    ] {
+        let (status, body) = server
+            .put_auth("/api/v5/prometheus", bad.clone(), &token)
+            .await;
+        assert_eq!(status, 400, "prometheus {bad} must be refused: {body}");
+        assert_eq!(body["code"], json!("BAD_REQUEST"));
+    }
+
+    // 5. PUT /api/v5/mt/ns/{ns}/config rejects unknown top-level keys (only {"limits"} or {} allowed).
+    let (status, _) = server
+        .post_auth("/api/v5/mt/ns/df18-ns", json!({}), &token)
+        .await;
+    assert_eq!(status, 204);
+
+    for bad in [
+        json!({"session": {"max_sessions": 5}}),
+        json!({"limiter": {"rate": "10/s"}}),
+        json!({"limits": {"max_sessions": 5}, "extra": true}),
+    ] {
+        let (status, body) = server
+            .put_auth("/api/v5/mt/ns/df18-ns/config", bad.clone(), &token)
+            .await;
+        assert_eq!(status, 400, "mt ns config {bad} must be refused: {body}");
+        assert_eq!(body["code"], json!("BAD_REQUEST"));
+    }
+
+    let (status, body) = server
+        .put_auth("/api/v5/mt/ns/df18-ns/config", json!({}), &token)
+        .await;
+    assert_eq!(status, 200, "empty ns config must succeed: {body}");
+
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/mt/ns/df18-ns/config",
+            json!({"limits": {"max_sessions": 5}}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "limits-only ns config must succeed: {body}");
+
+    // 6. PUT /api/v5/authorization/node_cache rejects max_count == 0 and max_count > 100_000 (no clamping).
+    for bad_max in [0usize, 100_001usize] {
+        let (status, body) = server
+            .put_auth(
+                "/api/v5/authorization/node_cache",
+                json!({"enable": true, "max_count": bad_max}),
+                &token,
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "node_cache max_count={bad_max} must be rejected without clamping: {body}"
+        );
+        assert_eq!(body["code"], json!("BAD_REQUEST"));
+    }
+}
+
+#[tokio::test]
+async fn df18_authz_node_cache_hits_evicts_and_invalidates_across_mutations() {
+    use broker_auth::{AclAction, AclRule};
+    use broker_protocol::{Topic, TopicFilter};
+
+    let (server, state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    // Configure a tight node cache (max_count = 2, TTL = 60s) via HTTP.
+    let (status, _) = server
+        .put_auth(
+            "/api/v5/authorization/node_cache",
+            json!({
+                "enable": true,
+                "max_count": 2,
+                "cache_ttl": "60s",
+                "cleanup_interval": "60s",
+                "stat_update_interval": "5s",
+                "max_memory": "100MB",
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 204);
+
+    // Seed an allow rule on `df18/ok` for client `c1`.
+    state
+        .auth
+        .add_rule(AclRule::new("c1", AclAction::All, "df18/ok", true))
+        .expect("add rule");
+    let topic_ok = Topic::new("df18/ok").expect("topic");
+    let filter_ok = TopicFilter::new("df18/ok").expect("filter");
+
+    // First publish + subscribe miss and populate the node cache.
+    let hits_before = state.authz_node_cache.hits();
+    state
+        .auth
+        .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_ok)
+        .await
+        .expect("publish allowed");
+    state
+        .auth
+        .authorize_subscribe_in_tenant_as("default", "c1", Some("u1"), &filter_ok)
+        .await
+        .expect("subscribe allowed");
+    assert_eq!(state.authz_node_cache.len(), 2);
+
+    // Repeating both hits the cache (hits increase by 2).
+    state
+        .auth
+        .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_ok)
+        .await
+        .expect("cached publish allowed");
+    state
+        .auth
+        .authorize_subscribe_in_tenant_as("default", "c1", Some("u1"), &filter_ok)
+        .await
+        .expect("cached subscribe allowed");
+    assert_eq!(state.authz_node_cache.hits(), hits_before + 2);
+
+    // Bounded eviction: a third distinct key evicts the oldest so len stays <= max_count (2).
+    let topic_deny = Topic::new("df18/denied").expect("topic");
+    assert!(state
+        .auth
+        .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_deny)
+        .await
+        .is_err());
+    assert_eq!(state.authz_node_cache.len(), 2);
+
+    // Built-in ACL mutation invalidates the cache.
+    state
+        .auth
+        .add_rule(AclRule::new("c1", AclAction::Publish, "df18/denied", true))
+        .expect("add rule");
+    assert!(state.authz_node_cache.is_empty());
+    state
+        .auth
+        .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_deny)
+        .await
+        .expect("new allow rule takes effect immediately after invalidation");
+    assert_eq!(state.authz_node_cache.len(), 1);
+
+    // User/superuser mutation invalidates the cache.
+    state
+        .auth
+        .add_user("df18-user", b"secret-pass")
+        .expect("add user");
+    assert!(state.authz_node_cache.is_empty());
+
+    state
+        .auth
+        .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_ok)
+        .await
+        .expect("repopulate");
+    assert_eq!(state.authz_node_cache.len(), 1);
+    state.auth.set_superusers(vec!["df18-super".to_string()]);
+    assert!(state.authz_node_cache.is_empty());
+
+    // PUT /api/v5/authorization/settings invalidates the cache.
+    state
+        .auth
+        .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_ok)
+        .await
+        .expect("repopulate");
+    assert_eq!(state.authz_node_cache.len(), 1);
+    let (status, _) = server
+        .put_auth(
+            "/api/v5/authorization/settings",
+            json!({"no_match": "deny"}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert!(state.authz_node_cache.is_empty());
+
+    // POST /api/v5/authorization/node_cache/reset invalidates the cache.
+    state
+        .auth
+        .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_ok)
+        .await
+        .expect("repopulate");
+    assert_eq!(state.authz_node_cache.len(), 1);
+    let (status, _) = server
+        .post_auth("/api/v5/authorization/node_cache/reset", json!({}), &token)
+        .await;
+    assert_eq!(status, 204);
+    assert!(state.authz_node_cache.is_empty());
+
+    // DELETE /api/v5/authorization/cache invalidates the cache.
+    state
+        .auth
+        .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_ok)
+        .await
+        .expect("repopulate");
+    assert_eq!(state.authz_node_cache.len(), 1);
+    let (status, _) = server
+        .delete_auth("/api/v5/authorization/cache", &token)
+        .await;
+    assert_eq!(status, 204);
+    assert!(state.authz_node_cache.is_empty());
+
+    // PUT /api/v5/authorization/node_cache invalidates the cache and respects enable = false.
+    state
+        .auth
+        .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_ok)
+        .await
+        .expect("repopulate");
+    assert_eq!(state.authz_node_cache.len(), 1);
+    let (status, _) = server
+        .put_auth(
+            "/api/v5/authorization/node_cache",
+            json!({"enable": false, "max_count": 2, "cache_ttl": "60s"}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 204);
+    assert!(state.authz_node_cache.is_empty());
+    state
+        .auth
+        .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_ok)
+        .await
+        .expect("disabled cache still authorizes");
+    assert!(
+        state.authz_node_cache.is_empty(),
+        "disabled cache must not store entries"
+    );
+}
+
+#[tokio::test]
+async fn df15_ssrf_defaults_enabled_for_all_connectors_on_create_and_update() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    // 1. POST webhook to 169.254.169.254 rejected by default.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            json!({
+                "type": "webhook",
+                "name": "ssrf-http",
+                "url": "http://169.254.169.254/latest/meta-data/"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "webhook metadata target rejected: {body}");
+
+    // 2. POST non-HTTP/MQTT connectors across all network target field shapes
+    //    (including bootstrap_hosts, connection_string, base_url, contact_points,
+    //    endpoints, service_url, and nested parameters.*) rejected by default.
+    let ssrf_cases = [
+        json!({
+            "type": "mssql",
+            "name": "ssrf-mssql",
+            "server": "169.254.169.254:1433",
+            "database": "master"
+        }),
+        json!({
+            "type": "kafka",
+            "name": "ssrf-kafka",
+            "bootstrap_hosts": "169.254.169.254:9092"
+        }),
+        json!({
+            "type": "cockroachdb",
+            "name": "ssrf-cockroach",
+            "connection_string": "postgresql://root@169.254.169.254:26257/defaultdb",
+            "table": "readings"
+        }),
+        json!({
+            "type": "iotdb",
+            "name": "ssrf-base-url",
+            "base_url": "http://169.254.169.254:18080",
+            "username": "root",
+            "password": "pw",
+            "device": "root.sg.d1",
+            "measurements": ["temp"],
+            "types": ["DOUBLE"]
+        }),
+        json!({
+            "type": "webhook",
+            "name": "ssrf-contact-points",
+            "url": "http://1.2.3.4:8080/ok",
+            "contact_points": ["169.254.169.254:9042"]
+        }),
+        json!({
+            "type": "pulsar",
+            "name": "ssrf-pulsar",
+            "service_url": "pulsar://169.254.169.254:6650"
+        }),
+        json!({
+            "type": "webhook",
+            "name": "ssrf-endpoints",
+            "url": "http://1.2.3.4:8080/ok",
+            "endpoints": ["169.254.169.254:8081"]
+        }),
+        json!({
+            "type": "kafka",
+            "name": "ssrf-nested-params",
+            "parameters": {
+                "bootstrap_hosts": "169.254.169.254:9092"
+            }
+        }),
+        json!({
+            "type": "mqtt",
+            "name": "ssrf-mqtt-broker",
+            "broker": "169.254.169.254:1883"
+        }),
+        json!({
+            "type": "mqtt",
+            "name": "ssrf-mqtt-params-broker",
+            "parameters": {
+                "broker": "169.254.169.254:1883"
+            }
+        }),
+        json!({
+            "type": "webhook",
+            "name": "ssrf-iot-hub-name",
+            "url": "http://1.2.3.4:8080/ok",
+            "iot_hub_name": "169.254.169.254:8883"
+        }),
+        json!({
+            "type": "webhook",
+            "name": "ssrf-hub-name",
+            "url": "http://1.2.3.4:8080/ok",
+            "hub_name": "169.254.169.254:8883"
+        }),
+    ];
+    for payload in ssrf_cases {
+        let (status, body) = server
+            .post_auth("/api/v5/connectors", payload.clone(), &token)
+            .await;
+        assert_eq!(
+            status, 400,
+            "metadata target must be rejected for {payload}: {body}"
+        );
+        let text = body.to_string();
+        assert!(
+            text.contains("169.254.169.254") && text.contains("SSRF"),
+            "expected SSRF denial naming 169.254.169.254 for {payload}: {body}"
+        );
+    }
+
+    // 3. PUT refuses metadata targets in broker, parameters.broker, iot_hub_name, and hub_name.
+    let (status, created_mqtt) = server
+        .post_auth(
+            "/api/v5/connectors",
+            json!({
+                "type": "mqtt",
+                "name": "ssrf-mqtt-put",
+                "broker": "1.2.3.4:1883"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "public mqtt broker accepted: {created_mqtt}");
+    let mqtt_id = created_mqtt["id"]
+        .as_str()
+        .expect("mqtt connector create returns id");
+    for payload in [
+        json!({
+            "type": "mqtt",
+            "name": "ssrf-mqtt-put",
+            "broker": "169.254.169.254:1883"
+        }),
+        json!({
+            "type": "mqtt",
+            "name": "ssrf-mqtt-put",
+            "parameters": {
+                "broker": "169.254.169.254:1883"
+            }
+        }),
+    ] {
+        let (status, body) = server
+            .put_auth(
+                &format!("/api/v5/connectors/{mqtt_id}"),
+                payload.clone(),
+                &token,
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "mqtt metadata target rejected on PUT for {payload}: {body}"
+        );
+        let text = body.to_string();
+        assert!(
+            text.contains("169.254.169.254") && text.contains("SSRF"),
+            "expected SSRF denial naming 169.254.169.254 on PUT for {payload}: {body}"
+        );
+    }
+
+    // 4. PUT enforces SSRF on iot_hub_name, hub_name, and unchanged targets.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            json!({
+                "type": "webhook",
+                "name": "ssrf-put-check",
+                "url": "http://1.2.3.4:8080/hook"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "public IP accepted: {body}");
+    for payload in [
+        json!({
+            "type": "webhook",
+            "name": "ssrf-put-check",
+            "url": "http://1.2.3.4:8080/hook",
+            "iot_hub_name": "169.254.169.254:8883"
+        }),
+        json!({
+            "type": "webhook",
+            "name": "ssrf-put-check",
+            "url": "http://1.2.3.4:8080/hook",
+            "hub_name": "169.254.169.254:8883"
+        }),
+    ] {
+        let (status, body) = server
+            .put_auth(
+                "/api/v5/connectors/webhook:ssrf-put-check",
+                payload.clone(),
+                &token,
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "hub metadata target rejected on PUT for {payload}: {body}"
+        );
+        let text = body.to_string();
+        assert!(
+            text.contains("169.254.169.254") && text.contains("SSRF"),
+            "expected SSRF denial naming 169.254.169.254 on PUT for {payload}: {body}"
+        );
+    }
+
+    let (status, _) = server
+        .put_auth(
+            "/api/v5/rule_engine",
+            json!({
+                "ssrf": {
+                    "enable": true,
+                    "allow_cidrs": [],
+                    "deny_cidrs": ["1.2.3.0/24"],
+                    "deny_hosts": []
+                }
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/connectors/webhook:ssrf-put-check",
+            json!({
+                "type": "webhook",
+                "name": "ssrf-put-check",
+                "enable": false,
+                "url": "http://1.2.3.4:8080/hook"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "unchanged target rejected on PUT: {body}");
+
+    // 5. UI schema defaults: ssl.verify=verify_peer and mssql trust_server_certificate=false.
+    let (status, schemas_body) = server.get_auth("/api/v5/schemas/connectors", &token).await;
+    assert_eq!(status, 200);
+    let schemas: serde_json::Value = serde_json::from_str(
+        schemas_body
+            .as_str()
+            .expect("connectors schema body is a JSON string"),
+    )
+    .expect("connectors schema JSON string parses");
+    assert_eq!(
+        schemas["bridge_mssql.post_connector"]["properties"]["trust_server_certificate"]["default"],
+        json!(false)
+    );
+    assert_eq!(
+        schemas["bridge_mssql.post_connector"]["properties"]["ssl"]["properties"]["verify"]
+            ["default"],
+        json!("verify_peer")
+    );
 }

@@ -5,7 +5,7 @@ async fn removed_connector_operation_routes_return_404() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
 
-    let (status, _) = server
+    let (status, body) = server
         .send(
             "PUT",
             "/api/v5/connectors/x/enable/true",
@@ -14,10 +14,42 @@ async fn removed_connector_operation_routes_return_404() {
         )
         .await;
     assert_eq!(status, 404);
-    let (status, _) = server
+    assert_eq!(body["code"], json!("NOT_FOUND"));
+    assert!(
+        !body["message"].as_str().unwrap_or("").is_empty(),
+        "expected non-empty error message: {body}"
+    );
+
+    let (status, body) = server
         .send("POST", "/api/v5/connectors/x/start", None, Some(&token))
         .await;
     assert_eq!(status, 404);
+    assert_eq!(body["code"], json!("NOT_FOUND"));
+    assert!(
+        !body["message"].as_str().unwrap_or("").is_empty(),
+        "expected non-empty error message: {body}"
+    );
+
+    let (status, _) = server
+        .send(
+            "GET",
+            "/api/v5/connectors/x/enable/true",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, 405);
+
+    let (status, body) = server
+        .send(
+            "POST",
+            "/api/v5/connectors/x/enable/true/extra",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, 404);
+    assert_ne!(body.get("code"), Some(&json!("NOT_FOUND")));
 }
 
 #[tokio::test]
@@ -89,7 +121,7 @@ async fn connector_enable_flag_round_trip_and_dispatch_skip() {
     let (status, _) = server
         .post_auth(
             "/api/v5/connectors",
-            json!({"name": "w3-19-conn", "type": "webhook", "url": "http://127.0.0.1:9"}),
+            json!({"name": "w3-19-conn", "type": "webhook", "url": "http://1.2.3.4:9"}),
             &token,
         )
         .await;
@@ -150,7 +182,7 @@ async fn connector_enable_flag_round_trip_and_dispatch_skip() {
     let (status, _) = server
         .post_auth(
             "/api/v5/actions",
-            json!({"name": "w3-19-conn", "type": "console", "server": "127.0.0.1:1883"}),
+            json!({"name": "w3-19-conn", "type": "console", "server": "1.2.3.4:1883"}),
             &token,
         )
         .await;
@@ -272,7 +304,7 @@ async fn connector_store_is_per_state_not_process_global() {
     let (status, _) = server_a
         .post_auth(
             "/api/v5/connectors",
-            json!({"name": "ap-10-isolated", "type": "webhook", "url": "http://127.0.0.1:9"}),
+            json!({"name": "ap-10-isolated", "type": "webhook", "url": "http://1.2.3.4:9"}),
             &token_a,
         )
         .await;
@@ -357,6 +389,7 @@ async fn connector_operation_start_stop_round_trip() {
 
     let (server, state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     // Unknown id is 404 with the documented shape, not an empty body.
     let (status, body) = server
         .send(
@@ -660,7 +693,7 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
         .post_auth(
             "/api/v5/connectors",
             json!({"name": "sb15-restart", "type": "webhook",
-                       "url": "http://127.0.0.1:9",
+                       "url": "http://1.2.3.4:9",
                        "description": "sb15 settings"}),
             &token,
         )
@@ -725,7 +758,7 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
-    assert_eq!(body["url"], json!("http://127.0.0.1:9"));
+    assert_eq!(body["url"], json!("http://1.2.3.4:9"));
     assert_eq!(body["description"], json!("sb15 settings"));
     assert_eq!(body["status"], json!("disconnected"));
     assert!(
@@ -758,7 +791,7 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
     let (status, _) = server
         .post_auth(
             "/api/v5/actions",
-            json!({"name": "sb15-restart-act", "type": "console", "server": "127.0.0.1:1883",
+            json!({"name": "sb15-restart-act", "type": "console", "server": "1.2.3.4:1883",
                        "connector": "sb15-restart"}),
             &token,
         )
@@ -867,6 +900,7 @@ async fn sb15_connector_health_reports_sink_state_per_action() {
     // settings. Each step goes through the HTTP router.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let (status, created) = server
         .post_auth(
             "/api/v5/connectors",
@@ -1021,6 +1055,7 @@ async fn node_connector_operation_round_trip() {
 
     let (server, state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let local = "indra-node-1";
     let legacy = crate::node_scope::local_node_name();
     // Unknown node is NOT_FOUND with a non-empty body naming the node,
@@ -1222,6 +1257,7 @@ async fn connector_update_drains_waiting_rows_with_no_loss() {
     let _connector_guard = CONNECTOR_TEST_SERIAL.lock().await;
     let (server, state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let (address, hits, receiver) = spawn_ro_counting_http_target().await;
     let connector = json!({
         "name": "sb25-connector-hook",

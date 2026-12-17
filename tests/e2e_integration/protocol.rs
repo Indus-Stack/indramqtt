@@ -372,12 +372,11 @@ async fn x103_v5_subscriptions_reasons_e2e() {
     // DISCONNECT with reason 0 succeeds (clean close, no will).
     send(&mut publisher, &sy02_disconnect_v5(0)).await;
     drop(publisher);
-    // A malformed option fails only its own filter: one good filter
-    // plus one with reserved bits set. The good filter grants QoS 0,
-    // the bad one answers 0x8F, and the good filter still delivers.
+    // An invalid topic filter fails only its own entry. The valid filter
+    // grants QoS 0 and the invalid filter returns 0x8F in SUBACK.
     send(
         &mut sub,
-        &sy02_subscribe_v5(8, &[("x103/v5/mixed", 0), ("x103/v5/bad", 0xC1)], 0),
+        &sy02_subscribe_v5(8, &[("x103/v5/mixed", 0), ("x103/v5/#/bad", 0)], 0),
     )
     .await;
     let (head, body) = recv(&mut sub).await;
@@ -388,6 +387,20 @@ async fn x103_v5_subscriptions_reasons_e2e() {
         codes,
         vec![0u8, 0x8Fu8],
         "good filter grants, bad filter fails alone"
+    );
+    // MQTT 5.0 [MQTT-3.8.3-5]: non-zero reserved SUBSCRIBE option bits
+    // return DISCONNECT 0x81 (Malformed Packet).
+    send(
+        &mut sub,
+        &sy02_subscribe_v5(9, &[("x103/v5/mixed2", 0), ("x103/v5/bad", 0xC1)], 0),
+    )
+    .await;
+    let (head, body) = recv(&mut sub).await;
+    assert_eq!(head, 0xE0, "reserved option bits send DISCONNECT");
+    assert_eq!(
+        body.first().copied(),
+        Some(0x81),
+        "reserved option bits return Malformed Packet 0x81"
     );
     // Version-4 leg unchanged: classic CONNECT/SUBSCRIBE/PUBLISH.
     let mut sub4 = dial("127.0.0.1", kernel.mqtt_port).await;

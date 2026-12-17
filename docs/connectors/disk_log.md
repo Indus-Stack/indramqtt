@@ -44,7 +44,7 @@ Set `kind` to `disk_log` on the v1 API. The v1 route also accepts `disklog` and 
 | `sync_mode` | no | `{"mode":"everybatch"}`, `{"mode":"interval","ms":N}`, or `{"mode":"osdefault"}`. Default every batch. The interval must be at least 1 ms. |
 | `timeout_ms` | no | Write and flush deadline in ms. Default 5000. A value below 1 becomes 1. |
 
-The v5 route reads `directory`, `dir`, or `path` (default `logs` in the node data directory). The directory is relative to data_dir and must stay inside it. The path is relative to the node data directory. A path outside it is refused with 400: an absolute path, a `..` part, or a symlink. It reads `filename_prefix` or `prefix` (default `indra`) and `filename_extension` or `extension` (default `log`). It reads `timeout_ms`, `timeout`, or `request_timeout_ms`. It applies `format`, `max_file_size_bytes`, `max_file_age_secs`, `compression`, `max_backup_files`, `max_retention_days`, and `sync_mode` with the string values `every_batch` or `os_default`. It registers the name and the aliases `disk_log:name` and `disk:name`.
+The v5 route reads `directory`, `dir`, or `path` (default `logs` in the node data directory). The directory is relative to data_dir and must stay inside it. The path is relative to the node data directory. A path outside it is refused with 400: an absolute path, a `..` part, or a symlink. It reads `filename_prefix` or `prefix` (default `indra`) and `filename_extension` or `extension` (default `log`). It reads `timeout_ms`, `timeout`, or `request_timeout_ms`. It applies `format`, `max_file_size_bytes`, `max_file_age_secs`, `compression`, `max_backup_files`, `max_retention_days`, and `sync_mode` with the string values `every_batch` or `os_default`. For `rotation.retention_period`, it accepts `"infinity"`, positive integer days, or duration strings (`"7d"`, `"24h"`, `"30m"`, `"3600s"`). It rejects `parameters.template` and non-UTC `rotation.timezone` with HTTP `400`. It registers the name and the aliases `disk_log:name` and `disk:name`.
 
 Example:
 
@@ -64,6 +64,46 @@ Example:
     "max_retention_days": 7,
     "sync_mode": {"mode": "interval", "ms": 1000},
     "timeout_ms": 5000
+  }
+}
+```
+
+Example (v5) with sub-day `rotation.retention_period` and UTC `rotation.timezone`:
+
+```json
+{
+  "name": "disk-log-v5",
+  "type": "disk_log",
+  "filepath": "logs/audit.log",
+  "max_file_size": "1MB",
+  "max_file_number": 5,
+  "rotation": {
+    "retention_period": "30m",
+    "timezone": "UTC"
+  }
+}
+```
+
+The v5 route rejects `parameters.template` on actions and non-UTC `rotation.timezone` on connectors with HTTP `400`:
+
+```json
+{
+  "name": "act-disk-log-bad",
+  "type": "disk_log",
+  "connector": "disk-log-v5",
+  "parameters": {
+    "template": "${payload}"
+  }
+}
+```
+
+```json
+{
+  "name": "disk-log-bad-tz",
+  "type": "disk_log",
+  "filepath": "logs/audit.log",
+  "rotation": {
+    "timezone": "America/New_York"
   }
 }
 ```

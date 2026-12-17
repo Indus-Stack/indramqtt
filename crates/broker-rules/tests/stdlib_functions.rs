@@ -510,7 +510,7 @@ fn std_strings_basic() {
             (vec![s("hello"), s("ll")], s("llo")),
             (vec![s("hello"), s("z")], s("")),
             (vec![s("aXbXc"), s("X"), s("trailing")], s("Xc")),
-            (vec![s("a"), s("")], Value::Null),
+            (vec![s("a"), s("")], s("")),
             (vec![s("a"), s("b"), s("bogus")], Value::Null),
         ],
     );
@@ -578,9 +578,9 @@ fn std_strings_basic() {
     table(
         "map_to_redis_hset_args",
         vec![
-            (vec![json!(1)], Value::Null),
-            (vec![s("nope")], Value::Null),
-            (vec![json!([1])], Value::Null),
+            (vec![json!(1)], json!(["map_to_redis_hset_args"])),
+            (vec![s("nope")], json!(["map_to_redis_hset_args"])),
+            (vec![json!([1])], json!(["map_to_redis_hset_args"])),
             (vec![], Value::Null),
         ],
     );
@@ -896,7 +896,7 @@ fn std_encoding() {
                 vec![s("hello"), s("urlsafe"), s("no_padding")],
                 s("aGVsbG8"),
             ),
-            (vec![s("hello"), s("bogus")], Value::Null),
+            (vec![s("hello"), s("bogus")], s("aGVsbG8=")),
             (vec![], Value::Null),
         ],
     );

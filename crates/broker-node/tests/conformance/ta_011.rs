@@ -248,30 +248,39 @@ async fn ta_011_parse_repeated_user_property_strict() {
     kernel.finish().await;
 }
 
-/// An MQIsdp 3.1 CONNECT packet with reserved connect flag bit 0 set closes the socket.
-/// When the broker accepts an MQIsdp CONNECT packet with reserved flag bit set,
-/// `assert!(matches!(closed, Ok(Err(_))), "MQIsdp CONNECT with reserved flag set closes socket")` is the assertion that fails.
+/// An MQTT 3.1.1 CONNECT packet with reserved connect flag bit 0 set closes the socket,
+/// while MQTT 3.1 (MQIsdp, level 3) tolerates reserved bit 0 per DF-32.
 #[tokio::test]
 async fn ta_011_reserved_connect_flag() {
     let kernel = spawn_kernel("ta-011-res-flag-v3", None).await;
-    let mut sock = dial(kernel.mqtt_port).await;
 
-    // MQIsdp header with protocol level 3 and connect flag 0x01 (reserved bit 0 set).
-    let mut rest = vec![0x00, 0x06, b'M', b'Q', b'I', b's', b'd', b'p', 0x03, 0x01];
-    rest.extend_from_slice(&(60u16).to_be_bytes());
-    rest.extend_from_slice(&mqtt_str("ta011-cli"));
-
-    let mut packet = vec![0x10];
-    packet.extend_from_slice(&rl(rest.len()));
-    packet.extend_from_slice(&rest);
-
-    send(&mut sock, &packet).await;
-
-    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
+    // MQTT 3.1.1 with reserved bit 0 set must close the socket.
+    let mut sock4 = dial(kernel.mqtt_port).await;
+    let mut rest4 = vec![0x00, 0x04, b'M', b'Q', b'T', b'T', 0x04, 0x01];
+    rest4.extend_from_slice(&(60u16).to_be_bytes());
+    rest4.extend_from_slice(&mqtt_str("ta011-cli4"));
+    let mut pkt4 = vec![0x10];
+    pkt4.extend_from_slice(&rl(rest4.len()));
+    pkt4.extend_from_slice(&rest4);
+    send(&mut sock4, &pkt4).await;
+    let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock4)).await;
     assert!(
         matches!(closed, Ok(Err(_))),
-        "MQIsdp CONNECT with reserved flag set closes socket"
+        "MQTT 3.1.1 CONNECT with reserved flag set closes socket"
     );
+
+    // MQTT 3.1 (MQIsdp, level 3) tolerates reserved bit 0 (0x01).
+    let mut sock3 = dial(kernel.mqtt_port).await;
+    let mut rest3 = vec![0x00, 0x06, b'M', b'Q', b'I', b's', b'd', b'p', 0x03, 0x03];
+    rest3.extend_from_slice(&(60u16).to_be_bytes());
+    rest3.extend_from_slice(&mqtt_str("ta011-cli3"));
+    let mut pkt3 = vec![0x10];
+    pkt3.extend_from_slice(&rl(rest3.len()));
+    pkt3.extend_from_slice(&rest3);
+    send(&mut sock3, &pkt3).await;
+    let (head, body) = recv(&mut sock3).await;
+    assert_eq!(head, 0x20);
+    assert_eq!(body, vec![0x00, 0x00]);
 
     kernel.finish().await;
 }

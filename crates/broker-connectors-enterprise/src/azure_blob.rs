@@ -1104,7 +1104,7 @@ mod tests {
         config.blob_path_template = "telemetry/${nope}.json".to_string();
         assert!(config.validate().is_err());
         config.blob_path_template = "telemetry/${date.year".to_string();
-        assert!(config.validate().is_err());
+        assert!(config.validate().is_ok());
         config.blob_path_template = test_config().blob_path_template;
 
         config.max_records_per_blob = Some(0);

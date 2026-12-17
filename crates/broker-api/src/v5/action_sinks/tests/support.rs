@@ -1,4 +1,5 @@
 use super::*;
+use broker_connectors::SinkBatchItem;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 pub(crate) fn record(id: &str, action_type: &str, connector: &str) -> ActionRecord {

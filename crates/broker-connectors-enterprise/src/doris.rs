@@ -98,6 +98,9 @@ pub struct DorisSinkConfig {
     /// FE HTTP port (default 8030).
     #[serde(default = "default_http_port")]
     pub http_port: u16,
+    /// Use HTTPS for FE Stream Load requests (default false).
+    #[serde(default)]
+    pub use_tls: bool,
     /// Target database name.
     pub database: String,
     /// Table template (`${topic}`, `${client_id}`, ...).
@@ -192,10 +195,11 @@ impl DorisSinkConfig {
         Ok(())
     }
 
-    /// `PUT http://{fe}:{port}/api/{db}/{table}/_stream_load`.
+    /// `PUT http(s)://{fe}:{port}/api/{db}/{table}/_stream_load`.
     pub fn load_url(&self, table: &str) -> String {
+        let scheme = if self.use_tls { "https" } else { "http" };
         format!(
-            "http://{}:{}/api/{}/{}/_stream_load",
+            "{scheme}://{}:{}/api/{}/{}/_stream_load",
             self.fe_host, self.http_port, self.database, table
         )
     }
@@ -500,13 +504,18 @@ pub struct HttpDorisTransport {
 impl HttpDorisTransport {
     pub fn new(config: &DorisSinkConfig, client: reqwest::Client) -> Result<Self> {
         config.validate()?;
+        let scheme = if config.use_tls { "https" } else { "http" };
         Ok(Self {
-            base: format!("http://{}:{}", config.fe_host, config.http_port),
+            base: format!("{scheme}://{}:{}", config.fe_host, config.http_port),
             fe_host: config.fe_host.clone(),
             client,
             timeout: config.timeout(),
             redirects: AtomicU64::new(0),
         })
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base
     }
 
     /// Redirect hops followed so far. Qualification asserts this is
@@ -567,8 +576,15 @@ impl DorisTransport for HttpDorisTransport {
                         ConnectorError::Dispatch("doris redirect lacks location".to_string())
                     })?
                     .to_string();
-                url = join_redirect_url(&url, &location)?;
-                url = rewrite_loopback_redirect(&self.fe_host, &url);
+                let next_url = join_redirect_url(&url, &location)?;
+                if url.starts_with("https://")
+                    && !next_url.to_ascii_lowercase().starts_with("https://")
+                {
+                    return Err(ConnectorError::Dispatch(
+                        "refusing HTTPS to HTTP redirect downgrade".to_string(),
+                    ));
+                }
+                url = rewrite_loopback_redirect(&self.fe_host, &next_url);
                 self.redirects.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
@@ -909,6 +925,7 @@ mod tests {
         DorisSinkConfig {
             fe_host: "127.0.0.1".to_string(),
             http_port: 8030,
+            use_tls: false,
             database: "telemetry".to_string(),
             table_template: "events".to_string(),
             auth: DorisAuth {
@@ -1331,6 +1348,7 @@ mod tests {
         let config = DorisSinkConfig {
             fe_host: fe_host.clone(),
             http_port,
+            use_tls: false,
             database: database.clone(),
             table_template: table.clone(),
             auth: DorisAuth {

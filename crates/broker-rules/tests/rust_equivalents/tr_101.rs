@@ -462,6 +462,7 @@ async fn tr_101_rules_with_same_event_route_and_clear() {
         topic: "sensors/1".to_string(),
         qos: 0,
         reason: "no_subscribers".to_string(),
+        pub_props: None,
     });
     drain_events(&engine, &sink_obj).await;
     assert_eq!(broker_sink.drain_topics(), vec!["out/r9".to_string()]);

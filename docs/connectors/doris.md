@@ -29,24 +29,34 @@ Set `kind` to `doris`.
 
 | Setting | Required | Meaning |
 |---|---|---|
-| `server` | yes | Front-end host, `host` or `host:port`. |
+| `server` | yes | Front-end host, `host`, `host:port`, `http://host[:port]`, or `https://host[:port]`. |
 | `database` | yes | Target database. |
 | `table` | yes | Target table. |
 | `username` | no | Doris user. Default `root`. |
 | `password` | no | Doris password. Default empty. |
-| `http_port` | no | Front-end HTTP port. Default 8030. |
+| `http_port` | no | Front-end HTTP port. Default 8030 for HTTP or 443 for HTTPS. |
+| `ssl` | no | Optional TLS object (`ssl.enable`: boolean, default false). Custom `cacertfile`, `certfile`, and `keyfile` return 400. |
 
 The action may override `table` per target. The driver writes JSON stream loads only.
 
 ### `server`
 
-Front-end host, `host` or `host:port`. Type: string. Required: yes. A port in the value selects the HTTP port. Absent: 400 naming `server`.
+Front-end host, `host`, `host:port`, `http://host[:port]`, or `https://host[:port]`. Type: string. Required: yes. A port in the value selects the HTTP port. An `https://` scheme enables TLS; a scheme that conflicts with `ssl.enable` or uses an unsupported protocol returns 400. Absent: 400 naming `server`.
 
 ```sh test
 python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -79,6 +89,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -108,6 +127,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -137,6 +165,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -167,6 +204,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -190,13 +236,22 @@ ok
 
 ### `http_port`
 
-Front-end HTTP port. Type: integer. Required: no. Default 8030. An explicit value wins over the `server` port.
+Front-end HTTP port. Type: integer. Required: no. Default 8030 for plaintext HTTP, or 443 when TLS is enabled (`https://` or `ssl.enable: true`). An explicit value wins over the `server` port.
 
 ```sh test
 python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -210,6 +265,60 @@ status, created = post({"name": "doris-port-ok", "type": "doris",
                         "server": "127.0.0.1", "database": "telemetry", "table": "events",
                         "http_port": 8030})
 assert status == 201, (status, created)
+print("ok")
+PY
+```
+
+```output
+ok
+```
+
+### `ssl`
+
+Optional TLS object for HTTPS stream load. Type: object. Required: no. Default: `{"enable": false}`. Set `enable` to `true` to use `https://` and default `http_port` to `443`. Custom `cacertfile`, `certfile`, and `keyfile` return `400`. Conflicting `http://` with `ssl.enable: true` or `https://` with `ssl.enable: false` returns `400`.
+
+```json
+{
+  "name": "doris-tls-1",
+  "type": "doris",
+  "server": "doris.corp",
+  "database": "telemetry",
+  "table": "events",
+  "ssl": {"enable": true}
+}
+```
+
+```sh test
+python3 - <<'PY'
+import json, os, urllib.request
+port = os.environ.get("API_PORT", "18083")
+key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
+def post(body):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as res:
+            return res.status, json.load(res)
+    except urllib.error.HTTPError as err:
+        return err.code, json.load(err)
+status, created = post({"name": "doris-ssl-ok", "type": "doris",
+                        "server": "127.0.0.1", "database": "telemetry", "table": "events",
+                        "ssl": {"enable": True}})
+assert status == 201, (status, created)
+status, body = post({"name": "doris-ssl-bad", "type": "doris",
+                     "server": "http://127.0.0.1:8030", "database": "telemetry", "table": "events",
+                     "ssl": {"enable": True}})
+assert status == 400 and "conflicting" in body["message"], body
 print("ok")
 PY
 ```
@@ -259,6 +368,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 body = json.dumps({"name": "doris-sink-1", "type": "doris",
                    "server": "127.0.0.1",
                    "database": "telemetry", "table": "events"}).encode()
@@ -325,6 +443,7 @@ Set `kind` to `doris` on the v1 API. It stores the kind as `doris`.
 |---|---|---|
 | `fe_host` | yes | Frontend host or load-balancer address. An empty value is refused. |
 | `http_port` | no | Frontend HTTP port. Default 8030. A value of 0 is refused. |
+| `use_tls` | no | Use HTTPS for Stream Load requests. Default false. |
 | `database` | yes | Target database. It must match `[A-Za-z0-9_]+`. |
 | `table_template` | yes | Table name template. It accepts `${topic}`, `${client_id}`, `${qos}`, and `${timestamp}`. The rendered name must match `[A-Za-z0-9_]+`. |
 | `auth` | yes | Object with `username` and `password`. The username must not be empty. The password may be empty. |
@@ -341,7 +460,7 @@ Set `kind` to `doris` on the v1 API. It stores the kind as `doris`.
 | `max_backoff_ms` | no | Retry delay ceiling in ms. Default 2000. A value below 1 becomes 1. |
 | `timeout_ms` | no | Request deadline in ms. Default 5000. A value below 1 becomes 1. |
 
-The v5 route reads `server`, `fe_host`, `host`, or `endpoint`. It defaults to `127.0.0.1`. It reads `http_port` or `port` (default 8030), `database` (default `telemetry`), `table_template` or `table` (default `events`), `username` (default `root`), and `password` (default empty). It reads `timeout_ms`, `timeout`, or `request_timeout_ms`. It fixes `format` to `json`, `jsonpaths` to none, `strip_outer_array` to true, and `max_filter_ratio` to 0.0. It fixes `batch_size` to 1, `batch_bytes` to 4194304, and `linger_ms` to 10. It fixes `max_retries` to 3, `initial_backoff_ms` to 100, and `max_backoff_ms` to 2000. It registers the name and the alias `doris:name`.
+The v5 route reads `server`, `fe_host`, `host`, or `endpoint`. It defaults to `127.0.0.1`. It reads `http_port` or `port` (default 8030 for HTTP, or 443 when TLS is enabled via `https://` or `ssl.enable: true`), `database` (default `telemetry`), `table_template` or `table` (default `events`), `username` (default `root`), and `password` (default empty). It reads `timeout_ms`, `timeout`, or `request_timeout_ms`. It fixes `format` to `json`, `jsonpaths` to none, `strip_outer_array` to true, and `max_filter_ratio` to 0.0. It fixes `batch_size` to 1, `batch_bytes` to 4194304, and `linger_ms` to 10. It fixes `max_retries` to 3, `initial_backoff_ms` to 100, and `max_backoff_ms` to 2000. It registers the name and the alias `doris:name`.
 
 Example:
 
@@ -399,6 +518,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 
 def call(method, path, body):
     req = urllib.request.Request(
@@ -442,8 +570,8 @@ doris
 - A `max_filter_ratio` outside 0.0 to 1.0 is refused with 400. A `batch_size` or `batch_bytes` of 0 is refused.
 - A payload must be UTF-8 JSON. A non-object value becomes one `value` field. The sink adds `topic`, `qos`, and `timestamp` to each object.
 - The JSON body is an array with `strip_outer_array: true`. The CSV body holds one row per record.
-- Each request is `PUT http://{fe_host}:{http_port}/api/{database}/{table}/_stream_load`. It carries Basic auth and the `format`, `strip_outer_array`, and `label` headers. It adds `Expect: 100-continue`.
-- The transport follows a 307 or 308 redirect to a backend node up to 5 hops. It keeps the auth and the label on each hop. It rewrites a loopback backend host to the frontend host. Any other redirect is terminal.
+- Each request is `PUT http://{fe_host}:{http_port}/api/{database}/{table}/_stream_load` (or `https://` when `use_tls` is true). It carries Basic auth and the `format`, `strip_outer_array`, and `label` headers. It adds `Expect: 100-continue`.
+- The transport follows a 307 or 308 redirect to a backend node up to 5 hops. It keeps the auth and the label on each hop. It refuses an HTTPS-to-HTTP redirect downgrade so credentials never travel in cleartext. It rewrites a loopback backend host to the frontend host. Any other redirect is terminal.
 - A `Success` status completes the load. `Publish Timeout` and `Label Already Exists` retry with a new label. HTTP 429 and 503 retry. Any other non-2xx status is terminal.
 - A failed batch restores its rows in order and enters a cooldown of 2 s that doubles to 30 s. Flushes fail fast during the cooldown.
 - The connector runs behind the rule engine bounded queue. A slow cluster never stalls publishers.

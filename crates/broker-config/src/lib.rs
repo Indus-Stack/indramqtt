@@ -25,6 +25,7 @@ pub mod layers;
 pub mod runtime;
 pub mod schema;
 pub mod secrets;
+pub mod ssrf_policy;
 
 pub use capability::{
     is_kind_ready, is_kind_refused, kind_row, kind_state, row_is_ready, set_test_kinds_enabled,
@@ -270,7 +271,6 @@ pub const KNOWN_ACTION_TYPES: &[&str] = &[
     "amqp",
     "bq",
     "gbq",
-    "snowflake_aggregated",
     "ots",
     "delta_lake",
     "opcua",
@@ -500,13 +500,10 @@ pub fn is_known_user_scope(name: &str) -> bool {
 }
 
 /// True when `name` is a reserved tenant namespace.
-#[must_use]
-pub fn is_reserved_tenant_namespace(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "global" | "undefined" | "null" | "none"
-    )
-}
+///
+/// The canonical list lives with the tenant registry so session, auth
+/// and the management API cannot drift apart.
+pub use broker_session::tenant::{is_reserved_tenant_namespace, RESERVED_TENANT_NAMESPACES};
 
 /// Splits a role into its tenant namespace and base role name.
 /// Returns `Some((tenant, base))` for namespaced roles `ns:<tenant>::<base>`.
@@ -1619,11 +1616,11 @@ impl AuthnSettingsConf {
 /// keeping status snapshots and resets cheap (one short lock, at most
 /// the capped small entries).
 pub const DEFAULT_AUTHZ_NODE_CACHE_MAX: usize = 50_000;
-/// Upper bound for the authorization node-cache cap (1 000 000 entries).
+/// Upper bound for the authorization node-cache cap (100 000 entries).
 /// Reason: caps above this would let one node hold unbounded
 /// authorization state; larger values are rejected instead of growing
 /// without limit.
-pub const MAX_AUTHZ_NODE_CACHE_MAX: usize = 1_000_000;
+pub const MAX_AUTHZ_NODE_CACHE_MAX: usize = 100_000;
 
 /// Default authorization node-cache entry TTL ("60s"). Reason: cached
 /// verdicts must expire quickly so an ACL change takes effect; one
@@ -1682,7 +1679,7 @@ pub struct AuthzNodeCacheConf {
     /// Statistics refresh interval (default "5s").
     #[serde(default = "default_authz_node_cache_stat_update_interval")]
     pub stat_update_interval: String,
-    /// Entry cap (default 50 000, at most 1 000 000).
+    /// Entry cap (default 50 000, at most 100 000).
     #[serde(default = "default_authz_node_cache_max_count")]
     pub max_count: usize,
     /// Memory cap (default "100MB", or explicit `unlimited` opt-in).
@@ -3351,6 +3348,10 @@ fn default_jq_implementation_module() -> String {
     "jq_nif".to_string()
 }
 
+fn default_ssrf_enable() -> bool {
+    true
+}
+
 /// Request-filtering half of the rule-engine settings: whether outbound
 /// rule-action requests are filtered, which CIDRs are allowed or denied
 /// and which hostnames are denied. Stored, validated and reported;
@@ -3359,8 +3360,8 @@ fn default_jq_implementation_module() -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SsrfConf {
-    /// Whether outbound request filtering applies (default false).
-    #[serde(default)]
+    /// Whether outbound request filtering applies (default true).
+    #[serde(default = "default_ssrf_enable")]
     pub enable: bool,
     /// Explicitly allowed CIDRs (default empty).
     #[serde(default = "default_ssrf_allow_cidrs")]
@@ -3376,7 +3377,7 @@ pub struct SsrfConf {
 impl Default for SsrfConf {
     fn default() -> Self {
         Self {
-            enable: false,
+            enable: default_ssrf_enable(),
             allow_cidrs: default_ssrf_allow_cidrs(),
             deny_cidrs: default_ssrf_deny_cidrs(),
             deny_hosts: default_ssrf_deny_hosts(),
@@ -3515,6 +3516,12 @@ impl RuleEngineConf {
                 self.jq_implementation_module
             )));
         }
+        if !self.limit_selects_in_namespace {
+            return Err(ConfigError::Invalid(
+                "rule_engine.limit_selects_in_namespace holds false, must be true: cross-namespace rule SELECT is not supported (field `limit_selects_in_namespace`)"
+                    .to_string(),
+            ));
+        }
         self.ssrf.validate()?;
         Ok(())
     }
@@ -3563,11 +3570,10 @@ fn default_global_zone_max_inflight() -> u32 {
     100
 }
 
-/// Default offline queue cap applied to new sessions (10 000 messages).
-/// Reason: matches the session default, so a fresh registry reads the
-/// same value the broker enforces.
+/// Default offline queue cap applied to new sessions (1000 messages).
+/// Reason: bounds per-session offline memory by default to 1000 messages.
 fn default_global_zone_max_mqueue_len() -> Option<u32> {
-    Some(10_000)
+    Some(1_000)
 }
 
 /// Default inbound topic-alias maximum (10 aliases). Reason: matches the
@@ -3590,15 +3596,13 @@ fn default_global_zone_await_rel_timeout() -> u64 {
 }
 
 /// Upper bound for the awaiting-rel timeout (86400 seconds = 24h). Reason:
-/// prevents runaway QoS 2 session hold times; values above 24h are rejected.
-/// 0 disables expiration.
+/// prevents runaway QoS 2 session hold times; 0 and values above 24h are rejected.
 pub const MAX_GLOBAL_ZONE_AWAIT_REL_TIMEOUT: u64 = 86_400;
 
-/// Upper bound for the offline queue cap (10 000 000 messages). Reason:
+/// Upper bound for the offline queue cap (1 000 000 messages). Reason:
 /// one detached session past this holds gigabytes of small frames, so
-/// larger values are rejected instead of growing without limit. Explicit
-/// `None` (infinity) stays an operator opt-in.
-pub const MAX_GLOBAL_ZONE_MQUEUE_LEN: u32 = 10_000_000;
+/// larger values and unbounded (`infinity` / `0`) are rejected.
+pub const MAX_GLOBAL_ZONE_MQUEUE_LEN: u32 = 1_000_000;
 
 /// Write one offline cap. `None` writes as `infinity`.
 fn serialize_mqueue_len<S>(value: &Option<u32>, ser: S) -> Result<S::Ok, S::Error>
@@ -3611,7 +3615,7 @@ where
     }
 }
 
-/// Read one offline cap. Accepts an integer or `infinity`.
+/// Read one offline cap. Accepts a finite integer `1..=1_000_000`.
 fn deserialize_mqueue_len<'de, D>(de: D) -> Result<Option<u32>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -3621,13 +3625,13 @@ where
     impl<'de> Visitor<'de> for Cap {
         type Value = Option<u32>;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("an integer or `infinity`")
+            f.write_str("a finite integer between 1 and 1000000")
         }
         fn visit_none<E: Error>(self) -> Result<Option<u32>, E> {
-            Ok(None)
+            Err(Error::invalid_value(Unexpected::Option, &self))
         }
         fn visit_unit<E: Error>(self) -> Result<Option<u32>, E> {
-            Ok(None)
+            Err(Error::invalid_value(Unexpected::Unit, &self))
         }
         fn visit_u64<E: Error>(self, value: u64) -> Result<Option<u32>, E> {
             u32::try_from(value)
@@ -3640,9 +3644,6 @@ where
                 .map_err(|_| Error::invalid_value(Unexpected::Signed(value), &self))
         }
         fn visit_str<E: Error>(self, value: &str) -> Result<Option<u32>, E> {
-            if value == "infinity" {
-                return Ok(None);
-            }
             Err(Error::invalid_value(Unexpected::Str(value), &self))
         }
         fn visit_string<E: Error>(self, value: String) -> Result<Option<u32>, E> {
@@ -3707,7 +3708,7 @@ pub struct GlobalZoneConf {
     /// QoS 1 window for new sessions (1..=65535).
     #[serde(default = "default_global_zone_max_inflight")]
     pub max_inflight: u32,
-    /// Offline queue cap for new sessions (`None` = infinity).
+    /// Finite offline queue cap for new sessions (`1..=1000000`, default `1000`; `None`, `0`, and `infinity` are rejected).
     #[serde(
         default = "default_global_zone_max_mqueue_len",
         serialize_with = "serialize_mqueue_len",
@@ -3720,7 +3721,7 @@ pub struct GlobalZoneConf {
     /// Maximum QoS 2 messages awaiting PUBREL per session (positive integer).
     #[serde(default = "default_global_zone_max_awaiting_rel")]
     pub max_awaiting_rel: u32,
-    /// Maximum awaiting PUBREL timeout in seconds (0 = disabled, default 300s).
+    /// Maximum awaiting PUBREL timeout in seconds (`1..=86400`, default `300s`; `0` is rejected).
     /// Accepts integer seconds or duration strings (e.g. `300s`, `5m`).
     /// Serialized as a duration string (e.g. `300s`).
     #[serde(
@@ -3758,17 +3759,21 @@ impl GlobalZoneConf {
                 self.max_awaiting_rel
             )));
         }
-        if let Some(len) = self.max_mqueue_len {
-            if !(1..=MAX_GLOBAL_ZONE_MQUEUE_LEN).contains(&len) {
-                return Err(ConfigError::Invalid(format!(
-                    "global_zone.max_mqueue_len holds {len}, must be 1..={} or infinity (field `max_mqueue_len`)",
-                    MAX_GLOBAL_ZONE_MQUEUE_LEN
-                )));
-            }
-        }
-        if self.await_rel_timeout > MAX_GLOBAL_ZONE_AWAIT_REL_TIMEOUT {
+        let Some(len) = self.max_mqueue_len else {
             return Err(ConfigError::Invalid(format!(
-                "global_zone.await_rel_timeout holds {}, must be 0..={} (field `await_rel_timeout`)",
+                "global_zone.max_mqueue_len cannot be infinity, must be 1..={} (field `max_mqueue_len`)",
+                MAX_GLOBAL_ZONE_MQUEUE_LEN
+            )));
+        };
+        if !(1..=MAX_GLOBAL_ZONE_MQUEUE_LEN).contains(&len) {
+            return Err(ConfigError::Invalid(format!(
+                "global_zone.max_mqueue_len holds {len}, must be 1..={} (field `max_mqueue_len`)",
+                MAX_GLOBAL_ZONE_MQUEUE_LEN
+            )));
+        }
+        if !(1..=MAX_GLOBAL_ZONE_AWAIT_REL_TIMEOUT).contains(&self.await_rel_timeout) {
+            return Err(ConfigError::Invalid(format!(
+                "global_zone.await_rel_timeout holds {}, must be 1..={} (field `await_rel_timeout`)",
                 self.await_rel_timeout, MAX_GLOBAL_ZONE_AWAIT_REL_TIMEOUT
             )));
         }
@@ -3950,6 +3955,12 @@ impl PrometheusConf {
             )));
         }
         let gateway = &self.push_gateway;
+        if gateway.enable {
+            return Err(ConfigError::Invalid(
+                "prometheus.push_gateway.enable holds true, must be false: Prometheus push gateway client is not implemented (field `enable`)"
+                    .to_string(),
+            ));
+        }
         if gateway.method != "put" && gateway.method != "post" {
             return Err(ConfigError::Invalid(format!(
                 "prometheus.push_gateway.method holds {:?}, must be `put` or `post` (field `method`)",
@@ -4573,6 +4584,12 @@ impl ConfigRegistry {
             parsed
         };
         let dir_present = dir.is_dir();
+        if dir_present {
+            tighten_mode_warn(dir, DATA_DIR_MODE);
+        }
+        if file.exists() {
+            tighten_mode_warn(&file, SECRET_FILE_MODE);
+        }
         let registry = Self {
             dir: dir.to_path_buf(),
             current: ArcSwap::from(Arc::new(snapshot.clone())),
@@ -4599,6 +4616,10 @@ impl ConfigRegistry {
     /// deletions still fail because the flag is set after creation.
     fn ensure_data_dir(&self, file: &Path) -> Result<(), ConfigError> {
         if self.dir.is_dir() {
+            set_mode_strict(&self.dir, DATA_DIR_MODE).map_err(|err| ConfigError::Save {
+                file: file.display().to_string(),
+                reason: format!("cannot set data directory permissions: {err}"),
+            })?;
             return Ok(());
         }
         if self.dir_present_at_load.load(Ordering::Relaxed) {
@@ -4607,9 +4628,13 @@ impl ConfigRegistry {
                 reason: format!("data directory is missing: {}", self.dir.display()),
             });
         }
-        std::fs::create_dir_all(&self.dir).map_err(|err| ConfigError::Save {
+        create_dir_all_restricted(&self.dir, DATA_DIR_MODE).map_err(|err| ConfigError::Save {
             file: file.display().to_string(),
             reason: format!("cannot create data directory: {err}"),
+        })?;
+        set_mode_strict(&self.dir, DATA_DIR_MODE).map_err(|err| ConfigError::Save {
+            file: file.display().to_string(),
+            reason: format!("cannot set data directory permissions: {err}"),
         })?;
         self.dir_present_at_load.store(true, Ordering::Relaxed);
         Ok(())
@@ -4882,6 +4907,9 @@ impl ConfigRegistry {
 
     fn load_history_file(&self) {
         let path = self.history_path();
+        if path.exists() {
+            tighten_mode_warn(&path, SECRET_FILE_MODE);
+        }
         let Ok(text) = std::fs::read_to_string(&path) else {
             return;
         };
@@ -4897,31 +4925,7 @@ impl ConfigRegistry {
             file: path.display().to_string(),
             reason: format!("cannot serialise history: {err}"),
         })?;
-        // Atomic write beside state.toml (same temp-then-rename discipline,
-        // fsynced before the rename); never touches the config directory.
-        self.ensure_data_dir(&path)?;
-        let tmp = self.dir.join(format!(
-            ".{}.{}.tmp",
-            runtime::HISTORY_FILE_NAME,
-            std::process::id()
-        ));
-        let write_result = (|| -> std::io::Result<()> {
-            use std::io::Write as _;
-            let mut handle = std::fs::File::create(&tmp)?;
-            handle.write_all(text.as_bytes())?;
-            handle.sync_all()?;
-            drop(handle);
-            std::fs::rename(&tmp, &path)?;
-            Ok(())
-        })();
-        if let Err(err) = write_result {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(ConfigError::Save {
-                file: path.display().to_string(),
-                reason: format!("cannot write file: {err}"),
-            });
-        }
-        Ok(())
+        self.write_atomic(&path, text.as_bytes())
     }
 
     /// Commits a validated authenticator-chain root.
@@ -5216,14 +5220,19 @@ impl ConfigRegistry {
             reason,
         };
         self.ensure_data_dir(file)?;
+        let stem = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(STATE_FILE_NAME);
         let counter = SAVE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp = self.dir.join(format!(
-            ".{STATE_FILE_NAME}.{}.tmp",
+            ".{stem}.{}.tmp",
             u64::from(std::process::id()) * 1_000_000 + counter
         ));
         let write_result = (|| -> std::io::Result<()> {
             use std::io::Write as _;
-            let mut handle = std::fs::File::create(&tmp)?;
+            let mut handle = create_restricted_file(&tmp, SECRET_FILE_MODE)?;
+            set_handle_mode_strict(&handle, SECRET_FILE_MODE)?;
             handle.write_all(bytes)?;
             handle.sync_all()?;
             drop(handle);
@@ -5234,7 +5243,94 @@ impl ConfigRegistry {
             let _ = std::fs::remove_file(&tmp);
             return Err(save_error(format!("cannot write file: {err}")));
         }
+        self.tighten_persisted_files_on_save(file)?;
         Ok(())
+    }
+
+    fn tighten_persisted_files_on_save(&self, saved: &Path) -> Result<(), ConfigError> {
+        for candidate in [state_path(&self.dir), self.history_path()] {
+            if candidate == saved || !candidate.exists() {
+                continue;
+            }
+            set_mode_strict(&candidate, SECRET_FILE_MODE).map_err(|err| ConfigError::Save {
+                file: candidate.display().to_string(),
+                reason: format!("cannot set file permissions: {err}"),
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Owner-only directory mode for persisted broker state.
+/// Reason: `data_dir` holds password hashes and connector secrets.
+const DATA_DIR_MODE: u32 = 0o700;
+
+/// Owner-only file mode for persisted state and history snapshots.
+/// Reason: `state.toml` and `config-history.json` store credentials.
+const SECRET_FILE_MODE: u32 = 0o600;
+
+#[cfg(unix)]
+fn create_dir_all_restricted(dir: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(mode)
+        .create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_dir_all_restricted(dir: &Path, _mode: u32) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+#[cfg(unix)]
+fn create_restricted_file(path: &Path, mode: u32) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn create_restricted_file(path: &Path, _mode: u32) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+#[cfg(unix)]
+fn set_mode_strict(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_mode_strict(_path: &Path, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_handle_mode_strict(file: &std::fs::File, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_handle_mode_strict(_file: &std::fs::File, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Tighten permissions on load; warn and continue if `chmod` fails.
+fn tighten_mode_warn(path: &Path, mode: u32) {
+    if let Err(err) = set_mode_strict(path, mode) {
+        eprintln!(
+            "warning: cannot set mode {:04o} on {}: {err}",
+            mode,
+            path.display()
+        );
     }
 }
 
@@ -5363,7 +5459,7 @@ mod tests {
         assert_eq!(defaults.jq_function_default_timeout, "10s");
         assert_eq!(defaults.jq_timeout_ms(), 10_000);
         assert_eq!(defaults.jq_implementation_module, "jq_nif");
-        assert!(!defaults.ssrf.enable);
+        assert!(defaults.ssrf.enable);
         assert!(defaults.ssrf.allow_cidrs.is_empty());
         assert_eq!(defaults.ssrf.deny_cidrs.len(), 12);
         assert!(defaults
@@ -5397,6 +5493,10 @@ mod tests {
             },
             RuleEngineConf {
                 jq_implementation_module: "jq_wasm".to_string(),
+                ..good.clone()
+            },
+            RuleEngineConf {
+                limit_selects_in_namespace: false,
                 ..good.clone()
             },
             RuleEngineConf {
@@ -6151,7 +6251,7 @@ mod tests {
         registry
             .commit(ConfigRoot::GlobalZone(GlobalZoneConf {
                 max_inflight: 64,
-                max_mqueue_len: None,
+                max_mqueue_len: Some(500),
                 max_topic_alias: 5,
                 max_awaiting_rel: 100,
                 await_rel_timeout: 300,
@@ -6159,9 +6259,18 @@ mod tests {
             .expect("valid zone commits");
         let zone = registry.snapshot().global_zone.clone();
         assert_eq!(zone.max_inflight, 64);
-        assert_eq!(zone.max_mqueue_len, None);
+        assert_eq!(zone.max_mqueue_len, Some(500));
         assert_eq!(zone.max_awaiting_rel, 100);
         assert_eq!(zone.await_rel_timeout, 300);
+        registry
+            .commit(ConfigRoot::GlobalZone(GlobalZoneConf {
+                max_inflight: 64,
+                max_mqueue_len: None,
+                max_topic_alias: 5,
+                max_awaiting_rel: 100,
+                await_rel_timeout: 300,
+            }))
+            .expect_err("infinity queue cap must fail");
         registry
             .commit(ConfigRoot::GlobalZone(GlobalZoneConf {
                 max_inflight: 0,
@@ -6180,6 +6289,15 @@ mod tests {
                 await_rel_timeout: 300,
             }))
             .expect_err("zero queue cap must fail");
+        registry
+            .commit(ConfigRoot::GlobalZone(GlobalZoneConf {
+                max_inflight: 64,
+                max_mqueue_len: Some(10),
+                max_topic_alias: 5,
+                max_awaiting_rel: 100,
+                await_rel_timeout: 0,
+            }))
+            .expect_err("zero await_rel_timeout must fail");
         // A refused commit leaves the kept knobs untouched.
         assert_eq!(registry.snapshot().global_zone.max_inflight, 64);
     }
@@ -6210,7 +6328,7 @@ mod tests {
                 ..Default::default()
             },
             push_gateway: PrometheusPushGatewayConf {
-                enable: true,
+                enable: false,
                 method: "post".to_string(),
                 ..Default::default()
             },
@@ -6228,6 +6346,13 @@ mod tests {
         for bad in [
             PrometheusConf {
                 latency_buckets: "x".repeat(MAX_PROMETHEUS_TEXT_LEN + 1),
+                ..PrometheusConf::default()
+            },
+            PrometheusConf {
+                push_gateway: PrometheusPushGatewayConf {
+                    enable: true,
+                    ..PrometheusPushGatewayConf::default()
+                },
                 ..PrometheusConf::default()
             },
             PrometheusConf {

@@ -67,6 +67,8 @@ pub struct MqttSourceConfig {
     /// Longest time for one connection attempt. `None` uses the driver
     /// default.
     pub connection_timeout: Option<Duration>,
+    /// Optional outbound TLS configuration for `mqtts://`.
+    pub tls: Option<crate::cloud_tls::TlsClientOptions>,
 }
 
 impl MqttSourceConfig {
@@ -84,6 +86,7 @@ impl MqttSourceConfig {
             && self.qos == other.qos
             && self.retry_delay == other.retry_delay
             && self.connection_timeout == other.connection_timeout
+            && self.tls == other.tls
     }
 }
 
@@ -186,6 +189,15 @@ async fn run_once(
     handler: &dyn MqttSourceHandler,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
+    if config.tls.as_ref().is_some_and(|t| t.enable) {
+        return crate::mqtt_tls_transport::TlsMqttSourceTransport::run_once(
+            config,
+            remaining_previous_topics,
+            handler,
+            stop,
+        )
+        .await;
+    }
     if !rumqttc::valid_filter(&config.topic) {
         return Err(ConnectorError::Dispatch(format!(
             "invalid source topic filter {:?}",
@@ -556,6 +568,7 @@ mod tests {
             qos: 1,
             retry_delay: Duration::from_millis(50),
             connection_timeout: Some(Duration::from_secs(2)),
+            tls: None,
         }
     }
 

@@ -152,10 +152,19 @@ impl FixedHeader {
     }
 }
 
-/// Reads the fixed header at the start of `buf`. `Ok(None)` means that
-/// more bytes are necessary. The flags of each packet type other than
-/// PUBLISH are examined here.
+/// Reads the fixed header at the start of `buf` using MQTT 3.1.1/5.0 flag
+/// rules. `Ok(None)` means that more bytes are necessary. The flags of each
+/// packet type other than PUBLISH are examined here.
 pub fn fixed_header(buf: &[u8]) -> Result<Option<FixedHeader>> {
+    fixed_header_for_level(buf, 4)
+}
+
+/// Reads the fixed header at the start of `buf`, validating fixed-header flags
+/// according to the negotiated MQTT protocol `level` (3, 4, or 5).
+///
+/// MQTT 3.1 (level 3) allows `DUP=1` (`0x0A`) in addition to `0x02` on
+/// `PUBREL`, `SUBSCRIBE`, and `UNSUBSCRIBE`.
+pub fn fixed_header_for_level(buf: &[u8], level: u8) -> Result<Option<FixedHeader>> {
     let Some(&first) = buf.first() else {
         return Ok(None);
     };
@@ -164,9 +173,15 @@ pub fn fixed_header(buf: &[u8]) -> Result<Option<FixedHeader>> {
     };
     let kind = first >> 4;
     let flags = first & 0x0F;
-    let expected = match kind {
-        kind::PUBLISH => flags,
-        kind::PUBREL | kind::SUBSCRIBE | kind::UNSUBSCRIBE => 0x02,
+    let valid = match kind {
+        kind::PUBLISH => true,
+        kind::PUBREL | kind::SUBSCRIBE | kind::UNSUBSCRIBE => {
+            if level == 3 {
+                (flags & 0x07) == 0x02
+            } else {
+                flags == 0x02
+            }
+        }
         kind::CONNECT
         | kind::CONNACK
         | kind::PUBACK
@@ -177,10 +192,10 @@ pub fn fixed_header(buf: &[u8]) -> Result<Option<FixedHeader>> {
         | kind::PINGREQ
         | kind::PINGRESP
         | kind::DISCONNECT
-        | kind::AUTH => 0x00,
+        | kind::AUTH => flags == 0x00,
         _ => return Err(WireError::Malformed("packet type 0 is reserved")),
     };
-    if flags != expected {
+    if !valid {
         return Err(WireError::Protocol("incorrect fixed header flags"));
     }
     Ok(Some(FixedHeader {
@@ -412,7 +427,7 @@ pub fn decode_connect(body: &[u8]) -> Result<Connect> {
         _ => return Err(WireError::Malformed("protocol name")),
     }
     let flags = reader.u8()?;
-    if flags & 0x01 != 0 {
+    if level != 3 && flags & 0x01 != 0 {
         return Err(WireError::Malformed("reserved connect flag is set"));
     }
     let clean_start = flags & 0x02 != 0;
@@ -421,7 +436,7 @@ pub fn decode_connect(body: &[u8]) -> Result<Connect> {
     let will_retain = flags & 0x20 != 0;
     let has_password = flags & 0x40 != 0;
     let has_username = flags & 0x80 != 0;
-    if will_qos > 2 || (!will_flag && (will_qos != 0 || will_retain)) {
+    if (will_flag && will_qos > 2) || (level != 3 && !will_flag && (will_qos != 0 || will_retain)) {
         return Err(WireError::Malformed("will flags"));
     }
     if level < 5 && has_password && !has_username {
@@ -555,12 +570,12 @@ pub fn decode_connect(body: &[u8]) -> Result<Connect> {
     } else {
         None
     };
-    let username = if has_username {
+    let username = if has_username && (level != 3 || !reader.is_empty()) {
         Some(reader.utf8()?.to_string())
     } else {
         None
     };
-    let password = if has_password {
+    let password = if has_password && (level != 3 || !reader.is_empty()) {
         Some(reader.binary()?.to_vec())
     } else {
         None
@@ -619,9 +634,10 @@ pub fn decode_publish(flags: u8, body: &[u8], level: u8) -> Result<Publish<'_>> 
     if qos > 2 {
         return Err(WireError::Malformed("QoS 3"));
     }
-    if qos == 0 && dup {
+    if level != 3 && qos == 0 && dup {
         return Err(WireError::Protocol("DUP with QoS 0"));
     }
+    let dup = dup && (level != 3 || qos != 0);
     let mut reader = Reader::new(body);
     let topic = reader.utf8()?;
     let packet_id = if qos > 0 {
@@ -696,8 +712,9 @@ pub struct Subscribe<'a> {
     /// Subscription identifier of the packet (0 when absent).
     pub subscription_id: u32,
     /// Each filter with its raw options byte. For protocol level 4 the
-    /// byte is the requested QoS. The kernel examines the options, and
-    /// an incorrect options byte fails only its filter.
+    /// byte is the requested QoS. For protocol level 5, invalid QoS,
+    /// non-zero reserved bits, and Retain Handling = 3 are rejected at
+    /// decode time.
     pub filters: Vec<(&'a str, u8)>,
 }
 
@@ -731,10 +748,21 @@ pub fn decode_subscribe(body: &[u8], level: u8) -> Result<Subscribe<'_>> {
             return Err(WireError::Protocol("empty topic filter"));
         }
         let options = reader.u8()?;
-        if (level < 5 && options > 2) || (level == 5 && (options & 0x03) == 3) {
+        if (level == 4 && options > 2) || ((level == 3 || level == 5) && (options & 0x03) == 3) {
             return Err(WireError::Malformed("subscribe QoS is higher than 2"));
         }
-        filters.push((filter, options));
+        if level == 5 {
+            if options & 0xC0 != 0 {
+                return Err(WireError::Malformed(
+                    "SUBSCRIBE reserved option bits must be 0",
+                ));
+            }
+            if (options >> 4) & 0x03 == 3 {
+                return Err(WireError::Protocol("SUBSCRIBE retain handling value 3"));
+            }
+        }
+        let stored = if level == 3 { options & 0x03 } else { options };
+        filters.push((filter, stored));
     }
     if filters.is_empty() {
         return Err(WireError::Protocol("SUBSCRIBE without a topic filter"));
@@ -978,8 +1006,14 @@ fn put_binary(bytes: &[u8], out: &mut Vec<u8>) {
 }
 
 /// Appends a CONNACK for protocol level 3 or 4.
-pub fn encode_connack(session_present: bool, return_code: u8, out: &mut Vec<u8>) {
-    out.extend_from_slice(&[0x20, 0x02, u8::from(session_present), return_code]);
+/// MQTT 3.1 (level 3) reserves byte 1 as `0x00` (no Session Present flag).
+pub fn encode_connack(session_present: bool, return_code: u8, level: u8, out: &mut Vec<u8>) {
+    let flags = if level == 3 {
+        0x00
+    } else {
+        u8::from(session_present)
+    };
+    out.extend_from_slice(&[0x20, 0x02, flags, return_code]);
 }
 
 /// The properties that the broker can put in an MQTT 5 CONNACK. `None`
@@ -1332,6 +1366,8 @@ pub fn encode_suback_v5(
 }
 
 /// Appends a SUBACK. `codes` has one byte for each filter.
+/// MQTT 3.1 (level 3) masks the upper 6 reserved bits to `0` and clamps
+/// granted QoS to `0..=2` (no `0x80` failure code exists in 3.1).
 pub fn encode_suback(packet_id: u16, codes: &[u8], level: u8, out: &mut Vec<u8>) {
     if level == 5 {
         encode_suback_v5(packet_id, codes, &ProblemInfo::default(), true, out);
@@ -1339,7 +1375,13 @@ pub fn encode_suback(packet_id: u16, codes: &[u8], level: u8, out: &mut Vec<u8>)
     }
     put_fixed_header(0x90, 2 + codes.len(), out);
     out.extend_from_slice(&packet_id.to_be_bytes());
-    out.extend_from_slice(codes);
+    if level == 3 {
+        for &code in codes {
+            out.push((code & 0x03).min(2));
+        }
+    } else {
+        out.extend_from_slice(codes);
+    }
 }
 
 /// Appends an MQTT 5 UNSUBACK, omitting problem information when
@@ -1863,7 +1905,7 @@ mod tests {
     #[test]
     fn connack_suback_ping_disconnect() {
         let mut out = Vec::new();
-        encode_connack(true, 0, &mut out);
+        encode_connack(true, 0, 4, &mut out);
         assert_eq!(out, [0x20, 2, 1, 0]);
 
         let users = vec![("k".to_string(), "v".to_string())];
@@ -2026,10 +2068,16 @@ mod tests {
         let body = [0, 0, 3, 35, 0, 4, b'p'];
         let publish = decode_publish(0, &body, 5).unwrap();
         assert_eq!((publish.topic, publish.alias), ("", Some(4)));
-        // Reserved option bits ride through the decode; the kernel
-        // fails only that filter with 0x8F.
-        let sub = decode_subscribe(&[0, 7, 0, 0, 1, b'a', 0xC1], 5).unwrap();
-        assert_eq!(sub.filters, vec![("a", 0xC1)]);
+        // MQTT 5.0 [MQTT-3.8.3-5]: reserved option bits (6..7) are a Malformed Packet (0x81).
+        assert!(matches!(
+            decode_subscribe(&[0, 7, 0, 0, 1, b'a', 0xC1], 5),
+            Err(WireError::Malformed(_))
+        ));
+        // MQTT 5.0 §3.8.3.1: Retain Handling = 3 (0x30) is a Protocol Error (0x82).
+        assert!(matches!(
+            decode_subscribe(&[0, 7, 0, 0, 1, b'a', 0x30], 5),
+            Err(WireError::Protocol(_))
+        ));
         // A long SUBACK uses the multibyte length form.
         let mut out = Vec::new();
         encode_suback(7, &[0u8; 126], 4, &mut out);
@@ -2072,7 +2120,7 @@ mod tests {
         ];
         for (present, code, bytes) in vectors {
             let mut out = Vec::new();
-            encode_connack(*present, *code, &mut out);
+            encode_connack(*present, *code, 4, &mut out);
             assert_eq!(&out, bytes);
         }
         // Level 5 with every property kind: the section carries each
@@ -2719,5 +2767,133 @@ mod tests {
             let mut reader = Reader::new(&buf);
             assert_eq!(reader.utf8().unwrap(), s.as_str());
         }
+    }
+
+    #[test]
+    fn df32_mqtt31_connect_wire_semantics_and_tolerances() {
+        // Reserved bit 0 + Will QoS 2 + Will Retain 1 with Will Flag 0 tolerated on level 3.
+        let mut body = vec![
+            0x00, 0x06, b'M', b'Q', b'I', b's', b'd', b'p', 3, 0x33, 0x00, 30,
+        ];
+        body.extend_from_slice(&[0x00, 0x04, b'c', b'i', b'd', b'1']);
+        let conn =
+            decode_connect(&body).expect("v3.1 tolerates reserved bit 0 and ignored will flags");
+        assert_eq!(conn.level, 3);
+        assert!(conn.clean_start);
+        assert!(conn.will.is_none());
+        assert_eq!(conn.client_id, "cid1");
+
+        // Will Flag = 1 with Will QoS = 3 still rejected on level 3.
+        let mut bad_will = vec![
+            0x00, 0x06, b'M', b'Q', b'I', b's', b'd', b'p', 3, 0x1E, 0x00, 30,
+        ];
+        bad_will.extend_from_slice(&[0x00, 0x02, b'c', b'1', 0x00, 0x01, b'w', 0x00, 0x01, b'p']);
+        assert_eq!(
+            decode_connect(&bad_will),
+            Err(WireError::Malformed("will flags"))
+        );
+
+        // Remaining Length precedence over Username/Password flags on level 3.
+        let mut no_creds = vec![
+            0x00, 0x06, b'M', b'Q', b'I', b's', b'd', b'p', 3, 0xC2, 0x00, 30,
+        ];
+        no_creds.extend_from_slice(&[0x00, 0x03, b'c', b'i', b'd']);
+        let conn =
+            decode_connect(&no_creds).expect("v3.1 Remaining Length precedes missing user/pass");
+        assert_eq!(conn.username, None);
+        assert_eq!(conn.password, None);
+
+        let mut user_only = vec![
+            0x00, 0x06, b'M', b'Q', b'I', b's', b'd', b'p', 3, 0xC2, 0x00, 30,
+        ];
+        user_only.extend_from_slice(&[
+            0x00, 0x03, b'c', b'i', b'd', 0x00, 0x04, b'u', b's', b'e', b'r',
+        ]);
+        let conn = decode_connect(&user_only).expect("v3.1 Remaining Length precedes missing pass");
+        assert_eq!(conn.username.as_deref(), Some("user"));
+        assert_eq!(conn.password, None);
+
+        // MQTT 3.1.1 still rejects truncated Username/Password when flags are set.
+        let mut v4_trunc = vec![0x00, 0x04, b'M', b'Q', b'T', b'T', 4, 0xC2, 0x00, 30];
+        v4_trunc.extend_from_slice(&[0x00, 0x03, b'c', b'i', b'd']);
+        assert!(decode_connect(&v4_trunc).is_err());
+
+        // Binary (non-UTF-8) Will payload and Password remain raw bytes on level 3 (V31-12).
+        let mut bin = vec![
+            0x00, 0x06, b'M', b'Q', b'I', b's', b'd', b'p', 3, 0xC6, 0x00, 30,
+        ];
+        bin.extend_from_slice(&[0x00, 0x02, b'c', b'2']);
+        bin.extend_from_slice(&[0x00, 0x03, b'w', b'/', b't']);
+        bin.extend_from_slice(&[0x00, 0x03, 0x80, 0xFF, 0x00]);
+        bin.extend_from_slice(&[0x00, 0x01, b'u']);
+        bin.extend_from_slice(&[0x00, 0x04, 0xFF, 0xFE, 0x00, 0x80]);
+        let conn = decode_connect(&bin).expect("v3.1 accepts raw binary will payload and password");
+        assert_eq!(
+            conn.will.as_ref().expect("will").payload,
+            vec![0x80, 0xFF, 0x00]
+        );
+        assert_eq!(
+            conn.password.as_deref(),
+            Some(&[0xFF, 0xFE, 0x00, 0x80][..])
+        );
+    }
+
+    #[test]
+    fn df32_mqtt31_fixed_header_publish_subscribe_connack_suback() {
+        // Level 3 accepts DUP=1 (0x0A) on PUBREL, SUBSCRIBE, UNSUBSCRIBE; level 4/5 reject.
+        for first in [0x62u8, 0x6A, 0x82, 0x8A, 0xA2, 0xAA] {
+            let hdr = fixed_header_for_level(&[first, 0x02], 3)
+                .expect("v3.1 accepts 0x02 and 0x0A")
+                .expect("complete header");
+            assert_eq!(hdr.flags & 0x07, 0x02);
+        }
+        for bad in [0x60u8, 0x64, 0x6E, 0x80, 0x8E, 0xA0, 0xAE] {
+            assert!(fixed_header_for_level(&[bad, 0x02], 3).is_err());
+        }
+        for dup1 in [0x6Au8, 0x8A, 0xAA] {
+            assert!(fixed_header_for_level(&[dup1, 0x02], 4).is_err());
+            assert!(fixed_header_for_level(&[dup1, 0x02], 5).is_err());
+        }
+
+        // Level 3 ignores DUP=1 on QoS 0 PUBLISH; level 4 rejects.
+        let mut pub_body = vec![0x00, 0x03, b'a', b'/', b'b'];
+        pub_body.extend_from_slice(b"hi");
+        let p3 = decode_publish(0x08, &pub_body, 3).expect("v3.1 ignores DUP=1 on QoS 0");
+        assert_eq!(p3.qos, 0);
+        assert!(!p3.dup);
+        assert_eq!(p3.payload, b"hi");
+        assert!(decode_publish(0x08, &pub_body, 4).is_err());
+
+        // Level 3 tolerates upper 6 bits in SUBSCRIBE Requested QoS, rejects low bits == 3.
+        let sub_body = [
+            0x00, 0x05, 0x00, 0x03, b'a', b'/', b'b', 0xFD, 0x00, 0x03, b'c', b'/', b'd', 0x82,
+        ];
+        let s3 = decode_subscribe(&sub_body, 3).expect("v3.1 masks upper 6 bits of subscribe QoS");
+        assert_eq!(s3.filters, vec![("a/b", 1), ("c/d", 2)]);
+        assert!(decode_subscribe(&sub_body, 4).is_err());
+        let bad_qos3 = [0x00, 0x05, 0x00, 0x03, b'a', b'/', b'b', 0xFF];
+        assert!(decode_subscribe(&bad_qos3, 3).is_err());
+
+        // Level 3 UNSUBSCRIBE decodes cleanly.
+        let unsub_body = [0x00, 0x09, 0x00, 0x03, b'a', b'/', b'b'];
+        let u3 = decode_unsubscribe(&unsub_body, 3).expect("v3.1 unsubscribe decodes");
+        assert_eq!(u3.packet_id, 9);
+        assert_eq!(u3.filters, vec!["a/b"]);
+
+        // Level 3 CONNACK always writes 0x00 in variable header byte 1 even if session_present=true.
+        let mut connack3 = Vec::new();
+        encode_connack(true, 0, 3, &mut connack3);
+        assert_eq!(connack3, vec![0x20, 0x02, 0x00, 0x00]);
+        let mut connack4 = Vec::new();
+        encode_connack(true, 0, 4, &mut connack4);
+        assert_eq!(connack4, vec![0x20, 0x02, 0x01, 0x00]);
+
+        // Level 3 SUBACK masks upper 6 bits to 0 and never emits 0x80.
+        let mut suback3 = Vec::new();
+        encode_suback(7, &[0x00, 0x01, 0x02, 0x80, 0xFE, 0x83], 3, &mut suback3);
+        assert_eq!(
+            suback3,
+            vec![0x90, 0x08, 0x00, 0x07, 0x00, 0x01, 0x02, 0x00, 0x02, 0x02]
+        );
     }
 }

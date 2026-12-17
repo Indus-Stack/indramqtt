@@ -822,7 +822,7 @@ pub fn parse_connection_string(uri: &str) -> Result<MongoEndpoint> {
         }
     };
     // Split credentials, hosts, and path/options.
-    let (authority, path) = match rest.find('/') {
+    let (authority, path) = match rest.find(['/', '?']) {
         Some(index) => (&rest[..index], &rest[index..]),
         None => (rest, ""),
     };
@@ -1981,6 +1981,11 @@ mod tests {
         assert_eq!(endpoint.port, 27017);
         assert_eq!(endpoint.username, None);
         assert_eq!(endpoint.auth_source, "admin");
+
+        let endpoint =
+            parse_connection_string("mongodb://user:pass@127.0.0.1:27017?authSource=ops").unwrap();
+        assert_eq!(endpoint.port, 27017);
+        assert_eq!(endpoint.auth_source, "ops");
 
         let endpoint = parse_connection_string("mongodb+srv://cluster.example.net").unwrap();
         assert!(endpoint.srv);

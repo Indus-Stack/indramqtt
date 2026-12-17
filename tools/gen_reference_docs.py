@@ -1497,7 +1497,6 @@ INDRA_MQTT_FLAGS = [
     ("--jwks-cache-ttl-secs", "integer", "300", "jwks.cache_ttl_secs", "Keep cached JWKS keys this long."),
     ("--jwks-clock-skew-secs", "integer", "60", "jwks.clock_skew_secs", "Allow this JWT clock skew."),
     ("--jwks-ca-cert", "string", "empty (system roots)", "jwks.ca_cert", "Trust this CA for the JWKS endpoint."),
-    ("--jwks-insecure-skip-verify", "flag", "false", "none (tests only)", "Skip TLS checks for the JWKS endpoint."),
     ("--dbauth-postgres-url", "string", "empty (disabled)", "dbauth.postgres_url", "Enable database auth with PostgreSQL."),
     ("--dbauth-mysql-url", "string", "empty (disabled)", "dbauth.mysql_url", "Enable database auth with MySQL."),
     ("--dbauth-redis-url", "string", "empty (disabled)", "dbauth.redis_url", "Enable database auth with Redis."),

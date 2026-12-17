@@ -97,12 +97,9 @@ fn tr_063_verify_security_default_values() {
         .expect("empty config dir loads defaults");
     let auth = &resolved.config().auth;
     assert!(auth.enabled);
-    assert_eq!(auth.password_hash, "sha256");
+    assert_eq!(auth.password_hash, "bcrypt");
     assert!(!auth.allow_anonymous);
-    assert_eq!(
-        auth.superusers,
-        vec!["admin".to_string(), "root".to_string()]
-    );
+    assert!(auth.superusers.is_empty());
 }
 
 #[test]

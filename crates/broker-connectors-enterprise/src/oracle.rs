@@ -583,6 +583,7 @@ pub struct DriverOracleTransport {
     username: String,
     password: String,
     timeout: Duration,
+    tls: Option<broker_connectors::TlsClientOptions>,
     connection: tokio::sync::Mutex<Option<oracle_rs::Connection>>,
 }
 
@@ -656,8 +657,43 @@ impl DriverOracleTransport {
             username: username.to_string(),
             password: password.to_string(),
             timeout,
+            tls: None,
             connection: tokio::sync::Mutex::new(None),
         })
+    }
+
+    /// Attach optional TCPS TLS/mTLS settings to this transport.
+    pub fn with_tls(mut self, tls: Option<broker_connectors::TlsClientOptions>) -> Result<Self> {
+        broker_connectors::TlsClientOptions::validate_opt_mtls(tls.as_ref())?;
+        self.tls = tls;
+        Ok(self)
+    }
+
+    /// Build the `oracle_rs::Config` with optional TCPS TLS/mTLS.
+    pub fn build_driver_config(&self) -> oracle_rs::Config {
+        let ctor = if self.uses_sid {
+            oracle_rs::Config::with_sid
+        } else {
+            oracle_rs::Config::new
+        };
+        let config = ctor(
+            self.host.clone(),
+            self.port,
+            self.service.clone(),
+            self.username.clone(),
+            self.password.clone(),
+        );
+        let Some(tls) = self.tls.as_ref().filter(|t| t.enable) else {
+            return config;
+        };
+        let (verify, ca, ck) = tls.file_paths();
+        let mut tc = oracle_rs::TlsConfig::new();
+        if !verify {
+            tc = tc.danger_accept_invalid_certs();
+        }
+        let tc = ca.into_iter().fold(tc, |t, p| t.with_ca_cert(p));
+        let tc = ck.into_iter().fold(tc, |t, p| t.with_client_cert(p.0, p.1));
+        config.tls(oracle_rs::TlsMode::Require).tls_config(tc)
     }
 
     /// True when this transport dials by SID.
@@ -667,26 +703,9 @@ impl DriverOracleTransport {
 
     /// Open one TNS session for the stored credentials.
     async fn connect_new(&self) -> Result<oracle_rs::Connection> {
-        let config = if self.uses_sid {
-            oracle_rs::Config::with_sid(
-                self.host.clone(),
-                self.port,
-                self.service.clone(),
-                self.username.clone(),
-                self.password.clone(),
-            )
-        } else {
-            oracle_rs::Config::new(
-                self.host.clone(),
-                self.port,
-                self.service.clone(),
-                self.username.clone(),
-                self.password.clone(),
-            )
-        };
         tokio::time::timeout(
             self.timeout,
-            oracle_rs::Connection::connect_with_config(config),
+            oracle_rs::Connection::connect_with_config(self.build_driver_config()),
         )
         .await
         .map_err(|_| {

@@ -67,6 +67,8 @@ pub struct AuthzSettingsStore {
     current: arc_swap::ArcSwap<AuthzSettingsConf>,
     registry: parking_lot::RwLock<Option<Arc<ConfigRegistry>>>,
     save_lock: parking_lot::Mutex<()>,
+    version: std::sync::atomic::AtomicU64,
+    explicitly_written: std::sync::atomic::AtomicBool,
 }
 
 impl AuthzSettingsStore {
@@ -76,7 +78,14 @@ impl AuthzSettingsStore {
             current: arc_swap::ArcSwap::from(Arc::new(AuthzSettingsConf::default())),
             registry: parking_lot::RwLock::new(None),
             save_lock: parking_lot::Mutex::new(()),
+            version: std::sync::atomic::AtomicU64::new(0),
+            explicitly_written: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Monotonic version bumped on every settings change.
+    pub fn version(&self) -> u64 {
+        self.version.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Seed from a validated config root. Memory-only.
@@ -102,6 +111,8 @@ impl AuthzSettingsStore {
         self.current
             .store(Arc::new(registry.snapshot().authz_settings.clone()));
         *self.registry.write() = Some(Arc::clone(registry));
+        self.version
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     /// Lock-free snapshot for management readers: one `Arc` load, no
@@ -136,6 +147,13 @@ impl AuthzSettingsStore {
     /// it per unmatched message. Unlinked stores deny.
     pub fn no_match_is_allow(&self) -> bool {
         self.current.load().no_match == "allow"
+    }
+
+    /// True once [`AuthzSettingsStore::replace`] (e.g. `PUT /api/v5/authorization/settings`)
+    /// has been called.
+    pub fn was_explicitly_written(&self) -> bool {
+        self.explicitly_written
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// True when a deny disconnects. One lock-free snapshot load with no
@@ -184,6 +202,10 @@ impl AuthzSettingsStore {
             }
         }
         self.current.store(Arc::new(next.clone()));
+        self.explicitly_written
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.version
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(next)
     }
 

@@ -572,3 +572,133 @@ async fn tr_109_float_converts_strings_ints_and_floats() {
     let got = dispatch_single("float-rule", sql, "t/1", br#"{"v":"2.0003"}"#).await;
     assert_eq!(got, json!({"f": 2.0003}));
 }
+
+#[tokio::test]
+async fn tr_109_row_10_map_get_json_string_intermediate() {
+    let sql =
+        r#"SELECT map_get('a.b', payload.m) AS nested, map_get('a', payload.m) AS leaf FROM "t/#""#;
+    let input = json!({"m": {"a": "{\"b\":42}"}});
+    assert_t(sql, &input, json!({"nested": 42, "leaf": "{\"b\":42}"}));
+
+    let got = dispatch_single("tr109-r10", sql, "t/mg", br#"{"m":{"a":"{\"b\":42}"}}"#).await;
+    assert_eq!(got, json!({"nested": 42, "leaf": "{\"b\":42}"}));
+}
+
+#[tokio::test]
+async fn tr_109_row_11_map_put_non_map_and_json_intermediate() {
+    let sql = r#"SELECT map_put('a.c', 99, payload.m) AS out, map_put('k', 1, 'not-a-map') AS fresh FROM "t/#""#;
+    assert_t(
+        sql,
+        &json!({"m": {"a": "{\"b\":1}"}}),
+        json!({"out": {"a": {"b": 1, "c": 99}}, "fresh": {"k": 1}}),
+    );
+
+    let got = dispatch_single("tr109-r11", sql, "t/mp", br#"{"m":{"a":"{\"b\":1}"}}"#).await;
+    assert_eq!(
+        got,
+        json!({"out": {"a": {"b": 1, "c": 99}}, "fresh": {"k": 1}})
+    );
+}
+
+#[tokio::test]
+async fn tr_109_row_14_find_empty_pattern() {
+    let sql = r#"SELECT find('abc', '') AS a, find('abc', '', 'leading') AS b, find('abc', '', 'trailing') AS c FROM "t/#""#;
+    assert_t(sql, &json!({}), json!({"a": "", "b": "", "c": ""}));
+    let got = dispatch_single("tr109-r14", sql, "t/f", b"{}").await;
+    assert_eq!(got, json!({"a": "", "b": "", "c": ""}));
+}
+
+#[tokio::test]
+async fn tr_109_row_15_sprintf_variadic_and_ts_p() {
+    let sql = r#"SELECT sprintf('Status: ~ts, Count: ~p', payload.st, payload.cnt) AS v, sprintf_s('~ts:~p', payload.arr) AS s FROM "t/#""#;
+    assert_t(
+        sql,
+        &json!({"st": "running", "cnt": 3, "arr": ["ok", 7]}),
+        json!({"v": "Status: running, Count: 3", "s": "ok:7"}),
+    );
+    assert_sel("sprintf('~s ~s', 'only_one')", &json!({}), Value::Null);
+    let got = dispatch_single(
+        "tr109-r15",
+        sql,
+        "t/sp",
+        br#"{"st":"running","cnt":3,"arr":["ok",7]}"#,
+    )
+    .await;
+    assert_eq!(got, json!({"v": "Status: running, Count: 3", "s": "ok:7"}));
+}
+
+#[tokio::test]
+async fn tr_109_row_20_float2str_trim_zeros() {
+    let sql = concat!(
+        "SELECT float2str(30.4, 1) AS a, float2str(30.4, 10) AS b, ",
+        "float2str(30.4, 15) AS c, float2str(30.4, 16) AS d, ",
+        "float2str(3.1, 2) AS e, float2str(0, 2) AS f, ",
+        r#"float2str(-0.0, 2) AS g, float2str(3.6, 0) AS h FROM "t/#""#,
+    );
+    let expected = json!({
+        "a": "30.4",
+        "b": "30.4",
+        "c": "30.399999999999999",
+        "d": "30.3999999999999986",
+        "e": "3.1",
+        "f": "0",
+        "g": "0",
+        "h": "4"
+    });
+    assert_t(sql, &json!({}), expected.clone());
+    let got = dispatch_single("tr109-r20", sql, "t/f2s", b"{}").await;
+    assert_eq!(got, expected);
+}
+
+#[tokio::test]
+async fn tr_109_row_12_binary_plus_string_concat() {
+    let sql = concat!(
+        "SELECT 'hello ' + 'world' AS s, 'ä' + 'ö' AS utf8, '' + 'x' AS empty, ",
+        "1 + 2 AS num, 'a' + 1 AS mixed, payload.missing + 'a' AS undef ",
+        r#"FROM "t/#""#,
+    );
+    let expected = json!({
+        "s": "hello world",
+        "utf8": "äö",
+        "empty": "x",
+        "num": 3,
+        "mixed": null,
+        "undef": null
+    });
+    assert_t(sql, &json!({}), expected.clone());
+    let got = dispatch_single("tr109-r12", sql, "t/plus", b"{}").await;
+    assert_eq!(got, expected);
+
+    let big = "a".repeat(600_000);
+    let big_sql = r#"SELECT payload.a + payload.b AS s FROM "t/#""#;
+    let err = broker_rules::try_evaluate(Some(big_sql), None, "t/1", &json!({"a": big, "b": big}));
+    assert!(err.is_err());
+
+    let engine = new_engine();
+    let sink = Arc::new(RecordingSink::new());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    engine
+        .create_rule_with_id(
+            "tr109-r12-big".to_string(),
+            "tr109-r12-big".to_string(),
+            TopicFilter::new("t/#").expect("valid filter"),
+            Some(big_sql.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/tr109").expect("valid out"),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .expect("rule creates");
+    let big_body = serde_json::to_vec(&json!({"a": big, "b": big})).expect("json");
+    let matched = engine
+        .dispatch_ingress(
+            &Topic::new("t/1").expect("topic"),
+            &Bytes::from(big_body),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    assert_eq!(matched, 1);
+    assert!(sink.drain_json().is_empty());
+}

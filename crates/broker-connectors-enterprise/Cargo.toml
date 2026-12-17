@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+broker-config = { workspace = true }
 broker-connectors = { workspace = true }
 broker-protocol = { workspace = true }
 async-trait = { workspace = true }
@@ -86,7 +87,7 @@ couchbase = { version = "1", optional = true }
 # (MIT/Apache-2.0): native protocol (handshake, mysql_native_password +
 # caching_sha2_password, COM_STMT_PREPARE/EXECUTE) with driver-owned
 # pooling. Production wiring uses `DriverMySqlTransport`.
-mysql_async = { version = "0.36", default-features = false, features = ["minimal-rust"] }
+mysql_async = { version = "0.36", default-features = false, features = ["minimal-rust", "rustls-tls", "tls12", "aws-lc-rs"] }
 # MongoDB sink on the maintained official driver (Apache-2.0 + MIT).
 # The hand-written `NativeMongoDbTransport` (OP_MSG + SCRAM-SHA-256)
 # stays for offline unit tests only; production wiring uses
@@ -140,7 +141,7 @@ prost = { version = "0.13" }
 # Pinned to the 0.25 line: redis 1.x pulls `xxhash-rust` (BSL-1.0)
 # unconditionally, which the licence gate rejects, while 0.25 exposes
 # the same RESP/AUTH/SELECT/multiplexed API without it.
-redis = { version = "0.25", default-features = false, features = ["tokio-comp"] }
+redis = { version = "0.25", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"] }
 # OPC-UA sink on the maintained `async-opcua` driver (MPL-2.0):
 # session connect with username auth plus typed writes and
 # reads. Production wiring uses `DriverOpcUaTransport`.

@@ -427,6 +427,14 @@ async fn tenant_resources_persist_across_kernel_restart() {
         boot_kernel_with_dirs("persist-1", scratch.clone(), config_dir.clone(), false).await;
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
+    let res = http
+        .put(format!("{base}/api/v5/rule_engine"))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"]}}))
+        .send()
+        .await
+        .expect("allow loopback ssrf");
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
 
     let res = http
         .post(format!("{base}/api/v5/mt/ns/tenant-alpha"))

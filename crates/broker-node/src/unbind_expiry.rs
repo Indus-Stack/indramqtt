@@ -2,6 +2,7 @@ use broker_session::SessionManager;
 use brokerlink::{BrokerFrame, OpCode};
 use bytes::Bytes;
 
+const V5_RC_MALFORMED_PACKET: u8 = 0x81;
 const V5_RC_PROTOCOL_ERROR: u8 = 0x82;
 
 /// Decode the optional `new_expiry: u32` from `UnbindConnection` metadata
@@ -40,6 +41,18 @@ pub(crate) fn apply_unbind_expiry(frame: &BrokerFrame, client_id: &str, sessions
             session.set_session_expiry(sessions.cap_session_expiry(new_expiry));
         }
     }
+}
+
+/// Build a `ConnClose` frame with MQTT 5.0 Malformed Packet (`0x81`).
+pub(crate) fn malformed_packet_close(frame: &BrokerFrame) -> Option<BrokerFrame> {
+    BrokerFrame::new(
+        OpCode::ConnClose,
+        frame.header.conn_id,
+        frame.header.sequence_no,
+        Bytes::from(vec![V5_RC_MALFORMED_PACKET]),
+        Bytes::new(),
+    )
+    .ok()
 }
 
 /// Build a `ConnClose` frame with MQTT 5.0 Protocol Error (`0x82`).
@@ -107,4 +120,42 @@ pub(crate) fn decode_unbind_meta_full(meta: &[u8]) -> Option<(String, Option<u8>
 /// Decode the v5 DISCONNECT reason out of an unbind frame, if present.
 pub(crate) fn decode_unbind_reason(meta: &[u8]) -> Option<u8> {
     decode_unbind_meta_full(meta).and_then(|(_, reason)| reason)
+}
+
+/// Returns `true` when `client_id` must be rejected with Identifier Rejected
+/// (`0x02` on 3.1/3.1.1, `0x85` on 5.0).
+/// - MQTT 3.1 (level 3): length must be in `1..=23` characters (even with CleanSession=1).
+/// - MQTT 3.1.1 / 5.0: empty client id is rejected when `clean_start == false`.
+pub(crate) fn client_id_rejected(client_id: &str, clean_start: bool, protocol_version: u8) -> bool {
+    if protocol_version == 3 {
+        client_id.is_empty() || client_id.chars().count() > 23
+    } else {
+        client_id.is_empty() && !clean_start
+    }
+}
+
+/// Select the SUBACK return code for a denied/failed filter:
+/// - MQTT 5 (`has_options`): the v5 reason code (`v5_code`).
+/// - MQTT 3.1 (`is_v31`): requested QoS clamped to `0..=2` (no `0x80` in 3.1).
+/// - MQTT 3.1.1: `0x80`.
+pub(crate) fn suback_deny_code(has_options: bool, is_v31: bool, qos_raw: u8, v5_code: u8) -> u8 {
+    if has_options {
+        v5_code
+    } else if is_v31 {
+        qos_raw.min(2)
+    } else {
+        0x80
+    }
+}
+
+/// Returns `true` if any non-v5 subscribe filter fails `TopicFilter::new`
+/// after optional subscribe rewriting (MQTT 3.1 / 3.1.1 protocol error).
+pub(crate) fn has_invalid_legacy_filter(
+    router: &broker_router::Router,
+    filters: impl IntoIterator<Item = (bool, String)>,
+) -> bool {
+    filters.into_iter().any(|(has_options, f)| {
+        !has_options
+            && broker_protocol::TopicFilter::new(router.rewrite_subscribe(&f).unwrap_or(f)).is_err()
+    })
 }

@@ -266,9 +266,10 @@ async fn mv02a_ready_kinds_action_builders_refuse_bad_options() {
                 "server": "127.0.0.1:3306",
                 "database": "db",
                 "ssl": { "enable": true },
+                "pool_size": 0,
             }),
             "INSERT INTO t VALUES (?, ?, ?)",
-            "ssl.enable",
+            "pool_size",
         ),
         (
             "oracle",
@@ -1518,4 +1519,264 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
         }
         kernel.finish().await;
     }
+}
+
+/// CX-08: Operator HTTP API e2e tests verify MySQL `ssl.enable: true`,
+/// PostgreSQL/Oracle custom CA and mTLS acceptance, and MSSQL fail-closed
+/// `trust_server_certificate: false` default and unsupported mTLS refusal.
+#[tokio::test]
+async fn cx08_oltp_tls_operator_http_api() {
+    let kernel = spawn_kernel("").await;
+    let ca_key = rcgen::KeyPair::generate().expect("ca keypair");
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_cert = ca_params.self_signed(&ca_key).expect("ca self-signed");
+    let cli_key = rcgen::KeyPair::generate().expect("cli keypair");
+    let cli_params =
+        rcgen::CertificateParams::new(vec!["cx08-e2e".to_string()]).expect("cli params");
+    let cli_cert = cli_params
+        .signed_by(&cli_key, &ca_cert, &ca_key)
+        .expect("cli signed");
+
+    let ca_path = kernel.scratch.join("cx08-ca.pem");
+    let cert_path = kernel.scratch.join("cx08-cli.pem");
+    let key_path = kernel.scratch.join("cx08-cli.key");
+    std::fs::write(&ca_path, ca_cert.pem()).expect("write ca");
+    std::fs::write(&cert_path, cli_cert.pem()).expect("write cert");
+    std::fs::write(&key_path, cli_key.serialize_pem()).expect("write key");
+
+    // 1. MySQL ssl.enable: true + custom CA -> 201, action builds; invalid verify -> 400.
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/connectors",
+        serde_json::json!({
+            "name": "cx08-my-tls",
+            "type": "mysql",
+            "server": "127.0.0.1:9",
+            "database": "db",
+            "username": "u",
+            "password": "pwd",
+            "ssl": {"enable": true, "verify": "verify_peer", "cacertfile": ca_path},
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "mysql ssl.enable=true create: {body}");
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/actions",
+        serde_json::json!({
+            "name": "cx08-my-tls-act",
+            "type": "mysql",
+            "connector": "cx08-my-tls",
+            "parameters": {"sql": "INSERT INTO t(topic, qos, payload) VALUES (?, ?, ?)"},
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "mysql ssl.enable=true action: {body}");
+    assert_eq!(body["status"], "disconnected", "{body}");
+
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/connectors",
+        serde_json::json!({
+            "name": "cx08-my-bad",
+            "type": "mysql",
+            "server": "127.0.0.1:9",
+            "database": "db",
+            "username": "u",
+            "password": "pwd",
+            "ssl": {"enable": true, "verify": "verify_invalid"},
+        }),
+    )
+    .await;
+    assert_eq!(status, 400, "mysql invalid ssl.verify: {body}");
+    assert_eq!(body["code"], "BAD_REQUEST", "{body}");
+
+    // 2. PostgreSQL custom CA + mTLS -> 201, action builds; cert without key -> 400.
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/connectors",
+        serde_json::json!({
+            "name": "cx08-pg-mtls",
+            "type": "postgres",
+            "server": "127.0.0.1:9",
+            "database": "db",
+            "username": "u",
+            "password": "pwd",
+            "ssl": {
+                "enable": true,
+                "verify": "verify_peer",
+                "cacertfile": ca_path,
+                "certfile": cert_path,
+                "keyfile": key_path,
+            },
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "pgsql custom CA + mTLS create: {body}");
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/actions",
+        serde_json::json!({
+            "name": "cx08-pg-mtls-act",
+            "type": "pgsql",
+            "connector": "cx08-pg-mtls",
+            "parameters": {"sql": "INSERT INTO t(topic, qos, payload) VALUES ($1, $2, $3)"},
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "pgsql custom CA + mTLS action: {body}");
+    assert_eq!(body["status"], "disconnected", "{body}");
+
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/connectors",
+        serde_json::json!({
+            "name": "cx08-pg-bad-mtls",
+            "type": "postgres",
+            "server": "127.0.0.1:9",
+            "database": "db",
+            "username": "u",
+            "password": "pwd",
+            "ssl": {"enable": true, "certfile": cert_path},
+        }),
+    )
+    .await;
+    assert_eq!(status, 400, "pgsql partial mTLS: {body}");
+    assert_eq!(body["code"], "BAD_REQUEST", "{body}");
+
+    // 3. Oracle custom CA + mTLS -> 201, action builds; cert without key -> 400.
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/connectors",
+        serde_json::json!({
+            "name": "cx08-ora-mtls",
+            "type": "oracle",
+            "server": "127.0.0.1:9",
+            "service_name": "XE",
+            "username": "u",
+            "password": "pwd",
+            "ssl": {
+                "enable": true,
+                "verify": "verify_peer",
+                "cacertfile": ca_path,
+                "certfile": cert_path,
+                "keyfile": key_path,
+            },
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "oracle custom CA + mTLS create: {body}");
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/actions",
+        serde_json::json!({
+            "name": "cx08-ora-mtls-act",
+            "type": "oracle",
+            "connector": "cx08-ora-mtls",
+            "parameters": {"sql": "INSERT INTO t(topic, qos, payload) VALUES (:1, :2, :3)"},
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "oracle custom CA + mTLS action: {body}");
+    assert_eq!(body["status"], "disconnected", "{body}");
+
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/connectors",
+        serde_json::json!({
+            "name": "cx08-ora-bad-mtls",
+            "type": "oracle",
+            "server": "127.0.0.1:9",
+            "service_name": "XE",
+            "username": "u",
+            "password": "pwd",
+            "ssl": {"enable": true, "certfile": cert_path},
+        }),
+    )
+    .await;
+    assert_eq!(status, 400, "oracle partial mTLS: {body}");
+    assert_eq!(body["code"], "BAD_REQUEST", "{body}");
+
+    // 4. MSSQL fail-closed default, ssl.enable: false, and unsupported mTLS -> 400.
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/connectors",
+        serde_json::json!({
+            "name": "cx08-ms-default",
+            "type": "mssql",
+            "server": "127.0.0.1:9",
+            "database": "db",
+            "username": "sa",
+            "password": "pwd",
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "mssql default create: {body}");
+    assert_ne!(
+        body.get("trust_server_certificate"),
+        Some(&serde_json::json!(true)),
+        "mssql must not default trust_server_certificate=true: {body}"
+    );
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/actions",
+        serde_json::json!({
+            "name": "cx08-ms-default-act",
+            "type": "mssql",
+            "connector": "cx08-ms-default",
+            "parameters": {"sql": "INSERT INTO t(topic, qos, payload) VALUES ($2, $4, $5)"},
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "mssql default action: {body}");
+    assert_eq!(body["status"], "disconnected", "{body}");
+
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/connectors",
+        serde_json::json!({
+            "name": "cx08-ms-off",
+            "type": "mssql",
+            "server": "127.0.0.1:9",
+            "database": "db",
+            "username": "sa",
+            "password": "pwd",
+            "ssl": {"enable": false},
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "mssql ssl.enable=false create: {body}");
+
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::POST,
+        "/api/v5/connectors",
+        serde_json::json!({
+            "name": "cx08-ms-bad-mtls",
+            "type": "mssql",
+            "server": "127.0.0.1:9",
+            "database": "db",
+            "username": "sa",
+            "password": "pwd",
+            "ssl": {"enable": true, "certfile": cert_path},
+        }),
+    )
+    .await;
+    assert_eq!(status, 400, "mssql unsupported ssl.certfile: {body}");
+    assert_eq!(body["code"], "BAD_REQUEST", "{body}");
+
+    kernel.finish().await;
 }

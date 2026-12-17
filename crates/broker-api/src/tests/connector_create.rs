@@ -20,6 +20,17 @@ async fn test_connectors_create_kafka_rabbitmq_logger() {
     let _connector_guard = CONNECTOR_TEST_SERIAL.lock().await;
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/rule_engine",
+            json!({"ssrf": {"enable": false}}),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "disable ssrf for synthetic connector targets: {body}"
+    );
 
     // Fixed test RSA key for the OCI + GCP-IoT creation legs below
     // (openssl-generated, in-memory, never deployed).
@@ -1643,7 +1654,7 @@ async fn s101_no_default_credentials_rejects_and_accepts() {
         (
             "s101-conf-no-key",
             json!({"name": "s101-conf-no-key", "type": "confluent",
-                       "bootstrap_servers": "127.0.0.1:9092",
+                       "bootstrap_servers": "1.2.3.4:9092",
                        "topic": "telemetry-events"}),
             "api_key",
         ),
@@ -1656,7 +1667,7 @@ async fn s101_no_default_credentials_rejects_and_accepts() {
         (
             "s101-aiot-no-key",
             json!({"name": "s101-aiot-no-key", "type": "azure_iot",
-                       "iot_hub_name": "127.0.0.1:8883",
+                       "iot_hub_name": "1.2.3.4:8883",
                        "device_id": "s101-device"}),
             "shared_access_key",
         ),
@@ -1706,7 +1717,7 @@ async fn cf05_v5_connector_create_refuses_sink_build_failure() {
         let (status, body) = server
                 .post_auth(
                     "/api/v5/connectors",
-                    json!({"name": name, "type": kind, "endpoint": "http://127.0.0.1:9",
+                    json!({"name": name, "type": kind, "endpoint": "http://1.2.3.4:9",
                            "account": "xy12345.us-east-1", "user": "indra_loader",
                            "database": "IOT", "schema": "PUBLIC", "table": "TELEMETRY",
                            "private_key_pem": "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----"}),
@@ -1731,7 +1742,7 @@ async fn cf05_v5_connector_create_refuses_sink_build_failure() {
         (
             "cf05-dl-conflict",
             "datalayers",
-            json!({"endpoint": "http://127.0.0.1:8360",
+            json!({"endpoint": "http://1.2.3.4:8360",
                        "database": "factory_db", "table": "sensor_events",
                        "auth_token": "cf05-token",
                        "username": "cf05-user", "password": "cf05-pass"}),
@@ -1740,7 +1751,7 @@ async fn cf05_v5_connector_create_refuses_sink_build_failure() {
         (
             "cf05-dl-half",
             "datalayers",
-            json!({"endpoint": "http://127.0.0.1:8360",
+            json!({"endpoint": "http://1.2.3.4:8360",
                        "database": "factory_db", "table": "sensor_events",
                        "username": "cf05-user"}),
             "both username and password",
@@ -1748,14 +1759,14 @@ async fn cf05_v5_connector_create_refuses_sink_build_failure() {
         (
             "cf05-greptime-empty",
             "greptimedb",
-            json!({"endpoint": "http://127.0.0.1:4000/v1", "database": "",
+            json!({"endpoint": "http://1.2.3.4:4000/v1", "database": "",
                        "table_template": "events"}),
             "database",
         ),
         (
             "cf05-opentsdb-empty",
             "opentsdb",
-            json!({"endpoint": "http://127.0.0.1:4242",
+            json!({"endpoint": "http://1.2.3.4:4242",
                        "metric_template": "", "value_field": "value"}),
             "metric",
         ),
@@ -1778,7 +1789,7 @@ async fn cf05_v5_connector_create_refuses_sink_build_failure() {
     let (status, _) = server
         .post_auth(
             "/api/v5/connectors",
-            json!({"name": "cf05-keep", "type": "webhook", "url": "http://127.0.0.1:9"}),
+            json!({"name": "cf05-keep", "type": "webhook", "url": "http://1.2.3.4:9"}),
             &token,
         )
         .await;
@@ -1787,7 +1798,7 @@ async fn cf05_v5_connector_create_refuses_sink_build_failure() {
         .put_auth(
             "/api/v5/connectors/cf05-keep",
             json!({"name": "cf05-keep", "type": "datalayers",
-                       "endpoint": "http://127.0.0.1:8360"}),
+                       "endpoint": "http://1.2.3.4:8360"}),
             &token,
         )
         .await;
@@ -1798,7 +1809,7 @@ async fn cf05_v5_connector_create_refuses_sink_build_failure() {
         .await;
     assert_eq!(status, 200);
     assert_eq!(kept["type"], json!("webhook"));
-    assert_eq!(kept["url"], json!("http://127.0.0.1:9"));
+    assert_eq!(kept["url"], json!("http://1.2.3.4:9"));
     let (status, _) = server
         .delete_auth("/api/v5/connectors/cf05-keep", &token)
         .await;
@@ -1815,6 +1826,14 @@ async fn cf05_v5_connector_valid_but_unreachable_stays_stored() {
     let registry = Arc::new(ConfigRegistry::load(&dir).expect("fresh data dir loads"));
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/rule_engine",
+            json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"]}}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "allow loopback ssrf: {body}");
     let (status, created) = server
         .post_auth(
             "/api/v5/connectors",

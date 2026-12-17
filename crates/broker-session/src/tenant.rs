@@ -30,6 +30,29 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Tenant id for clients with no tenant attribute.
 pub const DEFAULT_TENANT_ID: &str = "default";
 
+/// Tenant namespaces the broker keeps for itself. A connecting client
+/// never lands in one, and no management route may create one. Matched
+/// ASCII case-insensitively, so `"GLOBAL"` and `"Null"` are reserved
+/// too. `"default"` is not on this list and stays a valid tenant.
+pub const RESERVED_TENANT_NAMESPACES: [&str; 4] = ["global", "undefined", "null", "none"];
+
+/// True when `id` names a reserved tenant namespace, comparing ASCII
+/// letters without case. Hierarchical ids that hold `'/'` are never
+/// reserved by this check.
+#[must_use]
+pub fn is_reserved_tenant_namespace(id: &str) -> bool {
+    RESERVED_TENANT_NAMESPACES
+        .iter()
+        .any(|name| id.eq_ignore_ascii_case(name))
+}
+
+/// Why strict tenant resolution refused the first non-empty render.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TenantAssignError {
+    /// The first non-empty rule result names a reserved namespace.
+    ReservedNamespace(String),
+}
+
 /// Rule attribute name whose rendered value becomes the tenant id.
 /// Rules with other attribute names are validated at write time and
 /// kept for later waves (client attributes), but only this attribute
@@ -248,15 +271,36 @@ impl TenantRegistry {
 
     /// Assign the tenant id for one connect context.
     ///
+    /// The legacy path the certificate stamp and the fallback callers
+    /// use: [`Self::resolve`] decides, and a reserved namespace never
+    /// leaves this function. It increments [`Self::fallback_count`] and
+    /// returns [`DEFAULT_TENANT_ID`] instead.
+    pub fn assign(&self, ctx: &ConnectContext) -> String {
+        match self.resolve(ctx) {
+            Ok(tenant) => tenant,
+            Err(TenantAssignError::ReservedNamespace(_)) => {
+                self.fallbacks.fetch_add(1, Ordering::SeqCst);
+                DEFAULT_TENANT_ID.to_string()
+            }
+        }
+    }
+
+    /// Strict tenant id for one connect context (MT-01).
+    ///
     /// Scans the snapshot in order; the first rule scoped to this
     /// listener whose `attribute` is [`TENANT_ATTRIBUTE_NAME`] and whose
-    /// expression renders non-empty wins when the rendered id is valid.
-    /// Empty/unrenderable results fall through to the next rule and,
-    /// when nothing renders, to [`DEFAULT_TENANT_ID`]. An overlong or
-    /// control-character result is rejected to the default tenant
-    /// (counted once and logged once per rejection, fail closed to the
-    /// default, never to another tenant's).
-    pub fn assign(&self, ctx: &ConnectContext) -> String {
+    /// expression renders non-empty decides the outcome. An empty or
+    /// unrenderable result continues to the next rule without touching
+    /// [`Self::fallback_count`], and when nothing renders the answer is
+    /// [`DEFAULT_TENANT_ID`] with no increment either.
+    ///
+    /// The first non-empty render is then classified:
+    /// - a reserved namespace returns [`TenantAssignError`] and leaves
+    ///   the counter alone (the connect is refused, never re-routed);
+    /// - an overlong or control-character id increments the counter and
+    ///   resolves to [`DEFAULT_TENANT_ID`] (counted once, logged once);
+    /// - a valid id resolves to itself with no increment.
+    pub fn resolve(&self, ctx: &ConnectContext) -> Result<String, TenantAssignError> {
         let snapshot = self.list();
         for rule in &snapshot {
             if rule.attribute != TENANT_ATTRIBUTE_NAME {
@@ -269,8 +313,11 @@ impl TenantRegistry {
             let Some(rendered) = render_expression(&rule.expression, ctx) else {
                 continue;
             };
+            if is_reserved_tenant_namespace(&rendered) {
+                return Err(TenantAssignError::ReservedNamespace(rendered));
+            }
             if is_valid_tenant_id(&rendered) {
-                return rendered;
+                return Ok(rendered);
             }
             self.fallbacks.fetch_add(1, Ordering::SeqCst);
             tracing::warn!(
@@ -278,9 +325,9 @@ impl TenantRegistry {
                 rendered_len = rendered.len(),
                 "Tenant render rejected: overlong or control-character id, using default tenant"
             );
-            return DEFAULT_TENANT_ID.to_string();
+            return Ok(DEFAULT_TENANT_ID.to_string());
         }
-        DEFAULT_TENANT_ID.to_string()
+        Ok(DEFAULT_TENANT_ID.to_string())
     }
 }
 
@@ -291,9 +338,14 @@ impl Default for TenantRegistry {
 }
 
 /// True when the rendered id may become a tenant id: non-empty, at most
-/// [`MAX_TENANT_ID_LEN`] chars and free of control characters.
+/// [`MAX_TENANT_ID_LEN`] chars, free of control characters and not one
+/// of the [`RESERVED_TENANT_NAMESPACES`]. `'/'` stays allowed, so
+/// hierarchical ids such as `dev-1/alice` remain valid.
 pub fn is_valid_tenant_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= MAX_TENANT_ID_LEN && !id.chars().any(|c| c.is_control())
+    !id.is_empty()
+        && id.len() <= MAX_TENANT_ID_LEN
+        && !id.chars().any(|c| c.is_control())
+        && !is_reserved_tenant_namespace(id)
 }
 
 /// Render one expression template against the connect context.

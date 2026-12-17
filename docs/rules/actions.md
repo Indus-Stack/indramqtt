@@ -155,6 +155,7 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
+assert call("PUT", "/api/v5/rule_engine", {"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}})[0] == 200
 assert call("POST", "/api/v5/connectors", {"name": "docs-bs-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
 assert call("POST", "/api/v5/actions", {"name": "docs-bs-act", "type": "webhook", "connector": "docs-bs-hook", "parameters": {"path": "/bs"}, "resource_opts": {"batch_size": 2, "batch_time": "1s"}})[0] == 201
 _, rule = call("POST", "/api/v5/rules", {"name": "docs-bs-rule", "sql": 'SELECT * FROM "docs/ro/bs"', "actions": ["docs-bs-act"]})
@@ -878,6 +879,15 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 api_port = os.environ.get("API_PORT", "18083")
 mqtt_port = int(os.environ.get("MQTT_PORT", "1883"))
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{api_port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 hits = []
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
