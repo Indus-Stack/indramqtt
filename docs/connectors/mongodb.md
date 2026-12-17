@@ -104,6 +104,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(path, body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(), method="POST",
@@ -135,6 +144,7 @@ ok
 ## Limits
 
 - A missing `server` or `database` is refused with 400 naming the field.
+- `username`, `password`, and `auth_source` are percent-encoded automatically into the connection URI.
 - The default collection is `mqtt`.
 - Writes use acknowledged write concern. A lost acknowledgement retries the batch.
 - The bounded queue sheds past its bound. A slow cluster never stalls publishers.

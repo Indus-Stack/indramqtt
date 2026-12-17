@@ -36,7 +36,7 @@ Set connector `type` to `mssql` (`sqlserver` alias works too).
 | `password` | no | Login password. Accepts `file:` and `env:` references. |
 | `pool_size` | no | Server sessions. Default is 8. Range is 1 to 1024. |
 | `driver` | no | Only `ms-sql` is accepted. Another value is refused. |
-| `ssl` | no | `{"enable": true}` verifies the server chain. Without it the transport trusts the chain. |
+| `ssl` | no | TLS object (`enable`, `verify`). Default verifies the server chain (`trust_server_certificate = false`). `verify_none` or `trust_server_certificate: true` skips chain checks. `enable: false` selects `EncryptionLevel::Off`. `certfile` and `keyfile` are refused. |
 
 Set action `type` to `mssql` and `parameters.sql` to the statement.
 
@@ -92,6 +92,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def call(method, path, body=None):
     import urllib.error
     req = urllib.request.Request(
@@ -177,7 +186,7 @@ Set `kind` to `mssql`. The broker also accepts the aliases `sqlserver` and `azur
 | `table_template` | yes | Table name with `${topic}`, `${qos}`, `${timestamp}`. An unknown or unclosed variable is refused. |
 | `auth` | no | Object with `type`, `username`, `password`. Default is `integrated`, which the driver refuses. Use `sql_password`. An empty username is refused. |
 | `query_mode` | no | Row shape. Default is the fixed five-column insert. A custom shape needs `sql_template` with `$1..$5`. |
-| `trust_server_certificate` | no | Trust a self-signed server certificate. Default true. It governs TLS deployments only. |
+| `trust_server_certificate` | no | Trust a self-signed server certificate. Default false. It governs TLS deployments only. |
 | `batch_size` | no | Rows per batch. Default 200. A value of 0 is refused. `null` means no count bound. |
 | `batch_bytes` | no | Batch byte limit. Default 2097152. A value of 0 is refused. `null` means no byte bound. |
 | `linger_ms` | no | Linger before a partial batch flushes. Default 100. `null` means no time bound. |
@@ -199,7 +208,7 @@ Example:
     "table_template": "dbo.SensorEvents",
     "auth": {"type": "sql_password", "username": "sa", "password": "secret"},
     "query_mode": {"mode": "insertjson"},
-    "trust_server_certificate": true,
+    "trust_server_certificate": false,
     "batch_size": 50,
     "batch_bytes": 65536,
     "linger_ms": 20,
@@ -247,7 +256,7 @@ body = json.dumps({"id": "mssql-1", "kind": "mssql",
                               "table_template": "dbo.SensorEvents",
                               "auth": {"type": "sql_password", "username": "sa", "password": "secret"},
                               "query_mode": {"mode": "insertjson"},
-                              "trust_server_certificate": True,
+                              "trust_server_certificate": False,
                               "batch_size": 50, "batch_bytes": 65536,
                               "linger_ms": 20, "max_retries": 2,
                               "initial_backoff_ms": 10,
@@ -275,7 +284,7 @@ mssql
 - A custom `sql_template` must name `$1..$5`. An empty set, `$0`, or above `$5` is refused.
 - A payload that is not UTF-8 or not JSON is refused. An empty topic is refused.
 - Each row carries event time, topic, client id, QoS, and payload. Types are `DATETIMEOFFSET`, `NVARCHAR`, `NVARCHAR`, `BIGINT`, `NVARCHAR`.
-- The production path uses `DriverMssqlTransport` through tiberius. When `trust_server_certificate` is true the driver calls `trust_cert` and accepts the server certificate. When it is false the driver uses default validation.
+- The production path uses `DriverMssqlTransport` through tiberius. Default is false for strict certificate validation. When `trust_server_certificate` is true, the driver calls `trust_cert` and accepts the server certificate.
 - Integrated auth fails closed. Use `sql_password` credentials.
 - Error 1205 retries with backoff. Other server errors fail fast and keep the row.
 - A failed flush keeps rows and engages backoff. Flushes fail fast during backoff.

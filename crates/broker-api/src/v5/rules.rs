@@ -17,9 +17,7 @@ use crate::ApiState;
 
 use crate::node_scope::local_node_name;
 
-use crate::v5::connector_ssrf::{
-    check_kafka_probe_ssrf, refused_target, target_changed, validate_webhook_target,
-};
+use crate::v5::connector_ssrf::{check_kafka_probe_ssrf, refused_target, validate_webhook_target};
 
 // ---------------------------------------------------------------------------
 // Streaming Rules (W3-13, C06-18/C06-19/C06-20): paged list, validated
@@ -1046,10 +1044,8 @@ pub async fn delete_rule(
 /// publish or deliver. The evaluation path pays one relaxed `fetch_add`
 /// per counter per ingress (lock-free atomics only, no lock, no queue, no
 /// per-fire allocation); text rendering stays here in the handler.
-// TODO(parity): the reference body also lists `failed.exception`,
-// `failed.unknown`, three `matched.rate` fields and three action failure
-// counters that this engine does not classify or measure. They stay out
-// rather than appear as invented zeroes.
+// TODO(parity): `failed.unknown`, three `matched.rate` fields and three action
+// failure counters are not yet measured; they stay out rather than appear as zeroes.
 fn rule_metrics_value(r: &broker_rules::Rule) -> serde_json::Value {
     let load =
         |counter: &std::sync::atomic::AtomicU64| counter.load(std::sync::atomic::Ordering::Relaxed);
@@ -1058,9 +1054,11 @@ fn rule_metrics_value(r: &broker_rules::Rule) -> serde_json::Value {
         "passed": load(&r.passed_cnt),
         "failed": load(&r.failed_cnt),
         "failed.no_result": load(&r.no_result_cnt),
+        "failed.exception": load(&r.exception_cnt),
         "actions.total": load(&r.actions_total_cnt),
         "actions.success": load(&r.actions_success_cnt),
         "actions.failed": load(&r.actions_failed_cnt),
+        "actions.discarded": load(&r.actions_discarded_cnt),
     })
 }
 
@@ -1131,11 +1129,15 @@ pub async fn reset_rule_metrics(
     r.failed_cnt.store(0, std::sync::atomic::Ordering::Relaxed);
     r.no_result_cnt
         .store(0, std::sync::atomic::Ordering::Relaxed);
+    r.exception_cnt
+        .store(0, std::sync::atomic::Ordering::Relaxed);
     r.actions_total_cnt
         .store(0, std::sync::atomic::Ordering::Relaxed);
     r.actions_success_cnt
         .store(0, std::sync::atomic::Ordering::Relaxed);
     r.actions_failed_cnt
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    r.actions_discarded_cnt
         .store(0, std::sync::atomic::Ordering::Relaxed);
     StatusCode::NO_CONTENT.into_response()
 }
@@ -1171,6 +1173,7 @@ pub struct ConnectorStore {
     /// Serialises export-commit-save so concurrent mutations cannot
     /// interleave into a lost update on disk.
     save_lock: Mutex<()>,
+    pub(crate) ssrf_reader: RwLock<Option<Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync>>>,
 }
 
 /// Builds the async runtime for connector boot replay, logging errors on failure.
@@ -1207,6 +1210,7 @@ impl ConnectorStore {
             tenants: RwLock::new(HashMap::new()),
             registry: RwLock::new(None),
             save_lock: Mutex::new(()),
+            ssrf_reader: RwLock::new(None),
         }
     }
 
@@ -1233,6 +1237,7 @@ impl ConnectorStore {
         registry: &Arc<broker_config::ConfigRegistry>,
         engine: &broker_rules::RuleEngine,
     ) {
+        self.set_ssrf_reader(engine.ssrf_reader());
         let snapshot = registry.snapshot();
         self.inner
             .write()
@@ -1276,18 +1281,27 @@ impl ConnectorStore {
                     // A webhook sink is lazy and registration sends
                     // no bytes. Do not dial it at boot: a bare TCP
                     // probe leaves a connection in the target's
-                    // accept queue. Other kinds keep the probe, so a
+                    // accept queue. InfluxDB runs an authenticated
+                    // HTTP probe at boot so its live status is
+                    // accurate. Other kinds keep the probe, so a
                     // target that is down now reads `disconnected`
                     // and stays persist-only until a send retries.
                     let has_target = extract_target_host_port(&params).is_some();
-                    let lazy_http =
-                        matches!(canonical_connector_kind(conn_type.as_str()), "webhook");
+                    let lazy_http = matches!(
+                        canonical_connector_kind(conn_type.as_str()),
+                        "webhook" | "influxdb"
+                    );
                     let reachable = if unavailable {
                         false
                     } else if lazy_http {
                         true
                     } else {
-                        !has_target || probe_connector_reachable(&params).await
+                        !has_target
+                            || crate::v5::action_validation::probe_connector_reachable_with_ssrf(
+                                &params,
+                                &snapshot.rule_engine.ssrf,
+                            )
+                            .await
                     };
                     let status = if unavailable {
                         "disconnected"
@@ -1386,6 +1400,7 @@ impl ConnectorStore {
     pub(crate) fn try_insert(
         &self,
         id: &str,
+        tenant: String,
         doc: serde_json::Value,
     ) -> Result<(), ConnectorInsertError> {
         let mut inner = self
@@ -1401,6 +1416,7 @@ impl ConnectorStore {
         if inner.len() >= MAX_CONNECTORS {
             return Err(ConnectorInsertError::Full);
         }
+        self.set_tenant(id, tenant);
         inner.push(doc);
         Ok(())
     }
@@ -1583,6 +1599,7 @@ impl ConnectorStore {
         &self,
         previous: &broker_config::ConnectorsConf,
         candidate: &broker_config::ConnectorsConf,
+        ssrf: &broker_config::SsrfConf,
     ) {
         use std::collections::HashSet;
         let candidate_ids: HashSet<&str> = candidate
@@ -1600,7 +1617,9 @@ impl ConnectorStore {
             let mut doc = connector_store_doc(entry);
             let unavailable = broker_config::is_removed_connector_type(&entry.connector_type)
                 || kind_refusal(&entry.connector_type).is_some();
-            let reachable = !unavailable && probe_connector_reachable(&doc).await;
+            let reachable = !unavailable
+                && crate::v5::action_validation::probe_connector_reachable_with_ssrf(&doc, ssrf)
+                    .await;
             let status = if unavailable {
                 "disconnected"
             } else {
@@ -1639,28 +1658,6 @@ pub(crate) fn connector_persist_error(error: broker_config::ConfigError) -> Resp
 }
 
 /// Probe the connector target the way boot replay does: entries
-/// without a `server`/`url`/… target never probe and count as reachable,
-/// except kinds that need a target, which fail closed without one.
-/// Otherwise a TCP connect with the document's health check timeout
-/// (`resource_opts.health_check_timeout`, default 60 s) decides.
-pub(crate) async fn probe_connector_reachable(body: &serde_json::Value) -> bool {
-    let kind = body.get("type").and_then(|v| v.as_str()).unwrap_or("");
-    if kind == "kafka_consumer" && body.get("authentication").is_some_and(|a| a.is_object()) {
-        return super::sources::probe_kafka_connector_doc(body)
-            .await
-            .is_ok();
-    }
-    match extract_target_host_port(body) {
-        Some(target) => check_tcp_reachable(&target, probe_health_check_timeout(body))
-            .await
-            .is_ok(),
-        None => {
-            let kind = body.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            !probe_kind_needs_target(kind)
-        }
-    }
-}
-
 /// Display status derived from reachability (recomputed at read time,
 /// never persisted).
 fn connector_status(reachable: bool) -> &'static str {
@@ -2152,20 +2149,8 @@ fn missing_connector_field(
             }
             None
         }
-        "snowflake" | "snowflake_streaming" | "snowflake_aggregated" => {
-            if !present(body, &["account"]) {
-                return Some("account");
-            }
-            if !present(body, &["pipe_user", "user", "username"]) {
-                return Some("pipe_user");
-            }
-            if !present(body, &["private_key_pem", "private_key"]) {
-                return Some("private_key_pem");
-            }
-            if !present(body, &["server", "endpoint", "url"]) {
-                return Some("server");
-            }
-            None
+        "snowflake" | "snowflake_streaming" => {
+            crate::v5::snowflake_builder::validate_snowflake_connector_doc(body)
         }
         "tablestore" | "ots" => {
             if !present(body, &["access_key_secret", "sk"]) {
@@ -2189,25 +2174,6 @@ fn missing_connector_field(
         "kafka" | "kafka_producer" | "kafka_consumer" => {
             if !present_nested(body, &["bootstrap_hosts", "bootstrap_servers", "servers"]) {
                 return Some("bootstrap_hosts");
-            }
-            // Only `none` is wired to the plaintext driver. Any other
-            // authentication value is refused here, naming the field,
-            // instead of storing credentials the broker never uses.
-            let auth = body.get("authentication").or_else(|| {
-                body.get("parameters")
-                    .and_then(|params| params.get("authentication"))
-            });
-            let auth_none = match auth {
-                None => true,
-                Some(value) if value.is_null() => true,
-                Some(serde_json::Value::String(text)) => {
-                    text.trim().is_empty() || text.trim() == "none"
-                }
-                Some(serde_json::Value::Object(map)) => map.is_empty(),
-                Some(_) => false,
-            };
-            if !auth_none {
-                return Some("authentication");
             }
             None
         }
@@ -2247,25 +2213,6 @@ fn missing_connector_field(
         "pulsar" => {
             if !present_nested(body, &["servers", "service_url", "server", "endpoint"]) {
                 return Some("servers");
-            }
-            // Only `none` is wired to the driver. Token and basic
-            // forms are refused here, naming the field, instead of
-            // storing credentials the broker never uses.
-            let auth = body.get("authentication").or_else(|| {
-                body.get("parameters")
-                    .and_then(|params| params.get("authentication"))
-            });
-            let auth_none = match auth {
-                None => true,
-                Some(value) if value.is_null() => true,
-                Some(serde_json::Value::String(text)) => {
-                    text.trim().is_empty() || text.trim() == "none"
-                }
-                Some(serde_json::Value::Object(map)) => map.is_empty(),
-                Some(_) => false,
-            };
-            if !auth_none {
-                return Some("authentication");
             }
             None
         }
@@ -3303,6 +3250,20 @@ fn normalize_connector_document(conn_type: &str, body: &mut serde_json::Value) {
     match crate::v5::action_sinks::canonical_action_kind(conn_type) {
         "s3" => normalize_s3_host_port(obj),
         "disk_log" => normalize_disk_log_retention(obj),
+        "greptimedb" => {
+            let raw_server = read(obj, "server")
+                .or_else(|| read(obj, "endpoint"))
+                .or_else(|| read(obj, "servers"))
+                .or_else(|| read(obj, "url"))
+                .or_else(|| read(obj, "host"));
+            if let Ok(resolved) = crate::v5::doris_greptime_endpoint::resolve_greptimedb_endpoint(
+                raw_server.as_deref(),
+                &serde_json::Value::Object(obj.clone()),
+                "greptimedb connector",
+            ) {
+                obj.insert("server".to_string(), serde_json::Value::String(resolved));
+            }
+        }
         _ => {}
     }
     // Live API compatibility: the read back document carries the
@@ -3436,12 +3397,12 @@ fn normalize_connector_document(conn_type: &str, body: &mut serde_json::Value) {
 /// Client for a registered webhook connector. The request timeout bounds
 /// a delivery the same way the action runtime bounds one; the action path
 /// passes its own client built from `resource_opts.request_ttl`.
-fn webhook_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(broker_connectors::DEFAULT_WEBHOOK_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap_or_default()
+fn webhook_http_client(ssrf: &broker_config::SsrfConf) -> Result<reqwest::Client, String> {
+    broker_connectors::http_ssrf::build_webhook_http_client(
+        ssrf,
+        Some(broker_connectors::DEFAULT_WEBHOOK_TIMEOUT),
+    )
+    .map_err(|error| format!("webhook client error: {error}"))
 }
 
 /// Checked registration: a kind whose Cargo feature is disabled fails
@@ -3579,6 +3540,7 @@ pub async fn register_live_sink(
     // this function refuses with it. Arms that register nothing by
     // design (no execution path, missing optional target) leave it
     // empty and stay persist-only.
+    let ssrf = (engine.ssrf_reader())();
     let mut build_error: Option<String> = None;
     // Build one fallible sink piece. Success yields the value for the
     // surrounding `if let`; failure records the sink text and yields
@@ -3623,11 +3585,14 @@ pub async fn register_live_sink(
             if url.trim().is_empty() {
                 return Ok(());
             }
-            let sink = Arc::new(broker_connectors::HttpWebhookSink::new(
-                url,
-                reqwest::header::HeaderMap::new(),
-                webhook_http_client(),
-            ));
+            let sink = Arc::new(
+                broker_connectors::HttpWebhookSink::new(
+                    url,
+                    reqwest::header::HeaderMap::new(),
+                    webhook_http_client(&ssrf)?,
+                )
+                .with_ssrf(ssrf.clone()),
+            );
             engine.connectors().register(name, sink.clone());
             engine
                 .connectors()
@@ -3637,7 +3602,7 @@ pub async fn register_live_sink(
             // The connector carries the connection only. The command
             // belongs to the action, so a connector alone registers no
             // sink and invents no target.
-            crate::v5::action_sinks::validate_connector_io_bounds(body, name, "connector config")?;
+            crate::v5::action_sinks::resolve_redis_endpoint(body, name, "connector config")?;
         }
         "alloydb" => {
             let server = body
@@ -3724,20 +3689,20 @@ pub async fn register_live_sink(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_default();
             let url = broker_connectors::resolve_field_secret(raw_url);
-            let sink = Arc::new(broker_connectors::HttpWebhookSink::new(
-                url,
-                reqwest::header::HeaderMap::new(),
-                webhook_http_client(),
-            ));
+            let sink = Arc::new(
+                broker_connectors::HttpWebhookSink::new(
+                    url,
+                    reqwest::header::HeaderMap::new(),
+                    webhook_http_client(&ssrf)?,
+                )
+                .with_ssrf(ssrf.clone()),
+            );
             engine.connectors().register(name, sink.clone());
             engine.connectors().register(format!("http:{}", name), sink);
         }
         #[cfg(feature = "kafka")]
         "kafka" => {
-            // The connector carries the connection only. The topic,
-            // key, headers and strategy belong to the action, so a
-            // connector alone registers no sink and invents no target.
-            crate::v5::action_sinks::validate_connector_io_bounds(body, name, "connector config")?;
+            crate::v5::kafka_builder::validate_kafka_connector_doc(body, name, "connector config")?;
         }
         #[cfg(not(feature = "kafka"))]
         "kafka" => {
@@ -3777,18 +3742,15 @@ pub async fn register_live_sink(
                     "connector {name:?} is missing required field: server (field `server`)"
                 ));
             }
-            let use_tls = body
-                .get("ssl")
-                .and_then(|ssl| ssl.get("enable"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let tls = crate::v5::tls_parse::parse_ssl_client_options(body, None, name)?;
             let settings = broker_connectors::postgres::PgConnectionSettings {
                 host,
                 port,
                 user: username.to_string(),
                 password,
                 database: database.to_string(),
-                use_tls,
+                use_tls: tls.as_ref().is_some_and(|t| t.enable),
+                tls,
             };
             if let Some(transport) = record_sink_error!(
                 broker_connectors::postgres::DriverPgTransport::from_settings(settings, 1)
@@ -3876,7 +3838,11 @@ pub async fn register_live_sink(
             // The connector carries the connection only. The exchange,
             // routing key, headers and body belong to the action, so a
             // connector alone registers no sink and invents no target.
-            crate::v5::action_sinks::validate_connector_io_bounds(body, name, "connector config")?;
+            crate::v5::object_storage_batch::validate_rabbitmq_connector(
+                body,
+                name,
+                "connector config",
+            )?;
         }
         #[cfg(not(feature = "rabbitmq"))]
         "rabbitmq" => {
@@ -3982,7 +3948,6 @@ pub async fn register_live_sink(
                 "connect_timeout",
                 "retry_interval",
                 "reconnect_interval",
-                "ssl",
                 // The reference names the identity `clientid_prefix`.
                 "client_id",
             ] {
@@ -4005,12 +3970,16 @@ pub async fn register_live_sink(
             .iter()
             .any(|key| body.get(*key).is_some());
             if !reference_form {
-                crate::v5::action_sinks::validate_connector_io_bounds(
+                crate::v5::action_sinks::validate_connector_pool_bounds(
                     body,
                     name,
                     "connector config",
                 )?;
-                return Ok(());
+                return crate::v5::tls_parse::validate_mqtt_connector_tls(
+                    body,
+                    name,
+                    "connector config",
+                );
             }
             // Fail closed when the operator omits the target. No
             // invented address.
@@ -4081,8 +4050,9 @@ pub async fn register_live_sink(
             )?;
             let linger_ms =
                 parse_bridge_linger(name, body.get("linger_ms"), MQTT_BRIDGE_LINGER_MS)?;
+            let tls = crate::v5::tls_parse::parse_ssl_client_options(body, Some(server), name)?;
             let config = broker_connectors::MqttBridgeSinkConfig {
-                broker_address: server.to_string(),
+                broker_address: crate::v5::tls_parse::ensure_mqtts_url(server, tls.as_ref()),
                 client_id,
                 clean_start,
                 username,
@@ -4097,6 +4067,7 @@ pub async fn register_live_sink(
                 max_batch_size: Some(max_batch_size),
                 linger_ms: Some(linger_ms),
                 protocol,
+                tls,
             };
             if let Some(transport) =
                 record_sink_error!(broker_connectors::RumqttcMqttBridgeTransport::new(&config))
@@ -4196,9 +4167,8 @@ pub async fn register_live_sink(
                 batch_timeout_ms,
                 request_timeout_ms,
             };
-            if let Some(sink) = record_sink_error!(broker_connectors::InfluxDbSink::new(
-                config,
-                reqwest::Client::new()
+            if let Some(sink) = record_sink_error!(broker_connectors::InfluxDbSink::new_with_ssrf(
+                config, &ssrf
             )) {
                 let sink = Arc::new(sink);
                 engine.connectors().register(name, sink.clone());
@@ -4456,7 +4426,7 @@ pub async fn register_live_sink(
                     password: password.to_string(),
                 },
                 query_mode: broker_connectors_enterprise::MssqlQueryMode::InsertJson,
-                trust_server_certificate: true,
+                trust_server_certificate: crate::v5::tls_parse::parse_mssql_tls(body, name)?.0,
                 batch_size: Some(1),
                 batch_bytes: Some(2_097_152),
                 linger_ms: Some(10),
@@ -4721,10 +4691,6 @@ pub async fn register_live_sink(
             // the database and table first; the arm repeats the check
             // so boot replay cannot invent a target either. The server
             // default is the reference connector default.
-            // TODO(parity): the reference default (127.0.0.1:4001)
-            // conflicts with its description port (8086). The current
-            // choice applies 4001 and appends 8086 to a bare host
-            // until the checker pins it.
             let raw_server = body
                 .get("server")
                 .or_else(|| body.get("endpoint"))
@@ -4732,7 +4698,11 @@ pub async fn register_live_sink(
                 .or_else(|| body.get("url"))
                 .or_else(|| body.get("host"))
                 .and_then(|v| v.as_str());
-            let endpoint = crate::v5::action_sinks::greptimedb_endpoint(raw_server);
+            let endpoint = crate::v5::doris_greptime_endpoint::resolve_greptimedb_endpoint(
+                raw_server,
+                body,
+                "greptimedb connector",
+            )?;
             let Some(database) = body
                 .get("database")
                 .or_else(|| body.get("dbname"))
@@ -4828,9 +4798,12 @@ pub async fn register_live_sink(
                 timeout_ms,
                 collision_seq_column,
             };
-            let transport = Arc::new(broker_connectors::greptimedb::HttpGreptimeDbTransport::new(
-                &config,
-            ));
+            let transport = Arc::new(
+                broker_connectors::greptimedb::HttpGreptimeDbTransport::new_with_ssrf(
+                    &config, &ssrf,
+                )
+                .map_err(|error| error.to_string())?,
+            );
             if let Some(sink) = record_sink_error!(
                 broker_connectors::greptimedb::GreptimeDbSink::new(config, transport)
             ) {
@@ -5196,36 +5169,13 @@ pub async fn register_live_sink(
             else {
                 return Err("doris connector is missing required field: server".to_string());
             };
-            let no_scheme = raw_server
-                .trim_start_matches("http://")
-                .trim_start_matches("https://");
-            let fe_host = no_scheme
-                .split([':', '/'])
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if fe_host.is_empty() {
-                return Err("doris connector is missing required field: server".to_string());
-            }
-            // The port rides in `server` (`host:port`); an explicit
-            // `http_port` (alias `port`) wins, else the server port
-            // applies, else the Doris front-end default HTTP port.
-            let server_port = no_scheme
-                .split('/')
-                .next()
-                .unwrap_or("")
-                .split(':')
-                .nth(1)
-                .and_then(|port| port.trim().parse::<u16>().ok());
-            let http_port = body
-                .get("http_port")
-                .or_else(|| body.get("port"))
-                .and_then(|v| v.as_u64())
-                .map(|port| port as u16)
-                .or(server_port)
-                .unwrap_or(8030);
-            // Default `8030`: the Doris front-end default HTTP port.
+            let resolved = crate::v5::doris_greptime_endpoint::resolve_doris_endpoint(
+                raw_server,
+                body,
+                "doris connector",
+            )?;
+            let (fe_host, http_port, use_tls) =
+                (resolved.fe_host, resolved.http_port, resolved.use_tls);
             let Some(database) = body
                 .get("database")
                 .and_then(|v| v.as_str())
@@ -5264,6 +5214,7 @@ pub async fn register_live_sink(
             let config = broker_connectors_enterprise::doris::DorisSinkConfig {
                 fe_host,
                 http_port,
+                use_tls,
                 database,
                 table_template: table,
                 auth: broker_connectors_enterprise::doris::DorisAuth { username, password },
@@ -5451,6 +5402,7 @@ pub async fn register_live_sink(
             // key and strategy belong to the action, so a connector
             // alone registers no sink and invents no target.
             crate::v5::action_sinks::validate_connector_io_bounds(body, name, "connector config")?;
+            crate::v5::pulsar_auth::validate_pulsar_connector_auth(body, name, "connector config")?;
         }
         "rocketmq" => {
             // Lane A keeps the connector's own sink. Build it from the
@@ -5679,6 +5631,7 @@ pub async fn register_live_sink(
                 compression,
                 max_backup_files,
                 max_retention_days,
+                max_retention_ms: None,
                 sync_mode,
                 timeout_ms,
             };
@@ -5767,10 +5720,10 @@ pub async fn register_live_sink(
             let transport: Arc<dyn broker_connectors_enterprise::sparkplug_b::SparkplugTransport> =
                 match mqtt_url.filter(|url| !url.trim().is_empty()) {
                     Some(url) => {
-                        match broker_connectors_enterprise::sparkplug_b::RumqttcSparkplugTransport::new(
-                            &url,
-                            client_id.as_deref(),
-                        ) {
+                        let tls =
+                            crate::v5::tls_parse::parse_ssl_client_options(body, Some(&url), name)?;
+                        let url = crate::v5::tls_parse::ensure_mqtts_url(&url, tls.as_ref());
+                        match broker_connectors_enterprise::sparkplug_b::RumqttcSparkplugTransport::new_with_tls(&url, client_id.as_deref(), tls) {
                             Ok(driver) => Arc::new(driver),
                             Err(error) => return Err(error.to_string()),
                         }
@@ -6140,6 +6093,9 @@ pub async fn register_live_sink(
                 None | Some("ms") => {
                     broker_connectors_enterprise::timestream::TimestreamTimeUnit::Milliseconds
                 }
+                Some("s") | Some("SECONDS") => {
+                    broker_connectors_enterprise::timestream::TimestreamTimeUnit::Seconds
+                }
                 Some("us") => {
                     broker_connectors_enterprise::timestream::TimestreamTimeUnit::Microseconds
                 }
@@ -6148,7 +6104,7 @@ pub async fn register_live_sink(
                 }
                 Some(other) => {
                     return Err(format!(
-                        "timestream connector field `precision` must be one of ms, us, ns: {other:?}"
+                        "timestream connector field `precision` must be one of s, ms, us, ns, SECONDS: {other:?}"
                     ));
                 }
             };
@@ -7326,8 +7282,15 @@ pub async fn register_live_sink(
                 user: user.to_string(),
                 database: database.to_string(),
                 schema: schema.to_string(),
+                pipe: body
+                    .get("pipe")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(table)
+                    .to_string(),
                 table_template: table.to_string(),
                 private_key_pem: private_key_pem.to_string(),
+                jwt: None,
                 endpoint,
                 role: None,
                 channel: "INDRA_CHANNEL".to_string(),
@@ -7626,6 +7589,7 @@ fn connector_already_exists(message: String) -> Response {
 // action creates) until the checker pins it.
 pub async fn create_connector(
     State(state): State<ApiState>,
+    tenant: String,
     Json(mut body): Json<serde_json::Value>,
 ) -> Response {
     let _sink_guard = state.action_sink_lock.lock().await;
@@ -7682,6 +7646,11 @@ pub async fn create_connector(
     if conn_type.is_empty() {
         return ApiError::BadRequest("missing required field: type".to_string()).into_response();
     }
+    if let Err(msg) =
+        crate::v5::action_validation::reject_timestream_influxdb_fields(&conn_type, &body)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     if body
         .get("buffer_capacity")
         .and_then(|v| v.as_i64())
@@ -7710,6 +7679,21 @@ pub async fn create_connector(
         // ready kind must not hide a pending one.
         if let Some(message) = kind_refusal(conn_type.as_str()) {
             raise_unavailable_kind_alarm(&state, conn_type.as_str());
+            // A refused create names the connector: surface the refusal as a
+            // per-connector alarm next to the per-kind one above, so an
+            // operator sees which create was refused. Nothing is stored.
+            state.alarms.activate(
+                &format!("connector_unavailable:{name}"),
+                &format!(
+                    "connector {:?} uses unavailable type {:?}; create refused, nothing stored",
+                    name, conn_type
+                ),
+                serde_json::json!({
+                    "kind": "connector",
+                    "id": name,
+                    "type": conn_type,
+                }),
+            );
             if is_mvp_pending_iot_kind(conn_type.as_str()) {
                 return ApiError::BadRequest(message).into_response();
             }
@@ -7861,7 +7845,7 @@ pub async fn create_connector(
             .into_response();
     }
     let settings = state.rule_engine_config.get();
-    if let Some(host) = refused_target(&body, &conn_type, &settings.ssrf) {
+    if let Some(host) = refused_target(&body, &settings.ssrf) {
         return ApiError::BadRequest(format!(
             "connector {name:?} target {host} is denied by the SSRF request-filter policy"
         ))
@@ -7882,26 +7866,42 @@ pub async fn create_connector(
     // The official document-store drivers own their pools and TLS. An
     // explicit pool, pipelining or `ssl` value is refused at create,
     // not stored and ignored.
-    if matches!(
-        crate::v5::action_sinks::canonical_action_kind(&conn_type),
-        "mongodb"
-            | "couchbase"
-            | "elasticsearch"
-            | "kafka"
-            | "rabbitmq"
-            | "redis"
-            | "pulsar"
-            | "rocketmq"
+    let canonical_kind = crate::v5::action_sinks::canonical_action_kind(&conn_type);
+    if let Err(message) = crate::v5::object_storage_batch::validate_connector_io_bounds_for_kind(
+        canonical_kind,
+        &body,
+        &name,
+        "connector create",
     ) {
+        return ApiError::BadRequest(message).into_response();
+    }
+    if let Some(r) =
+        crate::v5::tls_parse::check_mqtt_tls(canonical_kind, &body, &name, "connector create")
+    {
+        return r;
+    }
+    if let Some(r) = crate::v5::pulsar_auth::check_pulsar_connector_auth(
+        canonical_kind,
+        &body,
+        &name,
+        "connector create",
+    ) {
+        return r;
+    }
+    if canonical_kind == "redis" {
         if let Err(message) =
-            crate::v5::action_sinks::validate_connector_io_bounds(&body, &name, "connector create")
+            crate::v5::action_sinks::resolve_redis_endpoint(&body, &name, "connector create")
         {
             return ApiError::BadRequest(message).into_response();
         }
     }
-    // Confluent applies `ssl.enable` to the driver protocol, so the
-    // shared refusal above does not fit; only the pool knobs are
-    // refused here.
+    if crate::v5::action_sinks::canonical_action_kind(&conn_type) == "kafka" {
+        if let Err(message) =
+            crate::v5::kafka_builder::validate_kafka_connector_doc(&body, &name, "connector create")
+        {
+            return ApiError::BadRequest(message).into_response();
+        }
+    }
     if matches!(
         crate::v5::action_sinks::canonical_action_kind(&conn_type),
         "confluent" | "confluent_producer"
@@ -8002,7 +8002,10 @@ pub async fn create_connector(
 
     // Re-check under the write lock so two concurrent creates for the
     // same id cannot both pass the early check and push a duplicate pair.
-    match state.connectors.try_insert(&name, body.clone()) {
+    match state
+        .connectors
+        .try_insert(&name, tenant.clone(), body.clone())
+    {
         Ok(()) => {}
         Err(ConnectorInsertError::Duplicate) => {
             state.engine.connectors().abort_stage();
@@ -8036,6 +8039,7 @@ pub async fn create_connector(
     for old in state.engine.connectors().commit_stage() {
         let _ = old.flush().await;
     }
+    state.engine.connectors().set_tenant(name.clone(), tenant);
     // The new connector can resolve actions that stored while dangling
     // (dangling references keep the action storable): rebuild only the
     // actions of this connector so a stored action starts delivering
@@ -8186,6 +8190,11 @@ pub async fn update_connector(
     if conn_type.is_empty() {
         return ApiError::BadRequest("missing required field: type".to_string()).into_response();
     }
+    if let Err(msg) =
+        crate::v5::action_validation::reject_timestream_influxdb_fields(&conn_type, &body)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     // Refuse a pending kind before alias mapping.
     if let Some(message) = kind_refusal(conn_type.as_str()) {
         return ApiError::BadRequest(message).into_response();
@@ -8256,19 +8265,38 @@ pub async fn update_connector(
     }
     // The official document-store drivers own their pools and TLS. An
     // explicit pool, pipelining or `ssl` value is refused at update.
-    if matches!(
-        crate::v5::action_sinks::canonical_action_kind(&conn_type),
-        "mongodb"
-            | "couchbase"
-            | "elasticsearch"
-            | "kafka"
-            | "rabbitmq"
-            | "redis"
-            | "pulsar"
-            | "rocketmq"
+    let canonical_kind = crate::v5::action_sinks::canonical_action_kind(&conn_type);
+    if let Err(message) = crate::v5::object_storage_batch::validate_connector_io_bounds_for_kind(
+        canonical_kind,
+        &body,
+        &bare,
+        "connector update",
     ) {
+        return ApiError::BadRequest(message).into_response();
+    }
+    if let Some(r) =
+        crate::v5::tls_parse::check_mqtt_tls(canonical_kind, &body, &bare, "connector update")
+    {
+        return r;
+    }
+    if let Some(r) = crate::v5::pulsar_auth::check_pulsar_connector_auth(
+        canonical_kind,
+        &body,
+        &bare,
+        "connector update",
+    ) {
+        return r;
+    }
+    if canonical_kind == "redis" {
         if let Err(message) =
-            crate::v5::action_sinks::validate_connector_io_bounds(&body, &bare, "connector update")
+            crate::v5::action_sinks::resolve_redis_endpoint(&body, &bare, "connector update")
+        {
+            return ApiError::BadRequest(message).into_response();
+        }
+    }
+    if crate::v5::action_sinks::canonical_action_kind(&conn_type) == "kafka" {
+        if let Err(message) =
+            crate::v5::kafka_builder::validate_kafka_connector_doc(&body, &bare, "connector update")
         {
             return ApiError::BadRequest(message).into_response();
         }
@@ -8304,13 +8332,11 @@ pub async fn update_connector(
             .into_response();
     }
     let settings = state.rule_engine_config.get();
-    if target_changed(&body, &stored) {
-        if let Some(host) = refused_target(&body, &conn_type, &settings.ssrf) {
-            return ApiError::BadRequest(format!(
-                "connector {bare:?} target {host} is denied by the SSRF request-filter policy"
-            ))
-            .into_response();
-        }
+    if let Some(host) = refused_target(&body, &settings.ssrf) {
+        return ApiError::BadRequest(format!(
+            "connector {bare:?} target {host} is denied by the SSRF request-filter policy"
+        ))
+        .into_response();
     }
     // Every dependent action must accept the new connector settings
     // before anything swaps in; each action's owned sink is built here
@@ -8395,6 +8421,7 @@ pub async fn update_connector(
             &body,
             &opts,
             state.config.dir(),
+            &settings.ssrf,
         ) {
             Ok(Some(sink)) => {
                 let key = broker_config::v5_action_sink_key(&record.id);
@@ -9295,7 +9322,7 @@ pub(crate) fn probe_health_check_timeout(body: &serde_json::Value) -> Duration {
 /// answering success. Every kind whose delivery dials a configured
 /// target is listed: a probe with no target names the missing field
 /// instead of reporting a success it never measured.
-fn probe_kind_needs_target(kind: &str) -> bool {
+pub(crate) fn probe_kind_needs_target(kind: &str) -> bool {
     matches!(
         crate::v5::action_sinks::canonical_action_kind(kind),
         "mongodb"
@@ -9316,6 +9343,7 @@ fn probe_kind_needs_target(kind: &str) -> bool {
             | "rocketmq"
             | "mqtt_bridge"
             | "redis"
+            | "influxdb"
     )
 }
 
@@ -9387,43 +9415,18 @@ fn probe_kind_needs_http_handshake(kind: &str) -> bool {
 /// HTTP answer counts as reachable; only a transport failure fails.
 /// A bare `host:port` reads as `http` unless the body carries an
 /// `https://` endpoint, mirroring the builder.
-async fn probe_http_root(target: &str, use_tls: bool) -> Result<(), String> {
-    probe_http_root_with(&probe_http_client(), target, use_tls).await
+async fn probe_http_root(
+    target: &str,
+    use_tls: bool,
+    ssrf: &broker_config::SsrfConf,
+) -> Result<(), String> {
+    probe_http_root_with(&probe_http_client(ssrf)?, target, use_tls).await
 }
 
-/// Build the search probe client. When `SSL_CERT_FILE` is set, the file
-/// is the trust store. The client turns off the built-in roots and adds
-/// every certificate in the file. An unreadable file trusts no root, so
-/// the probe fails closed. Without the variable the default roots stay.
-pub(crate) fn probe_http_client() -> reqwest::Client {
-    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
-    if let Some(path) = std::env::var_os("SSL_CERT_FILE") {
-        builder = builder.tls_built_in_root_certs(false);
-        if let Ok(pem) = std::fs::read(path) {
-            for cert in probe_certificates(&pem) {
-                builder = builder.add_root_certificate(cert);
-            }
-        }
-    }
-    builder.build().unwrap_or_else(|_| reqwest::Client::new())
-}
-
-/// Read every PEM certificate in a file. Parse the bundle first. If one
-/// section is invalid, parse each section alone so a good certificate is
-/// still trusted.
-fn probe_certificates(pem: &[u8]) -> Vec<reqwest::Certificate> {
-    if let Ok(certs) = reqwest::Certificate::from_pem_bundle(pem) {
-        return certs;
-    }
-    let text = String::from_utf8_lossy(pem);
-    let mut certs = Vec::new();
-    for section in text.split("-----BEGIN CERTIFICATE-----").skip(1) {
-        let block = format!("-----BEGIN CERTIFICATE-----{section}");
-        if let Ok(cert) = reqwest::Certificate::from_pem(block.as_bytes()) {
-            certs.push(cert);
-        }
-    }
-    certs
+/// Build the SSRF-guarded search probe HTTP client.
+pub(crate) fn probe_http_client(ssrf: &broker_config::SsrfConf) -> Result<reqwest::Client, String> {
+    broker_connectors::http_ssrf::build_probe_http_client(ssrf)
+        .map_err(|error| format!("search probe client error: {error}"))
 }
 
 /// Return an error text with its source chain. The probe message keeps
@@ -9724,6 +9727,20 @@ pub async fn probe_connector(
     if let Some(field) = probe_document_missing_field(&kind, &body) {
         return probe_failed(format!("missing required field: {field}"));
     }
+    // InfluxDB authenticated HTTP probe: POST an empty write to
+    // {endpoint}/api/v2/write with `Authorization: Token {token}`. The
+    // probe logic lives in `action_validation`; this file keeps the call
+    // site only.
+    if let Some(resp) = crate::v5::action_validation::maybe_probe_influxdb_response(
+        &kind,
+        &body,
+        &state.rule_engine_config.get().ssrf,
+        CONNECTOR_PROBE_TIMEOUT,
+    )
+    .await
+    {
+        return resp;
+    }
     // Runtime probe hook (the W3-17 dial path reused from the connector
     // create path): kinds that expose a network target get one bounded
     // dial plus a protocol handshake where the driver allows one; a
@@ -9761,9 +9778,15 @@ pub async fn probe_connector(
         if let Some(r) = check_probe_ssrf(&state, &target) {
             return r;
         }
+        let ssrf = state.rule_engine_config.get().ssrf;
+        let dial_target = broker_rules::ssrf_guard::probe_dial_target(&target);
         let dial = tokio::time::timeout(
             CONNECTOR_PROBE_TIMEOUT,
-            check_tcp_reachable(&target, probe_health_check_timeout(&body)),
+            broker_connectors::http_ssrf::probe_tcp_reachable(
+                &dial_target,
+                probe_health_check_timeout(&body),
+                &ssrf,
+            ),
         )
         .await;
         match dial {
@@ -9779,7 +9802,7 @@ pub async fn probe_connector(
                     let use_tls = probe_body_wants_tls(&body);
                     match tokio::time::timeout(
                         CONNECTOR_PROBE_TIMEOUT,
-                        probe_http_root(&target, use_tls),
+                        probe_http_root(&target, use_tls, &state.rule_engine_config.get().ssrf),
                     )
                     .await
                     {
@@ -9967,9 +9990,15 @@ pub async fn probe_action(
         if let Some(r) = check_probe_ssrf(&state, &target) {
             return r;
         }
+        let ssrf = state.rule_engine_config.get().ssrf;
+        let dial_target = broker_rules::ssrf_guard::probe_dial_target(&target);
         let dial = tokio::time::timeout(
             ACTION_PROBE_TIMEOUT,
-            check_tcp_reachable(&target, probe_health_check_timeout(&body)),
+            broker_connectors::http_ssrf::probe_tcp_reachable(
+                &dial_target,
+                probe_health_check_timeout(&body),
+                &ssrf,
+            ),
         )
         .await;
         match dial {
@@ -9978,7 +10007,7 @@ pub async fn probe_action(
                     let use_tls = probe_body_wants_tls(&body);
                     match tokio::time::timeout(
                         ACTION_PROBE_TIMEOUT,
-                        probe_http_root(&target, use_tls),
+                        probe_http_root(&target, use_tls, &state.rule_engine_config.get().ssrf),
                     )
                     .await
                     {

@@ -16,6 +16,7 @@ mod cluster;
 mod coap;
 mod delayed;
 mod delivery;
+mod df42_offline_replay_exhaustion;
 mod licensing;
 mod node_sites_recovery;
 mod observability;

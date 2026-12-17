@@ -400,6 +400,10 @@ pub struct MemoryAuth {
     /// default rule guard), which refreshes this flag before it releases
     /// the write lock.
     default_rules_empty: std::sync::atomic::AtomicBool,
+    /// True once the default tenant has held at least one ACL rule.
+    /// Deleting rules back to zero keeps evaluating `no_match` instead
+    /// of falling open to allow-all.
+    default_rules_ever_populated: std::sync::atomic::AtomicBool,
     /// Closed-tenant denials (unknown/invalid tenant, or a non-default
     /// tenant with no users/rules): counted exactly where the denial
     /// happens, fail closed and logged there.
@@ -443,6 +447,12 @@ pub struct MemoryAuth {
     /// load each. It loads only on the unmatched or denied path, never
     /// a snapshot clone per message.
     authz_settings: arc_swap::ArcSwapOption<AuthzSettingsStore>,
+    /// Node-wide publish/subscribe authorization decision cache.
+    authz_node_cache: arc_swap::ArcSwapOption<AuthzNodeCache>,
+    /// Last seen `AuthzSourceRegistry` version for cache invalidation.
+    last_authz_sources_version: std::sync::atomic::AtomicU64,
+    /// Last seen `AuthzSettingsStore` version for cache invalidation.
+    last_authz_settings_version: std::sync::atomic::AtomicU64,
     /// Bounds concurrent expensive verifications (bcrypt/PBKDF2/Argon2).
     /// `Arc` so the async verifier can hold an owned permit across the
     /// blocking task without borrowing `self`.
@@ -495,7 +505,11 @@ impl Default for MemoryAuth {
             policy: RwLock::new(PasswordHashPolicy::default()),
             authz_sources: arc_swap::ArcSwapOption::empty(),
             authz_settings: arc_swap::ArcSwapOption::empty(),
+            authz_node_cache: arc_swap::ArcSwapOption::empty(),
+            last_authz_sources_version: std::sync::atomic::AtomicU64::new(0),
+            last_authz_settings_version: std::sync::atomic::AtomicU64::new(0),
             default_rules_empty: std::sync::atomic::AtomicBool::new(true),
+            default_rules_ever_populated: std::sync::atomic::AtomicBool::new(false),
             verify_gate: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_VERIFICATIONS)),
             verify_inflight: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             verify_dedup_joins: std::sync::atomic::AtomicU64::new(0),
@@ -830,13 +844,18 @@ fn is_default_tenant(tenant: &str) -> bool {
 }
 
 /// True when the tenant id may key credential/ACL state: non-empty, at
-/// most [`MAX_TENANT_ID_LEN`] chars and free of control characters.
-/// Mirrors the MT-01 session bound; invalid ids fail closed (deny, count,
-/// log), never route into another tenant's space.
-// Overlong and control ids deny outright.
+/// most [`MAX_TENANT_ID_LEN`] chars, free of control characters and
+/// never one of the reserved namespaces (`global`, `undefined`, `null`,
+/// `none` in any ASCII casing). Mirrors the MT-01 session bound; invalid
+/// ids fail closed (deny, count, log), never route into another
+/// tenant's space. Hierarchical ids that hold `'/'` stay valid.
+// Overlong, control and reserved ids deny outright.
 // The broker never routes them into another tenant.
 pub fn is_valid_tenant_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= MAX_TENANT_ID_LEN && !id.chars().any(|c| c.is_control())
+    !id.is_empty()
+        && id.len() <= MAX_TENANT_ID_LEN
+        && !id.chars().any(|c| c.is_control())
+        && !broker_config::is_reserved_tenant_namespace(id)
 }
 
 /// Canonical tenant key for credential/ACL lookups: empty rides as the
@@ -855,6 +874,8 @@ fn tenant_key(tenant: &str) -> &str {
 struct TenantsGuard<'a> {
     map: parking_lot::RwLockWriteGuard<'a, HashMap<String, TenantState>>,
     flag: &'a std::sync::atomic::AtomicBool,
+    cache: &'a arc_swap::ArcSwapOption<AuthzNodeCache>,
+    ever_populated: &'a std::sync::atomic::AtomicBool,
 }
 
 impl std::ops::Deref for TenantsGuard<'_> {
@@ -876,7 +897,14 @@ impl Drop for TenantsGuard<'_> {
             .map
             .get(DEFAULT_TENANT_ID)
             .is_none_or(|state| state.rules.is_empty());
+        if !empty {
+            self.ever_populated
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         self.flag.store(empty, std::sync::atomic::Ordering::Release);
+        if let Some(cache) = self.cache.load().as_deref() {
+            cache.clear();
+        }
     }
 }
 
@@ -886,6 +914,8 @@ impl Drop for TenantsGuard<'_> {
 struct DefaultRulesGuard<'a> {
     rules: parking_lot::MappedRwLockWriteGuard<'a, Vec<AclRule>>,
     flag: &'a std::sync::atomic::AtomicBool,
+    cache: &'a arc_swap::ArcSwapOption<AuthzNodeCache>,
+    ever_populated: &'a std::sync::atomic::AtomicBool,
 }
 
 impl std::ops::Deref for DefaultRulesGuard<'_> {
@@ -903,8 +933,15 @@ impl std::ops::DerefMut for DefaultRulesGuard<'_> {
 
 impl Drop for DefaultRulesGuard<'_> {
     fn drop(&mut self) {
-        self.flag
-            .store(self.rules.is_empty(), std::sync::atomic::Ordering::Release);
+        let empty = self.rules.is_empty();
+        if !empty {
+            self.ever_populated
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.flag.store(empty, std::sync::atomic::Ordering::Release);
+        if let Some(cache) = self.cache.load().as_deref() {
+            cache.clear();
+        }
     }
 }
 
@@ -981,7 +1018,10 @@ impl MemoryAuth {
     /// built-in source counters and honours its stored enable flag and
     /// order. Unlinked state keeps today's behaviour (open when empty).
     pub fn set_authz_sources(&self, registry: Arc<AuthzSourceRegistry>) {
+        self.last_authz_sources_version
+            .store(registry.version(), std::sync::atomic::Ordering::Release);
         self.authz_sources.store(Some(registry));
+        self.invalidate_authz_node_cache();
     }
 
     /// Link the shared authorization settings store serving the
@@ -991,7 +1031,55 @@ impl MemoryAuth {
     /// value. Unlinked state keeps today's behaviour (unmatched denied,
     /// denied ignored).
     pub fn set_authz_settings(&self, store: Arc<AuthzSettingsStore>) {
+        self.last_authz_settings_version
+            .store(store.version(), std::sync::atomic::Ordering::Release);
         self.authz_settings.store(Some(store));
+        self.invalidate_authz_node_cache();
+    }
+
+    /// Link the shared node-wide authorization decision cache.
+    pub fn set_authz_node_cache(&self, cache: Arc<AuthzNodeCache>) {
+        self.authz_node_cache.store(Some(cache));
+    }
+
+    /// Evict every cached publish/subscribe authorization decision.
+    pub fn invalidate_authz_node_cache(&self) {
+        if let Some(cache) = self.authz_node_cache.load().as_deref() {
+            cache.clear();
+        }
+    }
+
+    /// Clear `cache` if the linked source registry or settings store
+    /// changed since the last lookup (e.g., direct store updates in tests).
+    fn sync_authz_node_cache_versions(&self, cache: &AuthzNodeCache) {
+        let mut stale = false;
+        if let Some(sources) = self.authz_sources.load().as_deref() {
+            let ver = sources.version();
+            if ver
+                != self
+                    .last_authz_sources_version
+                    .load(std::sync::atomic::Ordering::Acquire)
+            {
+                self.last_authz_sources_version
+                    .store(ver, std::sync::atomic::Ordering::Release);
+                stale = true;
+            }
+        }
+        if let Some(settings) = self.authz_settings.load().as_deref() {
+            let ver = settings.version();
+            if ver
+                != self
+                    .last_authz_settings_version
+                    .load(std::sync::atomic::Ordering::Acquire)
+            {
+                self.last_authz_settings_version
+                    .store(ver, std::sync::atomic::Ordering::Release);
+                stale = true;
+            }
+        }
+        if stale {
+            cache.clear();
+        }
     }
 
     /// `auth.superusers`: usernames that bypass ACL checks on publish and
@@ -999,12 +1087,29 @@ impl MemoryAuth {
     /// today's behaviour (no superusers).
     pub fn set_superusers(&self, superusers: Vec<String>) {
         *self.superusers.write() = superusers;
+        self.invalidate_authz_node_cache();
     }
 
     /// True when `identity` is a configured superuser and bypasses ACL
     /// checks. One short read lock; called only on the authorize path.
     pub fn is_superuser(&self, identity: &str) -> bool {
         self.superusers.read().iter().any(|u| u == identity)
+    }
+
+    /// True when `identity` is a configured superuser in `tenant`.
+    /// Superuser bypass applies only to the `"default"` tenant.
+    pub fn is_superuser_in_tenant(&self, tenant: &str, identity: &str) -> bool {
+        is_default_tenant(tenant_key(tenant)) && self.is_superuser(identity)
+    }
+
+    fn enforce_no_match_on_empty(&self) -> bool {
+        self.default_rules_ever_populated
+            .load(std::sync::atomic::Ordering::Acquire)
+            || self
+                .authz_settings
+                .load()
+                .as_ref()
+                .is_some_and(|store| store.was_explicitly_written())
     }
 
     /// True when an unmatched rule scan allows. Unlinked state denies.
@@ -1214,15 +1319,19 @@ impl MemoryAuth {
         DefaultRulesGuard {
             rules,
             flag: &self.default_rules_empty,
+            cache: &self.authz_node_cache,
+            ever_populated: &self.default_rules_ever_populated,
         }
     }
 
     /// Write access to the tenant tables. The guard refreshes the
-    /// `default_rules_empty` flag before it releases the lock.
+    /// `default_rules_empty` flag and clears `authz_node_cache` on release.
     fn tenants_mut(&self) -> TenantsGuard<'_> {
         TenantsGuard {
             map: self.tenants.write(),
             flag: &self.default_rules_empty,
+            cache: &self.authz_node_cache,
+            ever_populated: &self.default_rules_ever_populated,
         }
     }
 
@@ -2223,17 +2332,26 @@ impl MemoryAuth {
                 .values()
                 .all(|s| s.users.is_empty() && s.rules.is_empty())
         };
+        let enforce_no_match = self.enforce_no_match_on_empty();
         let Some(state) = tenants.get(key) else {
-            // No state for this tenant yet: the default tenant keeps
-            // today's open-when-no-rules behaviour, every other tenant is
-            // closed (deny) unless the whole store is still empty (open
-            // broker). Unknown non-default tenants are counted by
-            // the caller, not here (this helper takes no atomic itself;
-            // the settings load below runs only on the unmatched path).
-            return is_default_tenant(key) || globally_empty();
+            if is_default_tenant(key) {
+                return if enforce_no_match {
+                    self.no_match_allows()
+                } else {
+                    true
+                };
+            }
+            return !enforce_no_match && globally_empty();
         };
         if state.rules.is_empty() {
-            return is_default_tenant(key) || globally_empty();
+            if is_default_tenant(key) {
+                return if enforce_no_match {
+                    self.no_match_allows()
+                } else {
+                    true
+                };
+            }
+            return !enforce_no_match && globally_empty();
         }
         for rule in state.rules.iter() {
             if rule.client_matches(client_id) && rule.action.covers(action) && matches_rule(rule) {
@@ -3397,12 +3515,13 @@ impl MemoryAuth {
         authenticated_username: Option<&str>,
         topic: &Topic,
     ) -> Result<()> {
-        // Superusers bypass all ACL checks.
-        if authenticated_username.is_some_and(|identity| self.is_superuser(identity)) {
+        let key = tenant_key(tenant);
+        // Superusers bypass all ACL checks (default tenant only).
+        if authenticated_username.is_some_and(|identity| self.is_superuser_in_tenant(key, identity))
+        {
             self.record_authz_verdict(true);
             return Ok(());
         }
-        let key = tenant_key(tenant);
         // The allow path avoids locks. It reads the source link
         // and the settings with lock-free loads. It counts verdicts
         // with atomic adds. With no rule in the default tenant it
@@ -3414,10 +3533,40 @@ impl MemoryAuth {
                 "{client_id} cannot publish"
             )));
         }
+        let node_cache = self.authz_node_cache.load();
+        if let Some(cache) = node_cache.as_deref() {
+            self.sync_authz_node_cache_versions(cache);
+            if let Some(cached_allowed) = cache.lookup(
+                key,
+                client_id,
+                authenticated_username,
+                "publish",
+                topic.as_str(),
+            ) {
+                self.record_authz_verdict(cached_allowed);
+                return if cached_allowed {
+                    Ok(())
+                } else {
+                    Err(AuthError::PublishDenied(format!(
+                        "{client_id} cannot publish"
+                    )))
+                };
+            }
+        }
         // Stored order and enable gate: a disabled or removed built-in
         // source denies fail closed in every tenant.
         let built_in_enabled = self.built_in_live();
         if !built_in_enabled && !self.ignore_backend_failures() {
+            if let Some(cache) = node_cache.as_deref() {
+                cache.insert(
+                    key,
+                    client_id,
+                    authenticated_username,
+                    "publish",
+                    topic.as_str(),
+                    false,
+                );
+            }
             self.record_authz_verdict(false);
             return Err(AuthError::PublishDenied(format!(
                 "{client_id} cannot publish"
@@ -3430,7 +3579,18 @@ impl MemoryAuth {
                 .default_rules_empty
                 .load(std::sync::atomic::Ordering::Acquire)
             && self.chain_has_no_unsupported_source()
+            && !self.enforce_no_match_on_empty()
         {
+            if let Some(cache) = node_cache.as_deref() {
+                cache.insert(
+                    key,
+                    client_id,
+                    authenticated_username,
+                    "publish",
+                    topic.as_str(),
+                    true,
+                );
+            }
             self.record_authz_verdict(true);
             return Ok(());
         }
@@ -3460,6 +3620,18 @@ impl MemoryAuth {
                 }
             };
         drop(tenants);
+        if !closed {
+            if let Some(cache) = node_cache.as_deref() {
+                cache.insert(
+                    key,
+                    client_id,
+                    authenticated_username,
+                    "publish",
+                    topic.as_str(),
+                    allowed,
+                );
+            }
+        }
         if allowed {
             self.record_authz_verdict(true);
             Ok(())
@@ -3526,12 +3698,13 @@ impl MemoryAuth {
         authenticated_username: Option<&str>,
         filter: &TopicFilter,
     ) -> Result<()> {
-        // Superusers bypass all ACL checks.
-        if authenticated_username.is_some_and(|identity| self.is_superuser(identity)) {
+        let key = tenant_key(tenant);
+        // Superusers bypass all ACL checks (default tenant only).
+        if authenticated_username.is_some_and(|identity| self.is_superuser_in_tenant(key, identity))
+        {
             self.record_authz_verdict(true);
             return Ok(());
         }
-        let key = tenant_key(tenant);
         let filter = filter.clone();
         if !is_default_tenant(key) && !is_valid_tenant_id(key) {
             self.deny_closed_tenant(key, client_id, "invalid tenant id at authorize_subscribe");
@@ -3540,10 +3713,40 @@ impl MemoryAuth {
                 "{client_id} cannot subscribe"
             )));
         }
+        let node_cache = self.authz_node_cache.load();
+        if let Some(cache) = node_cache.as_deref() {
+            self.sync_authz_node_cache_versions(cache);
+            if let Some(cached_allowed) = cache.lookup(
+                key,
+                client_id,
+                authenticated_username,
+                "subscribe",
+                filter.as_str(),
+            ) {
+                self.record_authz_verdict(cached_allowed);
+                return if cached_allowed {
+                    Ok(())
+                } else {
+                    Err(AuthError::SubscribeDenied(format!(
+                        "{client_id} cannot subscribe"
+                    )))
+                };
+            }
+        }
         // Stored order and enable gate: a disabled or removed built-in
         // source denies fail closed in every tenant.
         let built_in_enabled = self.built_in_live();
         if !built_in_enabled && !self.ignore_backend_failures() {
+            if let Some(cache) = node_cache.as_deref() {
+                cache.insert(
+                    key,
+                    client_id,
+                    authenticated_username,
+                    "subscribe",
+                    filter.as_str(),
+                    false,
+                );
+            }
             self.record_authz_verdict(false);
             return Err(AuthError::SubscribeDenied(format!(
                 "{client_id} cannot subscribe"
@@ -3556,7 +3759,18 @@ impl MemoryAuth {
                 .default_rules_empty
                 .load(std::sync::atomic::Ordering::Acquire)
             && self.chain_has_no_unsupported_source()
+            && !self.enforce_no_match_on_empty()
         {
+            if let Some(cache) = node_cache.as_deref() {
+                cache.insert(
+                    key,
+                    client_id,
+                    authenticated_username,
+                    "subscribe",
+                    filter.as_str(),
+                    true,
+                );
+            }
             self.record_authz_verdict(true);
             return Ok(());
         }
@@ -3587,6 +3801,18 @@ impl MemoryAuth {
             }),
         };
         drop(tenants);
+        if !closed {
+            if let Some(cache) = node_cache.as_deref() {
+                cache.insert(
+                    key,
+                    client_id,
+                    authenticated_username,
+                    "subscribe",
+                    filter.as_str(),
+                    allowed,
+                );
+            }
+        }
         if allowed {
             self.record_authz_verdict(true);
             Ok(())
@@ -3981,9 +4207,12 @@ mod tests {
             .await
             .expect("the rule allows");
         auth.clear_rules().expect("memory-only persist cannot fail");
-        auth.authorize_publish("client-a", &topic("own/data"))
-            .await
-            .expect("no rule allows again");
+        assert!(
+            auth.authorize_publish("client-a", &topic("own/data"))
+                .await
+                .is_err(),
+            "cleared rules enforce no_match=deny"
+        );
         auth.add_rule(AclRule::new(
             "client-a",
             AclAction::Publish,
@@ -3993,13 +4222,16 @@ mod tests {
         .expect("memory-only persist cannot fail");
         auth.replace_rules(Vec::new())
             .expect("memory-only persist cannot fail");
-        auth.authorize_publish("client-a", &topic("own/data"))
-            .await
-            .expect("replaced with no rule allows");
+        assert!(
+            auth.authorize_publish("client-a", &topic("own/data"))
+                .await
+                .is_err(),
+            "replaced with no rule enforces no_match=deny"
+        );
         let counts = registry
             .counter_snapshot("built_in_database")
             .expect("built-in counters exist");
-        assert_eq!((counts.allow, counts.deny, counts.total), (4, 1, 5));
+        assert_eq!((counts.allow, counts.deny, counts.total), (2, 3, 5));
     }
 
     #[tokio::test]

@@ -772,9 +772,6 @@ async fn build_config(entry: &SourceEntry, shared: &Shared) -> Result<RunningSou
             )
         })?;
     let endpoint = parse_bridge_address(server).map_err(|error| error.to_string())?;
-    if endpoint.tls {
-        return Err("MQTT source TLS is not enabled in this build".to_string());
-    }
     if is_self_listener_target(&endpoint.host, endpoint.port, shared).await {
         return Err(format!(
             "MQTT source connector {:?} targets this broker's own listener ({}:{}) and would create a publish loop",
@@ -809,6 +806,18 @@ async fn build_config(entry: &SourceEntry, shared: &Shared) -> Result<RunningSou
         .get("clean_start")
         .and_then(|value| value.as_bool())
         .unwrap_or(true);
+    let tls_doc = if entry.params.get("ssl").is_some_and(|v| !v.is_null()) {
+        &entry.params
+    } else if entry.parameters.get("ssl").is_some_and(|v| !v.is_null()) {
+        &entry.parameters
+    } else {
+        &connector
+    };
+    let tls = broker_connectors::mqtt_tls_transport::tls_options_from_connector_json(
+        tls_doc,
+        endpoint.tls,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(RunningSourceConfig::Mqtt(MqttSourceConfig {
         host: endpoint.host,
         port: endpoint.port,
@@ -822,6 +831,7 @@ async fn build_config(entry: &SourceEntry, shared: &Shared) -> Result<RunningSou
         qos,
         retry_delay: health.retry_delay(&entry.id),
         connection_timeout: health.timeout,
+        tls,
     }))
 }
 
@@ -1108,6 +1118,121 @@ mod tests {
         let mut reloaded = reloaded;
         assert!(reloaded.clear_unsubscribed("s1", &["a/#".to_string()]));
         assert!(reloaded.pending_unsubscribes.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cx06_source_runtime_mqtts_connects_and_delivers() {
+        use broker_connectors::cloud_tls::{read_client_connect, test_certs};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio_rustls::TlsAcceptor;
+
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+
+        let srv_key = rcgen::KeyPair::generate().unwrap();
+        let mut srv_params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        srv_params
+            .subject_alt_names
+            .push(rcgen::SanType::IpAddress(std::net::IpAddr::V4(
+                std::net::Ipv4Addr::LOCALHOST,
+            )));
+        let srv_cert = srv_params.signed_by(&srv_key, &ca_cert, &ca_key).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("indra-src-tls-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let ca_path = dir.join("ca.pem");
+        std::fs::write(&ca_path, ca_cert.pem()).unwrap();
+
+        let server_cfg =
+            test_certs::server_config(&srv_cert.pem(), &srv_key.serialize_pem(), None).unwrap();
+        let acceptor = TlsAcceptor::from(server_cfg);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            // `seed_from_registry` runs a bare TCP reachability probe against
+            // the bound port before `reconcile` starts the TLS client, so
+            // skip any probe connection that closes before TLS handshake.
+            let mut tls = loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                if let Ok(tls) = acceptor.accept(tcp).await {
+                    break tls;
+                }
+            };
+            let (cid, _, _) = read_client_connect(&mut tls).await.unwrap();
+            assert_eq!(cid, "indramqtt-source-s-tls");
+            tls.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+            let mut buf = [0u8; 64];
+            let n = tls.read(&mut buf).await.unwrap();
+            assert!(n > 2 && (buf[0] & 0xf0) == 0x80, "expected SUBSCRIBE");
+            tls.write_all(&[0x90, 0x03, buf[2], buf[3], 0x00])
+                .await
+                .unwrap();
+        });
+
+        let state_toml = format!(
+            r#"
+[[connectors.connectors]]
+id = "c-tls"
+connector_type = "mqtt"
+enable = true
+config = '{{"type":"mqtt","name":"c-tls","server":"mqtts://127.0.0.1:{port}"}}'
+"#
+        );
+        std::fs::write(dir.join("state.toml"), state_toml).unwrap();
+        let registry = Arc::new(broker_config::ConfigRegistry::load_for_boot(&dir).unwrap());
+        let mut shared = Shared::new();
+        shared.config = registry;
+        shared
+            .connectors
+            .seed_from_registry(&shared.config, &shared.engine);
+        assert!(shared
+            .sources
+            .insert(SourceEntry {
+                id: "s-tls".to_string(),
+                name: "s-tls".to_string(),
+                source_type: "mqtt".to_string(),
+                enable: true,
+                connector: "c-tls".to_string(),
+                parameters: serde_json::json!({"topic": "sensors/#", "qos": 0}),
+                resource_opts: serde_json::json!({}),
+                params: serde_json::json!({
+                    "ssl": {
+                        "enable": true,
+                        "verify": "verify_peer",
+                        "cacertfile": ca_path.to_string_lossy().to_string(),
+                    }
+                }),
+            })
+            .is_ok());
+
+        let mut running = HashMap::new();
+        let mut last_inputs = HashMap::new();
+        let topic_state = Arc::new(Mutex::new(PersistedSourceTopics::default()));
+        let state_path = dir.join("source_topic_state.json");
+        reconcile(
+            &shared,
+            &mut running,
+            &mut last_inputs,
+            &topic_state,
+            &state_path,
+        )
+        .await;
+        assert!(
+            running.contains_key("s-tls"),
+            "source_runtime must start mqtts source: {:?}",
+            shared.sources.runtime_status("s-tls")
+        );
+
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        stop(&shared, &mut running, "s-tls", None).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

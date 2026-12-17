@@ -125,6 +125,15 @@ t.start()
 
 base = f"http://127.0.0.1:{os.environ['API_PORT']}"
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"{base}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 
 def call(method, path, body=None):
     data = None if body is None else json.dumps(body).encode()

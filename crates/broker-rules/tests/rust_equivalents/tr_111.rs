@@ -774,3 +774,83 @@ async fn tr_111_split_drops_empty_segments_and_keeps_whitespace() {
     let got = dispatch_single("split-all", sql, "t/1", br#"{"s":"/p/q//r/","sep":"/"}"#).await;
     assert_eq!(got, json!({"out": ["p", "q", "r"]}));
 }
+
+#[tokio::test]
+async fn tr_111_row_6_map_put_nested_and_scalar() {
+    let sql = r#"SELECT map_put('a.b', 2, payload.m) AS nested, map_put('x', 1, 'scalar') AS built FROM "t/#""#;
+    assert_t(
+        sql,
+        &json!({"m": {"a": "{\"keep\":1}"}}),
+        json!({"nested": {"a": {"keep": 1, "b": 2}}, "built": {"x": 1}}),
+    );
+    let got = dispatch_single("tr111-r6", sql, "t/mput", br#"{"m":{"a":"{\"keep\":1}"}}"#).await;
+    assert_eq!(
+        got,
+        json!({"nested": {"a": {"keep": 1, "b": 2}}, "built": {"x": 1}})
+    );
+}
+
+#[tokio::test]
+async fn tr_111_row_9_map_to_redis_hset_args_non_map() {
+    assert_sel(
+        "map_to_redis_hset_args('not-a-map')",
+        &json!({}),
+        json!(["map_to_redis_hset_args"]),
+    );
+    assert_sel(
+        "map_to_redis_hset_args(123)",
+        &json!({}),
+        json!(["map_to_redis_hset_args"]),
+    );
+    assert_sel("map_to_redis_hset_args()", &json!({}), Value::Null);
+    let sql = r#"SELECT map_to_redis_hset_args(payload.v) AS out FROM "t/#""#;
+    let got = dispatch_single("tr111-r9", sql, "t/hset", br#"{"v":123}"#).await;
+    assert_eq!(got, json!({"out": ["map_to_redis_hset_args"]}));
+}
+
+#[tokio::test]
+async fn tr_111_row_15_pad_multi_char() {
+    assert_sel(
+        "pad('xyz', 5, 'trailing', 'wx')",
+        &json!({}),
+        json!("xyzwxwx"),
+    );
+    assert_sel("pad('xyz', 5, 'both', 'wx')", &json!({}), json!("wxxyzwx"));
+    assert_sel(
+        "pad('xyz', 5, 'leading', 'wx')",
+        &json!({}),
+        json!("wxwxxyz"),
+    );
+    assert_sel("pad('xyz', 5, 'leading', '')", &json!({}), Value::Null);
+    assert_sel("pad('xyz', -1, 'leading', 'x')", &json!({}), Value::Null);
+    let sql = r#"SELECT pad(payload.s, 5, 'both', 'wx') AS out FROM "t/#""#;
+    let got = dispatch_single("tr111-r15", sql, "t/pad", br#"{"s":"xyz"}"#).await;
+    assert_eq!(got, json!({"out": "wxxyzwx"}));
+}
+
+#[tokio::test]
+async fn tr_111_row_17_replace_and_regex_replace() {
+    assert_sel(
+        "replace('axbxcx', 'x', 'Y', 'leading')",
+        &json!({}),
+        json!("aYbxcx"),
+    );
+    assert_sel(
+        "replace('axbxcx', 'x', 'Y', 'trailing')",
+        &json!({}),
+        json!("axbxcY"),
+    );
+    assert_sel(
+        "regex_replace('mkkpnk', 'k+', '<&>')",
+        &json!({}),
+        json!("m<kk>pn<k>"),
+    );
+    assert_sel(
+        r#"regex_replace('mkkpnk', 'k+', '<\\&>')"#,
+        &json!({}),
+        json!("m<&>pn<&>"),
+    );
+    let sql = r#"SELECT replace(payload.s, 'x', 'Y', 'trailing') AS r, regex_replace(payload.t, 'k+', '<&>') AS rx FROM "t/#""#;
+    let got = dispatch_single("tr111-r17", sql, "t/rep", br#"{"s":"axbxcx","t":"mkkpnk"}"#).await;
+    assert_eq!(got, json!({"r": "axbxcY", "rx": "m<kk>pn<k>"}));
+}

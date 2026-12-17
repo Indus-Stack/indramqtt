@@ -32,9 +32,10 @@ Connector settings:
 
 | Setting | Required | Meaning |
 |---|---|---|
-| `servers` | yes | Host and port, `host:port`. Port 6379 is the default. |
-| `username` | no | ACL name, default empty. |
-| `password` | no | Secret, default empty. |
+| `servers` | yes | Single `host:port` or `redis://` / `rediss://` URI. Port 6379 is the default. Multi-server lists are refused with 400. |
+| `ssl` | no | TLS object. `ssl.enable: true` selects `rediss://`. Custom PEM file fields are refused with 400. |
+| `username` | no | ACL name, default empty. Percent-encoded into the URI automatically. |
+| `password` | no | Secret, default empty. Percent-encoded into the URI automatically. |
 | `database` | no | Index, default 0. |
 
 Action settings:
@@ -93,6 +94,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -121,6 +131,8 @@ ok
 - A value with spaces stays one argument. It never becomes a second command.
 - A blank command entry is refused with 400.
 - The action owns the command. A connector alone sends nothing.
+- Comma-separated multi-server strings, conflicting `redis://` + `ssl.enable: true` or `rediss://` + `ssl.enable: false`, and custom PEM fields (`cacertfile`, `certfile`, `keyfile`) are refused with 400.
+- The transport reuses one cached multiplexed connection without per-send TCP probes. A connection-dropped or I/O fault clears the cache and returns a transient connection error; the next send reconnects cleanly without silent in-place replay.
 
 ## Next steps
 
@@ -141,7 +153,7 @@ flowchart LR
     Sink -- "one command" --> Driver["driver transport"]
     Driver -- "RESP" --> Server["redis server"]
     Server -- "reply" --> Driver
-    Driver -- "connection fault" --> Back["retry once"]
+    Driver -- "connection fault" --> Back["clear cache"]
     Back -- "fresh handshake" --> Driver
 ```
 
@@ -157,7 +169,7 @@ Set `kind` to `redis`.
 
 | Setting | Required | Meaning |
 |---|---|---|
-| `endpoint` | yes | URL `redis://[:password@]host[:port][/db]`. Default port is 6379. Default db is 0. The password form holds no username, only `:pass@`. A value without the `redis://` prefix is refused. An empty host is refused. A bad port is refused. A bad db index is refused. |
+| `endpoint` | yes | URL `redis://[:password@]host[:port][/db]` or `rediss://[:password@]host[:port][/db]`. Default port is 6379. Default db is 0. A value without the `redis://` or `rediss://` prefix is refused. An empty host is refused. A bad port is refused. A bad db index is refused. |
 | `command` | yes | One of `set`, `hset`, `publish`, `xadd` (flat field). |
 | `key_template` | for `set`/`hset` | Key name with `${topic}`. An empty value is refused. |
 | `ttl_seconds` | for `set` | Expiry in seconds. The send appends `EX <ttl>`. Default is none. |
@@ -234,12 +246,12 @@ redis
 ### Limits
 
 - An empty `endpoint` or key template is refused with 400.
-- The endpoint must start with `redis://`. The host must not be empty. The port defaults to 6379. The db defaults to 0 and must fit in one byte.
+- The endpoint must start with `redis://` or `rediss://`. The host must not be empty. The port defaults to 6379. The db defaults to 0 and must fit in one byte.
 - The auth part holds only a password as `:pass@`. There is no username field.
 - `SET` sends `SET <key> <payload> [EX <ttl>]`. `HSET` sends `HSET <key> <field> <payload>`. `PUBLISH` sends `PUBLISH <channel> <payload>`. `XADD` sends `XADD <stream> [MAXLEN ~ <n>] * payload <payload>`.
 - The production path uses `DriverRedisTransport` through the maintained driver. The hand-written TCP framing serves offline unit tests only. The memory transport serves tests only.
 - The connect timeout is 5 seconds. It bounds the handshake. The command timeout is 10 seconds. It matches the legacy read timeout.
-- A connection fault drops the connection and retries once with a fresh handshake. A server error fails the send without a retry.
+- A connection-dropped or I/O fault clears the cached connection and returns a transient connection error without silent in-place replay; the next send opens a fresh handshake. A server error fails the send without clearing the cache.
 - Pipelined sends write back-to-back and read replies in order.
 - A wrong password fails closed as a connection error. No row leaves the broker on a failed handshake.
 - The connector holds one shared multiplexed connection and no background queue. It runs behind the rule engine bounded queue. A slow server sheds load; it never stalls publishers.

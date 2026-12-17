@@ -5,7 +5,7 @@ Run `python3 tools/connector_inventory.py --write` to update it.
 The drift test fails when this file differs from the source.
 
 Connectors: 47.
-Items: 776.
+Items: 798.
 
 | Kind | Crate | Direction | Status | Config type | Items |
 |---|---|---|---|---|---|
@@ -18,12 +18,12 @@ Items: 776.
 | `cassandra` | broker-connectors-enterprise | sink | mvp | `CassandraSinkConfig` | 21 |
 | `clickhouse` | broker-connectors | sink | mvp | `ClickHouseSinkConfig` | 10 |
 | `cockroachdb` | broker-connectors-enterprise | sink | mvp | `CockroachDbConfig` | 8 |
-| `confluent` | broker-connectors-enterprise | sink | mvp | `ConfluentKafkaConfig` | 29 |
+| `confluent` | broker-connectors-enterprise | sink | mvp | `ConfluentKafkaConfig` | 35 |
 | `console` | broker-connectors | sink | mvp | `none` | 0 |
 | `couchbase` | broker-connectors-enterprise | sink | mvp | `CouchbaseSinkConfig` | 22 |
 | `databricks` | broker-connectors-enterprise | sink | mvp | `DatabricksSinkConfig` | 16 |
 | `datalayers` | broker-connectors-enterprise | sink | mvp | `DatalayersConfig` | 13 |
-| `disk_log` | broker-connectors | sink | mvp | `DiskLogSinkConfig` | 19 |
+| `disk_log` | broker-connectors | sink | mvp | `DiskLogSinkConfig` | 20 |
 | `doris` | broker-connectors-enterprise | sink | mvp | `DorisSinkConfig` | 21 |
 | `dynamodb` | broker-connectors-enterprise | sink | mvp | `DynamoDbSinkConfig` | 26 |
 | `elasticsearch` | broker-connectors | sink | mvp | `ElasticsearchSinkConfig` | 22 |
@@ -32,29 +32,29 @@ Items: 776.
 | `greptimedb` | broker-connectors | sink | mvp | `GreptimeDbConfig` | 18 |
 | `influxdb` | broker-connectors | sink | mvp | `InfluxDbSinkConfig` | 10 |
 | `iotdb` | broker-connectors-enterprise | sink | mvp | `IotDbSinkConfig` | 22 |
-| `kafka` | broker-connectors | sink | mvp | `KafkaSinkConfig` | 15 |
+| `kafka` | broker-connectors | sink | mvp | `KafkaSinkConfig` | 23 |
 | `kinesis` | broker-connectors-enterprise | sink | mvp | `KinesisSinkConfig` | 16 |
 | `mongodb` | broker-connectors-enterprise | sink | mvp | `MongoDbSinkConfig` | 15 |
 | `mqtt_bridge` | broker-connectors | sink | mvp | `MqttBridgeSinkConfig` | 18 |
 | `mssql` | broker-connectors-enterprise | sink | mvp | `MssqlSinkConfig` | 19 |
-| `mysql` | broker-connectors | sink | mvp | `MySqlSinkConfig` | 5 |
+| `mysql` | broker-connectors | sink | mvp | `MySqlSinkConfig` | 6 |
 | `oci_streaming` | broker-connectors-enterprise | sink | out-of-mvp | `OciStreamingSinkConfig` | 17 |
 | `opc_ua` | broker-connectors-enterprise | both | mvp | `OpcUaSinkConfig` | 22 |
 | `opentsdb` | broker-connectors | sink | mvp | `OpenTsdbConfig` | 15 |
 | `oracle` | broker-connectors-enterprise | sink | mvp | `OracleSinkConfig` | 11 |
 | `postgres` | broker-connectors | sink | mvp | `PostgreSqlSinkConfig` | 6 |
 | `pulsar` | broker-connectors-enterprise | sink | mvp | `PulsarSinkConfig` | 18 |
-| `rabbitmq` | broker-connectors | sink | mvp | `RabbitMqSinkConfig` | 6 |
-| `redis` | broker-connectors | sink | mvp | `RedisSinkConfig` | 7 |
+| `rabbitmq` | broker-connectors | sink | mvp | `RabbitMqSinkConfig` | 8 |
+| `redis` | broker-connectors | sink | mvp | `RedisSinkConfig` | 8 |
 | `redshift` | broker-connectors-enterprise | sink | mvp | `RedshiftSinkConfig` | 19 |
 | `rocketmq` | broker-connectors-enterprise | sink | mvp | `RocketMqSinkConfig` | 14 |
 | `s3` | broker-connectors | sink | mvp | `S3SinkConfig` | 14 |
-| `snowflake` | broker-connectors-enterprise | sink | mvp | `SnowflakeSinkConfig` | 18 |
+| `snowflake` | broker-connectors-enterprise | sink | mvp | `SnowflakeSinkConfig` | 20 |
 | `sparkplug_b` | broker-connectors-enterprise | both | mvp | `SparkplugSinkConfig` | 9 |
 | `tablestore` | broker-connectors-enterprise | sink | mvp | `TablestoreSinkConfig` | 27 |
 | `tdengine` | broker-connectors-enterprise | sink | mvp | `TdengineSinkConfig` | 18 |
 | `timescaledb` | broker-connectors | sink | mvp | `TimescaleDbSinkConfig` | 8 |
-| `timestream` | broker-connectors-enterprise | sink | mvp | `TimestreamSinkConfig` | 22 |
+| `timestream` | broker-connectors-enterprise | sink | mvp | `TimestreamSinkConfig` | 23 |
 | `webhook` | broker-connectors | sink | mvp | `HttpSinkConfig` | 33 |
 
 ## `alloydb`
@@ -306,7 +306,7 @@ Direction: sink. Status: mvp.
 | `confluent.schema_registry.api_key` | `api_key` | `String` | auth |
 | `confluent.schema_registry.api_secret` | `api_secret` | `String` | auth |
 | `confluent.schema_registry.schema_id` | `schema_id` | `u32` | other |
-| `confluent.partitions` | `partitions` | `u32` | other |
+| `confluent.partitions` | `partitions` | `Option<u32>` | other |
 | `confluent.acks` | `acks` | `String` | other |
 | `confluent.random_partition` | `random_partition` | `bool` | other |
 | `confluent.headers_template` | `headers_template` | `Option<String>` | mapping |
@@ -317,6 +317,12 @@ Direction: sink. Status: mvp.
 | `confluent.batch_size` | `batch_size` | `Option<usize>` | batching |
 | `confluent.buffer_capacity` | `buffer_capacity` | `Option<usize>` | buffering |
 | `confluent.timeout_ms` | `timeout_ms` | `Option<u64>` | retry |
+| `confluent.compression` | `compression` | `KafkaCompression` | other |
+| `confluent.compression.None` | `None` | `KafkaCompression` | other |
+| `confluent.compression.Gzip` | `Gzip` | `KafkaCompression` | other |
+| `confluent.compression.Snappy` | `Snappy` | `KafkaCompression` | other |
+| `confluent.compression.Lz4` | `Lz4` | `KafkaCompression` | other |
+| `confluent.compression.Zstd` | `Zstd` | `KafkaCompression` | other |
 | `confluent.tls` | `tls` | `feature` | tls |
 
 ## `console`
@@ -422,6 +428,7 @@ Direction: sink. Status: mvp.
 | `disk_log.compression.Gzip` | `Gzip` | `DiskLogCompression` | other |
 | `disk_log.max_backup_files` | `max_backup_files` | `Option<usize>` | other |
 | `disk_log.max_retention_days` | `max_retention_days` | `Option<u32>` | other |
+| `disk_log.max_retention_ms` | `max_retention_ms` | `Option<u64>` | other |
 | `disk_log.sync_mode` | `sync_mode` | `DiskSyncMode` | other |
 | `disk_log.sync_mode.EveryBatch` | `EveryBatch` | `DiskSyncMode` | other |
 | `disk_log.sync_mode.Interval` | `Interval` | `DiskSyncMode` | other |
@@ -437,6 +444,7 @@ Direction: sink. Status: mvp.
 |---|---|---|---|
 | `doris.fe_host` | `fe_host` | `String` | endpoint |
 | `doris.http_port` | `http_port` | `u16` | endpoint |
+| `doris.use_tls` | `use_tls` | `bool` | tls |
 | `doris.database` | `database` | `String` | endpoint |
 | `doris.table_template` | `table_template` | `String` | mapping |
 | `doris.auth` | `auth` | `DorisAuth` | auth |
@@ -455,7 +463,6 @@ Direction: sink. Status: mvp.
 | `doris.initial_backoff_ms` | `initial_backoff_ms` | `Option<u64>` | retry |
 | `doris.max_backoff_ms` | `max_backoff_ms` | `Option<u64>` | retry |
 | `doris.timeout_ms` | `timeout_ms` | `Option<u64>` | retry |
-| `doris.tls` | `tls` | `feature` | tls |
 
 ## `dynamodb`
 
@@ -655,7 +662,7 @@ Direction: sink. Status: mvp.
 | `kafka.topic_template` | `topic_template` | `String` | mapping |
 | `kafka.partition_key_field` | `partition_key_field` | `Option<String>` | mapping |
 | `kafka.key_template` | `key_template` | `Option<String>` | mapping |
-| `kafka.partitions` | `partitions` | `u32` | other |
+| `kafka.partitions` | `partitions` | `Option<u32>` | other |
 | `kafka.client_id` | `client_id` | `String` | mapping |
 | `kafka.acks` | `acks` | `String` | other |
 | `kafka.batch_max_records` | `batch_max_records` | `usize` | batching |
@@ -666,6 +673,14 @@ Direction: sink. Status: mvp.
 | `kafka.header_encode_mode` | `header_encode_mode` | `KafkaHeaderEncodeMode` | mapping |
 | `kafka.header_encode_mode.None` | `None` | `KafkaHeaderEncodeMode` | mapping |
 | `kafka.header_encode_mode.Json` | `Json` | `KafkaHeaderEncodeMode` | mapping |
+| `kafka.sasl` | `sasl` | `Option<KafkaSaslConfig>` | auth |
+| `kafka.tls` | `tls` | `KafkaTlsConfig` | tls |
+| `kafka.compression` | `compression` | `KafkaCompression` | other |
+| `kafka.compression.None` | `None` | `KafkaCompression` | other |
+| `kafka.compression.Gzip` | `Gzip` | `KafkaCompression` | other |
+| `kafka.compression.Snappy` | `Snappy` | `KafkaCompression` | other |
+| `kafka.compression.Lz4` | `Lz4` | `KafkaCompression` | other |
+| `kafka.compression.Zstd` | `Zstd` | `KafkaCompression` | other |
 
 ## `kinesis`
 
@@ -738,7 +753,7 @@ Direction: sink. Status: mvp.
 | `mqtt_bridge.protocol` | `protocol` | `MqttBridgeProtocol` | mapping |
 | `mqtt_bridge.protocol.V311` | `V311` | `MqttBridgeProtocol` | mapping |
 | `mqtt_bridge.protocol.V50` | `V50` | `MqttBridgeProtocol` | mapping |
-| `mqtt_bridge.tls` | `tls` | `feature` | tls |
+| `mqtt_bridge.tls` | `tls` | `Option<crate::cloud_tls::TlsClientOptions>` | tls |
 
 ## `mssql`
 
@@ -779,6 +794,7 @@ Direction: sink. Status: mvp.
 | `mysql.pool_size` | `pool_size` | `usize` | other |
 | `mysql.batch_size` | `batch_size` | `usize` | batching |
 | `mysql.batch_timeout_ms` | `batch_timeout_ms` | `u64` | batching |
+| `mysql.tls` | `tls` | `feature` | tls |
 
 ## `oci_streaming`
 
@@ -930,6 +946,8 @@ Direction: sink. Status: mvp.
 | `rabbitmq.delivery_mode` | `delivery_mode` | `u8` | other |
 | `rabbitmq.extra_headers` | `extra_headers` | `Vec<(String, String)>` | mapping |
 | `rabbitmq.payload_template` | `payload_template` | `Option<String>` | mapping |
+| `rabbitmq.pool_size` | `pool_size` | `usize` | other |
+| `rabbitmq.properties_template` | `properties_template` | `Vec<(String, String)>` | mapping |
 
 ## `redis`
 
@@ -945,6 +963,7 @@ Direction: sink. Status: mvp.
 | `redis.command.Publish` | `Publish` | `RedisCommandKind` | other |
 | `redis.command.XAdd` | `XAdd` | `RedisCommandKind` | other |
 | `redis.command.Raw` | `Raw` | `RedisCommandKind` | other |
+| `redis.tls` | `tls` | `feature` | tls |
 
 ## `redshift`
 
@@ -1028,8 +1047,10 @@ Direction: sink. Status: mvp.
 | `snowflake.user` | `user` | `String` | other |
 | `snowflake.database` | `database` | `String` | endpoint |
 | `snowflake.schema` | `schema` | `String` | other |
+| `snowflake.pipe` | `pipe` | `String` | other |
 | `snowflake.table_template` | `table_template` | `String` | mapping |
 | `snowflake.private_key_pem` | `private_key_pem` | `String` | mapping |
+| `snowflake.jwt` | `jwt` | `Option<String>` | other |
 | `snowflake.endpoint` | `endpoint` | `Option<String>` | endpoint |
 | `snowflake.role` | `role` | `Option<String>` | other |
 | `snowflake.channel` | `channel` | `String` | other |
@@ -1153,6 +1174,7 @@ Direction: sink. Status: mvp.
 | `timestream.session_token` | `session_token` | `Option<String>` | auth |
 | `timestream.dimensions` | `dimensions` | `HashMap<String, String>` | other |
 | `timestream.time_unit` | `time_unit` | `TimestreamTimeUnit` | other |
+| `timestream.time_unit.Seconds` | `Seconds` | `TimestreamTimeUnit` | other |
 | `timestream.time_unit.Milliseconds` | `Milliseconds` | `TimestreamTimeUnit` | other |
 | `timestream.time_unit.Microseconds` | `Microseconds` | `TimestreamTimeUnit` | other |
 | `timestream.time_unit.Nanoseconds` | `Nanoseconds` | `TimestreamTimeUnit` | other |

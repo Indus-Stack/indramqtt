@@ -63,11 +63,14 @@ pub mod oci_streaming;
 pub mod opc_ua;
 pub mod oracle;
 pub mod pulsar;
+pub mod pulsar_pool;
 pub mod redshift;
 pub mod rocketmq;
 pub mod snowflake;
+pub mod snowflake_v2;
 pub mod sparkplug_b;
 pub mod tablestore;
+pub mod tablestore_ots;
 pub mod tdengine;
 pub mod timestream;
 
@@ -240,6 +243,7 @@ pub use pulsar::{
     CapturedProduce, DecodedMetadata, DriverPulsarTransport, MemoryPulsarTransport, PulsarAuth,
     PulsarConnector, PulsarEndpoint, PulsarMessage, PulsarSink, PulsarSinkConfig, PulsarTransport,
 };
+pub use pulsar_pool::{build_authenticated_client, PulsarClientPool, MAX_CACHED_PRODUCERS};
 pub use redshift::{
     default_insert as redshift_default_insert, render_batch_body as render_redshift_batch_body,
     render_statement as render_redshift_statement, MockRedshiftOutcome, MockRedshiftTransport,
@@ -273,14 +277,10 @@ pub use sparkplug_b::{
     SpbIngestOutcome, SpbMetric, SpbPayload, SpbValue, SPARKPLUG_TIER,
 };
 pub use tablestore::{
-    classify_error_code as classify_ots_error_code,
-    classify_http_status as classify_ots_http_status, content_md5_b64,
-    failed_positions as tablestore_failed_positions, ots_authorization,
-    render_batch_body as render_ots_batch_body, string_to_sign as ots_string_to_sign,
-    AttributeColumnMapping, AttributeColumnType, HttpTablestoreTransport, MockTablestoreOutcome,
-    MockTablestoreTransport, OtsOutcome, OtsRow, OtsRowFailure, OtsValue, PrimaryKeyMapping,
-    PrimaryKeyType, TablestoreAuth, TablestoreConnector, TablestoreSink, TablestoreSinkConfig,
-    TablestoreTransport, BATCH_WRITE_ROW_PATH, OTS_API_VERSION,
+    content_md5_b64, AttributeColumnMapping, AttributeColumnType, HttpTablestoreTransport,
+    MockTablestoreOutcome, MockTablestoreTransport, OtsRow, OtsValue, PrimaryKeyMapping,
+    PrimaryKeyType, TablestoreConnector, TablestoreSink, TablestoreSinkConfig, TablestoreTransport,
+    BATCH_WRITE_ROW_PATH, OTS_API_VERSION,
 };
 pub use tdengine::{
     parse_rest_response, render_insert, CapturedTdengineSql, DriverTdengineTransport,

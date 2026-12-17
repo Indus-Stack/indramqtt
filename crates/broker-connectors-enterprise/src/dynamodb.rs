@@ -50,9 +50,9 @@ impl DynamoKeyConfig {
                 "dynamodb {role} key name must not be empty"
             )));
         }
-        if self.key_type != "S" && self.key_type != "N" {
+        if self.key_type != "S" && self.key_type != "N" && self.key_type != "B" {
             return Err(ConnectorError::Dispatch(format!(
-                "dynamodb {role} key_type must be \"S\" or \"N\": {:?}",
+                "dynamodb {role} key_type must be \"S\", \"N\", or \"B\": {:?}",
                 self.key_type
             )));
         }
@@ -404,6 +404,24 @@ pub fn dynamodb_attribute(value: &serde_json::Value) -> Result<String> {
     }
 }
 
+fn render_typed_key(key_type: &str, value: &str) -> String {
+    match key_type {
+        "N" => format!("{{\"N\":\"{value}\"}}"),
+        "B" => {
+            use base64::Engine as _;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(value.as_bytes());
+            format!(
+                "{{\"B\":{}}}",
+                serde_json::to_string(&encoded).unwrap_or_default()
+            )
+        }
+        _ => format!(
+            "{{\"S\":{}}}",
+            serde_json::to_string(value).unwrap_or_default()
+        ),
+    }
+}
+
 /// Build one item body: keys + TTL + mapped attributes (`${payload}`
 /// unpacks the whole document; explicit mappings win on collision).
 pub fn build_item_body(
@@ -423,27 +441,16 @@ pub fn build_item_body(
     let mut item = String::from("{");
     item.push_str(&serde_json::to_string(&config.partition_key.name).unwrap_or_default());
     item.push(':');
-    if config.partition_key.key_type == "N" {
-        item.push_str(&format!("{{\"N\":\"{partition}\"}}"));
-    } else {
-        item.push_str(&format!(
-            "{{\"S\":{}}}",
-            serde_json::to_string(&partition).unwrap_or_default()
-        ));
-    }
+    item.push_str(&render_typed_key(
+        &config.partition_key.key_type,
+        &partition,
+    ));
     if let Some(sort_key) = &config.sort_key {
         let sort = sort_key.render("sort", topic, payload, qos, millis)?;
         item.push(',');
         item.push_str(&serde_json::to_string(&sort_key.name).unwrap_or_default());
         item.push(':');
-        if sort_key.key_type == "N" {
-            item.push_str(&format!("{{\"N\":\"{sort}\"}}"));
-        } else {
-            item.push_str(&format!(
-                "{{\"S\":{}}}",
-                serde_json::to_string(&sort).unwrap_or_default()
-            ));
-        }
+        item.push_str(&render_typed_key(&sort_key.key_type, &sort));
     }
     if let (Some(ttl_attribute), Some(ttl_secs)) = (&config.ttl_attribute, config.ttl_secs) {
         let expire_at = (millis.max(0) as u64 / 1_000).saturating_add(ttl_secs);
@@ -743,9 +750,36 @@ pub fn item_body_to_attribute_map(
     })?;
     let mut out = HashMap::with_capacity(map.len());
     for (key, value) in map {
-        out.insert(key.clone(), attribute_value_from_dynamodb_json(value)?);
+        out.insert(key.clone(), attribute_value_from_item_body(value)?);
     }
     Ok(out)
+}
+
+/// Convert one attribute of an item body produced by [`build_item_body`].
+/// Item bodies carry typed keys (`{"B": <base64>}` from `render_typed_key`)
+/// that [`dynamodb_attribute`] never emits, so binary keys are decoded here.
+/// [`attribute_value_from_dynamodb_json`] keeps failing closed on every
+/// shape but the ones `dynamodb_attribute` emits.
+fn attribute_value_from_item_body(
+    value: &serde_json::Value,
+) -> Result<aws_sdk_dynamodb::types::AttributeValue> {
+    use aws_sdk_dynamodb::types::AttributeValue;
+    if let Some(obj) = value.as_object() {
+        if let Some(b64) = obj.get("B").and_then(|v| v.as_str()) {
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .map_err(|e| {
+                    ConnectorError::Dispatch(format!(
+                        "dynamodb B attribute is not valid base64: {e}"
+                    ))
+                })?;
+            return Ok(AttributeValue::B(aws_sdk_dynamodb::primitives::Blob::new(
+                bytes,
+            )));
+        }
+    }
+    attribute_value_from_dynamodb_json(value)
 }
 
 /// Retryable DynamoDB failure text: provisioned-throughput exceeded,
@@ -1218,7 +1252,7 @@ mod tests {
         assert!(config.validate().is_err());
         config.table_name = "telemetry_table".to_string();
 
-        config.partition_key.key_type = "B".to_string();
+        config.partition_key.key_type = "X".to_string();
         assert!(config.validate().is_err());
         config.partition_key.key_type = "S".to_string();
 
@@ -1270,6 +1304,46 @@ mod tests {
         });
         assert!(
             build_item_body(&numeric, "t", br#"{"client_id":"abc"}"#, QoS::AtMostOnce, 0).is_err()
+        );
+    }
+
+    #[test]
+    fn test_binary_key_validate_and_render() {
+        use aws_sdk_dynamodb::primitives::Blob;
+        use aws_sdk_dynamodb::types::AttributeValue;
+        use base64::Engine as _;
+
+        let mut config = test_config();
+        config.partition_key.key_type = "B".to_string();
+        config.sort_key = Some(DynamoKeyConfig {
+            name: "timestamp".to_string(),
+            template: "${timestamp}".to_string(),
+            key_type: "B".to_string(),
+        });
+        assert!(config.validate().is_ok());
+
+        let body = build_item_body(
+            &config,
+            "factory/line1/temp",
+            br#"{"client_id":"sensor-01","temperature":84.2}"#,
+            QoS::AtLeastOnce,
+            1_789_211_889_123,
+        )
+        .unwrap();
+        let item: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let expected_pk = base64::engine::general_purpose::STANDARD.encode(b"sensor-01");
+        let expected_sk = base64::engine::general_purpose::STANDARD.encode(b"1789211889123");
+        assert_eq!(item["device_id"], serde_json::json!({"B": expected_pk}));
+        assert_eq!(item["timestamp"], serde_json::json!({"B": expected_sk}));
+
+        let map = item_body_to_attribute_map(&body).unwrap();
+        assert_eq!(
+            map["device_id"],
+            AttributeValue::B(Blob::new(b"sensor-01".to_vec()))
+        );
+        assert_eq!(
+            map["timestamp"],
+            AttributeValue::B(Blob::new(b"1789211889123".to_vec()))
         );
     }
 

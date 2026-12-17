@@ -380,42 +380,42 @@
     },
     {
       "default": "10000",
-      "doc": "Default max connections per authenticated username (0 = unlimited).",
+      "doc": "Default max connections per username or anonymous client_id when no per-user override exists (0 = unlimited).",
       "path": "quotas.default_max_connections",
       "range": "0..=1000000 (0 = unlimited opt-in)",
       "type": "u32"
     },
     {
       "default": "0",
-      "doc": "Default max live connections per tenant (0 = unlimited).",
+      "doc": "Default max live connections per tenant, including the default tenant (0 = unlimited).",
       "path": "quotas.max_connections_per_tenant",
       "range": "0..=1000000 (0 = unlimited opt-in)",
       "type": "u32"
     },
     {
       "default": "0",
-      "doc": "Default max sessions per tenant (0 = unlimited).",
+      "doc": "Default max sessions per tenant, including the default tenant (0 = unlimited).",
       "path": "quotas.max_sessions_per_tenant",
       "range": "0..=100000 (0 = unlimited opt-in)",
       "type": "u32"
     },
     {
       "default": "0",
-      "doc": "Default max retained topics per tenant (0 = unlimited).",
+      "doc": "Default max retained topics per tenant, including the default tenant (0 = unlimited).",
       "path": "quotas.max_retained_per_tenant",
       "range": "0..=100000 (0 = unlimited opt-in)",
       "type": "u32"
     },
     {
       "default": "50000",
-      "doc": "Default token-bucket publish rate limit in messages per second (0 = unlimited).",
+      "doc": "Default token-bucket publish rate limit in messages per second per username or anonymous client_id (0 = unlimited).",
       "path": "quotas.default_max_publish_rate",
       "range": "0..=10000000 msg/s (0 = unlimited opt-in)",
       "type": "u32"
     },
     {
       "default": "2.0",
-      "doc": "Token bucket burst multiplier (allows bursts up to burst times rate).",
+      "doc": "Token bucket burst multiplier; burst equals ceil(rate * burst_multiplier).",
       "path": "quotas.burst_multiplier",
       "range": "1.0..=10.0",
       "type": "f64"
@@ -436,7 +436,7 @@
     },
     {
       "default": "65535",
-      "doc": "Maximum inflight unacknowledged QoS 1 and QoS 2 messages.",
+      "doc": "Maximum inflight unacknowledged QoS 1 and QoS 2 messages; bounds MQTT 5.0 CONNACK Receive-Maximum.",
       "path": "session.max_inflight_messages",
       "range": "1..=65535",
       "type": "u32"
@@ -484,7 +484,7 @@
       "type": "bool"
     },
     {
-      "default": "\"sha256\"",
+      "default": "\"bcrypt\"",
       "doc": "Password hashing algorithm for stored credentials.",
       "path": "auth.password_hash",
       "range": "sha256 | bcrypt",
@@ -498,7 +498,7 @@
       "type": "bool"
     },
     {
-      "default": "[\"admin\", \"root\"]",
+      "default": "[]",
       "doc": "Superuser usernames bypassing ACL rules.",
       "path": "auth.superusers",
       "range": "0..=100 entries",
@@ -753,14 +753,14 @@
       "default": "100",
       "doc": "Per-session QoS 1 inflight window bound.",
       "path": "session.max_qos1_inflight",
-      "range": "1..=100000",
+      "range": "1..=65535",
       "type": "usize"
     },
     {
       "default": "1000",
       "doc": "Per-session QoS 1 spill bound past the window.",
       "path": "session.max_qos1_spill",
-      "range": "1..=100000",
+      "range": "1..=65535",
       "type": "usize"
     },
     {
@@ -951,6 +951,13 @@
       "path": "dbauth.cache_ttl_secs",
       "range": "0..=3600",
       "type": "u64"
+    },
+    {
+      "default": "\"bcrypt\"",
+      "doc": "Password hashing algorithm for database authentication.",
+      "path": "dbauth.password_hash",
+      "range": "sha256 | bcrypt",
+      "type": "enum string"
     },
     {
       "default": "8",

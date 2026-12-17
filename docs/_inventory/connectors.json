@@ -397,10 +397,6 @@
       "tier": "community"
     },
     {
-      "kind": "snowflake_aggregated",
-      "tier": "community"
-    },
-    {
       "kind": "snowflake_streaming",
       "tier": "community"
     },

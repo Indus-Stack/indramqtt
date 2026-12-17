@@ -57,6 +57,9 @@ impl PostgreSqlSinkConfig {
             ));
         }
         validate_placeholders(&self.sql_template)?;
+        if self.batch_size > 1 {
+            validate_batch_sql(&self.sql_template)?;
+        }
         if self.pool_size == 0 {
             return Err(ConnectorError::Dispatch(
                 "postgres pool_size must be >= 1".to_string(),
@@ -168,6 +171,313 @@ fn validate_placeholders(template: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Validate that a batch SQL template does not return rows. Row-returning
+/// statements (SELECT or similar) are rejected for `batch_size > 1`
+/// because a batch write must never produce a result set.
+///
+/// The validator skips single-quoted literals (`'...'` with `''` escapes
+/// and `E'...'` backslash escapes), double-quoted identifiers (`"..."`),
+/// `--` line comments, and nested `/* ... */` block comments. It also
+/// skips strict PostgreSQL dollar-quoted strings (`$$...$$` or
+/// `$tag$...$tag$` where `tag` starts with ASCII letter or `_`), never
+/// misparsing `$1` or `${...}` placeholders. Identifiers with keyword
+/// substrings (`returning_at`, `selected_id`), string literals (`'SELECT'`),
+/// and comments (`/* RETURNING */`) stay accepted.
+///
+/// Returns `Err` when a row-returning top-level statement is found at
+/// depth 0 (outside of strings, comments, or dollar-quotes). Batch size
+/// `1` preserves existing validation behaviour (callers may still call
+/// this, but the check is only enforced when `batch_size > 1`).
+pub fn validate_batch_sql(sql: &str) -> Result<()> {
+    if is_row_returning_sql(sql) {
+        return Err(ConnectorError::Dispatch(
+            "postgres sql_template must not return rows (no SELECT)".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Scan `sql` for row-returning statements at the top level (depth 0),
+/// skipping single-quoted literals (`'...'` and `E'...'`), double-quoted
+/// identifiers, line and nested block comments, and strict dollar-quoted
+/// strings. Returns `true` when a row-returning keyword is found at depth 0.
+fn is_row_returning_sql(sql: &str) -> bool {
+    let b = sql.as_bytes();
+    let n = b.len();
+    let mut depth: usize = 0;
+    let mut i: usize = 0;
+    let mut at_stmt_start = true;
+    // Track the last DML keyword at depth 0 to avoid flagging VALUES in INSERT
+    // or TABLE in CREATE/DROP/ALTER/TRUNCATE TABLE.
+    let mut last_dml_keyword: Option<&'static str> = None;
+    // True when inside a VALUES clause following INSERT; parenthesized
+    // scalar subqueries there are allowed (e.g. INSERT ... VALUES ((SELECT 1))).
+    let mut in_values_clause = false;
+
+    while i < n {
+        let c = b[i];
+
+        // Nested block comments /* /* ... */ */
+        if c == b'/' && i + 1 < n && b[i + 1] == b'*' {
+            let mut comment_depth: usize = 1;
+            i += 2;
+            while i < n && comment_depth > 0 {
+                if b[i] == b'/' && i + 1 < n && b[i + 1] == b'*' {
+                    comment_depth += 1;
+                    i += 2;
+                } else if b[i] == b'*' && i + 1 < n && b[i + 1] == b'/' {
+                    comment_depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if comment_depth > 0 {
+                return false;
+            }
+            continue;
+        }
+
+        // Line comments -- ...
+        if c == b'-' && i + 1 < n && b[i + 1] == b'-' {
+            i += 2;
+            while i < n && b[i] != b'\n' && b[i] != b'\r' {
+                i += 1;
+            }
+            continue;
+        }
+
+        // Extended single-quoted literal E'...' / e'...' with backslash escapes and ''
+        if (c == b'E' || c == b'e')
+            && i + 1 < n
+            && b[i + 1] == b'\''
+            && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+        {
+            at_stmt_start = false;
+            i += 2;
+            while i < n {
+                if b[i] == b'\\' {
+                    i = (i + 2).min(n);
+                } else if b[i] == b'\'' {
+                    if i + 1 < n && b[i + 1] == b'\'' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        // Single-quoted literal '...' with '' escapes
+        if c == b'\'' {
+            at_stmt_start = false;
+            i += 1;
+            while i < n {
+                if b[i] == b'\'' {
+                    if i + 1 < n && b[i + 1] == b'\'' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        // Double-quoted identifier "..." with "" escapes
+        if c == b'"' {
+            at_stmt_start = false;
+            i += 1;
+            while i < n {
+                if b[i] == b'"' {
+                    if i + 1 < n && b[i + 1] == b'"' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        // Strict PostgreSQL dollar-quoted strings $$...$$ or $tag$...$tag$
+        if c == b'$' {
+            let mut j = i + 1;
+            let valid_tag = if j < n && b[j] == b'$' {
+                true
+            } else if j < n && (b[j].is_ascii_alphabetic() || b[j] == b'_') {
+                j += 1;
+                while j < n && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                    j += 1;
+                }
+                j < n && b[j] == b'$'
+            } else {
+                false
+            };
+            if valid_tag {
+                at_stmt_start = false;
+                let delim = &b[i..=j];
+                let delim_len = delim.len();
+                let search_start = j + 1;
+                if let Some(pos) = b[search_start..]
+                    .windows(delim_len)
+                    .position(|w| w == delim)
+                {
+                    i = search_start + pos + delim_len;
+                    continue;
+                }
+                return false;
+            }
+            at_stmt_start = false;
+            i += 1;
+            continue;
+        }
+
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+
+        match c {
+            b'(' => {
+                if depth == 0
+                    && at_stmt_start
+                    && !in_values_clause
+                    && last_dml_keyword.is_none()
+                    && peek_parenthesized_row_keyword(&b[i..])
+                {
+                    return true;
+                }
+                at_stmt_start = false;
+                depth += 1;
+                i += 1;
+                continue;
+            }
+            b')' => {
+                at_stmt_start = false;
+                depth = depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            b';' => {
+                at_stmt_start = true;
+                last_dml_keyword = None;
+                in_values_clause = false;
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+
+        if depth == 0 && (c.is_ascii_alphabetic() || c == b'_') {
+            let mut j = i + 1;
+            while j < n && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                j += 1;
+            }
+            let word = &b[i..j];
+            at_stmt_start = false;
+
+            if word.eq_ignore_ascii_case(b"returning")
+                || word.eq_ignore_ascii_case(b"select")
+                || word.eq_ignore_ascii_case(b"show")
+                || word.eq_ignore_ascii_case(b"explain")
+                || word.eq_ignore_ascii_case(b"fetch")
+            {
+                return true;
+            }
+            if word.eq_ignore_ascii_case(b"values") {
+                if last_dml_keyword != Some("insert") {
+                    return true;
+                }
+                last_dml_keyword = None;
+                in_values_clause = true;
+            } else if word.eq_ignore_ascii_case(b"table") {
+                if last_dml_keyword != Some("other") {
+                    return true;
+                }
+                last_dml_keyword = None;
+            } else if word.eq_ignore_ascii_case(b"insert") {
+                last_dml_keyword = Some("insert");
+            } else if word.eq_ignore_ascii_case(b"update")
+                || word.eq_ignore_ascii_case(b"delete")
+                || word.eq_ignore_ascii_case(b"create")
+                || word.eq_ignore_ascii_case(b"drop")
+                || word.eq_ignore_ascii_case(b"alter")
+                || word.eq_ignore_ascii_case(b"truncate")
+            {
+                last_dml_keyword = Some("other");
+            } else if word.eq_ignore_ascii_case(b"with") {
+                last_dml_keyword = None;
+            }
+
+            i = j;
+            continue;
+        }
+
+        at_stmt_start = false;
+        i += 1;
+    }
+
+    false
+}
+
+/// Peek past leading `(` and whitespace/comments to see if a top-level
+/// parenthesized statement begins with a row-returning keyword.
+fn peek_parenthesized_row_keyword(b: &[u8]) -> bool {
+    let n = b.len();
+    let mut i = 0;
+    while i < n {
+        if b[i] == b'(' || b[i].is_ascii_whitespace() {
+            i += 1;
+        } else if b[i] == b'/' && i + 1 < n && b[i + 1] == b'*' {
+            let mut depth: usize = 1;
+            i += 2;
+            while i < n && depth > 0 {
+                if b[i] == b'/' && i + 1 < n && b[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if b[i] == b'*' && i + 1 < n && b[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        } else if b[i] == b'-' && i + 1 < n && b[i + 1] == b'-' {
+            i += 2;
+            while i < n && b[i] != b'\n' && b[i] != b'\r' {
+                i += 1;
+            }
+        } else {
+            break;
+        }
+    }
+    if i >= n || !(b[i].is_ascii_alphabetic() || b[i] == b'_') {
+        return false;
+    }
+    let mut j = i + 1;
+    while j < n && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+        j += 1;
+    }
+    let word = &b[i..j];
+    word.eq_ignore_ascii_case(b"select")
+        || word.eq_ignore_ascii_case(b"values")
+        || word.eq_ignore_ascii_case(b"table")
+        || word.eq_ignore_ascii_case(b"show")
+        || word.eq_ignore_ascii_case(b"explain")
+        || word.eq_ignore_ascii_case(b"fetch")
 }
 
 /// One flushed batch: the statement plus one 3-column row per event.
@@ -452,42 +762,19 @@ fn install_pg_tls_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
-/// Root store for driver TLS: the OS system trust store. Fail closed
-/// when nothing trusted anything: no bundled fallback, so an
-/// unreachable system store denies the connection instead of silently
-/// trusting a stale list.
-fn pg_root_store() -> Result<rustls::RootCertStore> {
-    let mut store = rustls::RootCertStore::empty();
-    let native = rustls_native_certs::load_native_certs();
-    for cert in native.certs {
-        let _ = store.add(cert);
-    }
-    if !native.errors.is_empty() {
-        tracing::warn!(
-            errors = native.errors.len(),
-            "postgres system trust store reported load errors"
-        );
-    }
-    if store.is_empty() {
-        return Err(ConnectorError::Connection(
-            "postgres TLS trust store is empty: system store unreadable".into(),
-        ));
-    }
-    Ok(store)
-}
-
-/// TLS connector for the `tokio-postgres` driver built from the system
-/// trust store.
-fn pg_tls_connector() -> Result<tokio_postgres_rustls::MakeRustlsConnect> {
+/// TLS connector for the `tokio-postgres` driver built from `cloud_tls`.
+fn pg_tls_connector(
+    tls_opts: Option<&crate::cloud_tls::TlsClientOptions>,
+) -> Result<tokio_postgres_rustls::MakeRustlsConnect> {
     install_pg_tls_provider();
-    let roots = pg_root_store()?;
-    let tls =
-        rustls::ClientConfig::builder_with_provider(crate::cloud_tls::default_crypto_provider())
-            .with_safe_default_protocol_versions()
-            .map_err(|e| ConnectorError::Dispatch(format!("TLS setup failed: {e}")))?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-    Ok(tokio_postgres_rustls::MakeRustlsConnect::new(tls))
+    let default_opts = crate::cloud_tls::TlsClientOptions {
+        enable: true,
+        ..Default::default()
+    };
+    let tls = tls_opts.unwrap_or(&default_opts).build_client_config()?;
+    Ok(tokio_postgres_rustls::MakeRustlsConnect::new(
+        std::sync::Arc::unwrap_or_clone(tls),
+    ))
 }
 
 /// Decode one buffered row column as TEXT for the driver. The payload
@@ -658,6 +945,7 @@ impl tokio_postgres::types::ToSql for PgPayloadParam {
 pub struct DriverPgTransport {
     pg_config: tokio_postgres::Config,
     use_tls: bool,
+    tls: Option<crate::cloud_tls::TlsClientOptions>,
     pool: Vec<AsyncMutex<Option<tokio_postgres::Client>>>,
     cursor: AtomicU64,
 }
@@ -674,6 +962,7 @@ pub struct PgConnectionSettings {
     pub password: String,
     pub database: String,
     pub use_tls: bool,
+    pub tls: Option<crate::cloud_tls::TlsClientOptions>,
 }
 
 impl DriverPgTransport {
@@ -692,6 +981,7 @@ impl DriverPgTransport {
                 password,
                 database,
                 use_tls,
+                tls: None,
             },
             pool_size,
         )
@@ -707,6 +997,9 @@ impl DriverPgTransport {
                 "postgres pool_size must be >= 1".to_string(),
             ));
         }
+        if let Some(t) = settings.tls.as_ref().filter(|t| t.enable) {
+            t.build_client_config()?;
+        }
         Ok(Self {
             pg_config: pg_connect_config(
                 &settings.host,
@@ -716,6 +1009,7 @@ impl DriverPgTransport {
                 &settings.database,
             ),
             use_tls: settings.use_tls,
+            tls: settings.tls,
             pool: (0..pool_size).map(|_| AsyncMutex::new(None)).collect(),
             cursor: AtomicU64::new(0),
         })
@@ -758,14 +1052,16 @@ impl DriverPgTransport {
         Ok(Self {
             pg_config: pg_connect_config(host, port, &user, password, database),
             use_tls,
+            tls: None,
             pool: (0..pool_size).map(|_| AsyncMutex::new(None)).collect(),
             cursor: AtomicU64::new(0),
         })
     }
 
     async fn dial(&self) -> Result<tokio_postgres::Client> {
-        if self.use_tls {
-            let tls = pg_tls_connector()?;
+        let effective_tls = self.tls.as_ref().filter(|t| t.enable);
+        if self.use_tls || effective_tls.is_some() {
+            let tls = pg_tls_connector(effective_tls)?;
             let connect = self.pg_config.connect(tls);
             let (client, connection) = tokio::time::timeout(PG_DRIVER_CONNECT_TIMEOUT, connect)
                 .await
@@ -1573,7 +1869,7 @@ mod tests {
         let cfg = pg_connect_config(&host, port, &user, &password, &database);
         let connect = async {
             if use_tls {
-                let tls = pg_tls_connector().expect("qual tls connector");
+                let tls = pg_tls_connector(None).expect("qual tls connector");
                 let (client, connection) = cfg.connect(tls).await.expect("qual tls connect");
                 tokio::spawn(async move {
                     if let Err(e) = connection.await {
@@ -1863,5 +2159,55 @@ mod tests {
             "qual done: rows={} table={table} cleaned table",
             2 * ROWS_PER_LOGIN + RECOVERY_ROWS
         );
+    }
+
+    #[test]
+    fn test_is_row_returning_sql() {
+        assert!(is_row_returning_sql("SELECT * FROM t"));
+        assert!(is_row_returning_sql("select * from t"));
+        assert!(is_row_returning_sql("  SELECT * FROM t"));
+        assert!(is_row_returning_sql("-- comment\nSELECT * FROM t"));
+        assert!(is_row_returning_sql("/* comment */ SELECT * FROM t"));
+        assert!(!is_row_returning_sql("INSERT INTO t VALUES ($1, $2, $3)"));
+        assert!(!is_row_returning_sql("INSERT INTO t (topic) VALUES ($1)"));
+        assert!(!is_row_returning_sql("UPDATE t SET x = $1 WHERE id = $2"));
+        assert!(!is_row_returning_sql("DELETE FROM t WHERE id = $1"));
+        assert!(!is_row_returning_sql("CREATE TABLE t (id int)"));
+        assert!(!is_row_returning_sql("DROP TABLE t"));
+        assert!(!is_row_returning_sql(""));
+        assert!(!is_row_returning_sql("   "));
+    }
+
+    #[test]
+    fn test_config_validation_rejects_row_returning_sql() {
+        let mut config = test_config();
+        assert!(config.validate().is_ok());
+
+        config.sql_template = "SELECT * FROM sensor_data".to_string();
+        assert!(config.validate().is_err());
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("row"), "unexpected error: {err}");
+
+        config.sql_template = "  select * from t".to_string();
+        assert!(config.validate().is_err());
+
+        config.sql_template = "-- comment\nSELECT id FROM t".to_string();
+        assert!(config.validate().is_err());
+
+        config.sql_template = "INSERT INTO t VALUES ($1, $2, $3)".to_string();
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_validate_batch_sql_public() {
+        assert!(validate_batch_sql("INSERT INTO t VALUES ($1, $2, $3)").is_ok());
+        assert!(validate_batch_sql("UPDATE t SET x = $1").is_ok());
+        assert!(validate_batch_sql("DELETE FROM t WHERE id = $1").is_ok());
+        assert!(validate_batch_sql("CREATE TABLE t (id int)").is_ok());
+        assert!(validate_batch_sql("").is_ok());
+        assert!(validate_batch_sql("SELECT * FROM t").is_err());
+        assert!(validate_batch_sql("  select * from t").is_err());
+        let err = validate_batch_sql("-- comment\nSELECT id FROM t").unwrap_err();
+        assert!(err.to_string().contains("row"), "unexpected error: {err}");
     }
 }

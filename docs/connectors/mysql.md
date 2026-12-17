@@ -38,6 +38,7 @@ Set `kind` to `mysql`. The broker also accepts the alias `mariadb`. It stores th
 | `pool_size` | no | Driver pool size. Default 10. A value of 0 is refused. |
 | `batch_size` | no | Rows per batch. Default 100. A value of 0 is refused. |
 | `batch_timeout_ms` | no | Linger before a stale batch flushes. Default 50. |
+| `ssl` | no | Optional TLS object (`enable`, `verify`, `cacertfile`, `certfile`, `keyfile`). `verify` defaults to `verify_peer`. |
 
 Example:
 
@@ -128,7 +129,6 @@ The broker accepts the fields in this list. The broker does not apply them in th
 
 - `batch_size` (the batch size)
 - `batch_timeout_ms` (the batch wait time)
-- `pool_size` (the connection pool size)
 
 To set batching, use `resource_opts` in the action. The broker applies `resource_opts`.
 

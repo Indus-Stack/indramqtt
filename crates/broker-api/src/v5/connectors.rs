@@ -249,32 +249,7 @@ pub async fn create_connector(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    let conn_type = body
-        .get("type")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-    let id_hint = body
-        .get("id")
-        .or_else(|| body.get("name"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|raw| super::typed::bare_name(raw, conn_type));
-    let state_for_tenant = state.clone();
-    let response = super::rules::create_connector(State(state), Json(body)).await;
-    if response.status().is_success() {
-        if let Some(id) = id_hint {
-            state_for_tenant.connectors.set_tenant(&id, tenant.clone());
-            if tenant != "default" {
-                let _ = state_for_tenant.connectors.persist();
-            }
-            state_for_tenant
-                .engine
-                .connectors()
-                .set_tenant(id, tenant.clone());
-        }
-    }
+    let response = super::rules::create_connector(State(state), tenant.clone(), Json(body)).await;
     rewrite_response_namespace(response, &tenant).await
 }
 
@@ -436,6 +411,25 @@ impl ConnectorStore {
             .get(id)
             .cloned()
             .unwrap_or_else(|| "default".to_string())
+    }
+
+    pub(crate) fn set_ssrf_reader(
+        &self,
+        reader: std::sync::Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync>,
+    ) {
+        *self
+            .ssrf_reader
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(reader);
+    }
+
+    pub(crate) fn ssrf(&self) -> broker_config::SsrfConf {
+        self.ssrf_reader
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .as_ref()
+            .map(|reader| reader())
+            .unwrap_or_default()
     }
 }
 

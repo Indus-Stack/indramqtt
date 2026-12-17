@@ -44,6 +44,8 @@ Action settings:
 | `topic` | yes | Topic template. |
 | `message.key` | no | Partition key template. Absent means a null key. |
 | `partition_strategy` | no | `random` (default) or `key_dispatch`. |
+| `partitions` | no | Optional partition count (`>= 1`). When omitted, the driver queries broker metadata. |
+| `compression` | no | `none` (default), `gzip`, `snappy`, `lz4`, or `zstd`. |
 | `required_acks` | no | `all_isr` (default), `leader_only`, or `none`. |
 | `kafka_headers` | no | One template rendered to a JSON object or array. |
 | `kafka_ext_headers` | no | Array of `{kafka_ext_header_key, kafka_ext_header_value}` templates. |
@@ -103,6 +105,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -113,14 +124,14 @@ def post(body):
     except urllib.error.HTTPError as err:
         return err.code, json.load(err)
 status, created = post({"name": "cf-run-ok", "type": "confluent",
-                        "bootstrap_hosts": "h:9092", "api_key": "k", "api_secret": "s"})
+                        "bootstrap_hosts": "127.0.0.1:9092", "api_key": "k", "api_secret": "s"})
 assert status in (201, 400), (status, created)
 if status == 201:
     assert created.get("type") == "confluent_producer", created
 else:
     assert "feature" in str(created).lower(), created
 status, body = post({"name": "cf-run-bad", "type": "confluent",
-                     "bootstrap_hosts": "h:9092", "api_secret": "s"})
+                     "bootstrap_hosts": "127.0.0.1:9092", "api_secret": "s"})
 assert status == 400 and "api_key" in body["message"], body
 print("ok")
 PY
@@ -253,6 +264,15 @@ python3 - <<'PY'
 import json, os, urllib.request, urllib.error
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def call(method, path, body):
     data = json.dumps(body).encode()
     req = urllib.request.Request(

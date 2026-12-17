@@ -511,6 +511,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
     let fake = Mv03aKafkaFake::start(false).await;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let bootstrap = format!("127.0.0.1:{}", fake.port);
 
     let (status, _) = server
@@ -530,7 +531,17 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
             &token,
         )
         .await;
-    assert_eq!(status, 400, "SASL is refused at the setting's home: {body}");
+    assert_eq!(status, 201, "valid SASL PLAIN is accepted: {body}");
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            json!({"type": "kafka", "name": "mv03a-kafka-bad-sasl",
+                       "bootstrap_hosts": bootstrap,
+                       "authentication": {"mechanism": "gssapi", "username": "u", "password": "p"}}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "unsupported SASL mechanism is refused: {body}");
     assert!(
         body["message"]
             .as_str()
@@ -758,6 +769,7 @@ async fn mv03a_confluent_delivers_through_sasl_to_the_proxy() {
     let fake = Mv03aKafkaFake::start(true).await;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let bootstrap = format!("127.0.0.1:{}", fake.port);
 
     let (status, _) = server

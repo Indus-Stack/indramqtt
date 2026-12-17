@@ -1,9 +1,9 @@
 {
-  "action": "Start the broker with push intent on and read `GET /api/v5/prometheus`.",
-  "config": "[prometheus.push_gateway]\nenable = true\n",
+  "action": "Start the broker with push gateway disabled and read `GET /api/v5/prometheus`.",
+  "config": "[prometheus.push_gateway]\nenable = false\n",
   "item": "prometheus.push_gateway.enable",
   "kind": "setting",
-  "output": "push_enable=true",
+  "output": "push_enable=false",
   "returncode": 0,
   "verified": true
 }

@@ -132,6 +132,151 @@ pub fn default_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
 }
 
 /// Client TLS config with optional mutual authentication and ALPN.
+/// Outbound TLS options for MQTT bridge, source, and Sparkplug B transports.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TlsClientOptions {
+    pub enable: bool,
+    pub verify_peer: bool,
+    pub ca_cert_file: Option<std::path::PathBuf>,
+    pub client_cert_file: Option<std::path::PathBuf>,
+    pub client_key_file: Option<std::path::PathBuf>,
+}
+
+impl Default for TlsClientOptions {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            verify_peer: true,
+            ca_cert_file: None,
+            client_cert_file: None,
+            client_key_file: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct NoVerifyServerCertVerifier(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for NoVerifyServerCertVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+impl TlsClientOptions {
+    /// Validate mTLS pairing and build a rustls client configuration fail-closed.
+    pub fn build_client_config(&self) -> Result<Arc<ClientConfig>> {
+        if self.client_cert_file.is_some() != self.client_key_file.is_some() {
+            return Err(ConnectorError::Dispatch(
+                "TLS client_cert_file and client_key_file must both be set for mTLS".to_string(),
+            ));
+        }
+        let client_cert = match (&self.client_cert_file, &self.client_key_file) {
+            (Some(cert_path), Some(key_path)) => {
+                let cert_pem = std::fs::read_to_string(cert_path).map_err(|e| {
+                    ConnectorError::Dispatch(format!(
+                        "TLS client certificate read failed ({}): {e}",
+                        cert_path.display()
+                    ))
+                })?;
+                let key_pem = std::fs::read_to_string(key_path).map_err(|e| {
+                    ConnectorError::Dispatch(format!(
+                        "TLS client key read failed ({}): {e}",
+                        key_path.display()
+                    ))
+                })?;
+                Some((certs_from_pem(&cert_pem)?, private_key_from_pem(&key_pem)?))
+            }
+            _ => None,
+        };
+        if !self.verify_peer {
+            let provider = default_crypto_provider();
+            let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
+                .with_safe_default_protocol_versions()
+                .map_err(|e| {
+                    ConnectorError::Dispatch(format!("TLS protocol version setup failed: {e}"))
+                })?
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(NoVerifyServerCertVerifier(provider)));
+            let config = match client_cert {
+                Some((chain, key)) => builder.with_client_auth_cert(chain, key).map_err(|e| {
+                    ConnectorError::Dispatch(format!("TLS client identity rejected: {e}"))
+                })?,
+                None => builder.with_no_client_auth(),
+            };
+            return Ok(Arc::new(config));
+        }
+        let ca_pem = match &self.ca_cert_file {
+            Some(ca_path) => Some(std::fs::read_to_string(ca_path).map_err(|e| {
+                ConnectorError::Dispatch(format!(
+                    "TLS CA certificate read failed ({}): {e}",
+                    ca_path.display()
+                ))
+            })?),
+            None => None,
+        };
+        let roots = root_store_with(ca_pem.as_deref())?;
+        client_config(roots, client_cert, &[])
+    }
+
+    /// Reject partial mTLS cert/key pairs when TLS is enabled.
+    pub fn validate_opt_mtls(tls: Option<&Self>) -> Result<()> {
+        if tls.is_some_and(|t| {
+            t.enable && t.client_cert_file.is_some() != t.client_key_file.is_some()
+        }) {
+            return Err(ConnectorError::Dispatch(
+                "TLS client_cert_file and client_key_file must both be set for mTLS".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Return `(verify_peer, ca_cert_path, client_cert_and_key_paths)` as strings.
+    pub fn file_paths(&self) -> (bool, Option<String>, Option<(String, String)>) {
+        let ca = self
+            .ca_cert_file
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
+        let client = match (&self.client_cert_file, &self.client_key_file) {
+            (Some(c), Some(k)) => Some((
+                c.to_string_lossy().into_owned(),
+                k.to_string_lossy().into_owned(),
+            )),
+            _ => None,
+        };
+        (self.verify_peer, ca, client)
+    }
+}
+
 pub fn client_config(
     roots: RootCertStore,
     client_cert: Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>,
@@ -152,6 +297,31 @@ pub fn client_config(
     };
     config.alpn_protocols = alpn.iter().map(|p| p.as_bytes().to_vec()).collect();
     Ok(Arc::new(config))
+}
+
+/// Map [`TlsClientOptions`] into `mysql_async::SslOpts`.
+pub fn build_mysql_ssl_opts(tls: &TlsClientOptions) -> Result<mysql_async::SslOpts> {
+    if tls.client_cert_file.is_some() != tls.client_key_file.is_some() {
+        return Err(ConnectorError::Dispatch(
+            "mysql mTLS requires both certfile and keyfile".into(),
+        ));
+    }
+    let mut opts = mysql_async::SslOpts::default();
+    if !tls.verify_peer {
+        opts = opts
+            .with_danger_accept_invalid_certs(true)
+            .with_danger_skip_domain_validation(true);
+    }
+    if let Some(ca) = &tls.ca_cert_file {
+        opts = opts.with_root_certs(vec![ca.clone().into()]);
+    }
+    if let (Some(cert), Some(key)) = (&tls.client_cert_file, &tls.client_key_file) {
+        opts = opts.with_client_identity(Some(mysql_async::ClientIdentity::new(
+            cert.clone().into(),
+            key.clone().into(),
+        )));
+    }
+    Ok(opts)
 }
 
 /// Dial TCP with a connect timeout, then complete the TLS handshake

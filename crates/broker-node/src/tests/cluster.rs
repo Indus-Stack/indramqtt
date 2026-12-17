@@ -76,16 +76,55 @@ async fn cluster_forwards_publish_to_subscribed_node() {
     }
 }
 
-/// Background tasks start without work on one node.
+/// Background tasks start without a cluster plane and drain delayed wills.
 ///
-/// Calls the production entry with no cluster plane. Returns at
-/// once and spawns nothing. The cross-node test above proves the
-/// clustered pump path through the broker.
-#[test]
-fn background_tasks_start_without_cluster() {
+/// Calls `start_background_tasks` with no cluster plane and proves
+/// `will_delay::spawn` publishes a `delay_secs: 0` retained will into
+/// `shared.retained`.
+#[tokio::test]
+async fn background_tasks_start_without_cluster() {
     let shared = Shared::new();
     assert!(shared.cluster.is_none());
     start_background_tasks(&shared);
+
+    let (sess, _) = shared.sessions.get_or_create("bg-will-client", false);
+    let topic = Topic::new("bg/will/test").expect("valid topic");
+    let will = broker_session::StoredWill {
+        tenant: "default".to_string(),
+        topic: topic.clone(),
+        qos: QoS::AtMostOnce,
+        retain: true,
+        payload: Bytes::from_static(b"offline"),
+        will_delay_interval: 0,
+        payload_format: 0,
+        message_expiry: None,
+        content_type: None,
+        response_topic: None,
+        correlation_data: None,
+        user_properties: Vec::new(),
+    };
+    let evicted =
+        shared
+            .will_delay
+            .schedule(sess, "default".to_string(), None, None, None, will, 0);
+    assert!(evicted.is_none());
+
+    for _ in 0..200 {
+        if shared.will_delay.len() == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(shared.will_delay.len(), 0);
+
+    let retained = shared
+        .retained
+        .get_retained(&topic)
+        .await
+        .expect("retained lookup succeeds")
+        .expect("retained will published");
+    assert_eq!(retained.payload, Bytes::from_static(b"offline"));
+    assert!(shared.cluster.is_none());
 }
 
 #[tokio::test]

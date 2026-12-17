@@ -17,13 +17,13 @@
 //!   CREATE TABLE mqtt_acls(username TEXT NOT NULL, topic TEXT NOT NULL,
 //!                          action TEXT NOT NULL, allow BOOLEAN NOT NULL);
 //!   ```
-//!   `password_hash` is lowercase hex SHA-256 of the password (the same
-//!   verifier form [`crate::MemoryAuth`] persists). Credential lookup is
+//!   `password_hash` defaults to a `bcrypt` PHC string (`$2a$`/`$2b$`/`$2y$`),
+//!   while legacy lowercase hex SHA-256 verifiers continue to verify. Credential lookup is
 //!   `SELECT password_hash FROM mqtt_users WHERE username = $1` (`?` on
 //!   MySQL); ACL lookup is
 //!   `SELECT topic, action, allow FROM mqtt_acls WHERE username = $1`.
 //! - Redis:
-//!   - `SET mqtt:user:<username> <hex-sha256>` (STRING): the verifier.
+//!   - `SET mqtt:user:<username> <bcrypt-or-hex-sha256>` (STRING): the verifier.
 //!   - `HSET mqtt:acls:<username> "<action>|<topic>" "1"` (HASH, `"0"`
 //!     denies): the allow-list. `GET` plus `HGETALL` read them; commands
 //!     are driver-parameterized (RESP bulk strings, no query language).
@@ -49,8 +49,8 @@
 //! - `mysql_async` 0.36 minimal-rust (MIT/Apache-2.0): MySQL wire protocol.
 //! - `redis` 0.27 (MIT, `tokio-comp`): RESP.
 //! - `mongodb` 3 (Apache-2.0): OP_MSG plus SCRAM.
-//!   No SQL, RESP frame or document is hand-rolled and no password hash is
-//!   hand-computed beyond SHA-256 hex (the pre-existing verifier form).
+//!   No SQL, RESP frame or document is hand-rolled; password hashing uses the
+//!   maintained `bcrypt` crate by default and SHA-256 hex for legacy verifiers.
 
 use crate::{AclAction, AuthError, Authenticator, Authorizer, Result};
 use async_trait::async_trait;
@@ -87,6 +87,14 @@ fn default_cache_max_entries() -> usize {
 fn default_cache_ttl_secs() -> u64 {
     60
 }
+
+/// Default database password-hashing algorithm (`"bcrypt"`).
+fn default_dbauth_password_hash() -> String {
+    DEFAULT_DBAUTH_PASSWORD_HASH.to_string()
+}
+
+/// Default database password-hashing algorithm (`"bcrypt"`).
+pub const DEFAULT_DBAUTH_PASSWORD_HASH: &str = "bcrypt";
 
 /// Bound on concurrent database operations per source (default 8:
 /// enough for CONNECT bursts, small enough to never overwhelm the
@@ -135,8 +143,7 @@ fn clamp_cache_ttl_secs(s: u64) -> Duration {
     Duration::from_secs(s.clamp(1, 3_600))
 }
 
-/// Lowercase hex SHA-256 of a password (the verifier form stored in
-/// every source; matches the in-memory store's persisted form).
+/// Lowercase hex SHA-256 of a password (legacy verifier form).
 pub fn hash_password_hex(password: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = Sha256::digest(password);
@@ -146,6 +153,55 @@ pub fn hash_password_hex(password: &[u8]) -> String {
         out.push(HEX[(byte & 0x0F) as usize] as char);
     }
     out
+}
+
+/// Hash a password for database storage using the configured algorithm
+/// (`"bcrypt"` by default, or `"sha256"`).
+fn hash_db_password(password: &[u8], algorithm: &str) -> std::result::Result<String, String> {
+    match algorithm {
+        "sha256" => {
+            if password.len() > crate::MAX_PASSWORD_BYTES {
+                return Err(format!(
+                    "password exceeds {} bytes",
+                    crate::MAX_PASSWORD_BYTES
+                ));
+            }
+            Ok(hash_password_hex(password))
+        }
+        "bcrypt" => {
+            if password.len() > crate::MAX_BCRYPT_PASSWORD_BYTES {
+                return Err(format!(
+                    "password exceeds {} bytes for bcrypt",
+                    crate::MAX_BCRYPT_PASSWORD_BYTES
+                ));
+            }
+            let password_str = std::str::from_utf8(password)
+                .map_err(|_| "bcrypt requires a UTF-8 password".to_string())?;
+            bcrypt::hash(password_str, crate::DEFAULT_BCRYPT_COST)
+                .map_err(|e| format!("bcrypt hash failed: {e}"))
+        }
+        other => Err(format!(
+            "unsupported database password hash algorithm: {other:?}"
+        )),
+    }
+}
+
+/// Verify a plaintext password against a stored database verifier
+/// (`bcrypt` PHC string or legacy 64-char hex SHA-256).
+fn verify_db_password(password: &[u8], stored: &str) -> bool {
+    if stored.starts_with("$2a$") || stored.starts_with("$2b$") || stored.starts_with("$2y$") {
+        let Some(password_str) = std::str::from_utf8(password)
+            .ok()
+            .filter(|s| s.len() <= crate::MAX_BCRYPT_PASSWORD_BYTES)
+        else {
+            return false;
+        };
+        return bcrypt::verify(password_str, stored).unwrap_or(false);
+    }
+    if stored.len() == 64 && stored.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return stored.eq_ignore_ascii_case(&hash_password_hex(password));
+    }
+    false
 }
 
 /// One ACL row as read from any source.
@@ -273,6 +329,8 @@ pub struct DbSourceSettings {
     pub cache_max_entries: usize,
     #[serde(default = "default_cache_ttl_secs")]
     pub cache_ttl_secs: u64,
+    #[serde(default = "default_dbauth_password_hash")]
+    pub password_hash: String,
 }
 
 impl Default for DbSourceSettings {
@@ -283,6 +341,7 @@ impl Default for DbSourceSettings {
             read_timeout_ms: DEFAULT_READ_TIMEOUT_MS,
             cache_max_entries: DEFAULT_CACHE_MAX_ENTRIES,
             cache_ttl_secs: DEFAULT_CACHE_TTL_SECS,
+            password_hash: default_dbauth_password_hash(),
         }
     }
 }
@@ -477,7 +536,7 @@ impl PostgresAuth {
             return Err(Self::fail_closed("client"));
         }
         if let Some(cached) = self.auth_cache.lock().get(username) {
-            if cached == hash_password_hex(password) {
+            if verify_db_password(password, &cached) {
                 return Ok(());
             }
             return Err(Self::fail_closed("client"));
@@ -492,7 +551,7 @@ impl PostgresAuth {
         self.auth_cache
             .lock()
             .put(username.to_string(), stored.clone());
-        if stored == hash_password_hex(password) {
+        if verify_db_password(password, &stored) {
             Ok(())
         } else {
             Err(Self::fail_closed("client"))
@@ -532,7 +591,7 @@ impl PostgresAuth {
     ) -> std::result::Result<(), String> {
         let client = self.connect_client().await?;
         let timeout = self.config.settings.read_timeout();
-        let hash = hash_password_hex(password);
+        let hash = hash_db_password(password, &self.config.settings.password_hash)?;
         tokio::time::timeout(
             timeout,
             client.execute(
@@ -820,7 +879,7 @@ impl MysqlAuth {
             return Err(Self::fail_closed("client"));
         }
         if let Some(cached) = self.auth_cache.lock().get(username) {
-            if cached == hash_password_hex(password) {
+            if verify_db_password(password, &cached) {
                 return Ok(());
             }
             return Err(Self::fail_closed("client"));
@@ -835,7 +894,7 @@ impl MysqlAuth {
         self.auth_cache
             .lock()
             .put(username.to_string(), stored.clone());
-        if stored == hash_password_hex(password) {
+        if verify_db_password(password, &stored) {
             Ok(())
         } else {
             Err(Self::fail_closed("client"))
@@ -877,7 +936,7 @@ impl MysqlAuth {
                 .await
                 .map_err(|_| "connect timed out".to_string())?
                 .map_err(|e| format!("connect failed: {e}"))?;
-        let hash = hash_password_hex(password);
+        let hash = hash_db_password(password, &self.config.settings.password_hash)?;
         tokio::time::timeout(
             self.config.settings.read_timeout(),
             conn.exec_drop(
@@ -1184,7 +1243,7 @@ impl RedisAuth {
             return Err(Self::fail_closed("client"));
         }
         if let Some(cached) = self.auth_cache.lock().get(username) {
-            if cached == hash_password_hex(password) {
+            if verify_db_password(password, &cached) {
                 return Ok(());
             }
             return Err(Self::fail_closed("client"));
@@ -1199,7 +1258,7 @@ impl RedisAuth {
         self.auth_cache
             .lock()
             .put(username.to_string(), stored.clone());
-        if stored == hash_password_hex(password) {
+        if verify_db_password(password, &stored) {
             Ok(())
         } else {
             Err(Self::fail_closed("client"))
@@ -1214,7 +1273,7 @@ impl RedisAuth {
     ) -> std::result::Result<(), String> {
         use redis::AsyncCommands;
         let mut conn = self.connection().await?;
-        let hash = hash_password_hex(password);
+        let hash = hash_db_password(password, &self.config.settings.password_hash)?;
         tokio::time::timeout(
             self.config.settings.read_timeout(),
             conn.set::<_, _, ()>(Self::user_key(username), hash),
@@ -1551,7 +1610,7 @@ impl MongoAuth {
             return Err(Self::fail_closed("client"));
         }
         if let Some(cached) = self.auth_cache.lock().get(username) {
-            if cached == hash_password_hex(password) {
+            if verify_db_password(password, &cached) {
                 return Ok(());
             }
             return Err(Self::fail_closed("client"));
@@ -1566,7 +1625,7 @@ impl MongoAuth {
         self.auth_cache
             .lock()
             .put(username.to_string(), stored.clone());
-        if stored == hash_password_hex(password) {
+        if verify_db_password(password, &stored) {
             Ok(())
         } else {
             Err(Self::fail_closed("client"))
@@ -1582,7 +1641,7 @@ impl MongoAuth {
         let client = self.client().await?;
         let db = client.database(&Self::database_name(&self.config.url));
         let users: mongodb::Collection<mongodb::bson::Document> = db.collection("mqtt_users");
-        let hash = hash_password_hex(password);
+        let hash = hash_db_password(password, &self.config.settings.password_hash)?;
         let timeout = self.config.settings.read_timeout();
         tokio::time::timeout(
             timeout,
@@ -1799,12 +1858,17 @@ impl std::fmt::Debug for DbAuthSet {
 
 impl DbAuthSet {
     pub fn new(config: &DbAuthSetConfig) -> Self {
+        Self::new_with_password_hash(config, DEFAULT_DBAUTH_PASSWORD_HASH)
+    }
+
+    pub fn new_with_password_hash(config: &DbAuthSetConfig, password_hash: &str) -> Self {
         let settings = DbSourceSettings {
             pool_size: config.pool_size,
             connect_timeout_ms: config.connect_timeout_ms,
             read_timeout_ms: config.read_timeout_ms,
             cache_max_entries: config.cache_max_entries,
             cache_ttl_secs: config.cache_ttl_secs,
+            password_hash: password_hash.to_string(),
         };
         let postgres = (!config.postgres_url.trim().is_empty()).then(|| {
             Arc::new(PostgresAuth::new(PostgresAuthConfig {
@@ -2072,6 +2136,45 @@ mod tests {
     }
 
     #[test]
+    fn db_password_hash_defaults_bcrypt_enforces_72_byte_limit_and_fails_closed() {
+        assert_eq!(DbSourceSettings::default().password_hash, "bcrypt");
+
+        let bcrypt_hash = hash_db_password(b"s3cret-pass", "bcrypt").expect("bcrypt hash");
+        assert!(
+            bcrypt_hash.starts_with("$2"),
+            "expected bcrypt PHC: {bcrypt_hash}"
+        );
+        assert!(verify_db_password(b"s3cret-pass", &bcrypt_hash));
+        assert!(!verify_db_password(b"wrong-pass", &bcrypt_hash));
+
+        // Legacy SHA-256 still hashes when explicitly requested and verifies.
+        let sha_hash = hash_db_password(b"legacy-pass", "sha256").expect("sha256 hash");
+        assert_eq!(sha_hash.len(), 64);
+        assert!(verify_db_password(b"legacy-pass", &sha_hash));
+        assert!(!verify_db_password(b"other", &sha_hash));
+
+        // 72-byte limit enforced on both hash and verify (no silent truncation).
+        let exact_72 = vec![b'a'; crate::MAX_BCRYPT_PASSWORD_BYTES];
+        let hash_72 = hash_db_password(&exact_72, "bcrypt").expect("72-byte password hashes");
+        assert!(verify_db_password(&exact_72, &hash_72));
+
+        let mut over_72 = exact_72.clone();
+        over_72.push(b'b');
+        assert!(
+            hash_db_password(&over_72, "bcrypt").is_err(),
+            "73-byte password must be rejected for bcrypt"
+        );
+        assert!(
+            !verify_db_password(&over_72, &hash_72),
+            "73-byte password sharing 72-byte prefix must fail closed"
+        );
+
+        // Unknown algorithm fails closed.
+        assert!(hash_db_password(b"secret", "md5").is_err());
+        assert!(hash_db_password(b"secret", "").is_err());
+    }
+
+    #[test]
     fn cache_expires_and_evicts_oldest() {
         // Eviction uses a long TTL. Reason: wall-clock expiry must not
         // race the eviction asserts when the host stalls scheduling.
@@ -2111,6 +2214,7 @@ mod tests {
                 read_timeout_ms: 5_000,
                 cache_max_entries: 16,
                 cache_ttl_secs: 1,
+                password_hash: default_dbauth_password_hash(),
             },
         });
         auth.ensure_schema()
@@ -2210,6 +2314,7 @@ mod tests {
             read_timeout_ms: 500,
             cache_max_entries: 16,
             cache_ttl_secs: 60,
+            password_hash: default_dbauth_password_hash(),
         }
     }
 
@@ -2306,6 +2411,7 @@ mod tests {
             read_timeout_ms: 5_000,
             cache_max_entries: 128,
             cache_ttl_secs: 60,
+            password_hash: default_dbauth_password_hash(),
         }
     }
 

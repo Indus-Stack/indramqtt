@@ -129,6 +129,7 @@ fn downlink_offline_eviction_counts_drop_only() {
             publish_at_ms: None,
             message_expiry_interval: None,
             v5_props: broker_storage::StoredV5Props::default(),
+            shared_group: None,
         });
     }
     assert_eq!(session.offline_len(), MAX_OFFLINE_QUEUE);
@@ -758,7 +759,7 @@ fn v5_failure_reason_strings_and_user_echo() {
     let v5 = crate::v5_props::failure_binding_v5(
         &req,
         0x86,
-        SERVER_V5_RECEIVE_MAXIMUM,
+        u16::MAX,
         broker_session::DEFAULT_MAX_PACKET_SIZE,
         0,
     );
@@ -1005,11 +1006,9 @@ async fn subscribe_invalid_filter_gets_0x80_without_registering() {
     );
 
     let (reply, retained) = apply_subscribe(&frame, &shared).await;
-    let reply = reply.expect("subscribe replies");
+    let reply = reply.expect("invalid topic filter closes connection");
     assert!(retained.is_empty());
-    assert_eq!(reply.header.opcode, OpCode::SubAckOut);
-    assert_eq!(&reply.metadata[0..2], &9u16.to_be_bytes());
-    assert_eq!(&reply.metadata[2..], &[0x80u8]);
+    assert_eq!(reply.header.opcode, OpCode::ConnClose);
 
     let matches = shared.router.matches(&Topic::new("sport/x").unwrap());
     assert!(matches.is_empty());
@@ -1340,39 +1339,41 @@ async fn subscribe_v5_retain_handling_variants() {
     );
 }
 
-/// X1-03: malformed options fail only the affected filter with 0x8F.
-/// One filter carries a reserved-bit options byte, the other is
-/// valid; the valid grant registers while the bad one reports 0x8F.
+/// MQTT 5.0 [MQTT-3.8.3-5] / §3.8.3.1: reserved SUBSCRIBE option bits close
+/// the connection with 0x81 (Malformed Packet) and Retain Handling = 3 closes
+/// with 0x82 (Protocol Error).
 #[tokio::test]
 async fn subscribe_v5_malformed_opts_fail_only_filter() {
     let shared = test_shared();
-    // Bind through the production entry before subscribing.
     let bind_meta = encode_bind_meta("v5-mixed", true, 60);
     let bind_reply = apply_bind(&bind_frame(21, 1, bind_meta), &shared)
         .await
         .expect("bind replies");
     let (_, _, bind_rc) = decode_session_binding_meta(&bind_reply.metadata);
     assert_eq!(bind_rc, 0);
-    let bad_opts = 0xC1u8; // reserved bits set (plus QoS 1).
-    let good_opts =
-        broker_router::Subscription::encode_options_byte(QoS::AtMostOnce, false, false, 0);
-    let frame = subscribe_frame(
+    let reserved_frame = subscribe_frame(
         21,
         4,
-        encode_subscribe_meta_v5(
-            7,
-            "v5-mixed",
-            &[("good/topic", good_opts, 0), ("bad/topic", bad_opts, 0)],
-        ),
+        encode_subscribe_meta_v5(7, "v5-mixed", &[("bad/topic", 0xC1u8, 0)]),
     );
-    let (reply, _) = apply_subscribe(&frame, &shared).await;
-    let reply = reply.expect("subscribe replies");
-    assert_eq!(&reply.metadata[0..2], &7u16.to_be_bytes());
-    assert_eq!(&reply.metadata[2..], &[0u8, V5_SUBACK_FILTER_INVALID]);
-    let matches = shared.router.matches(&Topic::new("good/topic").unwrap());
-    assert_eq!(matches.len(), 1);
-    let bad = shared.router.matches(&Topic::new("bad/topic").unwrap());
-    assert!(bad.is_empty());
+    let (reply, _) = apply_subscribe(&reserved_frame, &shared).await;
+    let reply = reply.expect("reserved bits produce ConnClose");
+    assert_eq!(reply.header.opcode, OpCode::ConnClose);
+    assert_eq!(reply.metadata.as_ref(), &[0x81u8]);
+
+    let rh3_frame = subscribe_frame(
+        21,
+        5,
+        encode_subscribe_meta_v5(8, "v5-mixed", &[("bad/rh3", 0x30u8, 0)]),
+    );
+    let (reply, _) = apply_subscribe(&rh3_frame, &shared).await;
+    let reply = reply.expect("retain handling 3 produces ConnClose");
+    assert_eq!(reply.header.opcode, OpCode::ConnClose);
+    assert_eq!(reply.metadata.as_ref(), &[0x82u8]);
+    assert!(shared
+        .router
+        .matches(&Topic::new("bad/topic").unwrap())
+        .is_empty());
 }
 
 /// X1-03: the delivery carries the subscription identifier. A v5

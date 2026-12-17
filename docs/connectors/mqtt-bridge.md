@@ -22,7 +22,7 @@ flowchart LR
 
 - Run the remote broker. Note its address.
 - Pick a topic namespace the local rules do not select, so the bridge cannot loop.
-- This kind ships in the default build. Plain TCP only: an `mqtts://` address fails closed with a clear error.
+- This kind ships in the default build. It supports plain TCP (`mqtt://`) and TLS (`mqtts://`) with custom CA and optional mTLS client certificates.
 
 ## Settings
 
@@ -39,6 +39,7 @@ Connector settings:
 | `proto_ver` | no | `v3`, `v4` (default), or `v5`. `v5` uses MQTT 5.0 framing. |
 | `keepalive` | no | Keep-alive seconds or a duration such as `60s`. Default 60. |
 | `clean_start` | no | Default true. |
+| `ssl` | no | Optional TLS object with `enable` (boolean), `verify` (`verify_peer` or `verify_none`), `cacertfile`, `certfile`, and `keyfile` (supports `file:` and `env:` references). |
 
 Action settings:
 
@@ -101,6 +102,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -128,7 +138,7 @@ ok
 
 - A bridged message is not bridged back: the remote topic must stay outside the local rule filter.
 - A `qos` outside 0-2 is refused with 400.
-- `mqtts://` addresses fail closed until a TLS backend lands. Use plain TCP today.
+- Use `mqtts://` or `ssl.enable: true` to connect over TLS (`tokio-rustls`). Set `ssl.cacertfile` for a custom CA, and set both `ssl.certfile` and `ssl.keyfile` for mTLS.
 - An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Other names
@@ -164,7 +174,7 @@ flowchart LR
 
 - Run the remote broker. Note its address.
 - Pick a client id with `${timestamp}` or `${seq}` when several bridges share one broker.
-- This kind ships in the default build with no feature flag. Plain TCP only: an `mqtts://` address fails closed with a clear error.
+- This kind ships in the default build with no feature flag. It supports `mqtt://` and `mqtts://` with `ssl` options.
 
 ### Settings
 
@@ -237,6 +247,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 body = json.dumps({"id": "bridge-1", "kind": "mqtt_bridge",
                    "config": {"broker_address": "mqtt://127.0.0.1:1883",
                               "client_id": "indra-bridge-test",
@@ -263,7 +282,7 @@ mqtt_bridge
 - An unknown, unclosed, or empty template variable is refused with 400.
 - A remapped topic with `+` or `#`, or an empty remapped topic, is refused.
 - A `qos_override` above 2 is refused with 400. A `max_batch_size` of 0 is refused with 400.
-- `mqtts://` addresses fail closed with a clear error. Use plain TCP today or terminate TLS in a sidecar proxy.
+- Conflicting `mqtt://` with `ssl.enable: true`, `mqtts://` with `ssl.enable: false`, or half-configured mTLS (`certfile` without `keyfile`) returns HTTP `400 BAD_REQUEST`.
 - QoS 1 and QoS 2 use packet ids 1 through 65535. The ids cycle and never read as 0. QoS 0 uses no packet id.
 - The driver request channel holds at most 10000 entries. The wire inflight window holds at most 65535. Both clamp to their ceiling when the sink runs unbounded.
 - A row past `max_inflight` fails with an inflight-limit error. A slow remote broker never stalls publishers.

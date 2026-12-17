@@ -120,7 +120,7 @@ async fn test_list_event_sources() {
     let engine = create_test_engine();
     let sources = engine.list_event_sources();
 
-    assert_eq!(sources.len(), 10, "should have 10 event sources");
+    assert_eq!(sources.len(), 11, "should have 11 event sources");
 
     let names: Vec<String> = sources.iter().map(|s| s.name.clone()).collect();
     assert!(names.contains(&"$events/client_connected".to_string()));
@@ -133,6 +133,7 @@ async fn test_list_event_sources() {
     assert!(names.contains(&"$events/message_acked".to_string()));
     assert!(names.contains(&"$events/message_dropped".to_string()));
     assert!(names.contains(&"$events/delivery_dropped".to_string()));
+    assert!(names.contains(&"$events/schema_validation_failed".to_string()));
 
     // Verify fields are present
     for source in sources {
@@ -228,6 +229,7 @@ async fn test_event_zero_cost_when_no_rules() {
         topic: "t".to_string(),
         qos: 0,
         reason: "reason".to_string(),
+        pub_props: None,
     });
     engine.fire_delivery_dropped(DeliveryDroppedEvent {
         client_id: "test".to_string(),
@@ -505,6 +507,7 @@ async fn message_dropped_through_broker() {
         topic: "data/drop".to_string(),
         qos: 1,
         reason: "quota_exceeded".to_string(),
+        pub_props: None,
     });
     drain_through_ingress(&engine, &sink).await;
     let out = take_single_output(&sink, "out/dropped");

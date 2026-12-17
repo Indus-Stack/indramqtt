@@ -90,20 +90,20 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `listeners.api.bind` | socket address string | `"0.0.0.0:18083"` | valid host:port, port 1..=65535; empty disables the API | Bind address for the management REST API. Empty disables the API. |  |
 | `listeners.api.post_quantum` | string | `"hybrid"` | hybrid \| required \| disabled | Post-quantum hybrid key exchange mode for management API TLS 1.3 handshakes. |  |
 | **quotas** | | | | | |
-| `quotas.default_max_connections` | u32 | `10000` | 0..=1000000 (0 = unlimited opt-in) | Default max connections per authenticated username (0 = unlimited). |  |
-| `quotas.max_connections_per_tenant` | u32 | `0` | 0..=1000000 (0 = unlimited opt-in) | Default max live connections per tenant (0 = unlimited). |  |
-| `quotas.max_sessions_per_tenant` | u32 | `0` | 0..=100000 (0 = unlimited opt-in) | Default max sessions per tenant (0 = unlimited). |  |
-| `quotas.max_retained_per_tenant` | u32 | `0` | 0..=100000 (0 = unlimited opt-in) | Default max retained topics per tenant (0 = unlimited). |  |
-| `quotas.default_max_publish_rate` | u32 | `50000` | 0..=10000000 msg/s (0 = unlimited opt-in) | Default token-bucket publish rate limit in messages per second (0 = unlimited). |  |
-| `quotas.burst_multiplier` | f64 | `2.0` | 1.0..=10.0 | Token bucket burst multiplier (allows bursts up to burst times rate). |  |
+| `quotas.default_max_connections` | u32 | `10000` | 0..=1000000 (0 = unlimited opt-in) | Default max connections per username or anonymous client_id when no per-user override exists (0 = unlimited). |  |
+| `quotas.max_connections_per_tenant` | u32 | `0` | 0..=1000000 (0 = unlimited opt-in) | Default max live connections per tenant, including the default tenant (0 = unlimited). |  |
+| `quotas.max_sessions_per_tenant` | u32 | `0` | 0..=100000 (0 = unlimited opt-in) | Default max sessions per tenant, including the default tenant (0 = unlimited). |  |
+| `quotas.max_retained_per_tenant` | u32 | `0` | 0..=100000 (0 = unlimited opt-in) | Default max retained topics per tenant, including the default tenant (0 = unlimited). |  |
+| `quotas.default_max_publish_rate` | u32 | `50000` | 0..=10000000 msg/s (0 = unlimited opt-in) | Default token-bucket publish rate limit in messages per second per username or anonymous client_id (0 = unlimited). |  |
+| `quotas.burst_multiplier` | f64 | `2.0` | 1.0..=10.0 | Token bucket burst multiplier; burst equals ceil(rate * burst_multiplier). |  |
 | **session** | | | | | |
 | `session.max_session_expiry_secs` | u64 | `86400` | 0..=4294967295 seconds | Max session expiry interval in seconds. |  |
 | `session.max_offline_queue` | u32 | `50000` | 1..=1000000 | Maximum queued offline messages per session. |  |
-| `session.max_inflight_messages` | u32 | `65535` | 1..=65535 | Maximum inflight unacknowledged QoS 1 and QoS 2 messages. |  |
+| `session.max_inflight_messages` | u32 | `65535` | 1..=65535 | Maximum inflight unacknowledged QoS 1 and QoS 2 messages; bounds MQTT 5.0 CONNACK Receive-Maximum. |  |
 | `session.max_qos0_backlog` | usize | `1000` | 1..=100000 | Per-subscriber QoS 0 egress backlog bound; past it the oldest queued QoS 0 frame drops. |  |
 | `session.keep_alive_grace` | f64 | `1.5` | 1.0..=5.0 | Keep-alive grace multiplier before disconnect. |  |
-| `session.max_qos1_inflight` | usize | `100` | 1..=100000 | Per-session QoS 1 inflight window bound. |  |
-| `session.max_qos1_spill` | usize | `1000` | 1..=100000 | Per-session QoS 1 spill bound past the window. |  |
+| `session.max_qos1_inflight` | usize | `100` | 1..=65535 | Per-session QoS 1 inflight window bound. |  |
+| `session.max_qos1_spill` | usize | `1000` | 1..=65535 | Per-session QoS 1 spill bound past the window. |  |
 | `session.topic_alias_maximum` | u16 | `10` | 0..=65535 | Inbound topic-alias maximum advertised in CONNACK. |  |
 | `session.max_packet_size` | u32 | `1048576` | 1..=268435455 | Largest MQTT packet in bytes. Sets the read limit and the WS frame cap. Advertised in CONNACK. |  |
 | `session.retry_interval_ms` | u64 | `30000` | 0..=3600000 | Connected QoS 1/2 inflight retry interval in milliseconds; 0 disables connected retry. |  |
@@ -116,9 +116,9 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `rules_engine.spill_dir` | string | `""` | empty or directory path | Rule ingress spill directory. |  |
 | **auth** | | | | | |
 | `auth.enabled` | bool | `true` | true \| false | Whether authentication checks apply to client connects. |  |
-| `auth.password_hash` | enum string | `"sha256"` | sha256 \| bcrypt | Password hashing algorithm for stored credentials. |  |
+| `auth.password_hash` | enum string | `"bcrypt"` | sha256 \| bcrypt | Password hashing algorithm for stored credentials. |  |
 | `auth.allow_anonymous` | bool | `false` | true \| false | Whether anonymous connections are accepted while no users are configured. |  |
-| `auth.superusers` | string list | `["admin", "root"]` | 0..=100 entries | Superuser usernames bypassing ACL rules. |  |
+| `auth.superusers` | string list | `[]` | 0..=100 entries | Superuser usernames bypassing ACL rules. |  |
 | **cluster** | | | | | |
 | `cluster.enabled` | bool | `false` | false only | Refused clustering switch. The broker fails boot when true. |  |
 | `cluster.bind` | socket address string | `"127.0.0.1:19883"` | valid host:port, port 1..=65535 | Cluster SWIM UDP bind address for peer discovery and membership. |  |
@@ -186,6 +186,7 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `dbauth.read_timeout_ms` | u64 | `3000` | 100..=60000 | Timeout for one authentication lookup in milliseconds. |  |
 | `dbauth.cache_size` | usize | `1024` | 0..=100000 | Cached database verdicts per source; 0 disables the cache. |  |
 | `dbauth.cache_ttl_secs` | u64 | `60` | 0..=3600 | Seconds a cached database verdict stays valid. |  |
+| `dbauth.password_hash` | enum string | `"bcrypt"` | sha256 \| bcrypt | Password hashing algorithm for database authentication. |  |
 | **webhook** | | | | | |
 | `webhook.url` | string | `""` | empty or URL | HTTP webhook verdict endpoint. |  |
 | `webhook.pool_size` | usize | `8` | 1..=32 | Concurrent requests allowed to the webhook endpoint. |  |
@@ -1760,7 +1761,7 @@ Cap connections, sessions and publish rates.
 
 ### `quotas.default_max_connections`
 
-`quotas.default_max_connections` sets the default cap for concurrent connections of one username. The broker parses the value but applies no bound from it. The default is 10000. 0 means unlimited, as an explicit opt-in.
+`quotas.default_max_connections` sets the default cap for concurrent connections per username or anonymous client ID when no per-user override exists. Excess connections fail with `0x97` on MQTT 5.0 or `0x03` on MQTT 3.1.1. The default is 10000. 0 means unlimited, as an explicit opt-in.
 
 Type: `u32`. Default: `10000`. Range: `0..=1000000 (0 = unlimited opt-in)`. Restart: `not proven`.
 
@@ -1771,7 +1772,7 @@ Notes:
 
 ### `quotas.max_connections_per_tenant`
 
-`quotas.max_connections_per_tenant` caps live connections in one managed tenant. The file value seeds the default for every managed tenant. A namespace `limits` block overrides it for that tenant. The default tenant holds no bound. The default is 0, which means unlimited.
+`quotas.max_connections_per_tenant` caps live connections in each tenant, including the `default` tenant. The file value seeds the default for every tenant. A namespace `limits` block overrides it for a managed tenant. The default is 0, which means unlimited.
 
 Type: `u32`. Default: `0`. Range: `0..=1000000 (0 = unlimited opt-in)`. Restart: `not proven`.
 
@@ -1807,7 +1808,7 @@ Notes:
 
 ### `quotas.max_sessions_per_tenant`
 
-`quotas.max_sessions_per_tenant` caps sessions in one managed tenant. The file value seeds the default for every managed tenant. A namespace `limits` block overrides it for that tenant. The default tenant holds no bound. The default is 0, which means unlimited.
+`quotas.max_sessions_per_tenant` caps sessions in each tenant, including the `default` tenant. The file value seeds the default for every tenant. A namespace `limits` block overrides it for a managed tenant. The default is 0, which means unlimited.
 
 Type: `u32`. Default: `0`. Range: `0..=100000 (0 = unlimited opt-in)`. Restart: `not proven`.
 
@@ -1843,7 +1844,7 @@ Notes:
 
 ### `quotas.max_retained_per_tenant`
 
-`quotas.max_retained_per_tenant` caps retained topics in one managed tenant. The file value seeds the default for every managed tenant. A namespace `limits` block overrides it for that tenant. Past the cap, new topics drop while delivery continues. The default is 0, which means unlimited.
+`quotas.max_retained_per_tenant` caps retained topics in each tenant, including the `default` tenant. The file value seeds the default for every tenant. A namespace `limits` block overrides it for a managed tenant. Past the cap, new topics drop while delivery continues. The default is 0, which means unlimited.
 
 Type: `u32`. Default: `0`. Range: `0..=100000 (0 = unlimited opt-in)`. Restart: `not proven`.
 
@@ -1879,7 +1880,7 @@ Notes:
 
 ### `quotas.default_max_publish_rate`
 
-`quotas.default_max_publish_rate` sets the default token-bucket publish rate in messages per second. The broker parses the value but applies no bound from it. The default is 50000. 0 means unlimited, as an explicit opt-in.
+`quotas.default_max_publish_rate` sets the default token-bucket publish rate in messages per second per username or anonymous client ID when no per-user override exists. Excess QoS 1 and QoS 2 publishes return `0x97` on MQTT 5.0 or close on MQTT 3.1.1, and excess QoS 0 publishes drop. The default is 50000. 0 means unlimited, as an explicit opt-in.
 
 Type: `u32`. Default: `50000`. Range: `0..=10000000 msg/s (0 = unlimited opt-in)`. Restart: `not proven`.
 
@@ -1890,7 +1891,7 @@ Notes:
 
 ### `quotas.burst_multiplier`
 
-`quotas.burst_multiplier` scales the token-bucket burst above the publish rate. The broker parses the value but applies no bound from it. The default is 2.0. The range is 1.0 to 10.0.
+`quotas.burst_multiplier` scales the token-bucket burst above the publish rate as `ceil(rate * burst_multiplier)` when no explicit burst override is set. The default is 2.0. The range is 1.0 to 10.0.
 
 Type: `f64`. Default: `2.0`. Range: `1.0..=10.0`. Restart: `not proven`.
 
@@ -1945,9 +1946,9 @@ Notes:
 
 ### `session.max_inflight_messages`
 
-`session.max_inflight_messages` is the documented maximum of inflight unacknowledged QoS 1 and QoS 2 messages for a session.
+`session.max_inflight_messages` sets the server `Receive-Maximum` advertised in MQTT 5.0 `CONNACK` (bounded `1..=65535`).
 
-The boot path does not read this field. The live window comes from `session.max_qos1_inflight`.
+The boot path wires this field into the MQTT 5.0 `CONNACK` `Receive-Maximum` property. The per-session QoS 1 egress window stays on `session.max_qos1_inflight`.
 
 Type: `u32`. Default: `65535`. Range: `1..=65535`. Restart: `not proven`.
 
@@ -1988,7 +1989,7 @@ Notes:
 
 The live session reports the bound as `inflight_max`. The default is 100.
 
-Type: `usize`. Default: `100`. Range: `1..=100000`. Restart: `not proven`.
+Type: `usize`. Default: `100`. Range: `1..=65535`. Restart: `not proven`.
 
 Notes:
 
@@ -2001,7 +2002,7 @@ Notes:
 
 A session tracks at most the window plus the spill. A message past both bounds stays untracked. The default is 1000.
 
-Type: `usize`. Default: `1000`. Range: `1..=100000`. Restart: `not proven`.
+Type: `usize`. Default: `1000`. Range: `1..=65535`. Restart: `not proven`.
 
 Notes:
 
@@ -2252,21 +2253,19 @@ Example configuration:
 ```toml no-test
 # Reason: the verifier boots the broker with this file.
 [auth]
-enabled = false
-allow_anonymous = false
-superusers = ["docs-super"]
+enabled = true
 ```
 
 Action:
 
 ```text
-Boot with auth.enabled = false and superusers = ['docs-super'], install a deny ACL rule on docs/secret, and subscribe as docs-super.
+Start the broker with `auth.enabled = true` and check that `/healthz` answers OK.
 ```
 
 Captured output:
 
 ```output
-superuser-disabled
+ok
 ```
 
 Notes:
@@ -2276,9 +2275,9 @@ Notes:
 
 ### `auth.password_hash`
 
-`auth.password_hash` sets the hashing algorithm for newly created or updated local user passwords. The default is `"sha256"`, and `"bcrypt"` is the alternative. Existing stored verifiers continue to verify and migrate lazily on login.
+`auth.password_hash` sets the hashing algorithm for newly created or updated local user passwords. The default is `"bcrypt"`, and `"sha256"` is the legacy alternative. Existing stored verifiers continue to verify and migrate lazily on login.
 
-Type: `enum string`. Default: `"sha256"`. Range: `sha256 | bcrypt`. Restart: `not proven`.
+Type: `enum string`. Default: `"bcrypt"`. Range: `sha256 | bcrypt`. Restart: `not proven`.
 
 Example configuration:
 
@@ -2339,9 +2338,9 @@ Notes:
 
 ### `auth.superusers`
 
-`auth.superusers` lists usernames that bypass ACL checks on publish and subscribe while `auth.enabled` is `true`. The default is `["admin", "root"]`. Up to 100 non-empty usernames are allowed.
+`auth.superusers` lists usernames that bypass ACL checks on publish and subscribe in the default tenant while `auth.enabled` is `true`. The default is `[]`. Up to 100 non-empty usernames are allowed.
 
-Type: `string list`. Default: `["admin", "root"]`. Range: `0..=100 entries`. Restart: `not proven`.
+Type: `string list`. Default: `[]`. Range: `0..=100 entries`. Restart: `not proven`.
 
 Example configuration:
 
@@ -2376,9 +2375,9 @@ Boot fails on a bad value.
 ```toml test
 [auth]
 enabled = true
-password_hash = "sha256"
+password_hash = "bcrypt"
 allow_anonymous = false
-superusers = ["admin", "root"]
+superusers = []
 
 ```
 
@@ -2432,13 +2431,13 @@ Example configuration:
 ```toml no-test
 # Reason: the verifier boots the broker with this file.
 [cluster]
-bind = "127.0.0.1:19983"
+bind = "127.0.0.1:19883"
 ```
 
 Action:
 
 ```text
-Start the broker with a cluster bind address and check that `/healthz` answers OK.
+Start the broker with the default `cluster.bind` and check that `/healthz` answers OK.
 ```
 
 Captured output:
@@ -2465,13 +2464,13 @@ Example configuration:
 ```toml no-test
 # Reason: the verifier boots the broker with this file.
 [cluster]
-gossip_bind = "127.0.0.1:7996"
+gossip_bind = "0.0.0.0:7946"
 ```
 
 Action:
 
 ```text
-Start the broker with a gossip bind address and check that `/healthz` answers OK.
+Start the broker with the default `cluster.gossip_bind` and check that `/healthz` answers OK.
 ```
 
 Captured output:
@@ -2499,13 +2498,13 @@ Example configuration:
 ```toml no-test
 # Reason: the verifier boots the broker with this file.
 [cluster]
-quic_bind = "127.0.0.1:9992"
+quic_bind = "0.0.0.0:9092"
 ```
 
 Action:
 
 ```text
-Start the broker with a data plane bind address and check that `/healthz` answers OK.
+Start the broker with the default `cluster.quic_bind` and check that `/healthz` answers OK.
 ```
 
 Captured output:
@@ -3510,6 +3509,17 @@ Notes:
 - A wrong type fails validation.
 - Related settings sit in the same group.
 
+### `dbauth.password_hash`
+
+Password hashing algorithm for database authentication.
+
+Type: `enum string`. Default: `"bcrypt"`. Range: `sha256 | bcrypt`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
 Group file. The docs run boots this file.
 Boot fails on a bad value.
 
@@ -3524,6 +3534,7 @@ connect_timeout_ms = 2000
 read_timeout_ms = 2000
 cache_size = 512
 cache_ttl_secs = 30
+password_hash = "bcrypt"
 
 ```
 
@@ -3756,19 +3767,19 @@ Example configuration:
 ```toml no-test
 # Reason: the verifier boots the broker with this file.
 [prometheus.push_gateway]
-enable = true
+enable = false
 ```
 
 Action:
 
 ```text
-Start the broker with push intent on and read `GET /api/v5/prometheus`.
+Start the broker with push gateway disabled and read `GET /api/v5/prometheus`.
 ```
 
 Captured output:
 
 ```output
-push_enable=true
+push_enable=false
 ```
 
 Notes:

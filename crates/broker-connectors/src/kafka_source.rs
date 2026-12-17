@@ -217,32 +217,24 @@ fn apply_kafka_auth_and_tls(
     auth: &KafkaSourceAuth,
     tls_enable: bool,
 ) {
-    match (auth, tls_enable) {
-        (KafkaSourceAuth::None, false) => {}
-        (KafkaSourceAuth::None, true) => {
-            client.set("security.protocol", "ssl");
-        }
-        (
-            KafkaSourceAuth::Sasl {
-                mechanism,
-                username,
-                password,
-            },
-            tls,
-        ) => {
-            let protocol = if tls { "sasl_ssl" } else { "sasl_plaintext" };
-            let mech = match mechanism.to_ascii_lowercase().as_str() {
-                "scram_sha_256" | "scram-sha-256" => "SCRAM-SHA-256",
-                "scram_sha_512" | "scram-sha-512" => "SCRAM-SHA-512",
-                _ => "PLAIN",
-            };
-            client
-                .set("security.protocol", protocol)
-                .set("sasl.mechanism", mech)
-                .set("sasl.username", username.clone())
-                .set("sasl.password", password.clone());
-        }
-    }
+    let sasl = match auth {
+        KafkaSourceAuth::None => None,
+        KafkaSourceAuth::Sasl {
+            mechanism,
+            username,
+            password,
+        } => Some(crate::kafka_security::KafkaSaslConfig {
+            mechanism: crate::kafka_security::KafkaSaslMechanism::parse(mechanism)
+                .unwrap_or_default(),
+            username: username.clone(),
+            password: password.clone(),
+        }),
+    };
+    let tls = crate::kafka_security::KafkaTlsConfig {
+        enable: tls_enable,
+        ..Default::default()
+    };
+    let _ = crate::kafka_security::apply_rdkafka_auth_and_tls(client, sasl.as_ref(), &tls);
 }
 
 #[cfg(feature = "kafka")]

@@ -113,6 +113,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -239,6 +248,15 @@ python3 - <<'PY'
 import json, os, urllib.request, urllib.error
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 
 def call(method, path, body):
     req = urllib.request.Request(
@@ -313,8 +331,7 @@ The broker accepts the fields in this list. The broker does not apply them in th
 
 - `batch_size` (the batch size)
 - `batch_timeout_ms` (the batch wait time)
-- `max_retries` (the retry count)
 
-To set batching, use `resource_opts` in the action. The broker applies `resource_opts`.
+The broker applies `parameters.max_retries` on the action. To set batching, use `resource_opts` in the action. The broker applies `resource_opts`.
 
 A later release applies these fields.

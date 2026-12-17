@@ -454,7 +454,8 @@ pub trait GreptimeDbTransport: Send + Sync {
 
 /// Production HTTP transport for GreptimeDB.
 pub struct HttpGreptimeDbTransport {
-    client: reqwest::Client,
+    client: std::result::Result<reqwest::Client, String>,
+    ssrf: broker_config::SsrfConf,
     sql_url: String,
     influx_url_base: String,
     auth_header: Option<String>,
@@ -477,16 +478,47 @@ impl HttpGreptimeDbTransport {
     }
 
     pub fn new(config: &GreptimeDbConfig) -> Self {
+        let ssrf = broker_config::SsrfConf::default();
+        match Self::new_with_ssrf(config, &ssrf) {
+            Ok(transport) => transport,
+            Err(err) => Self::with_client_result(config, Err(err.to_string()), ssrf),
+        }
+    }
+
+    /// Build a GreptimeDB HTTP transport guarded by `ssrf`.
+    ///
+    /// Fails closed if client construction returns an error.
+    pub fn new_with_ssrf(
+        config: &GreptimeDbConfig,
+        ssrf: &broker_config::SsrfConf,
+    ) -> Result<Self> {
+        let client = crate::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+            .map_err(|err| ConnectorError::Connection(format!("greptimedb client error: {err}")))?;
+        Ok(Self::with_client_and_ssrf(config, client, ssrf.clone()))
+    }
+
+    /// Build a GreptimeDB HTTP transport with an explicit client and SSRF policy.
+    pub fn with_client_and_ssrf(
+        config: &GreptimeDbConfig,
+        client: reqwest::Client,
+        ssrf: broker_config::SsrfConf,
+    ) -> Self {
+        Self::with_client_result(config, Ok(client), ssrf)
+    }
+
+    fn with_client_result(
+        config: &GreptimeDbConfig,
+        client: std::result::Result<reqwest::Client, String>,
+        ssrf: broker_config::SsrfConf,
+    ) -> Self {
         let base = Self::api_base(&config.endpoint);
         let sql_url = format!("{base}/sql?db={}", config.database);
         let influx_url_base = format!("{base}/influxdb/api/v2/write?db={}", config.database);
         let auth_header = config.auth.as_ref().map(|a| a.auth_header());
 
         Self {
-            client: reqwest::Client::builder()
-                .timeout(config.timeout())
-                .build()
-                .unwrap_or_default(),
+            client,
+            ssrf,
             sql_url,
             influx_url_base,
             auth_header,
@@ -497,10 +529,17 @@ impl HttpGreptimeDbTransport {
 #[async_trait]
 impl GreptimeDbTransport for HttpGreptimeDbTransport {
     async fn post_sql(&self, sql: &str) -> Result<()> {
+        crate::http_ssrf::validate_http_url(&self.sql_url, &self.ssrf).map_err(|reason| {
+            ConnectorError::Connection(format!("greptimedb sql error: {reason}"))
+        })?;
+        let client = self
+            .client
+            .as_ref()
+            .map_err(|err| ConnectorError::Connection(err.clone()))?;
         // `form()` percent-encodes the statement (quotes, `&`, `=`,
         // `+` and non-ASCII bytes included); hand-rolled `sql=...`
         // bodies mangled every value containing those bytes.
-        let mut req = self.client.post(&self.sql_url).form(&[("sql", sql)]);
+        let mut req = client.post(&self.sql_url).form(&[("sql", sql)]);
 
         if let Some(ref auth) = self.auth_header {
             req = req.header(AUTHORIZATION, auth);
@@ -542,8 +581,14 @@ impl GreptimeDbTransport for HttpGreptimeDbTransport {
 
     async fn post_influx(&self, line_data: &str, precision: &str) -> Result<()> {
         let url = format!("{}&precision={}", self.influx_url_base, precision);
-        let mut req = self
+        crate::http_ssrf::validate_http_url(&url, &self.ssrf).map_err(|reason| {
+            ConnectorError::Connection(format!("greptimedb influx error: {reason}"))
+        })?;
+        let client = self
             .client
+            .as_ref()
+            .map_err(|err| ConnectorError::Connection(err.clone()))?;
+        let mut req = client
             .post(&url)
             .header(CONTENT_TYPE, "text/plain")
             .body(line_data.to_string());
@@ -1692,7 +1737,12 @@ mod tests {
         // Host-only endpoint on purpose: the transport must add `/v1`.
         let mut cfg = sample_sql_config();
         cfg.endpoint = format!("http://127.0.0.1:{port}");
-        let transport = HttpGreptimeDbTransport::new(&cfg);
+        let loopback_ssrf = broker_config::SsrfConf {
+            allow_cidrs: vec!["127.0.0.1/32".to_string()],
+            ..broker_config::SsrfConf::default()
+        };
+        let transport = HttpGreptimeDbTransport::new_with_ssrf(&cfg, &loopback_ssrf)
+            .expect("loopback greptimedb transport");
         let sql = "INSERT INTO t (ts, note) VALUES (1700000000, 'O''Brien & \"quoted\" + 100%')";
         transport.post_sql(sql).await.expect("post succeeds");
 

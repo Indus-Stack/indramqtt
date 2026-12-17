@@ -28,7 +28,8 @@ Set `kind` to `greptimedb`. The alias `greptime` selects the same runtime.
 
 | Setting | Required | Meaning |
 |---|---|---|
-| `server` | no | Server `host:port`. Default `127.0.0.1:4001`. A bare host dials port 8086. |
+| `server` | no | Server `host[:port]` or `http(s)://host[:port]`. Default `http://127.0.0.1:4000` (or `https://127.0.0.1:4000` with `ssl.enable: true`). A bare host dials port 4000. |
+| `ssl` | no | Optional TLS object (`ssl.enable`: boolean, default false). Conflicting scheme and `ssl.enable` return 400. |
 | `database` | yes | Target database. |
 | `table` | yes | Target table template. |
 | `username` | no | GreptimeDB user. Needs `password` too. |
@@ -41,7 +42,7 @@ The action may override `table`, `precision`, `format` and `collision_seq_column
 
 ### `server`
 
-Server `host:port`. Type: string. Required: no. Default `127.0.0.1:4001`. A bare host dials port 8086.
+Server `host[:port]` or `http(s)://host[:port]`. Type: string. Required: no. Default `http://127.0.0.1:4000` (or `https://127.0.0.1:4000` when `ssl.enable` is true). A bare host dials GreptimeDB HTTP port 4000. Explicit schemes and ports stay unchanged unless they conflict with `ssl.enable`, which returns 400.
 
 ```sh test
 python3 - <<'PY'
@@ -68,6 +69,60 @@ PY
 ok
 ```
 
+### `ssl`
+
+Optional TLS object for HTTPS GreptimeDB ingestion. Type: object. Required: no. Default: `{"enable": false}`. Set `enable` to `true` to use `https://` with default port `4000`. Custom `cacertfile`, `certfile`, and `keyfile` return `400`. Conflicting `http://` with `ssl.enable: true` or `https://` with `ssl.enable: false` returns `400`.
+
+```json
+{
+  "name": "greptime-tls-1",
+  "type": "greptimedb",
+  "server": "greptime.local",
+  "database": "public",
+  "table": "events",
+  "ssl": {"enable": true}
+}
+```
+
+```sh test
+python3 - <<'PY'
+import json, os, urllib.request
+port = os.environ.get("API_PORT", "18083")
+key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
+def post(body):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as res:
+            return res.status, json.load(res)
+    except urllib.error.HTTPError as err:
+        return err.code, json.load(err)
+status, created = post({"name": "greptime-ssl-ok", "type": "greptimedb",
+                        "server": "127.0.0.1", "database": "public", "table": "events",
+                        "ssl": {"enable": True}})
+assert status == 201 and created["server"] == "https://127.0.0.1:4000", (status, created)
+status, body = post({"name": "greptime-ssl-bad", "type": "greptimedb",
+                     "server": "http://127.0.0.1:4000", "database": "public", "table": "events",
+                     "ssl": {"enable": True}})
+assert status == 400 and "conflicting" in body["message"], body
+print("ok")
+PY
+```
+
+```output
+ok
+```
+
 ### `database`
 
 Target database. Type: string. Required: yes. Absent: 400 naming `database`.
@@ -77,6 +132,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -106,6 +170,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -135,6 +208,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -165,6 +247,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -195,6 +286,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -229,6 +329,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -295,6 +404,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 body = json.dumps({"name": "greptime-sink-1", "type": "greptimedb",
                    "server": "127.0.0.1:4001",
                    "database": "public",

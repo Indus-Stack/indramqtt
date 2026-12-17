@@ -10,6 +10,7 @@ async fn mv02b_clickhouse_delivers_updates_and_recovers_through_the_broker() {
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{}", fake.port);
 
     let (status, _) = server
@@ -154,6 +155,7 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{port}");
 
     let (status, _) = server
@@ -186,7 +188,7 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
 
     mv02b_publish(&server, &token, "mv02b/influx", "{\"temp\": 21.5}").await;
-    let got = fake.wait_for(1).await;
+    let got = wait_for_influxdb_writes(&fake, 1).await;
     assert_eq!(got[0].path, "/api/v2/write");
     assert!(
         got[0].query.contains("precision=ms"),
@@ -213,7 +215,7 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
         .await;
     assert_eq!(status, 200);
     mv02b_publish(&server, &token, "mv02b/influx", "{\"temp\": 22.5}").await;
-    let got = fake.wait_for(2).await;
+    let got = wait_for_influxdb_writes(&fake, 2).await;
     assert!(
         got[1].query.contains("precision=s"),
         "query: {}",
@@ -241,7 +243,7 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
         "{body}"
     );
     mv02b_publish(&server, &token, "mv02b/influx", "{\"temp\": 23.5}").await;
-    let got = fake.wait_for(3).await;
+    let got = wait_for_influxdb_writes(&fake, 3).await;
     assert!(
         Mv02bFake::body_text(&got[2]).starts_with("m2,topic=mv02b/influx "),
         "line: {}",
@@ -309,6 +311,7 @@ async fn mv02b_influxdb_escapes_specials_through_the_broker() {
     let fake = Mv02bFake::start(204, "").await;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{}", fake.port);
 
     let (status, _) = server
@@ -356,7 +359,7 @@ async fn mv02b_influxdb_escapes_specials_through_the_broker() {
         "{\"msg\":\"a\\\"b\\\\c d,e\"}",
     )
     .await;
-    let got = fake.wait_for(1).await;
+    let got = wait_for_influxdb_writes(&fake, 1).await;
     assert_eq!(got[0].method, "POST");
     assert_eq!(got[0].path, "/api/v2/write");
     let text = Mv02bFake::body_text(&got[0]);
@@ -375,7 +378,7 @@ async fn mv02b_influxdb_escapes_specials_through_the_broker() {
 
     // Commas and spaces in the topic render as escaped tag values.
     mv02b_publish(&server, &token, "mv02b/a,b c", "{\"v\":1}").await;
-    let got = fake.wait_for(2).await;
+    let got = wait_for_influxdb_writes(&fake, 2).await;
     let text = Mv02bFake::body_text(&got[1]);
     let (head, stamp) = text
         .rsplit_once(' ')
@@ -399,7 +402,7 @@ async fn mv02b_influxdb_escapes_specials_through_the_broker() {
         "{\"msg\":\"line1\\nline2\"}",
     )
     .await;
-    let got = fake.wait_for(3).await;
+    let got = wait_for_influxdb_writes(&fake, 3).await;
     let text = Mv02bFake::body_text(&got[2]);
     let (head, stamp) = text
         .rsplit_once(' ')
@@ -426,6 +429,7 @@ async fn mv02b_greptimedb_delivers_updates_and_recovers_through_the_broker() {
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{port}");
 
     let (status, _) = server
@@ -580,6 +584,7 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{port}");
 
     let (status, _) = server
@@ -764,6 +769,7 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{port}");
 
     let (status, _) = server
@@ -958,6 +964,7 @@ async fn mv02b_iotdb_delivers_updates_and_recovers_through_the_broker() {
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{port}");
 
     let (status, _) = server
@@ -1115,6 +1122,7 @@ async fn mv02b_doris_delivers_updates_and_recovers_through_the_broker() {
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("127.0.0.1:{port}");
 
     let (status, _) = server
@@ -1244,6 +1252,7 @@ async fn mv02b_datalayers_delivers_updates_and_recovers_through_the_broker() {
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{port}");
 
     let (status, _) = server
@@ -1391,6 +1400,7 @@ async fn mv02b_timestream_delivers_updates_and_recovers_through_the_broker() {
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{port}");
 
     let (status, _) = server
@@ -1560,29 +1570,290 @@ async fn mv02b_timestream_delivers_updates_and_recovers_through_the_broker() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Cassandra runs on the maintained driver, which needs a real
-/// server for its topology handshake: the loopback fake cannot
-/// prove delivery. This test proves the broker path instead (create,
-/// update, refused update, restart, failed-forward counting); the
-/// ignored qualification run proves delivery against a real server.
+/// Cassandra (`cassandra`, `scylla`, `scylladb`, `cql`) stays
+/// `KindState::Pending("SB-27")` in this release, so no external cluster
+/// runs here (`R-KNOWN-LIMIT`). This test proves v5 and v1 connector
+/// refusal, unavailable-kind alarm visibility, clean restart state, and
+/// local failed-forward counting through `ScyllaCassandraTransport` and
+/// `CassandraSink` targeting unreachable `127.0.0.1:9`.
 #[cfg(feature = "cassandra")]
 #[tokio::test]
 async fn mv02b_cassandra_counts_failures_and_keeps_state_through_the_broker() {
+    use broker_connectors_enterprise::cassandra::{
+        CassandraAuth, CassandraSink, CassandraSinkConfig, CqlConsistency, ScyllaCassandraTransport,
+    };
+
     let _connector_guard = CONNECTOR_TEST_SERIAL.lock().await;
     let dir = unique_data_dir("mv02b-cassandra");
     let registry = Arc::new(ConfigRegistry::load(&dir).expect("fresh data dir loads defaults"));
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
 
-    // Scylla stays pending (SB-27). It never creates.
-    let (status, body) = server
+    let expected_msg = broker_config::capability::kind_refusal_message("cassandra")
+        .expect("cassandra has a pending refusal message");
+    assert_eq!(
+        expected_msg,
+        "connector type cassandra is not available in this broker"
+    );
+
+    for kind in ["cassandra", "scylla"] {
+        let (status, body) = server
+            .post_auth(
+                "/api/v5/connectors",
+                json!({
+                    "type": kind,
+                    "name": format!("mv02b-{kind}"),
+                    "servers": "127.0.0.1:9",
+                    "keyspace": "telemetry",
+                    "table": "events"
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 400, "pending {kind} refuses on v5: {body}");
+        assert_eq!(body["code"], json!("ALREADY_EXISTS"), "{body}");
+        assert_eq!(body["message"], json!(expected_msg), "{body}");
+    }
+
+    let (status, alarms) = server.get_auth("/api/v5/alarms", &token).await;
+    assert_eq!(status, 200, "alarms endpoint responds: {alarms}");
+    let alarm_names: Vec<&str> = alarms["data"]
+        .as_array()
+        .expect("alarm rows")
+        .iter()
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    assert!(
+        alarm_names.contains(&"connector_unavailable:mv02b-cassandra"),
+        "{alarm_names:?}"
+    );
+    assert!(
+        alarm_names.contains(&"connector_unavailable:mv02b-scylla"),
+        "{alarm_names:?}"
+    );
+
+    let (status, v1_body) = server
         .post_auth(
-            "/api/v5/connectors",
-            json!({"type": "scylla", "name": "mv02b-cass",
-                       "servers": "127.0.0.1:9", "keyspace": "telemetry", "table": "events"}),
+            "/api/v1/connectors",
+            json!({
+                "id": "mv02b-cass-v1",
+                "kind": "cassandra",
+                "config": {
+                    "servers": "1.2.3.4:9",
+                    "keyspace": "telemetry",
+                    "table": "events"
+                }
+            }),
             &token,
         )
         .await;
-    assert_eq!(status, 400, "pending scylla refuses: {body}");
+    assert_eq!(status, 400, "pending cassandra refuses on v1: {v1_body}");
+    assert!(
+        v1_body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains(&expected_msg),
+        "{v1_body}"
+    );
+
+    drop(server);
+    drop(registry);
+
+    let reloaded = Arc::new(ConfigRegistry::load(&dir).expect("reload data dir"));
+    let (server, state) = TestServer::start_with_registry(reloaded).await;
+    let (status, body) = server
+        .post(
+            "/api/v5/login",
+            json!({"username": "admin", "password": "Adm1n-test-pass!"}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let token = body["token"].as_str().expect("admin token").to_string();
+    let (status, connectors) = server.get_auth("/api/v5/connectors", &token).await;
+    assert_eq!(status, 200);
+    assert!(
+        connectors.as_array().expect("connector list").is_empty(),
+        "refused pending connectors must not persist across restart: {connectors}"
+    );
+
+    let cass_cfg = CassandraSinkConfig {
+        contact_points: vec!["127.0.0.1:9".to_string()],
+        keyspace: "telemetry".to_string(),
+        table_template: "events".to_string(),
+        auth: CassandraAuth::None,
+        consistency: CqlConsistency::LocalQuorum,
+        partition_key_template: "${client_id}".to_string(),
+        cql_statement_template:
+            "INSERT INTO telemetry.events (device, bucket, ts, payload) VALUES (?, ?, ?, ?)"
+                .to_string(),
+        ttl_secs: None,
+        batch_size: Some(1),
+        batch_bytes: None,
+        linger_ms: Some(10),
+        max_retries: Some(0),
+        initial_backoff_ms: None,
+        max_backoff_ms: None,
+        timeout_ms: Some(200),
+    };
+    let transport =
+        Arc::new(ScyllaCassandraTransport::new(&cass_cfg).expect("scylla transport builds"));
+    let sink = Arc::new(CassandraSink::new(cass_cfg, transport).expect("cassandra sink builds"));
+    state.engine.connectors().register("mv02b-cass-sink", sink);
+
+    let rule = state
+        .engine
+        .create_rule(
+            "mv02b-cass-rule".to_string(),
+            broker_protocol::TopicFilter::new("mv02b/cass").expect("topic filter"),
+            Some("SELECT * FROM \"mv02b/cass\"".to_string()),
+            true,
+            vec![broker_rules::RuleAction::ForwardConnector {
+                connector_id: "mv02b-cass-sink".to_string(),
+            }],
+        )
+        .expect("create cassandra rule");
+
+    mv02b_publish(&server, &token, "mv02b/cass", "{\"temp\": 24.0}").await;
+    for _ in 0..50 {
+        if rule
+            .actions_failed_cnt
+            .load(std::sync::atomic::Ordering::Relaxed)
+            >= 1
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        rule.actions_failed_cnt
+            .load(std::sync::atomic::Ordering::Relaxed)
+            >= 1,
+        "expected failed forward count >= 1"
+    );
+    assert_eq!(
+        rule.actions_success_cnt
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+
+    let (status, health) = server.get_auth("/api/v5/status?format=json", &token).await;
+    assert_eq!(status, 200, "broker remains healthy: {health}");
+
+    drop(server);
+    let restarted = Arc::new(ConfigRegistry::load(&dir).expect("reload data dir after rule"));
+    let (server, _state) = TestServer::start_with_registry(restarted).await;
+    let (status, body) = server
+        .post(
+            "/api/v5/login",
+            json!({"username": "admin", "password": "Adm1n-test-pass!"}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let token = body["token"].as_str().expect("admin token").to_string();
+    let (status, rules_list) = server.get_auth("/api/v5/rules", &token).await;
+    assert_eq!(status, 200);
+    let saved = rules_list["data"]
+        .as_array()
+        .expect("rules array")
+        .iter()
+        .any(|row| row["id"] == json!(rule.id));
+    assert!(saved, "rule state persists across restart: {rules_list}");
+
+    drop(server);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+async fn wait_for_influxdb_writes(fake: &Mv02bFake, count: usize) -> Vec<Mv02bCaptured> {
+    for _ in 0..100 {
+        let got: Vec<_> = fake
+            .requests()
+            .into_iter()
+            .filter(|record| !record.body.is_empty())
+            .collect();
+        if got.len() >= count {
+            return got;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!(
+        "fake got {} non-empty write captures, wanted {count}",
+        fake.requests()
+            .iter()
+            .filter(|record| !record.body.is_empty())
+            .count()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn df39_reconcile_and_seed_use_ssrf_allowlist_for_healthy_influxdb() {
+    let _connector_guard = CONNECTOR_TEST_SERIAL.lock().await;
+    let fake = Mv02bFake::start(204, "").await;
+    let endpoint = format!("http://127.0.0.1:{}", fake.port);
+    let config_json = json!({
+        "type": "influxdb",
+        "name": "df39-reconcile-influx",
+        "server": endpoint,
+        "org": "indra",
+        "bucket": "mqtt",
+        "token": "secret",
+        "measurement": "m"
+    });
+    let candidate = broker_config::ConnectorsConf {
+        connectors: vec![broker_config::ConnectorEntry {
+            id: "influxdb:df39-reconcile-influx".to_string(),
+            connector_type: "influxdb".to_string(),
+            enable: true,
+            tenant: "default".to_string(),
+            config: config_json.to_string(),
+        }],
+    };
+    let previous = broker_config::ConnectorsConf::default();
+    let denied_ssrf = broker_config::SsrfConf {
+        enable: true,
+        allow_cidrs: vec![],
+        ..broker_config::SsrfConf::default()
+    };
+    let allowed_ssrf = broker_config::SsrfConf {
+        enable: true,
+        allow_cidrs: vec!["127.0.0.1/32".to_string()],
+        ..broker_config::SsrfConf::default()
+    };
+
+    let store = crate::v5::rules::ConnectorStore::new();
+    store.reconcile(&previous, &candidate, &denied_ssrf).await;
+    let doc = store
+        .get("influxdb:df39-reconcile-influx")
+        .expect("reconciled connector stored");
+    assert_eq!(doc["status"], json!("disconnected"));
+
+    store.reconcile(&previous, &candidate, &allowed_ssrf).await;
+    let doc = store
+        .get("influxdb:df39-reconcile-influx")
+        .expect("reconciled connector stored");
+    assert_eq!(doc["status"], json!("connected"));
+
+    let dir = unique_data_dir("df39-seed-influx");
+    let registry = Arc::new(ConfigRegistry::load(&dir).expect("fresh data dir"));
+    registry
+        .commit(broker_config::ConfigRoot::RuleEngine(
+            broker_config::RuleEngineConf {
+                ssrf: allowed_ssrf,
+                ..broker_config::RuleEngineConf::default()
+            },
+        ))
+        .expect("commit rule_engine ssrf");
+    registry
+        .commit(broker_config::ConfigRoot::Connectors(candidate))
+        .expect("commit connectors");
+
+    let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
+    let token = server.login_as_admin().await;
+    let (status, fetched) = server
+        .get_auth("/api/v5/connectors/influxdb:df39-reconcile-influx", &token)
+        .await;
+    assert_eq!(status, 200, "fetched: {fetched}");
+    assert_eq!(fetched["status"], json!("connected"));
+
+    drop(server);
     std::fs::remove_dir_all(&dir).ok();
 }

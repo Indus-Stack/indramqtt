@@ -44,6 +44,7 @@ async fn mv03c_http_delivers_updates_and_counts_a_dead_server_through_the_broker
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
@@ -819,6 +820,7 @@ async fn mv03c_opc_ua_delivers_updates_and_counts_a_dead_server_through_the_brok
     ));
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("opc.tcp://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
@@ -1061,6 +1063,7 @@ async fn mv03c_sparkplug_b_delivers_updates_through_the_broker() {
     });
     let (server, state1) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let mqtt_url = format!("mqtt://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
@@ -1702,6 +1705,7 @@ async fn mv02b_connector_shapes_refuse_missing_fields_and_accept_aliases() {
     let _connector_guard = CONNECTOR_TEST_SERIAL.lock().await;
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
 
     // Flat bodies with a missing required field refuse naming it.
     for (kind, body, field) in [

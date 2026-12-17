@@ -123,14 +123,30 @@ async fn tr_102_both_string_types_in_from() {
     let (non_array_matched, non_array_rows) =
         broker_rules::try_evaluate(Some(sql_foreach), None, "t/a", &json!({"sensors": 1}))
             .expect("mixed-quote FOREACH evaluates non-array");
-    assert!(!non_array_matched);
-    assert_eq!(non_array_rows, None);
+    assert!(non_array_matched);
+    assert_eq!(non_array_rows, Some(json!([])));
 
     let (array_matched, array_rows) =
         broker_rules::try_evaluate(Some(sql_foreach), None, "t/a", &json!({"sensors": [1, 2]}))
             .expect("mixed-quote FOREACH evaluates array");
     assert!(array_matched);
-    assert_eq!(array_rows, Some(json!([{"item": 1}, {"item": 2}])));
+    let rows = array_rows
+        .expect("mixed-quote FOREACH array rows")
+        .as_array()
+        .cloned()
+        .expect("array");
+    assert_eq!(rows.len(), 2);
+    for (idx, expected_item) in [1, 2].into_iter().enumerate() {
+        let row = rows[idx].as_object().expect("row object");
+        assert_eq!(row.get("item"), Some(&json!(expected_item)));
+        assert_eq!(row.get("sensors"), Some(&json!([1, 2])));
+        assert_eq!(row.get("payload"), Some(&json!({"sensors": [1, 2]})));
+        assert_eq!(row.get("topic"), Some(&json!("t/a")));
+        assert_eq!(row.get("metadata"), Some(&json!({"rule_id": "dry-run"})));
+        assert_eq!(row.get("user_properties"), Some(&json!({})));
+        assert!(row.get("timestamp").and_then(|v| v.as_i64()).is_some());
+        assert!(!row.contains_key("clientid"));
+    }
 
     let (foreach_miss, foreach_miss_rows) = broker_rules::try_evaluate(
         Some(sql_foreach),
@@ -434,4 +450,202 @@ async fn tr_102_event_and_topic_multi_from_select() {
             json!({"clientid": "abc", "tp": "$events/client_connected"}),
         )]
     );
+}
+
+async fn run_dispatch(id: &str, sql: &str, topic: &str, body: &[u8]) -> Vec<(String, Value)> {
+    let engine = new_engine();
+    let sink = Arc::new(RecordingSink::new());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    add_republish_rule(&engine, id, "t/#", sql, "out/tr102");
+    let _ = engine
+        .dispatch_ingress(
+            &Topic::new(topic).expect("valid topic"),
+            &Bytes::copy_from_slice(body),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    sink.drain_rows()
+}
+
+#[tokio::test]
+async fn tr_102_row_06_unaliased_nested_and_indexed_shapes() {
+    let payload = json!({"x": [1, {"y": 3}, 4]});
+    let sql_nested = r#"SELECT payload.x[2].y FROM "t/#""#;
+    let (m, p) = broker_rules::try_evaluate(Some(sql_nested), None, "t/1", &payload).expect("eval");
+    assert!(m);
+    assert_eq!(p, Some(json!({"payload": {"x": [{"y": 3}]}})));
+    assert_eq!(
+        run_dispatch("r6a", sql_nested, "t/1", br#"{"x":[1,{"y":3},4]}"#).await,
+        vec![(
+            "out/tr102".to_string(),
+            json!({"payload": {"x": [{"y": 3}]}})
+        )]
+    );
+
+    let sql_elem = r#"SELECT payload.x[2] FROM "t/#""#;
+    let (_, p2) = broker_rules::try_evaluate(Some(sql_elem), None, "t/1", &json!({"x": [1, 3, 4]}))
+        .expect("eval");
+    assert_eq!(p2, Some(json!({"payload": {"x": [3]}})));
+
+    let sql_alias = r#"SELECT payload.x[2].y AS b FROM "t/#""#;
+    let (_, p3) = broker_rules::try_evaluate(Some(sql_alias), None, "t/1", &payload).expect("eval");
+    assert_eq!(p3, Some(json!({"b": 3})));
+}
+
+#[tokio::test]
+async fn tr_102_row_07_negative_index_and_nested_alias_write() {
+    let payload = json!({"x": [1, {"y": 3}, 4]});
+    let sql_neg = r#"SELECT payload.x[-2].y AS b FROM "t/#""#;
+    let (_, p) = broker_rules::try_evaluate(Some(sql_neg), None, "t/1", &payload).expect("eval");
+    assert_eq!(p, Some(json!({"b": 3})));
+    assert_eq!(
+        run_dispatch("r7a", sql_neg, "t/1", br#"{"x":[1,{"y":3},4]}"#).await,
+        vec![("out/tr102".to_string(), json!({"b": 3}))]
+    );
+
+    let sql_sparse = r#"SELECT 0 AS payload.x[2].y FROM "t/#""#;
+    let (_, p2) =
+        broker_rules::try_evaluate(Some(sql_sparse), None, "t/1", &json!({})).expect("eval");
+    assert_eq!(p2, Some(json!({"payload": {"x": [{"y": 0}]}})));
+
+    let sql_inplace = r#"SELECT payload.x, 0 AS payload.x[2].y FROM "t/#""#;
+    let (_, p3) =
+        broker_rules::try_evaluate(Some(sql_inplace), None, "t/1", &payload).expect("eval");
+    assert_eq!(p3, Some(json!({"payload": {"x": [1, {"y": 0}, 4]}})));
+}
+
+#[tokio::test]
+async fn tr_102_row_08_map_new_and_nested_data_alias() {
+    let sql =
+        r#"SELECT map_new() AS a, map_new() AS b, map_new() AS x.y, map_new() AS c[-0] FROM "t/#""#;
+    let (_, p) = broker_rules::try_evaluate(Some(sql), None, "t/1", &json!({})).expect("eval");
+    assert_eq!(
+        p,
+        Some(json!({"a": {}, "b": {}, "x": {"y": {}}, "c": [{}]}))
+    );
+    assert_eq!(
+        run_dispatch("r8", sql, "t/1", b"{}").await,
+        vec![(
+            "out/tr102".to_string(),
+            json!({"a": {}, "b": {}, "x": {"y": {}}, "c": [{}]})
+        )]
+    );
+}
+
+#[tokio::test]
+async fn tr_102_row_09_bool_nested_alias_and_parent_preserve() {
+    let sql_bool = r#"SELECT true AS a, false AS b, false AS x.y, true AS c[-0] FROM "t/#""#;
+    let (_, p) = broker_rules::try_evaluate(Some(sql_bool), None, "t/1", &json!({})).expect("eval");
+    assert_eq!(
+        p,
+        Some(json!({"a": true, "b": false, "x": {"y": false}, "c": [true]}))
+    );
+
+    let sql_parent = r#"SELECT payload, payload.x[2].y FROM "t/#""#;
+    let raw = r#"{"x": [1,{"y": [1,2]},3]}"#;
+    let (_, p2) =
+        broker_rules::try_evaluate(Some(sql_parent), None, "t/1", &json!(raw)).expect("eval");
+    assert_eq!(p2, Some(json!({"payload": {"x": [1, {"y": [1, 2]}, 3]}})));
+    assert_eq!(
+        run_dispatch("r9", sql_parent, "t/1", raw.as_bytes()).await,
+        vec![(
+            "out/tr102".to_string(),
+            json!({"payload": {"x": [1, {"y": [1, 2]}, 3]}})
+        )]
+    );
+}
+
+#[tokio::test]
+async fn tr_102_row_10_array_literals_and_quote_preservation() {
+    let sql_lit = r#"SELECT [1, 2, 3, 4] FROM "t/#""#;
+    let (_, p) = broker_rules::try_evaluate(Some(sql_lit), None, "t/1", &json!("")).expect("eval");
+    assert_eq!(p, Some(json!([1, 2, 3, 4])));
+    assert_eq!(
+        run_dispatch("r10a", sql_lit, "t/1", b"").await,
+        vec![("out/tr102".to_string(), json!([1, 2, 3, 4]))]
+    );
+
+    let sql_nested = r#"SELECT [21 + 21, abs(-abs(-2)), [1 + 1], 4] FROM "t/#""#;
+    let (_, p2) =
+        broker_rules::try_evaluate(Some(sql_nested), None, "t/1", &json!("")).expect("eval");
+    assert_eq!(p2, Some(json!([42, 2, [2], 4])));
+
+    let sql_quotes = r#"SELECT [payload.a, "topic", 'c'] AS arr FROM "t/#""#;
+    let (_, p3) =
+        broker_rules::try_evaluate(Some(sql_quotes), None, "t/q", &json!({"a": 9})).expect("eval");
+    assert_eq!(p3, Some(json!({"arr": [9, "t/q", "c"]})));
+}
+
+#[tokio::test]
+async fn tr_102_row_11_inclusive_range_literals() {
+    let sql = r#"SELECT [1..4] FROM "t/#""#;
+    let (_, p) = broker_rules::try_evaluate(Some(sql), None, "t/1", &json!("")).expect("eval");
+    assert_eq!(p, Some(json!([1, 2, 3, 4])));
+    assert_eq!(
+        run_dispatch("r11a", sql, "t/1", b"").await,
+        vec![("out/tr102".to_string(), json!([1, 2, 3, 4]))]
+    );
+
+    let sql_empty = r#"SELECT [4..1] AS r FROM "t/#""#;
+    let (_, p2) =
+        broker_rules::try_evaluate(Some(sql_empty), None, "t/1", &json!("")).expect("eval");
+    assert_eq!(p2, Some(json!({"r": []})));
+
+    let sql_big = r#"SELECT [1..10001] FROM "t/#""#;
+    assert!(broker_rules::try_evaluate(Some(sql_big), None, "t/1", &json!("")).is_err());
+    assert!(run_dispatch("r11b", sql_big, "t/1", b"").await.is_empty());
+}
+
+#[tokio::test]
+async fn tr_102_row_12_inclusive_range_indexing() {
+    let sql_top = r#"SELECT a[2..4] FROM "t/#""#;
+    let (_, p1) =
+        broker_rules::try_evaluate(Some(sql_top), None, "t/1", &json!({"a": [1, 2, 3, 4, 5]}))
+            .expect("eval");
+    assert_eq!(p1, Some(json!({"a": [2, 3, 4]})));
+
+    let sql_pay = r#"SELECT payload.a[1..4] FROM "t/#""#;
+    let (_, p2) = broker_rules::try_evaluate(
+        Some(sql_pay),
+        None,
+        "t/1",
+        &json!({"a": [0, 1, 2, 3, 4, 5]}),
+    )
+    .expect("eval");
+    assert_eq!(p2, Some(json!({"payload": {"a": [0, 1, 2, 3]}})));
+    assert_eq!(
+        run_dispatch("r12a", sql_pay, "t/1", br#"{"a":[0,1,2,3,4,5]}"#).await,
+        vec![(
+            "out/tr102".to_string(),
+            json!({"payload": {"a": [0, 1, 2, 3]}})
+        )]
+    );
+
+    let sql_neg = r#"SELECT payload.a[-2..-1] AS s FROM "t/#""#;
+    let (_, p3) =
+        broker_rules::try_evaluate(Some(sql_neg), None, "t/1", &json!({"a": [10, 20, 30]}))
+            .expect("eval");
+    assert_eq!(p3, Some(json!({"s": [20, 30]})));
+
+    let sql_err = r#"SELECT payload.missing[1..2] AS s FROM "t/#""#;
+    assert!(broker_rules::try_evaluate(Some(sql_err), None, "t/1", &json!({})).is_err());
+    assert!(run_dispatch("r12b", sql_err, "t/1", b"{}").await.is_empty());
+}
+
+#[tokio::test]
+async fn tr_102_row_13_cascaded_select_aliases() {
+    let sql1 = r#"SELECT json_decode(payload) AS p, p[1] AS a FROM "t/#""#;
+    let (_, p1) =
+        broker_rules::try_evaluate(Some(sql1), None, "t/1", &json!("[10, 20]")).expect("eval");
+    assert_eq!(p1, Some(json!({"p": [10, 20], "a": 10})));
+    assert_eq!(
+        run_dispatch("r13a", sql1, "t/1", br#""[10, 20]""#).await,
+        vec![("out/tr102".to_string(), json!({"p": [10, 20], "a": 10}))]
+    );
+
+    let sql2 = r#"SELECT payload AS p, p.a.b AS c FROM "t/#""#;
+    let (_, p2) =
+        broker_rules::try_evaluate(Some(sql2), None, "t/1", &json!({"a": {"b": 7}})).expect("eval");
+    assert_eq!(p2, Some(json!({"p": {"a": {"b": 7}}, "c": 7})));
 }

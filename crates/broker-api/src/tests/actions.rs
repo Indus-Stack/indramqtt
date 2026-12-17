@@ -1071,7 +1071,7 @@ async fn action_start_keeps_the_connector_stop() {
         .post_auth(
             "/api/v5/connectors",
             json!({"name": "sr01-conn", "type": "webhook",
-                       "url": "http://127.0.0.1:9"}),
+                       "url": "http://1.2.3.4:9"}),
             &token,
         )
         .await;
@@ -1079,7 +1079,7 @@ async fn action_start_keeps_the_connector_stop() {
     let (status, body) = server
         .post_auth(
             "/api/v5/actions",
-            json!({"name": "sr01-act", "type": "console", "server": "127.0.0.1:1883",
+            json!({"name": "sr01-act", "type": "console", "server": "1.2.3.4:1883",
                        "connector": "sr01-conn"}),
             &token,
         )
@@ -1714,7 +1714,7 @@ async fn ap05_http_action_typed_round_trip() {
     let (status, _) = server
         .post_auth(
             "/api/v5/connectors",
-            json!({"name": "ap05-up", "type": "webhook", "url": "http://127.0.0.1:9"}),
+            json!({"name": "ap05-up", "type": "webhook", "url": "http://1.2.3.4:9"}),
             &token,
         )
         .await;

@@ -37,11 +37,13 @@ flowchart LR
 |---|---|---|
 | `table` | yes | Target table. |
 | `hash_key` | yes | Hash key attribute name. |
+| `partition_key_type` / `hash_key_type` | no | Hash key type: `S`, `N`, or `B` (case-insensitive, default `S`). |
 | `range_key` | no | Range key attribute name. |
+| `sort_key_type` / `range_key_type` | no | Range key type: `S`, `N`, or `B` (case-insensitive, default `S`). |
 | `template` | no | JSON object of attribute templates. |
 | `undefined_vars_as_null` | no | Treat undefined variables as null. |
 
-Example action:
+Example action with `partition_key_type` and `sort_key_type`:
 
 ```json
 {
@@ -51,7 +53,27 @@ Example action:
   "parameters": {
     "table": "events",
     "hash_key": "id",
-    "template": "{\"id\":\"${payload.id}\",\"temp\":\"${payload.temp}\"}"
+    "partition_key_type": "S",
+    "range_key": "ts",
+    "sort_key_type": "N",
+    "template": "{\"id\":\"${payload.id}\",\"ts\":${timestamp}}"
+  }
+}
+```
+
+You can also use the aliases `hash_key_type` and `range_key_type`:
+
+```json
+{
+  "name": "ddb-events-alias",
+  "type": "dynamodb",
+  "connector": "ddb-local",
+  "parameters": {
+    "table": "events",
+    "hash_key": "id",
+    "hash_key_type": "B",
+    "range_key": "ts",
+    "range_key_type": "N"
   }
 }
 ```
@@ -100,6 +122,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 body = json.dumps({"name": "docs-ddb-1", "type": "dynamodb",
                    "url": "http://127.0.0.1:8000", "region": "us-east-1",
                    "aws_access_key_id": "AKID",

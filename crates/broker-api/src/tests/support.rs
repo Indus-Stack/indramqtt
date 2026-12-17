@@ -35,6 +35,7 @@ pub(crate) struct TestState {
     pub(crate) metrics: Arc<Metrics>,
     pub(crate) auth: Arc<MemoryAuth>,
     pub(crate) authz_sources: Arc<broker_auth::AuthzSourceRegistry>,
+    pub(crate) authz_node_cache: Arc<broker_auth::AuthzNodeCache>,
     pub(crate) admin_users: Arc<crate::admin_users::AdminUsers>,
     pub(crate) tokens: Arc<crate::v5::auth::ApiTokens>,
     pub(crate) alarms: Arc<crate::v5::alarms::AlarmStore>,
@@ -83,6 +84,7 @@ impl TestServer {
             metrics: metrics.clone(),
             auth: auth.clone(),
             authz_sources: api_state.authz_sources.clone(),
+            authz_node_cache: api_state.authz_node_cache.clone(),
             admin_users: api_state.admin_users.clone(),
             tokens: api_state.tokens.clone(),
             alarms: api_state.alarms.clone(),
@@ -1889,4 +1891,17 @@ pub(crate) async fn mcp_rpc(
     server
         .send_with_authorization("POST", "/mcp", Some(payload), Some(authorization))
         .await
+}
+
+/// Allowlist `127.0.0.1/32` in the SSRF policy for tests binding local listeners.
+#[cfg(test)]
+pub(crate) async fn allow_loopback_ssrf(server: &TestServer, token: &str) {
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/rule_engine",
+            json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"]}}),
+            token,
+        )
+        .await;
+    assert_eq!(status, 200, "allow loopback ssrf: {body}");
 }

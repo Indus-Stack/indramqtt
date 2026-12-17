@@ -1,1 +1,1 @@
-`quotas.default_max_publish_rate` sets the default token-bucket publish rate in messages per second. The broker parses the value but applies no bound from it. The default is 50000. 0 means unlimited, as an explicit opt-in.
+`quotas.default_max_publish_rate` sets the default token-bucket publish rate in messages per second per username or anonymous client ID when no per-user override exists. Excess QoS 1 and QoS 2 publishes return `0x97` on MQTT 5.0 or close on MQTT 3.1.1, and excess QoS 0 publishes drop. The default is 50000. 0 means unlimited, as an explicit opt-in.

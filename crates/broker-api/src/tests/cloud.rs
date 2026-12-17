@@ -313,6 +313,7 @@ async fn mv03b_kinesis_delivers_updates_and_counts_a_dead_server_through_the_bro
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
@@ -464,6 +465,7 @@ async fn mv03b_gcp_pubsub_delivers_updates_and_counts_a_dead_server_through_the_
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
@@ -588,6 +590,7 @@ async fn mv03b_azure_eventhubs_delivers_updates_and_counts_a_dead_server_through
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("http://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
@@ -721,6 +724,7 @@ async fn mv03b_azure_eventhubs_delivers_updates_and_counts_a_dead_server_through
 async fn mv03b_tenant_gate_keeps_cloud_forwards_in_default_tenant() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     // A second namespace owns the tenant-B rules below.
     let (status, _) = server
         .post_auth("/api/v5/mt/ns/mv03b-tenant", json!({}), &token)
@@ -867,7 +871,7 @@ async fn mv03b_gcp_iot_refuses_at_create_update_probe_and_replays_stored_state()
         .post_auth(
             "/api/v5/connectors",
             json!({"id": "mv03b-gcpiot-keep", "type": "webhook",
-                       "url": "http://127.0.0.1:9"}),
+                       "url": "http://1.2.3.4:9"}),
             &token,
         )
         .await;
@@ -1065,7 +1069,7 @@ async fn mv03b_connector_shapes_refuse_missing_fields_and_accept_aliases() {
         .post_auth(
             "/api/v5/connectors",
             json!({"type": "aws_kinesis", "name": "mv03b-alias-k",
-                       "endpoint": "http://127.0.0.1:9", "region": "us-east-1",
+                       "endpoint": "http://1.2.3.4:9", "region": "us-east-1",
                        "aws_access_key_id": "k", "aws_secret_access_key": "s"}),
             &token,
         )
@@ -1122,6 +1126,14 @@ async fn mv03b_reference_only_bodies_refuse_with_driver_field() {
 async fn mv03b_azure_eventhubs_accepts_reference_connector_body() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/rule_engine",
+            json!({"ssrf": {"enable": false}}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "disable ssrf for synthetic fqdn: {body}");
     let (status, body_out) = server
             .post_auth(
                 "/api/v5/connectors",
@@ -1151,6 +1163,7 @@ async fn mv03b_azure_eventhubs_accepts_reference_connector_body() {
 async fn mv03b_pending_iot_kinds_refuse_create_and_update_with_bad_request() {
     let (server, state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     // Keep one live connector. A refused update must keep it.
     let (status, _) = server
         .post_auth(
@@ -1357,14 +1370,14 @@ async fn mv03b_pending_iot_kinds_refuse_at_probe_and_replay_stored_state() {
     let bodies = [
         (
             "aws_iot",
-            json!({"endpoint": "127.0.0.1:8883", "region": "us-east-1",
+            json!({"endpoint": "1.2.3.4:8883", "region": "us-east-1",
                        "client_id": "pending-1",
                        "client_cert_pem": "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----",
                        "client_key_pem": "-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----"}),
         ),
         (
             "azure_iot",
-            json!({"iot_hub_name": "127.0.0.1:8883", "device_id": "edge-1",
+            json!({"iot_hub_name": "1.2.3.4:8883", "device_id": "edge-1",
                        "shared_access_key": "secret"}),
         ),
         (

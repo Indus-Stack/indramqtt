@@ -80,10 +80,15 @@ async fn test_forward_connector_missing_id_is_tolerated() {
                     connector_id: "ghost".to_string(),
                 },
                 RuleAction::Log,
+                RuleAction::Republish {
+                    topic: Topic::new("alerts/fallback").unwrap(),
+                    qos: QoS::AtMostOnce,
+                },
             ],
         )
         .expect("rule creates");
-    let sink: Arc<dyn BrokerSink> = Arc::new(RecordingSink::default());
+    let recorder = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn BrokerSink> = recorder.clone();
 
     // Unknown connector id: warned, skipped, remaining actions run.
     engine
@@ -94,6 +99,18 @@ async fn test_forward_connector_missing_id_is_tolerated() {
             &sink,
         )
         .await;
+
+    let rule = engine.get_rule("rule-1").expect("rule-1 exists");
+    assert_eq!(rule.matched_cnt.load(Ordering::Relaxed), 1);
+    assert_eq!(rule.passed_cnt.load(Ordering::Relaxed), 1);
+    assert_eq!(rule.actions_total_cnt.load(Ordering::Relaxed), 3);
+    assert_eq!(rule.actions_failed_cnt.load(Ordering::Relaxed), 1);
+    assert_eq!(rule.actions_success_cnt.load(Ordering::Relaxed), 2);
+
+    let published = recorder.published.lock().unwrap();
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].0.as_str(), "alerts/fallback");
+    assert_eq!(published[0].1, Bytes::from_static(b"21.5C"));
 }
 
 // ------------------------------------------------------------------
@@ -274,7 +291,7 @@ async fn test_into_connector_desugars_to_forward_action() {
                 topic_template: "out-${topic}".to_string(),
                 partition_key_field: Some("device_id".to_string()),
                 key_template: None,
-                partitions: 4,
+                partitions: Some(4),
                 client_id: "test".to_string(),
                 acks: "1".to_string(),
                 batch_max_records: 100,
@@ -283,6 +300,9 @@ async fn test_into_connector_desugars_to_forward_action() {
                 headers_template: None,
                 extra_headers: Vec::new(),
                 header_encode_mode: KafkaHeaderEncodeMode::None,
+                sasl: None,
+                tls: Default::default(),
+                compression: Default::default(),
             },
             transport.clone(),
         )

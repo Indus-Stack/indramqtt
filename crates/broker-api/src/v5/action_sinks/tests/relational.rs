@@ -91,15 +91,14 @@ async fn mysql_sink_builds_from_reference_fields_and_refuses_gaps() {
     .err()
     .expect("a two-marker statement refuses");
     assert!(error.contains('?'), "{error}");
-    // TLS has no driver knob here: enabling it refuses instead of
-    // running plaintext against a TLS-only server.
-    let error = build_mysql_sink(
+    // TLS is wired through `mysql_async` rustls + aws-lc-rs: enabling
+    // it builds the sink without panicking or refusing.
+    let tls_sink = build_mysql_sink(
         &mysql_record("act", "mysql:up", "INSERT INTO t VALUES (?, ?, ?)"),
         &serde_json::json!({"server": "127.0.0.1:3306", "database": "db", "ssl": {"enable": true}}),
     )
-    .err()
-    .expect("an enabled ssl refuses");
-    assert!(error.contains("ssl.enable"), "{error}");
+    .expect("an enabled ssl accepts");
+    assert_eq!(tls_sink.kind(), "mysql");
     // A zero pool refuses.
     let error = build_mysql_sink(
         &mysql_record("act", "mysql:up", "INSERT INTO t VALUES (?, ?, ?)"),
@@ -409,4 +408,187 @@ async fn relational_staging_wires_live_without_dialling() {
     .expect("a resolvable mysql connector stages");
     assert_eq!(stage.wiring, ActionWiring::Live);
     assert!(stage.sink.is_some());
+}
+
+#[tokio::test]
+async fn cx08_operator_http_api_oltp_tls_and_security_defaults() {
+    let (server, _state) = crate::tests::support::TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (status, body) = server
+        .put_auth(
+            "/api/v5/rule_engine",
+            serde_json::json!({"ssrf": {"enable": false}}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "disable ssrf for test endpoints: {body}");
+
+    let dir = std::env::temp_dir().join(format!("indramqtt-cx08-api-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let cli_key = rcgen::KeyPair::generate().unwrap();
+    let cli_params = rcgen::CertificateParams::new(vec!["cx08-api".to_string()]).unwrap();
+    let cli_cert = cli_params.signed_by(&cli_key, &ca_cert, &ca_key).unwrap();
+
+    let ca_path = dir.join("ca.pem");
+    let cert_path = dir.join("cli.pem");
+    let key_path = dir.join("cli.key");
+    std::fs::write(&ca_path, ca_cert.pem()).unwrap();
+    std::fs::write(&cert_path, cli_cert.pem()).unwrap();
+    std::fs::write(&key_path, cli_key.serialize_pem()).unwrap();
+
+    // 1. MySQL ssl.enable: true -> 201 Created.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "mysql",
+                "name": "cx08-mysql-tls",
+                "server": "127.0.0.1:3306",
+                "database": "telemetry",
+                "username": "root",
+                "ssl": {"enable": true, "cacertfile": ca_path.to_string_lossy()}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "mysql ssl.enable=true must 201: {body}");
+
+    // 2. PostgreSQL custom CA + mTLS -> 201; cert without key -> 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "pgsql",
+                "name": "cx08-pgsql-mtls",
+                "server": "127.0.0.1:5432",
+                "database": "telemetry",
+                "username": "postgres",
+                "ssl": {
+                    "enable": true,
+                    "verify": "verify_peer",
+                    "cacertfile": ca_path.to_string_lossy(),
+                    "certfile": cert_path.to_string_lossy(),
+                    "keyfile": key_path.to_string_lossy()
+                }
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "pgsql custom CA + mTLS must 201: {body}");
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "pgsql",
+                "name": "cx08-pgsql-bad-mtls",
+                "server": "127.0.0.1:5432",
+                "database": "telemetry",
+                "username": "postgres",
+                "ssl": {"enable": true, "certfile": cert_path.to_string_lossy()}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "pgsql cert without key must 400: {body}");
+
+    // 3. Oracle custom CA + mTLS -> 201; cert without key -> 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "oracle",
+                "name": "cx08-oracle-mtls",
+                "server": "127.0.0.1:2484",
+                "service_name": "FREEPDB1",
+                "username": "scott",
+                "password": "tiger",
+                "ssl": {
+                    "enable": true,
+                    "verify": "verify_peer",
+                    "cacertfile": ca_path.to_string_lossy(),
+                    "certfile": cert_path.to_string_lossy(),
+                    "keyfile": key_path.to_string_lossy()
+                }
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "oracle custom CA + mTLS must 201: {body}");
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "oracle",
+                "name": "cx08-oracle-bad-mtls",
+                "server": "127.0.0.1:2484",
+                "service_name": "FREEPDB1",
+                "username": "scott",
+                "password": "tiger",
+                "ssl": {"enable": true, "certfile": cert_path.to_string_lossy()}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "oracle cert without key must 400: {body}");
+
+    // 4. MSSQL fail-closed default & unsupported certfile/keyfile -> 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "mssql",
+                "name": "cx08-mssql-default",
+                "server": "127.0.0.1:1433",
+                "database": "telemetry",
+                "username": "sa",
+                "password": "pw"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "mssql without ssl must 201: {body}");
+    assert_eq!(
+        crate::v5::tls_parse::parse_mssql_tls(&body, "mssql").expect("parse default"),
+        (false, false),
+        "mssql must default trust_server_certificate=false"
+    );
+    assert_eq!(
+        crate::v5::tls_parse::parse_mssql_tls(
+            &serde_json::json!({"ssl": {"enable": true, "verify": "verify_none"}}),
+            "mssql"
+        )
+        .expect("parse verify_none"),
+        (true, false)
+    );
+    assert_eq!(
+        crate::v5::tls_parse::parse_mssql_tls(
+            &serde_json::json!({"ssl": {"enable": false}}),
+            "mssql"
+        )
+        .expect("parse ssl.enable=false"),
+        (false, true)
+    );
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/connectors",
+            serde_json::json!({
+                "type": "mssql",
+                "name": "cx08-mssql-mtls-refused",
+                "server": "127.0.0.1:1433",
+                "database": "telemetry",
+                "username": "sa",
+                "password": "pw",
+                "ssl": {"enable": true, "certfile": cert_path.to_string_lossy()}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "mssql ssl.certfile must 400: {body}");
 }

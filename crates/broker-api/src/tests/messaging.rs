@@ -652,6 +652,7 @@ async fn mv03a_redis_delivers_updates_and_recovers_through_the_broker() {
     let fake = Mv03aRedisFake::start().await;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let servers = format!("127.0.0.1:{}", fake.port);
 
     let (status, _) = server
@@ -804,6 +805,7 @@ async fn mv03a_redis_delivers_updates_and_recovers_through_the_broker() {
     drop(fake);
     drop(server);
     drop(registry);
+    broker_connectors::redis::clear_shared_redis_conns_for_test();
     let reloaded = Arc::new(ConfigRegistry::load(&dir).expect("reload data dir"));
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     // The restart keeps the changed password. Use it.
@@ -848,7 +850,7 @@ async fn mv03a_rocketmq_is_pending_refuses_create() {
     let (status, body) = server
         .post_auth(
             "/api/v5/connectors",
-            json!({"type": "rocketmq", "name": "mv03a-rmq", "servers": "127.0.0.1:9999",
+            json!({"type": "rocketmq", "name": "mv03a-rmq", "servers": "1.2.3.4:9999",
                    "access_key": "k", "secret_key": "s"}),
             &token,
         )
@@ -891,6 +893,7 @@ async fn mv03a_rabbitmq_delivers_confirmed_publishes_and_counts_a_nack() {
     let fake = Mv03aRabbitFake::start().await;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let servers = format!("127.0.0.1:{}", fake.port);
 
     let (status, _) = server
@@ -1079,6 +1082,7 @@ async fn mv03a_mqtt_bridge_forwards_without_looping_back() {
     let fake = Mv03aMqttFake::start().await;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let broker = format!("127.0.0.1:{}", fake.port);
 
     let (status, _) = server
@@ -1230,6 +1234,7 @@ async fn mv03a_mqtt_bridge_tenant_gate_keeps_connector_forward_in_default_tenant
     let fake = Mv03aMqttFake::start().await;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let broker = format!("127.0.0.1:{}", fake.port);
 
     // A second namespace owns the refused tenant below.

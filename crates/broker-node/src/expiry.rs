@@ -1,10 +1,11 @@
 //! MQTT 5.0 Message Expiry Interval evaluation and drop handling.
 //!
 //! Tracks elapsed seconds since publication for messages carried in
-//! offline queues, inflight windows, retained stores, and QoS 2 outbound
-//! entries. When the elapsed time reaches the configured interval, the
-//! message is treated as expired: it is not delivered and the
-//! `delivery.dropped.expired` counter is incremented.
+//! offline queues, QoS 1 inflight windows, and retained stores. When the
+//! elapsed time reaches the configured interval, the message is treated as
+//! expired: it is not delivered and the `delivery.dropped.expired` counter is
+//! incremented. Already-transmitted outbound QoS 2 entries are never dropped
+//! on expiry (`[MQTT-4.3.3-7]`).
 
 use broker_observability::Metrics;
 use broker_protocol::Topic;
@@ -125,35 +126,6 @@ pub fn check_and_drop_expired_inflight(
     }
 }
 
-/// Check whether an outbound QoS 2 message has expired, drop it, and record the drop.
-/// Returns `true` if dropped.
-pub fn check_and_drop_expired_qos2_outbound(
-    session: &Session,
-    packet_id: u16,
-    metrics: &Metrics,
-    engine: Option<&broker_rules::RuleEngine>,
-    topic: &str,
-) -> bool {
-    let now = broker_storage::now_ms();
-    let expired = session
-        .qos2_outbound
-        .read()
-        .iter()
-        .find(|m| m.packet_id == packet_id)
-        .is_some_and(|held| {
-            is_expired(held.publish_at_ms, held.message_expiry_interval, now)
-                || (held.message_expiry_interval.is_some()
-                    && held.remaining_expiry_secs().is_none_or(|s| s == 0))
-        });
-    if expired {
-        let _ = session.ack_qos2_pubcomp(packet_id);
-        record_expired_drop(metrics, Some(session), engine, topic, 2);
-        true
-    } else {
-        false
-    }
-}
-
 /// Create a new in-memory retained store with an expiry drop hook attached.
 pub fn new_retained_store(
     metrics: &Arc<Metrics>,
@@ -241,14 +213,8 @@ pub fn encode_pending_replay_item(
             )
         }
         PendingReplayItem::Qos2(held) => {
-            if held.is_expired()
-                || (held.message_expiry_interval.is_some()
-                    && held.remaining_expiry_secs().is_none_or(|s| s == 0))
-            {
-                let _ = session.ack_qos2_pubcomp(held.packet_id);
-                record_expired_drop(metrics, Some(session), Some(engine), held.topic.as_str(), 2);
-                return None;
-            }
+            // MQTT 5.0 [MQTT-4.3.3-7]: already-transmitted outbound QoS 2
+            // messages must complete their handshake regardless of elapsed expiry.
             let remaining_secs = held.remaining_expiry_secs();
             let props =
                 crate::v5_props::PublishV5Props::from_stored(&held.v5_props, remaining_secs);

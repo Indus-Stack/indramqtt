@@ -36,6 +36,7 @@ async fn unbound_conn_cannot_replay_or_consume_durable_offline_queue() {
         publish_at_ms: None,
         message_expiry_interval: None,
         v5_props: broker_storage::StoredV5Props::default(),
+        shared_group: None,
     });
     assert_eq!(sess.offline_len(), 1);
 
@@ -85,6 +86,7 @@ async fn replay_qos1_full_inflight_leaves_overflow_in_offline_queue() {
             publish_at_ms: None,
             message_expiry_interval: None,
             v5_props: broker_storage::StoredV5Props::default(),
+            shared_group: None,
         });
     }
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
@@ -144,6 +146,7 @@ async fn replay_respects_v5_receive_maximum_and_resumes_on_puback() {
             publish_at_ms: None,
             message_expiry_interval: None,
             v5_props: broker_storage::StoredV5Props::default(),
+            shared_group: None,
         });
     }
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
@@ -221,6 +224,7 @@ async fn replay_deferred_retransmissions_resume_before_offline_on_puback() {
         publish_at_ms: None,
         message_expiry_interval: None,
         v5_props: broker_storage::StoredV5Props::default(),
+        shared_group: None,
     });
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
     shared.conns.register(103, tx);
@@ -278,6 +282,7 @@ async fn replay_qos2_respects_v5_receive_maximum_and_resumes_on_pubcomp() {
             publish_at_ms: None,
             message_expiry_interval: None,
             v5_props: broker_storage::StoredV5Props::default(),
+            shared_group: None,
         });
     }
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
@@ -353,6 +358,7 @@ async fn replay_qos2_negative_pubrec_releases_credit_and_advances_replay() {
             publish_at_ms: None,
             message_expiry_interval: None,
             v5_props: broker_storage::StoredV5Props::default(),
+            shared_group: None,
         });
     }
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
@@ -449,6 +455,7 @@ async fn retained_qos1_respects_v5_receive_maximum() {
         publish_at_ms: None,
         message_expiry_interval: None,
         v5_props: broker_storage::StoredV5Props::default(),
+        shared_group: None,
     });
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
     shared.conns.register(106, tx);
@@ -940,6 +947,7 @@ async fn replay_retransmission_drops_oversized_and_allows_exact_wire_size() {
         publish_at_ms: None,
         message_expiry_interval: None,
         v5_props: broker_storage::StoredV5Props::default(),
+        shared_group: None,
     });
     let small = encode_retained_publish_out(
         113,

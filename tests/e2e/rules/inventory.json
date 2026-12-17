@@ -3,7 +3,7 @@
   "summary": {
     "clauses": 17,
     "operators": 27,
-    "functions": 193,
+    "functions": 194,
     "actions": 5,
     "events": 11
   },
@@ -412,7 +412,7 @@
         "any..."
       ],
       "served": "existing",
-      "registered_in_stdlib": false,
+      "registered_in_stdlib": true,
       "category": "1. Context / message accessors",
       "notes": "First non-null argument. Engine built-in is identical."
     },
@@ -2411,6 +2411,17 @@
     {
       "name": "spb_encode",
       "signature": "spb_encode(...)",
+      "arg_types": [
+        "any..."
+      ],
+      "served": "new",
+      "registered_in_stdlib": true,
+      "category": "stdlib",
+      "notes": "Registered in stdlib.rs"
+    },
+    {
+      "name": "sprintf",
+      "signature": "sprintf(...)",
       "arg_types": [
         "any..."
       ],

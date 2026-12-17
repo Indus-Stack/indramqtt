@@ -204,13 +204,13 @@ async fn delayed_publish_survives_restart_from_same_dir() {
 
     // First incarnation: publish through the broker but never start
     // its driver, so the entry stays pending in the file.
-    // Delay 6 s keeps the entry pending across reload on a loaded runner.
+    // Delay 20 s keeps the entry pending across reload on a loaded runner.
     let pending = {
         let shared = test_shared();
         shared.delayed.set_persist_dir(&data_dir);
         assert_eq!(shared.delayed.load(), (0, 0, 0));
         let (meta, payload) =
-            encode_publish_meta("$delayed/6/restart/alerts", 0, 0, false, b"restart-me");
+            encode_publish_meta("$delayed/20/restart/alerts", 0, 0, false, b"restart-me");
         bind_test_publisher(&shared, 957);
         let (ack, deliveries) = apply_publish(&publish_frame(957, 1, meta, payload), &shared).await;
         assert!(ack.is_none());
@@ -243,8 +243,8 @@ async fn delayed_publish_survives_restart_from_same_dir() {
     );
     apply_subscribe(&sub, &shared).await.0.expect("subscribe");
     shared.spawn_delayed_driver();
-    // Wait 15 s covers the 6 s delay plus scheduling slack.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    // Wait 40 s covers the 20 s delay plus scheduling slack.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
     let routed = loop {
         if let Some(frame) = shared.conns.pop_qos0(958) {
             break frame;

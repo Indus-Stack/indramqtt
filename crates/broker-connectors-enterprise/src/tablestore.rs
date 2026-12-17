@@ -1,6 +1,6 @@
 //! Alibaba Cloud Tablestore (OTS) wide-column sink (INDRA-190).
 //!
-//! Buffers MQTT events and writes them with `POST /api/BatchWriteRow`
+//! Buffers MQTT events and writes them with `POST /BatchWriteRow`
 //! as `RowChange` put-rows: primary-key columns plus attribute columns
 //! with millisecond timestamps. Field sources (`${client_id}`,
 //! `${topic}`, `${timestamp}`, `${payload.<dotted>}`) coerce into the
@@ -22,15 +22,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use broker_connectors::{
-    hmac_sha1, now_millis, BackoffState, BatchQueue, ConnectorError, Result, Sink,
+use crate::tablestore_ots::{
+    execute_batch_write, execute_timeseries_write, resolve_timeseries_row,
+    validate_timeseries_config, MetaUpdateMode, OtsTimeseriesRow, TimeseriesConfig,
 };
+use broker_connectors::{now_millis, BackoffState, BatchQueue, ConnectorError, Result, Sink};
 
-/// OTS API version pinned on every request.
-pub const OTS_API_VERSION: &str = "2015-12-31";
-
-/// BatchWriteRow request path.
-pub const BATCH_WRITE_ROW_PATH: &str = "/api/BatchWriteRow";
+pub use crate::tablestore_ots::{content_md5_b64, BATCH_WRITE_ROW_PATH, OTS_API_VERSION};
 
 /// Primary-key column type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,33 +177,46 @@ impl TablestoreSinkConfig {
         Duration::from_millis(self.timeout_ms.unwrap_or(5000).max(1))
     }
 
-    pub fn validate(&self) -> Result<()> {
+    /// Validate common endpoint, credentials, table, and queue bounds.
+    pub fn validate_base(&self) -> Result<()> {
         if !self.endpoint.starts_with("http://") && !self.endpoint.starts_with("https://") {
             return Err(ConnectorError::Dispatch(format!(
                 "tablestore endpoint must be http(s): {:?}",
                 self.endpoint
             )));
         }
-        if self.instance_name.trim().is_empty() {
+        for (name, val, trim) in [
+            ("instance_name", self.instance_name.as_str(), true),
+            ("table_name", self.table_name.as_str(), true),
+            ("access_key_id", self.access_key_id.as_str(), true),
+            ("access_key_secret", self.access_key_secret.as_str(), false),
+        ] {
+            let empty = if trim {
+                val.trim().is_empty()
+            } else {
+                val.is_empty()
+            };
+            if empty {
+                return Err(ConnectorError::Dispatch(format!(
+                    "tablestore {name} must not be empty"
+                )));
+            }
+        }
+        if self.batch_size == Some(0) {
             return Err(ConnectorError::Dispatch(
-                "tablestore instance_name must not be empty".to_string(),
+                "tablestore batch_size must be >= 1".to_string(),
             ));
         }
-        if self.table_name.trim().is_empty() {
+        if self.buffer_capacity == Some(0) {
             return Err(ConnectorError::Dispatch(
-                "tablestore table_name must not be empty".to_string(),
+                "tablestore buffer_capacity must be >= 1".to_string(),
             ));
         }
-        if self.access_key_id.trim().is_empty() {
-            return Err(ConnectorError::Dispatch(
-                "tablestore access_key_id must not be empty".to_string(),
-            ));
-        }
-        if self.access_key_secret.is_empty() {
-            return Err(ConnectorError::Dispatch(
-                "tablestore access_key_secret must not be empty".to_string(),
-            ));
-        }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.validate_base()?;
         if self.measurement.trim().is_empty() {
             return Err(ConnectorError::Dispatch(
                 "tablestore measurement must not be empty".to_string(),
@@ -221,16 +232,6 @@ impl TablestoreSinkConfig {
         }
         for attr in &self.attribute_columns {
             validate_mapping(&attr.name, &attr.source, "attribute_columns")?;
-        }
-        if self.batch_size == Some(0) {
-            return Err(ConnectorError::Dispatch(
-                "tablestore batch_size must be >= 1".to_string(),
-            ));
-        }
-        if self.buffer_capacity == Some(0) {
-            return Err(ConnectorError::Dispatch(
-                "tablestore buffer_capacity must be >= 1".to_string(),
-            ));
         }
         Ok(())
     }
@@ -471,50 +472,7 @@ fn decode_binary(text: &str) -> Result<Vec<u8>> {
 }
 
 // ---------------------------------------------------------------------------
-// OTS HTTP signature (clean-room HMAC-SHA1).
-// ---------------------------------------------------------------------------
-
-/// Base64(MD5(body)) for `x-ots-contentmd5`.
-pub fn content_md5_b64(body: &[u8]) -> String {
-    use base64::Engine;
-    use md5::Digest;
-    let mut digest = md5::Md5::new();
-    digest.update(body);
-    base64::engine::general_purpose::STANDARD.encode(digest.finalize())
-}
-
-/// Build the OTS `StringToSign` for `POST /api/BatchWriteRow`.
-///
-/// ```text
-/// /api/BatchWriteRow\nPOST\n{content_md5}\n
-/// x-ots-apiversion:2015-12-31\nx-ots-date:{date}\n
-/// x-ots-instancename:{instance}\n
-/// ```
-pub fn string_to_sign(content_md5: &str, date: &str, instance: &str) -> String {
-    format!(
-        "{BATCH_WRITE_ROW_PATH}\nPOST\n{content_md5}\n\
-         x-ots-apiversion:{OTS_API_VERSION}\n\
-         x-ots-date:{date}\n\
-         x-ots-instancename:{instance}\n"
-    )
-}
-
-/// `Authorization: OTS {access_key_id}:{Base64(HMAC_SHA1(secret, sts))}`.
-pub fn ots_authorization(
-    access_key_id: &str,
-    access_key_secret: &str,
-    string_to_sign: &str,
-) -> String {
-    use base64::Engine;
-    let signature = base64::engine::general_purpose::STANDARD.encode(hmac_sha1(
-        access_key_secret.as_bytes(),
-        string_to_sign.as_bytes(),
-    ));
-    format!("OTS {access_key_id}:{signature}")
-}
-
-// ---------------------------------------------------------------------------
-// BatchWriteRow body + response.
+// BatchWriteRow row model.
 // ---------------------------------------------------------------------------
 
 /// One resolved put-row: coerced primary keys + attributes.
@@ -523,109 +481,6 @@ pub struct OtsRow {
     pub primary_keys: Vec<(String, OtsValue)>,
     pub attributes: Vec<(String, OtsValue)>,
     pub timestamp_ms: i64,
-}
-
-/// Render the BatchWriteRow JSON body for `table` + `rows`.
-pub fn render_batch_body(table: &str, rows: &[OtsRow]) -> Vec<u8> {
-    let encoded: Vec<serde_json::Value> = rows
-        .iter()
-        .map(|row| {
-            serde_json::json!({
-                "operation": "put",
-                "primary_keys": row.primary_keys.iter().map(|(name, value)| {
-                    serde_json::json!({
-                        "name": name,
-                        "type": value.type_tag(),
-                        "value": value.wire_value(),
-                    })
-                }).collect::<Vec<_>>(),
-                "attributes": row.attributes.iter().map(|(name, value)| {
-                    serde_json::json!({
-                        "name": name,
-                        "type": value.type_tag(),
-                        "value": value.wire_value(),
-                        "timestamp_ms": row.timestamp_ms,
-                    })
-                }).collect::<Vec<_>>(),
-            })
-        })
-        .collect();
-    serde_json::json!({ "tables": [{ "table_name": table, "rows": encoded }] })
-        .to_string()
-        .into_bytes()
-}
-
-/// Per-row failure extracted from a BatchWriteRow response body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OtsRowFailure {
-    pub index: usize,
-    pub error_code: String,
-}
-
-/// Parse `{"tables":[{"rows":[{"is_ok":bool,"error_code":...}]}]}`,
-/// returning the indices of failed rows. Malformed bodies are a
-/// dispatch error (never silently committed).
-pub fn failed_positions(body: &[u8], row_count: usize) -> Result<Vec<OtsRowFailure>> {
-    let parsed: serde_json::Value = serde_json::from_slice(body)
-        .map_err(|e| ConnectorError::Dispatch(format!("tablestore response is not JSON: {e}")))?;
-    let rows = parsed
-        .get("tables")
-        .and_then(|t| t.as_array())
-        .and_then(|t| t.first())
-        .and_then(|t| t.get("rows"))
-        .and_then(|r| r.as_array())
-        .ok_or_else(|| {
-            ConnectorError::Dispatch("tablestore response misses tables[0].rows".to_string())
-        })?;
-    if rows.len() != row_count {
-        return Err(ConnectorError::Dispatch(format!(
-            "tablestore response has {} rows for {row_count} sent",
-            rows.len()
-        )));
-    }
-    let mut failed = Vec::new();
-    for (index, row) in rows.iter().enumerate() {
-        let ok = row.get("is_ok").and_then(|v| v.as_bool()).unwrap_or(false);
-        if !ok {
-            let error_code = row
-                .get("error_code")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Unknown")
-                .to_string();
-            failed.push(OtsRowFailure { index, error_code });
-        }
-    }
-    Ok(failed)
-}
-
-/// OTS error-code classification: parameter/auth failures are
-/// terminal; throttles and server-busy are retryable with backoff.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OtsOutcome {
-    Success,
-    Retryable,
-    Terminal,
-}
-
-pub fn classify_error_code(code: &str) -> OtsOutcome {
-    match code {
-        "OTSParameterInvalid" | "OTSAuthFailed" | "OTSObjectNotExist" | "OTSConditionCheckFail" => {
-            OtsOutcome::Terminal
-        }
-        "OTSTooFrequent" | "OTSServerBusy" | "OTSTimeout" | "OTSRowOperationFailed" => {
-            OtsOutcome::Retryable
-        }
-        _ => OtsOutcome::Retryable,
-    }
-}
-
-pub fn classify_http_status(status: u16) -> OtsOutcome {
-    match status {
-        200..=299 => OtsOutcome::Success,
-        429 => OtsOutcome::Retryable,
-        400..=499 => OtsOutcome::Terminal,
-        _ => OtsOutcome::Retryable,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -648,21 +503,16 @@ pub enum MockTablestoreOutcome {
 
 #[async_trait]
 pub trait TablestoreTransport: Send + Sync {
-    /// Write one batch; returns the positions of failed rows.
-    async fn batch_write(
+    /// Write one wide-column batch; returns the positions of failed rows.
+    async fn batch_write(&self, table: &str, rows: Vec<OtsRow>) -> Result<Vec<usize>>;
+
+    /// Write one timeseries batch; returns the positions of failed rows.
+    async fn timeseries_write(
         &self,
         table: &str,
-        rows: Vec<OtsRow>,
-        auth: &TablestoreAuth,
+        rows: Vec<OtsTimeseriesRow>,
+        meta_update_mode: MetaUpdateMode,
     ) -> Result<Vec<usize>>;
-}
-
-/// Request auth material: proof the signer ran.
-#[derive(Debug, Clone)]
-pub struct TablestoreAuth {
-    pub date: String,
-    pub content_md5: String,
-    pub authorization: String,
 }
 
 /// In-memory transport with scripted outcomes (tests, dry runs).
@@ -670,7 +520,6 @@ pub struct TablestoreAuth {
 pub struct MockTablestoreTransport {
     scripted: parking_lot::Mutex<std::collections::VecDeque<MockTablestoreOutcome>>,
     captured: parking_lot::Mutex<Vec<Vec<OtsRow>>>,
-    pub last_auth: parking_lot::Mutex<Option<TablestoreAuth>>,
     calls: AtomicU64,
 }
 
@@ -694,15 +543,31 @@ impl MockTablestoreTransport {
 
 #[async_trait]
 impl TablestoreTransport for MockTablestoreTransport {
-    async fn batch_write(
+    async fn batch_write(&self, _table: &str, rows: Vec<OtsRow>) -> Result<Vec<usize>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.captured.lock().push(rows);
+        match self.scripted.lock().pop_front() {
+            None | Some(MockTablestoreOutcome::Accepted) => Ok(Vec::new()),
+            Some(MockTablestoreOutcome::PartialFailed(failed)) => Ok(failed),
+            Some(MockTablestoreOutcome::Throttled) => Err(ConnectorError::Connection(
+                "mock tablestore throttled".to_string(),
+            )),
+            Some(MockTablestoreOutcome::Terminal(message)) => {
+                Err(ConnectorError::Dispatch(message))
+            }
+            Some(MockTablestoreOutcome::ConnectionError(message)) => {
+                Err(ConnectorError::Connection(message))
+            }
+        }
+    }
+
+    async fn timeseries_write(
         &self,
         _table: &str,
-        rows: Vec<OtsRow>,
-        auth: &TablestoreAuth,
+        _rows: Vec<OtsTimeseriesRow>,
+        _meta_update_mode: MetaUpdateMode,
     ) -> Result<Vec<usize>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        *self.last_auth.lock() = Some(auth.clone());
-        self.captured.lock().push(rows);
         match self.scripted.lock().pop_front() {
             None | Some(MockTablestoreOutcome::Accepted) => Ok(Vec::new()),
             Some(MockTablestoreOutcome::PartialFailed(failed)) => Ok(failed),
@@ -719,14 +584,13 @@ impl TablestoreTransport for MockTablestoreTransport {
     }
 }
 
-/// HTTP transport: `POST {endpoint}/api/BatchWriteRow` with the OTS
-/// date/version/instance/md5 headers plus the signature. Failed row
-/// positions come from the response body; whole-call failures map by
-/// error code (terminal) or status (retryable/terminal).
+/// HTTP transport: OTS Protobuf & PlainBuffer over HTTP POST with
+/// `x-ots-*` canonical HMAC-SHA1 signing.
 pub struct HttpTablestoreTransport {
     config: TablestoreSinkConfig,
     client: reqwest::Client,
     timeout: Duration,
+    sts_token: Option<String>,
 }
 
 impl HttpTablestoreTransport {
@@ -737,7 +601,30 @@ impl HttpTablestoreTransport {
             config: config.clone(),
             client,
             timeout,
+            sts_token: None,
         })
+    }
+
+    /// Build an HTTP transport for timeseries mode without requiring wide-column PKs.
+    pub fn new_timeseries(
+        config: &TablestoreSinkConfig,
+        client: reqwest::Client,
+        sts_token: Option<String>,
+    ) -> Result<Self> {
+        config.validate_base()?;
+        let timeout = config.timeout();
+        Ok(Self {
+            config: config.clone(),
+            client,
+            timeout,
+            sts_token,
+        })
+    }
+
+    /// Attach an optional STS security token for wide-column or timeseries requests.
+    pub fn with_sts_token(mut self, sts_token: Option<String>) -> Self {
+        self.sts_token = sts_token;
+        self
     }
 
     /// Per-request timeout wired from `TablestoreSinkConfig::timeout`.
@@ -748,77 +635,34 @@ impl HttpTablestoreTransport {
 
 #[async_trait]
 impl TablestoreTransport for HttpTablestoreTransport {
-    async fn batch_write(
+    async fn batch_write(&self, table: &str, rows: Vec<OtsRow>) -> Result<Vec<usize>> {
+        execute_batch_write(
+            &self.client,
+            &self.config,
+            self.sts_token.as_deref(),
+            self.timeout,
+            table,
+            &rows,
+        )
+        .await
+    }
+
+    async fn timeseries_write(
         &self,
         table: &str,
-        rows: Vec<OtsRow>,
-        _auth: &TablestoreAuth,
+        rows: Vec<OtsTimeseriesRow>,
+        meta_update_mode: MetaUpdateMode,
     ) -> Result<Vec<usize>> {
-        // The signer runs per attempt inside the transport so replays
-        // never reuse a stale `x-ots-date` header.
-        let body = render_batch_body(table, &rows);
-        let date = crate::oci_streaming::rfc1123_date(now_millis());
-        let content_md5 = content_md5_b64(&body);
-        let authorization = ots_authorization(
-            &self.config.access_key_id,
-            &self.config.access_key_secret,
-            &string_to_sign(&content_md5, &date, &self.config.instance_name),
-        );
-        let url = format!(
-            "{}{BATCH_WRITE_ROW_PATH}",
-            self.config.endpoint.trim_end_matches('/')
-        );
-        let response = self
-            .client
-            .post(&url)
-            .timeout(self.timeout)
-            .header("x-ots-date", &date)
-            .header("x-ots-apiversion", OTS_API_VERSION)
-            .header("x-ots-instancename", &self.config.instance_name)
-            .header("x-ots-contentmd5", &content_md5)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(reqwest::header::AUTHORIZATION, authorization)
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| ConnectorError::Connection(format!("tablestore write failed: {e}")))?;
-        let status = response.status().as_u16();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|e| ConnectorError::Connection(format!("tablestore read failed: {e}")))?;
-        match classify_http_status(status) {
-            OtsOutcome::Success => {}
-            OtsOutcome::Retryable => {
-                return Err(ConnectorError::Connection(format!(
-                    "tablestore {table} answered {status}"
-                )))
-            }
-            OtsOutcome::Terminal => {
-                return Err(ConnectorError::Dispatch(format!(
-                    "tablestore {table} answered {status}"
-                )))
-            }
-        }
-        let failures = failed_positions(&bytes, rows.len())?;
-        if failures.is_empty() {
-            return Ok(Vec::new());
-        }
-        // Terminal row errors fail the batch loudly; retryable row
-        // errors requeue selectively.
-        let mut retryable = Vec::new();
-        for failure in &failures {
-            match classify_error_code(&failure.error_code) {
-                OtsOutcome::Terminal => {
-                    return Err(ConnectorError::Dispatch(format!(
-                        "tablestore row {} failed terminally: {}",
-                        failure.index, failure.error_code
-                    )))
-                }
-                _ => retryable.push(failure.index),
-            }
-        }
-        Ok(retryable)
+        execute_timeseries_write(
+            &self.client,
+            &self.config,
+            self.sts_token.as_deref(),
+            self.timeout,
+            table,
+            &rows,
+            meta_update_mode,
+        )
+        .await
     }
 }
 
@@ -837,6 +681,7 @@ struct TablestoreRow {
 /// selective failed-row requeue.
 pub struct TablestoreSink {
     config: TablestoreSinkConfig,
+    timeseries: Option<TimeseriesConfig>,
     transport: Arc<dyn TablestoreTransport>,
     buffer: parking_lot::Mutex<BatchQueue<TablestoreRow>>,
     backoff: parking_lot::Mutex<BackoffState>,
@@ -857,6 +702,30 @@ impl TablestoreSink {
                 config.effective_buffer(),
             )),
             config,
+            timeseries: None,
+            transport,
+            backoff: parking_lot::Mutex::new(BackoffState::default()),
+            sent_batches: AtomicU64::new(0),
+            sent_records: AtomicU64::new(0),
+        })
+    }
+
+    /// Build a Tablestore sink configured for timeseries (`PutTimeseriesData`).
+    pub fn new_timeseries(
+        config: TablestoreSinkConfig,
+        timeseries: TimeseriesConfig,
+        transport: Arc<dyn TablestoreTransport>,
+    ) -> Result<Self> {
+        config.validate_base()?;
+        validate_timeseries_config(&timeseries)?;
+        Ok(Self {
+            buffer: parking_lot::Mutex::new(BatchQueue::with_capacity(
+                config.effective_batch_size(),
+                config.linger(),
+                config.effective_buffer(),
+            )),
+            config,
+            timeseries: Some(timeseries),
             transport,
             backoff: parking_lot::Mutex::new(BackoffState::default()),
             sent_batches: AtomicU64::new(0),
@@ -933,30 +802,47 @@ impl TablestoreSink {
             }
         });
         let millis = now_millis();
-        let mut pending: Vec<(TablestoreRow, OtsRow)> = Vec::with_capacity(guard.len());
-        for event in guard.rows() {
-            match self.resolve_row(event, millis) {
-                Ok(row) => pending.push((event.clone(), row)),
-                Err(error) => {
-                    self.backoff.lock().failure();
-                    return Err(error);
+        let mut wide_pending = Vec::new();
+        let mut ts_pending = Vec::new();
+        if let Some(ts_cfg) = &self.timeseries {
+            ts_pending.reserve(guard.len());
+            for event in guard.rows() {
+                match resolve_timeseries_row(ts_cfg, &event.topic, &event.payload, millis) {
+                    Ok(row) => ts_pending.push((event.clone(), row)),
+                    Err(error) => {
+                        self.backoff.lock().failure();
+                        return Err(error);
+                    }
+                }
+            }
+        } else {
+            wide_pending.reserve(guard.len());
+            for event in guard.rows() {
+                match self.resolve_row(event, millis) {
+                    Ok(row) => wide_pending.push((event.clone(), row)),
+                    Err(error) => {
+                        self.backoff.lock().failure();
+                        return Err(error);
+                    }
                 }
             }
         }
-        let total = pending.len() as u64;
-        let auth = TablestoreAuth {
-            date: crate::oci_streaming::rfc1123_date(millis),
-            content_md5: String::new(),
-            authorization: String::new(),
-        };
+        let total = (wide_pending.len() + ts_pending.len()) as u64;
         let mut attempt = 0usize;
         loop {
-            let rows: Vec<OtsRow> = pending.iter().map(|(_, row)| row.clone()).collect();
-            match self
-                .transport
-                .batch_write(&self.config.table_name, rows, &auth)
-                .await
-            {
+            let outcome = if let Some(ts_cfg) = &self.timeseries {
+                let rows: Vec<OtsTimeseriesRow> =
+                    ts_pending.iter().map(|(_, r)| r.clone()).collect();
+                self.transport
+                    .timeseries_write(&self.config.table_name, rows, ts_cfg.meta_update_model)
+                    .await
+            } else {
+                let rows: Vec<OtsRow> = wide_pending.iter().map(|(_, r)| r.clone()).collect();
+                self.transport
+                    .batch_write(&self.config.table_name, rows)
+                    .await
+            };
+            match outcome {
                 Ok(failed) if failed.is_empty() => {
                     guard.complete();
                     self.backoff.lock().success();
@@ -973,18 +859,20 @@ impl TablestoreSink {
                         )));
                     }
                     attempt += 1;
-                    // Exponential backoff per selective retry (see
-                    // `selective_retry_delay` for reasons).
                     tokio::time::sleep(selective_retry_delay(attempt)).await;
-                    // Selective requeue: keep only failed positions.
-                    let mut next = Vec::with_capacity(failed.len());
-                    for index in failed {
-                        if let Some(entry) = pending.get(index).cloned() {
-                            next.push(entry);
-                        }
+                    if self.timeseries.is_some() {
+                        ts_pending = failed
+                            .into_iter()
+                            .filter_map(|i| ts_pending.get(i).cloned())
+                            .collect();
+                        guard.update_rows(ts_pending.iter().map(|(e, _)| e.clone()).collect());
+                    } else {
+                        wide_pending = failed
+                            .into_iter()
+                            .filter_map(|i| wide_pending.get(i).cloned())
+                            .collect();
+                        guard.update_rows(wide_pending.iter().map(|(e, _)| e.clone()).collect());
                     }
-                    pending = next;
-                    guard.update_rows(pending.iter().map(|(event, _)| event.clone()).collect());
                 }
                 Err(ConnectorError::Connection(message)) => {
                     self.backoff.lock().failure();
@@ -1154,40 +1042,6 @@ mod tests {
     }
 
     #[test]
-    fn test_string_to_sign_builder() {
-        let sts = string_to_sign(
-            "TQ2eDTYmow8FFE+K3ZTCaQ==",
-            "Sat, 12 Sep 2026 11:18:09 GMT",
-            "test-instance",
-        );
-        assert_eq!(
-            sts,
-            "/api/BatchWriteRow\nPOST\nTQ2eDTYmow8FFE+K3ZTCaQ==\n\
-             x-ots-apiversion:2015-12-31\n\
-             x-ots-date:Sat, 12 Sep 2026 11:18:09 GMT\n\
-             x-ots-instancename:test-instance\n"
-        );
-    }
-
-    #[test]
-    fn test_signature_and_md5_known_answers() {
-        // Independent Python (hashlib/hmac/base64) vectors: body
-        // b'{"tables":[{"table_name":"telemetry","rows":[]}]}'.
-        let body = br#"{"tables":[{"table_name":"telemetry","rows":[]}]}"#;
-        assert_eq!(content_md5_b64(body), "TQ2eDTYmow8FFE+K3ZTCaQ==");
-        let auth = ots_authorization(
-            "test-key-id",
-            "ots-secret-key",
-            &string_to_sign(
-                "TQ2eDTYmow8FFE+K3ZTCaQ==",
-                "Sat, 12 Sep 2026 11:18:09 GMT",
-                "test-instance",
-            ),
-        );
-        assert_eq!(auth, "OTS test-key-id:mYwrpL5qsREFQmkJKGtEGZaa3DE=");
-    }
-
-    #[test]
     fn test_source_parsing_and_coercion() {
         assert_eq!(parse_source("${client_id}").unwrap(), FieldSource::ClientId);
         assert_eq!(parse_source("${topic}").unwrap(), FieldSource::Topic);
@@ -1221,79 +1075,6 @@ mod tests {
             OtsValue::Double(1.0)
         );
         assert!(coerce_attr(&serde_json::json!("x"), AttributeColumnType::Boolean, "b").is_err());
-    }
-
-    #[test]
-    fn test_batch_body_encoding() {
-        let rows = vec![OtsRow {
-            primary_keys: vec![
-                (
-                    "device_id".to_string(),
-                    OtsValue::String("sensor-42".to_string()),
-                ),
-                ("ts".to_string(), OtsValue::Integer(1_789_211_889_123)),
-            ],
-            attributes: vec![
-                ("temperature".to_string(), OtsValue::Double(22.5)),
-                ("online".to_string(), OtsValue::Boolean(true)),
-                ("raw".to_string(), OtsValue::Binary(vec![0xDE, 0xAD])),
-            ],
-            timestamp_ms: 1_789_211_889_123,
-        }];
-        let body = render_batch_body("telemetry", &rows);
-        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        let tables = parsed["tables"].as_array().unwrap();
-        assert_eq!(tables[0]["table_name"], "telemetry");
-        let encoded = &tables[0]["rows"][0];
-        assert_eq!(encoded["operation"], "put");
-        assert_eq!(encoded["primary_keys"][0]["value"], "sensor-42");
-        assert_eq!(encoded["primary_keys"][1]["type"], "integer");
-        assert_eq!(
-            encoded["attributes"][0]["timestamp_ms"],
-            serde_json::json!(1_789_211_889_123i64)
-        );
-        assert_eq!(encoded["attributes"][2]["type"], "binary");
-        assert_eq!(encoded["attributes"][2]["value"], "3q0=");
-    }
-
-    #[test]
-    fn test_failed_positions_and_classification() {
-        let ok = br#"{"tables":[{"rows":[{"is_ok":true},{"is_ok":true}]}]}"#;
-        assert!(failed_positions(ok, 2).unwrap().is_empty());
-        let partial = br#"{"tables":[{"rows":[{"is_ok":true},{"is_ok":false,"error_code":"OTSRowOperationFailed"},{"is_ok":false,"error_code":"OTSTimeout"}]}]}"#;
-        assert_eq!(
-            failed_positions(partial, 3).unwrap(),
-            vec![
-                OtsRowFailure {
-                    index: 1,
-                    error_code: "OTSRowOperationFailed".to_string()
-                },
-                OtsRowFailure {
-                    index: 2,
-                    error_code: "OTSTimeout".to_string()
-                },
-            ]
-        );
-        assert!(failed_positions(ok, 3).is_err(), "count mismatch must fail");
-        assert!(failed_positions(b"nope", 1).is_err());
-
-        assert_eq!(
-            classify_error_code("OTSParameterInvalid"),
-            OtsOutcome::Terminal
-        );
-        assert_eq!(classify_error_code("OTSAuthFailed"), OtsOutcome::Terminal);
-        assert_eq!(classify_error_code("OTSTooFrequent"), OtsOutcome::Retryable);
-        assert_eq!(classify_error_code("OTSServerBusy"), OtsOutcome::Retryable);
-        assert_eq!(classify_error_code("OTSTimeout"), OtsOutcome::Retryable);
-        assert_eq!(
-            classify_error_code("OTSRowOperationFailed"),
-            OtsOutcome::Retryable
-        );
-        assert_eq!(classify_http_status(200), OtsOutcome::Success);
-        assert_eq!(classify_http_status(400), OtsOutcome::Terminal);
-        assert_eq!(classify_http_status(403), OtsOutcome::Terminal);
-        assert_eq!(classify_http_status(429), OtsOutcome::Retryable);
-        assert_eq!(classify_http_status(500), OtsOutcome::Retryable);
     }
 
     #[tokio::test]
@@ -1461,7 +1242,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_loopback_headers_and_body() {
+        use crate::tablestore_ots::{
+            format_ots_date, sign_ots_request, BatchWriteRowResponse, RowInBatchWriteRowResponse,
+            TableInBatchWriteRowResponse,
+        };
         use axum::{extract::State, http::StatusCode, routing::post, Router};
+        use prost::Message;
 
         #[derive(Debug, Default)]
         struct Captured {
@@ -1474,7 +1260,7 @@ mod tests {
             version: Option<String>,
             instance: Option<String>,
             md5: Option<String>,
-            auth: Option<String>,
+            sig: Option<String>,
             body: Vec<u8>,
         }
 
@@ -1483,7 +1269,7 @@ mod tests {
             uri: axum::http::Uri,
             State(state): State<Arc<Captured>>,
             body: Bytes,
-        ) -> (StatusCode, String) {
+        ) -> (StatusCode, Vec<u8>) {
             let get = |name: &str| {
                 headers
                     .get(name)
@@ -1496,17 +1282,23 @@ mod tests {
                 version: get("x-ots-apiversion"),
                 instance: get("x-ots-instancename"),
                 md5: get("x-ots-contentmd5"),
-                auth: get("authorization"),
+                sig: get("x-ots-signature"),
                 body: body.to_vec(),
             });
-            (
-                StatusCode::OK,
-                r#"{"tables":[{"rows":[{"is_ok":true}]}]}"#.to_string(),
-            )
+            let resp = BatchWriteRowResponse {
+                tables: vec![TableInBatchWriteRowResponse {
+                    table_name: "telemetry".to_string(),
+                    rows: vec![RowInBatchWriteRowResponse {
+                        is_ok: true,
+                        error: None,
+                    }],
+                }],
+            };
+            (StatusCode::OK, resp.encode_to_vec())
         }
         let captured = Arc::new(Captured::default());
         let app = Router::new().route(
-            "/api/BatchWriteRow",
+            "/BatchWriteRow",
             post({
                 let captured = captured.clone();
                 move |headers: axum::http::HeaderMap, uri: axum::http::Uri, body: Bytes| {
@@ -1542,52 +1334,40 @@ mod tests {
 
         let calls = captured.inner.lock();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].path, "/api/BatchWriteRow");
+        assert_eq!(calls[0].path, "/BatchWriteRow");
         assert_eq!(calls[0].version.as_deref(), Some("2015-12-31"));
         assert_eq!(calls[0].instance.as_deref(), Some("test-instance"));
-        assert!(calls[0].date.as_deref().unwrap().ends_with("GMT"));
-        assert!(calls[0]
-            .auth
-            .as_deref()
-            .unwrap()
-            .starts_with("OTS test-key-id:"));
-        // Content-MD5 matches the received body.
+        let date = calls[0].date.clone().expect("x-ots-date");
+        assert!(
+            date.ends_with('Z'),
+            "expected ISO-8601 UTC date, got {date}"
+        );
         assert_eq!(
             calls[0].md5.as_deref(),
             Some(content_md5_b64(&calls[0].body).as_str())
         );
-        let parsed: serde_json::Value = serde_json::from_slice(&calls[0].body).unwrap();
-        let rows = parsed["tables"][0]["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["primary_keys"][0]["value"], "sensor-42");
-        assert_eq!(rows[0]["attributes"][0]["value"], 22.5);
-        // The receiver verifies the credential it was given: the
-        // authorization header must equal a fresh HMAC-SHA1 signature
-        // recomputed here from the received date/md5/instance and the
-        // configured secret (a receiver that accepts any signature
-        // would prove nothing about authentication).
-        let date = calls[0].date.clone().expect("x-ots-date");
+        let decoded: crate::tablestore_ots::BatchWriteRowRequest =
+            prost::Message::decode(calls[0].body.as_slice()).expect("valid protobuf");
+        assert_eq!(decoded.tables.len(), 1);
+        assert_eq!(decoded.tables[0].table_name, "telemetry");
+        assert_eq!(decoded.tables[0].rows.len(), 1);
+        assert!(decoded.tables[0].rows[0]
+            .row_change
+            .starts_with(&[0x75, 0x00, 0x00, 0x00]));
         let md5 = calls[0].md5.clone().expect("x-ots-contentmd5");
-        let expected = ots_authorization(
+        let expected = sign_ots_request(
+            "/BatchWriteRow",
             &config.access_key_id,
             &config.access_key_secret,
-            &string_to_sign(&md5, &date, &config.instance_name),
+            &config.instance_name,
+            &date,
+            &md5,
+            None,
         );
-        assert_eq!(calls[0].auth.as_deref(), Some(expected.as_str()));
-        // Signature-clock handling: the signer runs per attempt with a
-        // fresh timestamp, so the received date must fall inside the
-        // test's own send window (one-second guard each side for
-        // truncation skew), never a stale reuse.
-        let mut fresh = false;
-        let lo = before_ms.div_euclid(1_000) - 1;
-        let hi = after_ms.div_euclid(1_000) + 1;
-        for sec in lo..=hi {
-            if crate::oci_streaming::rfc1123_date(sec * 1_000) == date {
-                fresh = true;
-                break;
-            }
-        }
-        assert!(fresh, "x-ots-date {date:?} is not fresh");
+        assert_eq!(calls[0].sig.as_deref(), Some(expected.signature.as_str()));
+        assert!(
+            date >= format_ots_date(before_ms - 1_000) && date <= format_ots_date(after_ms + 1_000)
+        );
         server.abort();
     }
 

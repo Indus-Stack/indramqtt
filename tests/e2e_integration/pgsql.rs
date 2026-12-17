@@ -1012,8 +1012,8 @@ async fn mv01_pgsql_special_password_and_database_reach_driver() {
     kernel.finish().await;
 }
 
-/// The pgsql transport applies `ssl.verify = verify_peer` and refuses
-/// `verify_none` instead of accepting a value it cannot apply.
+/// The pgsql transport applies `ssl.verify` (`verify_peer` and `verify_none`)
+/// and refuses an invalid `ssl.verify` value.
 #[tokio::test]
 async fn mv01_pgsql_tls_verify_is_applied_or_refused() {
     let kernel = spawn_kernel("").await;
@@ -1045,11 +1045,28 @@ async fn mv01_pgsql_tls_verify_is_applied_or_refused() {
         }),
     )
     .await;
-    assert_eq!(status, 400, "verify_none is refused: {body}");
-    assert_eq!(body["code"], "ALREADY_EXISTS", "{body}");
+    assert_eq!(status, 201, "verify_none builds: {body}");
+    assert_eq!(body["status"], "disconnected", "{body}");
+    let (status, body) = mv00_api(
+        &kernel,
+        reqwest::Method::PUT,
+        "/api/v5/connectors/mv01-pg-tls",
+        serde_json::json!({
+            "name": "mv01-pg-tls",
+            "type": "postgres",
+            "server": "127.0.0.1:9",
+            "database": "db",
+            "username": "u",
+            "password": "pwd",
+            "ssl": {"enable": true, "verify": "verify_invalid"},
+        }),
+    )
+    .await;
+    assert_eq!(status, 400, "connector update invalid verify: {body}");
+    assert_eq!(body["code"], "BAD_REQUEST", "{body}");
     let message = body["message"].as_str().expect("error message");
     assert!(
-        message.contains("ssl.verify") && message.contains("verify_none"),
+        message.contains("ssl.verify") && message.contains("verify_invalid"),
         "the refusal names the setting: {message}"
     );
     let (status, body) = mv00_api(
@@ -1073,7 +1090,7 @@ async fn mv01_pgsql_tls_verify_is_applied_or_refused() {
         reqwest::Method::POST,
         "/api/v5/actions",
         serde_json::json!({
-            "name": "mv01-pg-tls",
+            "name": "mv01-pg-tls-peer",
             "type": "pgsql",
             "connector": "mv01-pg-tls",
             "parameters": {"sql": "MV01-TLS INSERT $1, $2, $3"},

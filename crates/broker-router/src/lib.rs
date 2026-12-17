@@ -1204,6 +1204,7 @@ impl Router {
             filter,
             sub.client_id.as_ref(),
             sub.tenant.as_ref(),
+            Some(sub.group.as_deref()),
         ) && self.subscription_count.load(Ordering::Relaxed) >= MAX_SUBSCRIPTIONS
         {
             return false;
@@ -1239,6 +1240,7 @@ impl Router {
             filter,
             sub.client_id.as_ref(),
             sub.tenant.as_ref(),
+            Some(sub.group.as_deref()),
         ) && self.subscription_count.load(Ordering::Relaxed) >= MAX_SUBSCRIPTIONS
         {
             return Ok(false);
@@ -1276,12 +1278,12 @@ impl Router {
         let level = levels[pos];
         let is_last = pos + 1 == levels.len();
         if level == "#" {
-            let existed = node
-                .multi_wildcard_subs
-                .iter()
-                .any(|s| s.client_id == sub.client_id && s.tenant == sub.tenant);
-            node.multi_wildcard_subs
-                .retain(|s| s.client_id != sub.client_id || s.tenant != sub.tenant);
+            let existed = node.multi_wildcard_subs.iter().any(|s| {
+                s.client_id == sub.client_id && s.tenant == sub.tenant && s.group == sub.group
+            });
+            node.multi_wildcard_subs.retain(|s| {
+                s.client_id != sub.client_id || s.tenant != sub.tenant || s.group != sub.group
+            });
             node.multi_wildcard_subs.insert(sub);
             return (node, !existed);
         }
@@ -1291,13 +1293,12 @@ impl Router {
                     Some(child) => (*child).clone(),
                     None => TrieNode::default(),
                 };
-                let existed = child
-                    .exact_subs
-                    .iter()
-                    .any(|s| s.client_id == sub.client_id && s.tenant == sub.tenant);
-                child
-                    .exact_subs
-                    .retain(|s| s.client_id != sub.client_id || s.tenant != sub.tenant);
+                let existed = child.exact_subs.iter().any(|s| {
+                    s.client_id == sub.client_id && s.tenant == sub.tenant && s.group == sub.group
+                });
+                child.exact_subs.retain(|s| {
+                    s.client_id != sub.client_id || s.tenant != sub.tenant || s.group != sub.group
+                });
                 child.exact_subs.insert(sub);
                 node.single_wildcard = Some(Arc::new(child));
                 return (node, !existed);
@@ -1316,13 +1317,12 @@ impl Router {
                 Some(child) => (*child).clone(),
                 None => TrieNode::default(),
             };
-            let existed = child
-                .exact_subs
-                .iter()
-                .any(|s| s.client_id == sub.client_id && s.tenant == sub.tenant);
-            child
-                .exact_subs
-                .retain(|s| s.client_id != sub.client_id || s.tenant != sub.tenant);
+            let existed = child.exact_subs.iter().any(|s| {
+                s.client_id == sub.client_id && s.tenant == sub.tenant && s.group == sub.group
+            });
+            child.exact_subs.retain(|s| {
+                s.client_id != sub.client_id || s.tenant != sub.tenant || s.group != sub.group
+            });
             child.exact_subs.insert(sub);
             node.children.insert(level.into(), Arc::new(child));
             return (node, !existed);
@@ -1341,11 +1341,23 @@ impl Router {
     /// it. Used to tell a same-client replacement (always allowed) from a
     /// new entry (counted against [`MAX_SUBSCRIPTIONS`]), and to skip
     /// no-op unsubscribes without copying.
+    fn sub_matches_target(
+        s: &Subscription,
+        client_id: &str,
+        tenant: &str,
+        group: Option<Option<&str>>,
+    ) -> bool {
+        s.client_id.as_ref() == client_id
+            && s.tenant.as_ref() == tenant
+            && group.is_none_or(|g| s.group.as_deref() == g)
+    }
+
     fn terminal_contains(
         node: &TrieNode,
         filter: &TopicFilter,
         client_id: &str,
         tenant: &str,
+        group: Option<Option<&str>>,
     ) -> bool {
         let mut curr = node;
         let levels: Vec<&str> = filter.as_str().split('/').collect();
@@ -1354,16 +1366,17 @@ impl Router {
                 return curr
                     .multi_wildcard_subs
                     .iter()
-                    .any(|s| s.client_id.as_ref() == client_id && s.tenant.as_ref() == tenant);
+                    .any(|s| Self::sub_matches_target(s, client_id, tenant, group));
             }
             let is_last = pos + 1 == levels.len();
             if *level == "+" {
                 match curr.single_wildcard.as_ref() {
                     Some(child) => {
                         if is_last {
-                            return child.exact_subs.iter().any(|s| {
-                                s.client_id.as_ref() == client_id && s.tenant.as_ref() == tenant
-                            });
+                            return child
+                                .exact_subs
+                                .iter()
+                                .any(|s| Self::sub_matches_target(s, client_id, tenant, group));
                         }
                         curr = &**child;
                     }
@@ -1373,9 +1386,10 @@ impl Router {
                 match curr.children.get(*level) {
                     Some(child) => {
                         if is_last {
-                            return child.exact_subs.iter().any(|s| {
-                                s.client_id.as_ref() == client_id && s.tenant.as_ref() == tenant
-                            });
+                            return child
+                                .exact_subs
+                                .iter()
+                                .any(|s| Self::sub_matches_target(s, client_id, tenant, group));
                         }
                         curr = &**child;
                     }
@@ -1401,24 +1415,55 @@ impl Router {
     /// Unsubscribe one `(tenant, client id)` entry at `filter` (MT-02):
     /// only the owning tenant's copy is removed, so one tenant's teardown
     /// never removes another tenant's subscription for the same client id.
-    /// Same path-copying discipline and count handling as
-    /// [`Router::unsubscribe`].
+    /// If `filter` carries a `$share/<group>/` prefix, only that group's
+    /// subscription is removed; otherwise all matching entries for
+    /// `(tenant, client id)` at `filter` are removed (session teardown).
     pub fn unsubscribe_in_tenant(&self, filter: &TopicFilter, client_id: &str, tenant: &str) {
+        if let Some((Some(group), inner)) = split_shared_filter(filter) {
+            self.unsubscribe_in_tenant_exact(&inner, client_id, tenant, Some(group.as_ref()));
+            return;
+        }
+        self.unsubscribe_in_tenant_scoped(filter, client_id, tenant, None);
+    }
+
+    /// Unsubscribe only the exact `(tenant, client id, group)` entry at
+    /// `inner_filter` (`group = None` matches only plain subscriptions;
+    /// `group = Some(name)` matches only `$share/<name>/`). Implements
+    /// MQTT 5.0 `[MQTT-3.10.4-1]` character-by-character UNSUBSCRIBE matching.
+    pub fn unsubscribe_in_tenant_exact(
+        &self,
+        inner_filter: &TopicFilter,
+        client_id: &str,
+        tenant: &str,
+        group: Option<&str>,
+    ) -> bool {
+        self.unsubscribe_in_tenant_scoped(inner_filter, client_id, tenant, Some(group)) > 0
+    }
+
+    fn unsubscribe_in_tenant_scoped(
+        &self,
+        filter: &TopicFilter,
+        client_id: &str,
+        tenant: &str,
+        group: Option<Option<&str>>,
+    ) -> usize {
         let _guard = self.trie_write.lock();
         let current = self.root.load_full();
         if !Self::path_exists(&current, filter) {
-            return;
+            return 0;
         }
-        if !Self::terminal_contains(&current, filter, client_id, tenant) {
-            return;
+        if !Self::terminal_contains(&current, filter, client_id, tenant, group) {
+            return 0;
         }
         let levels: Vec<&str> = filter.as_str().split('/').collect();
         let root_owned = (*current).clone();
-        let (next, changed) = Self::remove_owned(root_owned, &levels, 0, client_id, tenant);
-        if changed {
-            self.subscription_count.fetch_sub(1, Ordering::Relaxed);
+        let (next, removed) = Self::remove_owned(root_owned, &levels, 0, client_id, tenant, group);
+        if removed > 0 {
+            self.subscription_count
+                .fetch_sub(removed, Ordering::Relaxed);
             self.root.store(Arc::new(next));
         }
+        removed
     }
 
     /// Read-only probe: true when every level of `filter` exists in
@@ -1467,75 +1512,79 @@ impl Router {
         pos: usize,
         client_id: &str,
         tenant: &str,
-    ) -> (TrieNode, bool) {
+        group: Option<Option<&str>>,
+    ) -> (TrieNode, usize) {
         let level = levels[pos];
         let is_last = pos + 1 == levels.len();
         if level == "#" {
             let before = node.multi_wildcard_subs.len();
             node.multi_wildcard_subs
-                .retain(|s| s.client_id.as_ref() != client_id || s.tenant.as_ref() != tenant);
-            let changed = node.multi_wildcard_subs.len() != before;
-            return (node, changed);
+                .retain(|s| !Self::sub_matches_target(s, client_id, tenant, group));
+            let removed = before.saturating_sub(node.multi_wildcard_subs.len());
+            return (node, removed);
         }
         if level == "+" {
             let child = match node.single_wildcard.take() {
                 Some(child) => (*child).clone(),
-                None => return (node, false),
+                None => return (node, 0),
             };
             if is_last {
                 let before = child.exact_subs.len();
                 let mut child = child;
                 child
                     .exact_subs
-                    .retain(|s| s.client_id.as_ref() != client_id || s.tenant.as_ref() != tenant);
-                if child.exact_subs.len() == before {
+                    .retain(|s| !Self::sub_matches_target(s, client_id, tenant, group));
+                let removed = before.saturating_sub(child.exact_subs.len());
+                if removed == 0 {
                     node.single_wildcard = Some(Arc::new(child));
-                    return (node, false);
+                    return (node, 0);
                 }
                 if !Self::is_empty_node(&child) {
                     node.single_wildcard = Some(Arc::new(child));
                 }
-                return (node, true);
+                return (node, removed);
             }
-            let (next_child, changed) =
-                Self::remove_owned(child, levels, pos + 1, client_id, tenant);
-            if !changed {
+            let (next_child, removed) =
+                Self::remove_owned(child, levels, pos + 1, client_id, tenant, group);
+            if removed == 0 {
                 node.single_wildcard = Some(Arc::new(next_child));
-                return (node, false);
+                return (node, 0);
             }
             if !Self::is_empty_node(&next_child) {
                 node.single_wildcard = Some(Arc::new(next_child));
             }
-            return (node, true);
+            return (node, removed);
         }
         let child = match node.children.remove(level) {
             Some(child) => (*child).clone(),
-            None => return (node, false),
+            None => return (node, 0),
         };
         if is_last {
             let before = child.exact_subs.len();
             let mut child = child;
             child
                 .exact_subs
-                .retain(|s| s.client_id.as_ref() != client_id || s.tenant.as_ref() != tenant);
-            if child.exact_subs.len() == before {
+                .retain(|s| !Self::sub_matches_target(s, client_id, tenant, group));
+            let removed = before.saturating_sub(child.exact_subs.len());
+            if removed == 0 {
                 node.children.insert(level.into(), Arc::new(child));
-                return (node, false);
+                return (node, 0);
             }
             if !Self::is_empty_node(&child) {
                 node.children.insert(level.into(), Arc::new(child));
             }
-            return (node, true);
+            return (node, removed);
         }
-        let (next_child, changed) = Self::remove_owned(child, levels, pos + 1, client_id, tenant);
-        if !changed {
+        let (next_child, removed) =
+            Self::remove_owned(child, levels, pos + 1, client_id, tenant, group);
+        if removed == 0 {
             node.children.insert(level.into(), Arc::new(next_child));
-            return (node, false);
+            return (node, 0);
         }
         if !Self::is_empty_node(&next_child) {
             node.children.insert(level.into(), Arc::new(next_child));
         }
-        (node, true)
+        (node, removed)
     }
 
     /// Collect one node subscriptions carrying tenant, counting skipped.
@@ -2585,6 +2634,8 @@ mod tests {
             }
             let topic = Topic::new("t").unwrap();
             assert_eq!(router.matches(&topic).len(), 1);
+            router.unsubscribe_in_tenant_exact(&inner, "m-a", DEFAULT_TENANT_ID, Some(&group));
+            router.unsubscribe_in_tenant_exact(&inner, "m-b", DEFAULT_TENANT_ID, Some(&group));
         }
         assert!(router.rr_cursor_count() <= MAX_SHARED_GROUPS);
         assert!(router.sticky_count() <= MAX_SHARED_GROUPS);

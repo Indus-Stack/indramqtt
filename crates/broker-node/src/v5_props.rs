@@ -107,6 +107,63 @@ impl PublishV5Props {
         self.format == 0 && self.expiry.is_none() && self.users.is_empty()
     }
 
+    /// Render outbound v5 properties as a JSON object for `$events/message_dropped` `pub_props`.
+    /// Returns `None` when no v5 properties are set.
+    pub(crate) fn to_pub_props_json(&self) -> Option<serde_json::Value> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut map = serde_json::Map::new();
+        if self.format != 0 {
+            map.insert(
+                "Payload-Format-Indicator".to_string(),
+                serde_json::Value::Number(self.format.into()),
+            );
+        }
+        if let Some(expiry) = self.expiry {
+            map.insert(
+                "Message-Expiry-Interval".to_string(),
+                serde_json::Value::Number(expiry.into()),
+            );
+        }
+        if let Some(ct) = self.content_type() {
+            map.insert(
+                "Content-Type".to_string(),
+                serde_json::Value::String(ct.to_string()),
+            );
+        }
+        if let Some(rt) = self.response_topic() {
+            map.insert(
+                "Response-Topic".to_string(),
+                serde_json::Value::String(rt.to_string()),
+            );
+        }
+        if let Some(cd) = self.correlation_data() {
+            map.insert(
+                "Correlation-Data".to_string(),
+                serde_json::Value::String(String::from_utf8_lossy(cd).into_owned()),
+            );
+        }
+        let mut user_map = serde_json::Map::new();
+        for (k, v) in self.user_props() {
+            user_map.insert(
+                String::from_utf8_lossy(k).into_owned(),
+                serde_json::Value::String(String::from_utf8_lossy(v).into_owned()),
+            );
+        }
+        if !user_map.is_empty() {
+            map.insert(
+                "User-Property".to_string(),
+                serde_json::Value::Object(user_map),
+            );
+        }
+        if map.is_empty() {
+            None
+        } else {
+            Some(serde_json::Value::Object(map))
+        }
+    }
+
     pub(crate) fn from_qos2_inbound(stored: &broker_session::Qos2InboundEntry) -> Self {
         Self {
             format: stored.v5_format,
@@ -531,7 +588,7 @@ pub(crate) fn encode_publish_out_full_with_props_and_sub_ids(
 /// the enforced inbound QoS 2 limit so clients never receive a higher promise
 /// than the broker enforces.
 pub(crate) fn advertised_receive_maximum(max_awaiting_rel: u32) -> u16 {
-    max_awaiting_rel.clamp(1, u32::from(super::SERVER_V5_RECEIVE_MAXIMUM)) as u16
+    max_awaiting_rel.clamp(1, u32::from(u16::MAX)) as u16
 }
 
 /// Trim a refused v5 binding's optional properties so the encoded CONNACK fits
@@ -1185,5 +1242,44 @@ mod tests {
 
         let after = V5_PROPS_OVERFLOW_COUNT.load(Ordering::Relaxed);
         assert!(after > before);
+    }
+
+    #[test]
+    fn to_pub_props_json_formats_all_fields_and_last_write_wins() {
+        assert_eq!(PublishV5Props::default().to_pub_props_json(), None);
+
+        let props = PublishV5Props::from_parts(
+            1,
+            Some(45),
+            Some("application/json".to_string()),
+            Some("reply/topic".to_string()),
+            Some(b"corr-123".to_vec()),
+            vec![
+                (b"dup".to_vec(), b"first".to_vec()),
+                (b"dup".to_vec(), b"second".to_vec()),
+                (b"only".to_vec(), b"val".to_vec()),
+            ],
+        );
+        let json = props.to_pub_props_json().expect("non-empty pub_props");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "Payload-Format-Indicator": 1,
+                "Message-Expiry-Interval": 45,
+                "Content-Type": "application/json",
+                "Response-Topic": "reply/topic",
+                "Correlation-Data": "corr-123",
+                "User-Property": {
+                    "dup": "second",
+                    "only": "val",
+                }
+            })
+        );
+
+        let zero_format = PublishV5Props::from_parts(0, Some(0), None, None, None, Vec::new());
+        assert_eq!(
+            zero_format.to_pub_props_json(),
+            Some(serde_json::json!({"Message-Expiry-Interval": 0}))
+        );
     }
 }

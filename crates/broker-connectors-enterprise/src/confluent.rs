@@ -36,6 +36,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock as AsyncRwLock;
 
+use broker_connectors::kafka_security::{
+    build_future_record, is_terminal_kafka_error, KafkaCompression,
+};
 use broker_connectors::{now_millis, BackoffState, ConnectorError, Result, Sink};
 
 /// SASL mechanism for Confluent Cloud.
@@ -106,10 +109,6 @@ fn default_batch_size() -> Option<usize> {
     Some(500)
 }
 
-fn default_partitions() -> u32 {
-    12
-}
-
 /// Default broker acknowledgement: all in-sync replicas.
 fn default_acks() -> String {
     "all".to_string()
@@ -151,9 +150,9 @@ pub struct ConfluentKafkaConfig {
     /// Optional Schema Registry framing.
     #[serde(default)]
     pub schema_registry: Option<ConfluentSchemaRegistryConfig>,
-    /// Partition count for murmur2 routing (default 12).
-    #[serde(default = "default_partitions")]
-    pub partitions: u32,
+    /// Optional partition count; `None` delegates routing to `librdkafka`.
+    #[serde(default)]
+    pub partitions: Option<u32>,
     /// Broker acknowledgement: `all` (default), `-1`, `1` or `0`.
     /// Reason: the reference `required_acks` action field.
     #[serde(default = "default_acks")]
@@ -187,6 +186,8 @@ pub struct ConfluentKafkaConfig {
     /// Network request / connect timeout in ms (default 5000).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub compression: KafkaCompression,
 }
 
 impl ConfluentKafkaConfig {
@@ -245,7 +246,7 @@ impl ConfluentKafkaConfig {
                 ));
             }
         }
-        if self.partitions == 0 {
+        if self.partitions == Some(0) {
             return Err(ConnectorError::Dispatch(
                 "confluent partitions must be >= 1".to_string(),
             ));
@@ -759,7 +760,8 @@ pub fn rdkafka_client_config(config: &ConfluentKafkaConfig) -> rdkafka::config::
         .set(
             "socket.timeout.ms",
             config.timeout().as_millis().to_string(),
-        );
+        )
+        .set("compression.type", config.compression.as_rdkafka_str());
     client
 }
 
@@ -785,7 +787,7 @@ pub fn is_terminal_driver_message(message: &str) -> bool {
 /// terminal failures become `Dispatch` (drop, never retry), everything
 /// else becomes `Connection` (restore the batch, back off, retry).
 pub fn classify_driver_error(error: &rdkafka::error::KafkaError) -> ConnectorError {
-    if is_terminal_driver_message(&format!("{error:?}")) {
+    if is_terminal_kafka_error(error, is_terminal_driver_message) {
         ConnectorError::Dispatch(format!(
             "confluent driver delivery failed terminally: {error}"
         ))
@@ -906,15 +908,14 @@ impl ConfluentTransport for RdkafkaConfluentTransport {
                     value: Some(content),
                 });
             }
-            let mut wire: rdkafka::producer::FutureRecord<'_, [u8], [u8]> =
-                rdkafka::producer::FutureRecord::to(record.topic.as_str())
-                    .partition(record.partition)
-                    .payload(payload)
-                    .headers(headers);
-            if let Some(key) = record.key.as_ref() {
-                let key_bytes: &[u8] = key.as_ref();
-                wire = wire.key(key_bytes);
-            }
+            let wire = build_future_record(
+                record.topic.as_str(),
+                record.partition,
+                payload,
+                record.key.as_deref(),
+                headers,
+                self.config.random_partition,
+            );
             producer
                 .send(wire, rdkafka::util::Timeout::After(timeout))
                 .await
@@ -1105,12 +1106,10 @@ impl ConfluentKafkaSink {
         // One means unconfigured. Pass -1 so the driver assigns
         // the partition from real broker Metadata. Explicit counts
         // stay for offline unit tests with fixed topics.
-        let partition = if self.config.partitions <= 1 {
-            -1
-        } else if self.config.random_partition {
-            (rand::random::<u32>() % self.config.partitions.max(1)) as i32
-        } else {
-            broker_connectors::kafka::partition_for_key(key.as_deref(), self.config.partitions)
+        let partition = match self.config.partitions {
+            None | Some(1) => -1,
+            Some(n) if self.config.random_partition => (rand::random::<u32>() % n) as i32,
+            Some(n) => broker_connectors::kafka::partition_for_key(key.as_deref(), n),
         };
         let mut headers = vec![
             (
@@ -1281,7 +1280,7 @@ mod tests {
                 api_secret: "registry-secret".to_string(),
                 schema_id: 1001,
             }),
-            partitions: 12,
+            partitions: Some(12),
             batch_size: Some(500),
             buffer_capacity: None,
             timeout_ms: None,
@@ -1290,6 +1289,7 @@ mod tests {
             headers_template: None,
             extra_headers: Vec::new(),
             header_encode_mode: ConfluentHeaderEncodeMode::None,
+            compression: KafkaCompression::None,
         }
     }
 
@@ -1310,9 +1310,9 @@ mod tests {
         assert!(config.validate().is_err());
         config.topic_template = test_config().topic_template;
 
-        config.partitions = 0;
+        config.partitions = Some(0);
         assert!(config.validate().is_err());
-        config.partitions = 12;
+        config.partitions = Some(12);
 
         config.batch_size = Some(0);
         assert!(config.validate().is_err());
@@ -1776,7 +1776,7 @@ mod tests {
                 api_secret: registry_secret,
                 schema_id: 0,
             }),
-            partitions: PARTITIONS.max(1) as u32,
+            partitions: Some(PARTITIONS.max(1) as u32),
             batch_size: Some(100),
             buffer_capacity: None,
             timeout_ms: Some(30_000),
@@ -1785,6 +1785,7 @@ mod tests {
             headers_template: None,
             extra_headers: Vec::new(),
             header_encode_mode: ConfluentHeaderEncodeMode::None,
+            compression: KafkaCompression::None,
         };
         admin_config.validate().expect("qual config validates");
 

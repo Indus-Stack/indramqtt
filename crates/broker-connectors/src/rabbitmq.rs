@@ -14,8 +14,7 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::Mutex as AsyncMutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RabbitMqSinkConfig {
@@ -33,6 +32,16 @@ pub struct RabbitMqSinkConfig {
     /// action field (empty means the whole message).
     #[serde(default)]
     pub payload_template: Option<String>,
+    /// AMQP channel pool size (`1..=64`, default `8`).
+    #[serde(default = "default_pool_size")]
+    pub pool_size: usize,
+    /// AMQP BasicProperties templates (`{key, value}` pairs).
+    #[serde(default)]
+    pub properties_template: Vec<(String, String)>,
+}
+
+fn default_pool_size() -> usize {
+    super::rabbitmq_pool::DEFAULT_RABBITMQ_POOL_SIZE
 }
 
 /// Longest accepted exchange name in bytes. Reason: AMQP shortstr holds at most 255 bytes.
@@ -63,6 +72,8 @@ impl RabbitMqSinkConfig {
                 self.delivery_mode
             )));
         }
+        super::rabbitmq_pool::validate_pool_size(self.pool_size)?;
+        super::rabbitmq_pool::validate_properties_template(&self.properties_template)?;
         Ok(())
     }
 }
@@ -195,6 +206,7 @@ pub struct AmqpPublish {
     pub delivery_mode: u8,
     pub timestamp_secs: u64,
     pub headers: Vec<(String, FieldValue)>,
+    pub properties: Vec<(String, String)>,
     pub body: Bytes,
 }
 
@@ -280,7 +292,7 @@ impl RabbitMqTransport for MemoryAmqpTransport {
 
 /// The endpoint without its user and password, for messages. An
 /// error text never holds a credential.
-fn endpoint_without_credentials(endpoint: &str) -> String {
+pub(crate) fn endpoint_without_credentials(endpoint: &str) -> String {
     match endpoint.strip_prefix("amqp://") {
         Some(rest) => match rest.rsplit_once('@') {
             Some((_, host)) => format!("amqp://{host}"),
@@ -293,7 +305,7 @@ fn endpoint_without_credentials(endpoint: &str) -> String {
 /// Parse `amqp://[user[:pass]@]host[:port][/vhost]` (defaults guest /
 /// guest, 5672, `/`; `%2f` decodes to `/` in the vhost) into
 /// `(host, port, username, password, vhost)`.
-fn parse_endpoint(endpoint: &str) -> Result<(String, u16, String, String, String)> {
+pub(crate) fn parse_endpoint(endpoint: &str) -> Result<(String, u16, String, String, String)> {
     let rest = endpoint.strip_prefix("amqp://").ok_or_else(|| {
         ConnectorError::Dispatch(format!(
             "rabbitmq endpoint must start with amqp://: {:?}",
@@ -348,175 +360,32 @@ fn parse_endpoint(endpoint: &str) -> Result<(String, u16, String, String, String
 // Production transport on the maintained `lapin` driver.
 // ---------------------------------------------------------------------------
 
-/// Connect timeout for the driver handshake: 5 s bounds the handshake
-/// (the protocol requires a bound, not a specific value).
-const LAPIN_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Publisher-confirm wait: 10 s bounds the confirm wait.
-const LAPIN_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Convert sink headers into a driver field table: `Str` rides as
-/// `LongString`, `Bool` as `Boolean`, `I32` as `LongInt`, `Timestamp`
-/// as `Timestamp`, mirroring the hand-rolled `encode_field_table`
-/// types (`S`/`t`/`I`/`T`).
-fn lapin_field_table(headers: &[(String, FieldValue)]) -> lapin::types::FieldTable {
-    let mut table = lapin::types::FieldTable::default();
-    for (name, value) in headers {
-        let amqp_value = match value {
-            FieldValue::Str(text) => lapin::types::AMQPValue::LongString(text.clone().into()),
-            FieldValue::Bool(flag) => lapin::types::AMQPValue::Boolean(*flag),
-            FieldValue::I32(number) => lapin::types::AMQPValue::LongInt(*number),
-            FieldValue::Timestamp(ts) => lapin::types::AMQPValue::Timestamp(*ts),
-        };
-        table.insert(name.clone().into(), amqp_value);
-    }
-    table
-}
-
-/// Build the driver `BasicProperties` for one publish: content type,
-/// headers table, delivery mode and timestamp ride the content header,
-/// exactly as [`encode_basic_publish`] sets flag `0xB040` on the
-/// hand-rolled path.
-fn lapin_properties(publish: &AmqpPublish) -> lapin::BasicProperties {
-    lapin::BasicProperties::default()
-        .with_content_type("application/json".into())
-        .with_headers(lapin_field_table(&publish.headers))
-        .with_delivery_mode(publish.delivery_mode)
-        .with_timestamp(publish.timestamp_secs)
-}
-
-struct LapinChannelState {
-    connection: lapin::Connection,
-    channel: lapin::Channel,
-}
-
 /// Production RabbitMQ transport on the maintained `lapin` driver
-/// (MIT): AMQP 0-9-1 PLAIN handshake plus `Basic.Publish` with content
-/// header/body frames through the driver. Production wiring uses this
-/// transport.
-///
-/// Bound: one shared connection and one multiplexed channel, created
-/// lazily and reused; each `publish` is one driver `basic_publish`
-/// plus one confirm await with no background queue. The sink's send
-/// path runs behind the rule engine's bounded queue, so no benchmark
-/// numbers are needed.
+/// with a bounded pool of AMQP channels on one shared connection.
 pub struct LapinRabbitTransport {
-    amqp_url: String,
-    state: AsyncMutex<Option<LapinChannelState>>,
+    pool: super::rabbitmq_pool::LapinChannelPool,
 }
 
 impl LapinRabbitTransport {
     pub fn new(endpoint: &str) -> Result<Self> {
-        // Validate the URL shape now so misconfiguration fails at
-        // connector creation, never at first publish.
-        parse_endpoint(endpoint)?;
+        Self::with_pool_size(endpoint, super::rabbitmq_pool::DEFAULT_RABBITMQ_POOL_SIZE)
+    }
+
+    pub fn with_pool_size(endpoint: &str, pool_size: usize) -> Result<Self> {
         Ok(Self {
-            amqp_url: endpoint.to_string(),
-            state: AsyncMutex::new(None),
+            pool: super::rabbitmq_pool::LapinChannelPool::new(endpoint, pool_size)?,
         })
     }
 
-    async fn channel(&self) -> Result<lapin::Channel> {
-        let mut guard = self.state.lock().await;
-        if let Some(state) = guard.as_ref() {
-            // The stored connection owns the TCP session for the shared
-            // channel; touching it keeps the ownership load-bearing.
-            let _ = &state.connection;
-            return Ok(state.channel.clone());
-        }
-        let connection = tokio::time::timeout(
-            LAPIN_CONNECT_TIMEOUT,
-            lapin::Connection::connect(&self.amqp_url, lapin::ConnectionProperties::default()),
-        )
-        .await
-        .map_err(|_| {
-            ConnectorError::Connection(format!(
-                "rabbitmq driver connect timeout: {}",
-                endpoint_without_credentials(&self.amqp_url)
-            ))
-        })?
-        .map_err(|e| ConnectorError::Connection(format!("rabbitmq driver connect failed: {e}")))?;
-        // Bound the channel handshake. A downed broker fails closed fast.
-        let channel = tokio::time::timeout(LAPIN_CONNECT_TIMEOUT, connection.create_channel())
-            .await
-            .map_err(|_| {
-                ConnectorError::Connection(format!(
-                    "rabbitmq driver channel timeout: {}",
-                    endpoint_without_credentials(&self.amqp_url)
-                ))
-            })?
-            .map_err(|e| {
-                ConnectorError::Connection(format!("rabbitmq driver channel failed: {e}"))
-            })?;
-        // Publisher confirms: every publish below awaits the broker
-        // ack, so a lost or rejected message counts a failed forward
-        // instead of reading success it never earned.
-        // Bound the confirm handshake. A downed broker fails closed fast.
-        tokio::time::timeout(
-            LAPIN_CONNECT_TIMEOUT,
-            channel.confirm_select(lapin::options::ConfirmSelectOptions::default()),
-        )
-        .await
-        .map_err(|_| {
-            ConnectorError::Connection(format!(
-                "rabbitmq driver confirm mode timeout: {}",
-                endpoint_without_credentials(&self.amqp_url)
-            ))
-        })?
-        .map_err(|e| {
-            ConnectorError::Connection(format!("rabbitmq driver confirm mode failed: {e}"))
-        })?;
-        let cloned = channel.clone();
-        *guard = Some(LapinChannelState {
-            connection,
-            channel,
-        });
-        Ok(cloned)
-    }
-
-    async fn publish_once(&self, publish: &AmqpPublish) -> Result<()> {
-        let channel = self.channel().await?;
-        let confirm = channel
-            .basic_publish(
-                publish.exchange.clone().into(),
-                publish.routing_key.clone().into(),
-                lapin::options::BasicPublishOptions::default(),
-                publish.body.as_ref(),
-                lapin_properties(publish),
-            )
-            .await
-            .map_err(|e| {
-                ConnectorError::Connection(format!("rabbitmq driver publish failed: {e}"))
-            })?;
-        let confirm = tokio::time::timeout(LAPIN_CONFIRM_TIMEOUT, confirm)
-            .await
-            .map_err(|_| ConnectorError::Connection("rabbitmq driver confirm timeout".to_string()))?
-            .map_err(|e| {
-                ConnectorError::Connection(format!("rabbitmq driver publish not confirmed: {e}"))
-            })?;
-        // A broker nack refuses the publish: report it so the sink
-        // counts a failed forward instead of a success it never earned.
-        if confirm.is_nack() {
-            return Err(ConnectorError::Connection(
-                "rabbitmq driver publish not confirmed: nack".to_string(),
-            ));
-        }
-        Ok(())
+    pub fn pool_size(&self) -> usize {
+        self.pool.pool_size()
     }
 }
 
 #[async_trait]
 impl RabbitMqTransport for LapinRabbitTransport {
     async fn publish(&self, publish: AmqpPublish) -> Result<()> {
-        match self.publish_once(&publish).await {
-            Ok(()) => Ok(()),
-            Err(_) => {
-                // Drop the poisoned connection/channel and retry once
-                // fresh, mirroring the legacy transport's contract.
-                *self.state.lock().await = None;
-                self.publish_once(&publish).await
-            }
-        }
+        self.pool.publish(&publish).await
     }
 }
 
@@ -588,12 +457,24 @@ impl Sink for RabbitMqSink {
                 )),
             ));
         }
+        let properties = self
+            .config
+            .properties_template
+            .iter()
+            .map(|(k, tmpl)| {
+                (
+                    k.clone(),
+                    render_body_template_string(tmpl, topic.as_str(), payload),
+                )
+            })
+            .collect();
         let publish = AmqpPublish {
             exchange: self.config.exchange.clone(),
             routing_key: render_routing_key(&self.config.routing_key_template, topic.as_str()),
             delivery_mode: self.config.delivery_mode,
             timestamp_secs: now_secs(),
             headers,
+            properties,
             body,
         };
         if publish.routing_key.len() > 255 {
@@ -624,6 +505,8 @@ mod tests {
             delivery_mode: 2,
             extra_headers: Vec::new(),
             payload_template: None,
+            pool_size: 8,
+            properties_template: Vec::new(),
         }
     }
 
@@ -710,6 +593,7 @@ mod tests {
             delivery_mode: 2,
             timestamp_secs: 1700000000,
             headers: vec![("mqtt.topic".to_string(), FieldValue::Str("a/b".to_string()))],
+            properties: Vec::new(),
             body: Bytes::from_static(b"{}"),
         };
         let frames = encode_basic_publish(&publish).expect("encodes");
@@ -777,11 +661,12 @@ mod tests {
                 ("flag".to_string(), FieldValue::Bool(true)),
                 ("at".to_string(), FieldValue::Timestamp(1_700_000_000)),
             ],
+            properties: Vec::new(),
             body: Bytes::from_static(b"{}"),
         };
-        let table = lapin_field_table(&publish.headers);
+        let table = super::super::rabbitmq_pool::lapin_field_table(&publish.headers);
         assert_eq!(table.inner().len(), 4);
-        let props = lapin_properties(&publish);
+        let props = super::super::rabbitmq_pool::lapin_properties(&publish);
         assert_eq!(*props.delivery_mode(), Some(2));
         assert_eq!(*props.timestamp(), Some(1_700_000_000));
         assert!(props.headers().is_some());
@@ -813,7 +698,7 @@ mod tests {
         use crate::ConnectorManager;
         use futures::StreamExt as _;
         use std::collections::HashSet;
-        use std::time::{SystemTime, UNIX_EPOCH};
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
         const PUBLISHES: usize = 2000;
 
@@ -907,6 +792,8 @@ mod tests {
             delivery_mode: 2,
             extra_headers: Vec::new(),
             payload_template: None,
+            pool_size: 8,
+            properties_template: Vec::new(),
         };
         config.validate().expect("qual config validates");
         let transport = Arc::new(LapinRabbitTransport::new(&amqp_url).expect("qual transport"));

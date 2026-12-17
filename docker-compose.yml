@@ -27,7 +27,8 @@ services:
       # MQTT-over-WebSocket listener (`listeners.ws.bind`).
       - "8083:8083"
       # Management API and readiness probe (`listeners.api.bind`).
-      - "18083:18083"
+      # Bound to host loopback so the management plane is not exposed on LANs.
+      - "127.0.0.1:18083:18083"
     environment:
       # Canonical M1-04 override proving the layer works: the mounted file
       # below sets `[logging] level = "info"` and this variable wins over
@@ -36,6 +37,9 @@ services:
       # name here must match the schema in
       # `crates/broker-config/src/schema.rs`.
       - INDRA_LOGGING__LEVEL=debug
+      # Required on first boot when the management API binds 0.0.0.0:18083.
+      # The broker refuses first-boot startup if this is empty.
+      - INDRA_ADMIN_INITIAL_PASSWORD=${INDRA_ADMIN_INITIAL_PASSWORD:-}
     volumes:
       # The image's one data root: every byte the broker mutates
       # (`node.data_dir`, `state.toml` beside it, the stream journal when

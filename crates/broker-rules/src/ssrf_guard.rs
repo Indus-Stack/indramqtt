@@ -1,177 +1,23 @@
 //! SSRF request-filter guard for connector targets.
 //!
-//! Checks a connector's target host against the stored
-//! [`broker_config::SsrfConf`] policy (`allow_cidrs`, `deny_cidrs`,
-//! `deny_hosts`). Management-plane only: called from connector create and
-//! update before the target is stored or activated. Publish and deliver
-//! never touch this module.
+//! Checks a connector target host against [`broker_config::SsrfConf`].
+//! Core IP and host rules delegate to [`broker_config::ssrf_policy`].
+//! Management-plane only; publish and deliver never call this module.
 
+use broker_config::ssrf_policy::{ip_in_allow_cidrs, resolve_host};
 use broker_config::SsrfConf;
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::IpAddr;
 
-/// True when `host` is permitted by the SSRF request-filter policy.
+pub use broker_config::ssrf_policy::{
+    host_matches_deny_hosts, ip_allowed, is_link_local_metadata, is_target_allowed,
+};
+
+#[cfg(test)]
+use broker_config::ssrf_policy::is_target_allowed_with_resolver;
+
+/// Extract the host or IP literal from a probe target string.
 ///
-/// When `ssrf.enable` is false, filtering is off and every host is
-/// allowed. When enabled:
-/// - the host string is matched against `deny_hosts` (case-insensitive,
-///   one trailing dot ignored on each side, `*.name` matches the
-///   subdomains of `name` but not `name` itself); a match denies even
-///   when the address is in `allow_cidrs`;
-/// - an IP-literal host is allowed only when it falls inside
-///   `allow_cidrs` (if non-empty) and not inside `deny_cidrs`;
-///   `allow_cidrs` is checked before `deny_cidrs`, so an allow entry
-///   overrides a deny entry;
-/// - a non-IP name is resolved to IP addresses before the CIDR check;
-///   the target is denied when any resolved address is denied, and it is
-///   denied with fail-closed when the name does not resolve or the
-///   lookup fails.
-pub fn is_target_allowed(host: &str, ssrf: &SsrfConf) -> bool {
-    is_target_allowed_with_resolver(host, ssrf, resolve_host)
-}
-
-fn is_target_allowed_with_resolver<F>(host: &str, ssrf: &SsrfConf, resolve: F) -> bool
-where
-    F: FnOnce(&str) -> Option<Vec<IpAddr>>,
-{
-    if !ssrf.enable {
-        return true;
-    }
-    if host_matches_deny_hosts(host, &ssrf.deny_hosts) {
-        return false;
-    }
-    match host.parse::<IpAddr>() {
-        Ok(ip) => ip_allowed(ip, ssrf),
-        Err(_) => {
-            let Some(addrs) = resolve(host) else {
-                // Fail closed: an unresolvable name or a DNS error
-                // denies the target.
-                return false;
-            };
-            if addrs.is_empty() {
-                return false;
-            }
-            addrs.iter().all(|addr| ip_allowed(*addr, ssrf))
-        }
-    }
-}
-
-/// True when `host` matches an entry of `deny_hosts`. The match ignores
-/// case and ignores one trailing dot on each side. A bare entry `name`
-/// matches only `name`; an entry `*.name` matches every subdomain of
-/// `name` but not `name` itself.
-fn host_matches_deny_hosts(host: &str, deny_hosts: &[String]) -> bool {
-    let host = strip_trailing_dot(host).to_ascii_lowercase();
-    for entry in deny_hosts {
-        let entry = strip_trailing_dot(entry).to_ascii_lowercase();
-        if let Some(suffix) = entry.strip_prefix("*.") {
-            // `*.name` matches subdomains of `name`: the host ends in
-            // `.name` with at least one subdomain label, so `name`
-            // itself never matches.
-            let marker = format!(".{suffix}");
-            if host.len() > marker.len() && host.ends_with(&marker) {
-                return true;
-            }
-        } else if host == entry {
-            return true;
-        }
-    }
-    false
-}
-
-/// One trailing dot, if present: `name.` and `name` compare equal.
-fn strip_trailing_dot(host: &str) -> &str {
-    host.strip_suffix('.').unwrap_or(host)
-}
-
-/// True when `ip` is permitted by the CIDR half of the policy.
-///
-/// `allow_cidrs` is evaluated before `deny_cidrs`: an address in
-/// `allow_cidrs` is accepted even when it is also in `deny_cidrs`. When
-/// `allow_cidrs` is empty every address passes the allow half.
-fn ip_allowed(ip: IpAddr, ssrf: &SsrfConf) -> bool {
-    // `allow_cidrs` is evaluated before `deny_cidrs`: an address in
-    // `allow_cidrs` is accepted even when it is also in `deny_cidrs`.
-    if !ssrf.allow_cidrs.is_empty() {
-        return ssrf.allow_cidrs.iter().any(|cidr| ip_in_cidr(ip, cidr));
-    }
-    if ssrf.deny_cidrs.iter().any(|cidr| ip_in_cidr(ip, cidr)) {
-        return false;
-    }
-    true
-}
-
-/// Resolve a non-IP target name to the IP addresses the system resolver
-/// returns for it. One blocking lookup per connector create or update,
-/// on the management plane only: never on the publish or deliver path.
-/// A lookup failure returns `None` and the caller fails closed.
-fn resolve_host(host: &str) -> Option<Vec<IpAddr>> {
-    let Ok(addrs) = (host, 0u16).to_socket_addrs() else {
-        return None;
-    };
-    let addrs: Vec<IpAddr> = addrs.map(|addr| addr.ip()).collect();
-    if addrs.is_empty() {
-        return None;
-    }
-    Some(addrs)
-}
-
-/// Whether `ip` falls within the CIDR range `cidr` (e.g. `10.0.0.0/8`).
-fn ip_in_cidr(ip: IpAddr, cidr: &str) -> bool {
-    let Some((addr_str, prefix_str)) = cidr.trim().split_once('/') else {
-        return false;
-    };
-    let Ok(cidr_ip) = addr_str.trim().parse::<IpAddr>() else {
-        return false;
-    };
-    let Ok(prefix) = prefix_str.trim().parse::<u8>() else {
-        return false;
-    };
-    let ip = match (ip, cidr_ip) {
-        (IpAddr::V6(v6), IpAddr::V4(_)) => match v6.to_ipv4_mapped() {
-            Some(v4) => IpAddr::V4(v4),
-            None => return false,
-        },
-        _ => ip,
-    };
-    match (ip, cidr_ip) {
-        (IpAddr::V4(ip), IpAddr::V4(cidr_ip)) => {
-            if prefix > 32 {
-                return false;
-            }
-            if prefix == 0 {
-                return true;
-            }
-            let shift = 32 - u32::from(prefix);
-            ip.to_bits().wrapping_shr(shift) == cidr_ip.to_bits().wrapping_shr(shift)
-        }
-        (IpAddr::V6(ip), IpAddr::V6(cidr_ip)) => {
-            if prefix > 128 {
-                return false;
-            }
-            if prefix == 0 {
-                return true;
-            }
-            let shift = (128 - u128::from(prefix)) as u32;
-            ip.to_bits().wrapping_shr(shift) == cidr_ip.to_bits().wrapping_shr(shift)
-        }
-        _ => false,
-    }
-}
-
-/// True when `ip` is a link-local metadata address (`169.254.0.0/16`,
-/// `fe80::/10`, or IPv4-mapped IPv6 `::ffff:169.254.0.0/112`).
-pub fn is_link_local_metadata(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            (v6.segments()[0] & 0xffc0) == 0xfe80
-                || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local())
-        }
-    }
-}
-
-/// Extract the host (or IP literal) from a probe target string (`host`,
-/// `host:port`, `[ipv6]:port`, or `scheme://[userinfo@]host[:port]/path`).
+/// Accepts `host`, `host:port`, `[ipv6]:port`, and full URLs.
 pub fn extract_probe_host(target: &str) -> Option<String> {
     let trimmed = target.trim();
     if trimmed.is_empty() {
@@ -208,17 +54,10 @@ pub fn extract_probe_host(target: &str) -> Option<String> {
     Some(authority.to_string())
 }
 
-fn ip_in_allow_cidrs(ip: IpAddr, ssrf: &SsrfConf) -> bool {
-    !ssrf.allow_cidrs.is_empty() && ssrf.allow_cidrs.iter().any(|cidr| ip_in_cidr(ip, cidr))
-}
-
-/// Validate a probe target string (`host`, `host:port`, or URL) against the
-/// active SSRF policy before dialing.
+/// Validate a probe target string against the active SSRF policy.
 ///
-/// Link-local metadata addresses (`169.254.0.0/16`, `fe80::/10`, and
-/// `::ffff:169.254.0.0/112`) are always blocked on probe dials unless
-/// explicitly permitted in `ssrf.allow_cidrs`, even when `ssrf.enable` is
-/// false. When `ssrf.enable` is true, [`is_target_allowed`] is also enforced.
+/// Link-local metadata addresses are always denied unless in `allow_cidrs`.
+/// When `ssrf.enable` is true, [`is_target_allowed`] also applies.
 pub fn validate_probe_target(target: &str, ssrf: &SsrfConf) -> Result<(), String> {
     let host =
         extract_probe_host(target).ok_or_else(|| "probe target is empty or invalid".to_string())?;
@@ -246,8 +85,7 @@ pub fn validate_probe_target(target: &str, ssrf: &SsrfConf) -> Result<(), String
     Ok(())
 }
 
-/// Validate every address a multi-host driver may dial. Checking only the
-/// first bootstrap address would let a later entry bypass the policy.
+/// Validate every address in a comma-separated bootstrap list.
 pub fn validate_probe_target_list(targets: &str, ssrf: &SsrfConf) -> Result<(), String> {
     if targets.trim().is_empty() {
         return Err("probe target list is empty".to_string());
@@ -261,9 +99,7 @@ pub fn validate_probe_target_list(targets: &str, ssrf: &SsrfConf) -> Result<(), 
     Ok(())
 }
 
-/// Dial target of one action health probe. A bare host reads port 80.
-/// A bare `https://` host reads port 443, the scheme default port. A
-/// value that already carries a port dials as given.
+/// Build the `host:port` dial target for one action health probe.
 pub fn probe_dial_target(target: &str) -> String {
     let trimmed = target.trim();
     if let Some(rest) = trimmed.strip_prefix("https://") {

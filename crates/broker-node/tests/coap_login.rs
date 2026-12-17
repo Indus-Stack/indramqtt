@@ -125,7 +125,8 @@ async fn boot_kernel(name: &str) -> Kernel {
                  level = \"warn\"\n\
                  \n\
                  [auth]\n\
-                 allow_anonymous = true\n",
+                 allow_anonymous = true\n\
+                 password_hash = \"sha256\"\n",
                 scratch.display(),
             ),
         )

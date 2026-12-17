@@ -1,7 +1,7 @@
 {
   "generated_by": "tools/connector_inventory.py",
   "connector_count": 47,
-  "item_count": 776,
+  "item_count": 798,
   "connectors": [
     {
       "kind": "alloydb",
@@ -1474,7 +1474,7 @@
           "id": "confluent.partitions",
           "field": "partitions",
           "path": "partitions",
-          "type": "u32",
+          "type": "Option<u32>",
           "category": "other",
           "origin": "config"
         },
@@ -1557,6 +1557,54 @@
           "type": "Option<u64>",
           "category": "retry",
           "origin": "config"
+        },
+        {
+          "id": "confluent.compression",
+          "field": "compression",
+          "path": "compression",
+          "type": "KafkaCompression",
+          "category": "other",
+          "origin": "config"
+        },
+        {
+          "id": "confluent.compression.None",
+          "field": "None",
+          "path": "compression.None",
+          "type": "KafkaCompression",
+          "category": "other",
+          "origin": "variant"
+        },
+        {
+          "id": "confluent.compression.Gzip",
+          "field": "Gzip",
+          "path": "compression.Gzip",
+          "type": "KafkaCompression",
+          "category": "other",
+          "origin": "variant"
+        },
+        {
+          "id": "confluent.compression.Snappy",
+          "field": "Snappy",
+          "path": "compression.Snappy",
+          "type": "KafkaCompression",
+          "category": "other",
+          "origin": "variant"
+        },
+        {
+          "id": "confluent.compression.Lz4",
+          "field": "Lz4",
+          "path": "compression.Lz4",
+          "type": "KafkaCompression",
+          "category": "other",
+          "origin": "variant"
+        },
+        {
+          "id": "confluent.compression.Zstd",
+          "field": "Zstd",
+          "path": "compression.Zstd",
+          "type": "KafkaCompression",
+          "category": "other",
+          "origin": "variant"
         },
         {
           "id": "confluent.tls",
@@ -2141,6 +2189,14 @@
           "origin": "config"
         },
         {
+          "id": "disk_log.max_retention_ms",
+          "field": "max_retention_ms",
+          "path": "max_retention_ms",
+          "type": "Option<u64>",
+          "category": "other",
+          "origin": "config"
+        },
+        {
           "id": "disk_log.sync_mode",
           "field": "sync_mode",
           "path": "sync_mode",
@@ -2205,6 +2261,14 @@
           "path": "http_port",
           "type": "u16",
           "category": "endpoint",
+          "origin": "config"
+        },
+        {
+          "id": "doris.use_tls",
+          "field": "use_tls",
+          "path": "use_tls",
+          "type": "bool",
+          "category": "tls",
           "origin": "config"
         },
         {
@@ -2350,14 +2414,6 @@
           "type": "Option<u64>",
           "category": "retry",
           "origin": "config"
-        },
-        {
-          "id": "doris.tls",
-          "field": "tls",
-          "path": "tls",
-          "type": "feature",
-          "category": "tls",
-          "origin": "source"
         }
       ],
       "status": "mvp"
@@ -3531,7 +3587,7 @@
           "id": "kafka.partitions",
           "field": "partitions",
           "path": "partitions",
-          "type": "u32",
+          "type": "Option<u32>",
           "category": "other",
           "origin": "config"
         },
@@ -3613,6 +3669,70 @@
           "path": "header_encode_mode.Json",
           "type": "KafkaHeaderEncodeMode",
           "category": "mapping",
+          "origin": "variant"
+        },
+        {
+          "id": "kafka.sasl",
+          "field": "sasl",
+          "path": "sasl",
+          "type": "Option<KafkaSaslConfig>",
+          "category": "auth",
+          "origin": "config"
+        },
+        {
+          "id": "kafka.tls",
+          "field": "tls",
+          "path": "tls",
+          "type": "KafkaTlsConfig",
+          "category": "tls",
+          "origin": "config"
+        },
+        {
+          "id": "kafka.compression",
+          "field": "compression",
+          "path": "compression",
+          "type": "KafkaCompression",
+          "category": "other",
+          "origin": "config"
+        },
+        {
+          "id": "kafka.compression.None",
+          "field": "None",
+          "path": "compression.None",
+          "type": "KafkaCompression",
+          "category": "other",
+          "origin": "variant"
+        },
+        {
+          "id": "kafka.compression.Gzip",
+          "field": "Gzip",
+          "path": "compression.Gzip",
+          "type": "KafkaCompression",
+          "category": "other",
+          "origin": "variant"
+        },
+        {
+          "id": "kafka.compression.Snappy",
+          "field": "Snappy",
+          "path": "compression.Snappy",
+          "type": "KafkaCompression",
+          "category": "other",
+          "origin": "variant"
+        },
+        {
+          "id": "kafka.compression.Lz4",
+          "field": "Lz4",
+          "path": "compression.Lz4",
+          "type": "KafkaCompression",
+          "category": "other",
+          "origin": "variant"
+        },
+        {
+          "id": "kafka.compression.Zstd",
+          "field": "Zstd",
+          "path": "compression.Zstd",
+          "type": "KafkaCompression",
+          "category": "other",
           "origin": "variant"
         }
       ],
@@ -4036,9 +4156,9 @@
           "id": "mqtt_bridge.tls",
           "field": "tls",
           "path": "tls",
-          "type": "feature",
+          "type": "Option<crate::cloud_tls::TlsClientOptions>",
           "category": "tls",
-          "origin": "source"
+          "origin": "config"
         }
       ],
       "status": "mvp"
@@ -4253,6 +4373,14 @@
           "type": "u64",
           "category": "batching",
           "origin": "config"
+        },
+        {
+          "id": "mysql.tls",
+          "field": "tls",
+          "path": "tls",
+          "type": "feature",
+          "category": "tls",
+          "origin": "source"
         }
       ],
       "status": "mvp"
@@ -5090,6 +5218,22 @@
           "type": "Option<String>",
           "category": "mapping",
           "origin": "config"
+        },
+        {
+          "id": "rabbitmq.pool_size",
+          "field": "pool_size",
+          "path": "pool_size",
+          "type": "usize",
+          "category": "other",
+          "origin": "config"
+        },
+        {
+          "id": "rabbitmq.properties_template",
+          "field": "properties_template",
+          "path": "properties_template",
+          "type": "Vec<(String, String)>",
+          "category": "mapping",
+          "origin": "config"
         }
       ],
       "status": "mvp"
@@ -5157,6 +5301,14 @@
           "type": "RedisCommandKind",
           "category": "other",
           "origin": "variant"
+        },
+        {
+          "id": "redis.tls",
+          "field": "tls",
+          "path": "tls",
+          "type": "feature",
+          "category": "tls",
+          "origin": "source"
         }
       ],
       "status": "mvp"
@@ -5611,6 +5763,14 @@
           "origin": "config"
         },
         {
+          "id": "snowflake.pipe",
+          "field": "pipe",
+          "path": "pipe",
+          "type": "String",
+          "category": "other",
+          "origin": "config"
+        },
+        {
           "id": "snowflake.table_template",
           "field": "table_template",
           "path": "table_template",
@@ -5624,6 +5784,14 @@
           "path": "private_key_pem",
           "type": "String",
           "category": "mapping",
+          "origin": "config"
+        },
+        {
+          "id": "snowflake.jwt",
+          "field": "jwt",
+          "path": "jwt",
+          "type": "Option<String>",
+          "category": "other",
           "origin": "config"
         },
         {
@@ -6344,6 +6512,14 @@
           "type": "TimestreamTimeUnit",
           "category": "other",
           "origin": "config"
+        },
+        {
+          "id": "timestream.time_unit.Seconds",
+          "field": "Seconds",
+          "path": "time_unit.Seconds",
+          "type": "TimestreamTimeUnit",
+          "category": "other",
+          "origin": "variant"
         },
         {
           "id": "timestream.time_unit.Milliseconds",

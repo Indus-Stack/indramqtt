@@ -40,7 +40,7 @@ pub struct StdParseError {
 }
 
 impl StdParseError {
-    fn new(line: usize, column: usize, message: impl Into<String>) -> Self {
+    pub(crate) fn new(line: usize, column: usize, message: impl Into<String>) -> Self {
         Self {
             line,
             column,
@@ -94,13 +94,22 @@ pub enum StdSource {
     Stream(String),
 }
 
+/// One `<expr> [AS <alias>]` binding in a `FOREACH` clause.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForeachBinding {
+    /// The binding expression, evaluated sequentially against the prior scope.
+    pub expr: Expr,
+    /// Bound variable name (defaults to `"item"` when `AS` is omitted).
+    pub alias: String,
+}
+
 /// The `FOREACH` expansion plan for one rule.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForeachPlan {
-    /// The array expression, evaluated against the message record.
-    pub array: Expr,
-    /// `(expr, alias)` projection evaluated per element against the record
-    /// plus `item`. `None` means no `DO`: each row is `{"item": element}`.
+    /// Comma-separated bindings evaluated sequentially.
+    pub bindings: Vec<ForeachBinding>,
+    /// `(expr, alias)` projection evaluated per element. `None` means no `DO`:
+    /// each row keeps the parent context alongside the bound element keys.
     pub fields: Option<Vec<(Expr, Option<String>)>>,
     /// Optional per-element `INCASE` guard, evaluated per element.
     pub incase: Option<Expr>,
@@ -130,13 +139,15 @@ pub struct StdRule {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
-enum Tok {
+pub(crate) enum Tok {
     Word(String),
     Str(String),
+    QuotedIdent(String),
     Num(serde_json::Number),
     Star,
     Comma,
     Dot,
+    DotDot,
     LParen,
     RParen,
     LBracket,
@@ -157,10 +168,10 @@ enum Tok {
 }
 
 #[derive(Debug, Clone)]
-struct Spanned {
-    tok: Tok,
-    line: usize,
-    column: usize,
+pub(crate) struct Spanned {
+    pub(crate) tok: Tok,
+    pub(crate) line: usize,
+    pub(crate) column: usize,
 }
 
 struct Lexer {
@@ -242,7 +253,7 @@ impl Lexer {
             }
         }
         Ok(Spanned {
-            tok: Tok::Str(out),
+            tok: crate::std_path::str_tok(quote, out),
             line,
             column: col,
         })
@@ -334,18 +345,19 @@ impl Lexer {
                     });
                 }
                 '.' => {
-                    // A dot followed by a digit starts a fractional number (`.5`).
-                    let next = if self.pos + 1 < self.input_len {
-                        Some(self.chars[self.pos + 1])
-                    } else {
-                        None
-                    };
+                    let next = self.chars.get(self.pos + 1).copied();
                     if matches!(next, Some(n) if n.is_ascii_digit()) {
                         out.push(self.lex_number(line, col)?);
                     } else {
                         self.bump();
+                        let tok = if next == Some('.') {
+                            self.bump();
+                            Tok::DotDot
+                        } else {
+                            Tok::Dot
+                        };
                         out.push(Spanned {
-                            tok: Tok::Dot,
+                            tok,
                             line,
                             column: col,
                         });
@@ -661,7 +673,7 @@ pub(crate) fn ensure_fallback_sql_depth(sql: &str) -> Result<(), String> {
     Ok(())
 }
 
-struct Parser {
+pub(crate) struct Parser {
     toks: Vec<Spanned>,
     pos: usize,
     end_line: usize,
@@ -670,11 +682,11 @@ struct Parser {
 }
 
 impl Parser {
-    fn peek(&self) -> Option<&Spanned> {
+    pub(crate) fn peek(&self) -> Option<&Spanned> {
         self.toks.get(self.pos)
     }
 
-    fn next(&mut self) -> Option<Spanned> {
+    pub(crate) fn next(&mut self) -> Option<Spanned> {
         let t = self.toks.get(self.pos).cloned();
         if t.is_some() {
             self.pos += 1;
@@ -686,7 +698,7 @@ impl Parser {
         StdParseError::new(line, column, message)
     }
 
-    fn err_here(&self, message: impl Into<String>) -> StdParseError {
+    pub(crate) fn err_here(&self, message: impl Into<String>) -> StdParseError {
         match self.peek() {
             Some(t) => StdParseError::new(t.line, t.column, message),
             None => StdParseError::new(self.end_line, self.end_col, message),
@@ -804,6 +816,8 @@ fn is_reserved(word: &str) -> bool {
             | "PARTITION"
             | "TRUE"
             | "FALSE"
+            | "DIV"
+            | "MOD"
     )
 }
 
@@ -849,7 +863,7 @@ pub fn parse_std_rule(sql: &str) -> Result<StdRule, StdParseError> {
 
 fn parse_foreach(p: &mut Parser) -> Result<StdRule, StdParseError> {
     p.expect_word("FOREACH")?;
-    let array = parse_expr(p)?;
+    let bindings = crate::std_foreach::parse_foreach_bindings(p, parse_expr, parse_optional_alias)?;
     // Optional `DO <fields>`: same item shape as a select list, but a bare
     // `*` is rejected (name the fields or omit `DO` for `{"item": ...}`).
     let fields = if p.peek_word_is("DO") {
@@ -893,7 +907,13 @@ fn parse_foreach(p: &mut Parser) -> Result<StdRule, StdParseError> {
         return Err(p.err_here("FOREACH cannot be combined with a window clause"));
     }
     // Lower the 1-based array indexing inside the expansion plan too.
-    let array = rewrite_1based(&array);
+    let bindings = bindings
+        .into_iter()
+        .map(|b| ForeachBinding {
+            expr: rewrite_1based(&b.expr),
+            alias: b.alias,
+        })
+        .collect();
     let fields = fields.map(|items| {
         items
             .into_iter()
@@ -902,7 +922,7 @@ fn parse_foreach(p: &mut Parser) -> Result<StdRule, StdParseError> {
     });
     let incase = incase.map(|e| rewrite_1based(&e));
     rule.foreach = Some(ForeachPlan {
-        array,
+        bindings,
         fields,
         incase,
     });
@@ -1051,7 +1071,7 @@ fn parse_sources(p: &mut Parser) -> Result<Vec<StdSource>, StdParseError> {
             .next()
             .ok_or_else(|| p.err_here("expected a FROM source"))?;
         match next.tok {
-            Tok::Str(s) => {
+            Tok::Str(s) | Tok::QuotedIdent(s) => {
                 if s.trim().is_empty() {
                     return Err(p.err_at(next.line, next.column, "FROM source must not be empty"));
                 }
@@ -1097,21 +1117,22 @@ fn parse_optional_alias(p: &mut Parser) -> Result<Option<String>, StdParseError>
     if p.eat_word("AS") {
         match p.next() {
             Some(t) => match t.tok {
-                Tok::Word(w) => return Ok(Some(w)),
-                Tok::Str(s) => return Ok(Some(s)),
+                Tok::Word(w) | Tok::Str(w) | Tok::QuotedIdent(w) => {
+                    return Ok(Some(crate::std_path::parse_alias_suffix(p, w)?));
+                }
                 _ => {
                     return Err(p.err_at(t.line, t.column, "expected an alias after AS"));
                 }
             },
             None => return Err(p.err_here("expected an alias after AS")),
-        }
+        };
     }
     // Bare alias: a non-reserved word that does not start a new clause.
     if let Some(t) = p.peek().cloned() {
         if let Tok::Word(w) = t.tok {
             if !is_reserved(&w) {
                 p.next();
-                return Ok(Some(w));
+                return crate::std_path::parse_alias_suffix(p, w).map(Some);
             }
         }
     }
@@ -1416,10 +1437,15 @@ fn parse_additive(p: &mut Parser) -> Result<Expr, StdParseError> {
 fn parse_multiplicative(p: &mut Parser) -> Result<Expr, StdParseError> {
     let mut left = parse_unary(p)?;
     loop {
+        if let Some(ex) = crate::std_path::try_parse_div(p, &left, parse_unary)? {
+            left = ex;
+            continue;
+        }
         let op = match p.peek().map(|t| &t.tok) {
             Some(Tok::Star) => BinaryOperator::Mul,
             Some(Tok::Slash) => BinaryOperator::Div,
             Some(Tok::Percent) => BinaryOperator::Mod,
+            Some(Tok::Word(w)) if w.eq_ignore_ascii_case("MOD") => BinaryOperator::Mod,
             _ => break,
         };
         p.next();
@@ -1476,7 +1502,7 @@ fn parse_postfix_inner(p: &mut Parser) -> Result<Expr, StdParseError> {
                 let field = match p.next() {
                     Some(t) => match t.tok {
                         Tok::Word(w) => w,
-                        Tok::Str(s) => s,
+                        Tok::Str(s) | Tok::QuotedIdent(s) => s,
                         _ => {
                             return Err(p.err_at(
                                 t.line,
@@ -1514,7 +1540,9 @@ fn parse_postfix_inner(p: &mut Parser) -> Result<Expr, StdParseError> {
                     };
                 } else {
                     let first = parse_expr(p)?;
-                    if matches!(p.peek().map(|t| &t.tok), Some(Tok::Colon)) {
+                    if matches!(p.peek().map(|t| &t.tok), Some(Tok::DotDot)) {
+                        expr = crate::std_path::parse_range_index(p, expr, first, parse_expr)?;
+                    } else if matches!(p.peek().map(|t| &t.tok), Some(Tok::Colon)) {
                         p.next();
                         let hi = if matches!(p.peek().map(|t| &t.tok), Some(Tok::RBracket)) {
                             None
@@ -1552,6 +1580,8 @@ fn parse_primary_inner(p: &mut Parser) -> Result<Expr, StdParseError> {
         .ok_or_else(|| p.err_here("expected an expression"))?;
     match next.tok {
         Tok::Str(s) => Ok(Expr::Literal(serde_json::Value::String(s))),
+        Tok::QuotedIdent(s) => Ok(Expr::Identifier(s)),
+        Tok::LBracket => crate::std_path::parse_bracket_literal(p, parse_expr),
         Tok::Num(n) => Ok(Expr::Literal(serde_json::Value::Number(n))),
         Tok::LParen => {
             let expr = parse_expr(p)?;
@@ -1815,10 +1845,10 @@ fn time_unit(s: &str) -> Option<TimeUnit> {
 fn collect_output_keys(fields: &[Expr], aliases: &[Option<String>]) -> Vec<String> {
     let mut keys = Vec::new();
     for (idx, field) in fields.iter().enumerate() {
-        // An explicit `AS` (or bare) alias wins, mirroring the engine's
-        // projection naming.
+        // An explicit `AS` (or bare) alias wins; dotted aliases reserve their root key.
         if let Some(alias) = aliases.get(idx).and_then(|a| a.as_ref()) {
-            keys.push(alias.clone());
+            let root = alias.split('.').next().unwrap_or(alias.as_str());
+            keys.push(root.to_string());
             continue;
         }
         if let Some(key) = explicit_key_of(field) {
@@ -1828,18 +1858,18 @@ fn collect_output_keys(fields: &[Expr], aliases: &[Option<String>]) -> Vec<Strin
     keys
 }
 
-/// The engine's output key for a non-aliased field when it names one:
-/// a bare identifier keeps its name, a dotted path keeps its leaf (the
-/// engine flattens projections to the leaf field name), and an index or
-/// slice keeps its base's key. Anything else (literals, calls, arithmetic,
-/// `*`) has no explicit key.
+/// Top-level output key for a non-aliased field: bare identifiers keep their
+/// name, dotted paths reserve their root segment, and index/slice expressions
+/// keep their base key.
 fn explicit_key_of(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Wildcard => None,
         Expr::Identifier(name) => Some(name.clone()),
-        Expr::FieldAccess { field: leaf, .. } => Some(leaf.clone()),
-        Expr::Index { base, .. } => explicit_key_of(base),
-        Expr::Slice { base, .. } => explicit_key_of(base),
+        Expr::FieldAccess {
+            parent,
+            field: leaf,
+        } => explicit_key_of(parent).or_else(|| Some(leaf.clone())),
+        Expr::Index { base, .. } | Expr::Slice { base, .. } => explicit_key_of(base),
         _ => None,
     }
 }
@@ -1858,14 +1888,15 @@ pub(crate) fn rewrite_1based(expr: &Expr) -> Expr {
     match expr {
         Expr::Index { base, index } => {
             let base = Box::new(rewrite_1based(base));
+            if crate::std_path::is_negative_index(index)
+                || matches!(index.as_ref(), Expr::Literal(v) if v.is_string())
+            {
+                return Expr::Index {
+                    base,
+                    index: Box::new(rewrite_1based(index)),
+                };
+            }
             if let Expr::Literal(v) = index.as_ref() {
-                if v.is_string() {
-                    // Object field lookup: not an array position.
-                    return Expr::Index {
-                        base,
-                        index: Box::new(rewrite_1based(index)),
-                    };
-                }
                 let n = v
                     .as_i64()
                     .or_else(|| v.as_u64().and_then(|n| i64::try_from(n).ok()));

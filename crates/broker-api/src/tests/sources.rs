@@ -1485,3 +1485,294 @@ async fn ap05_sources_typed_round_trip() {
         assert_eq!(status, 404, "{kind} source stores nothing");
     }
 }
+
+#[tokio::test]
+async fn rule_test_and_create_accept_trf03_stdlib_functions() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    let sql = concat!(
+        "SELECT ",
+        "timezone_to_offset_seconds('+03:00:00') AS tz_hms, ",
+        "timezone_to_second(payload.missing) AS tz_null, ",
+        "format_date('second', '+08:00', '%Y-%m-%d %H:%M:%S %:z', 1704067200) AS fd, ",
+        "date_to_unix_ts('second', '%Y-%m-%d %H:%M:%S%z', '2024-01-01 08:00:00+0800') AS dts, ",
+        "find('abc', '') AS f_empty, ",
+        "float2str(3.1, 2) AS f2s, ",
+        "pad('xyz', 5, 'both', 'wx') AS padded, ",
+        "replace('axbxcx', 'x', 'Y', 'trailing') AS rep, ",
+        "regex_replace('mkkpnk', 'k+', '<&>') AS rx, ",
+        "unescape(payload.esc) AS unesc, ",
+        "sprintf('~ts:~p', 'run', 3) AS sp, ",
+        "coalesce(payload.items) AS coal, ",
+        "coalesce_ne(payload.ne_items) AS coal_ne, ",
+        "is_empty(' {} ') AS empty_obj, ",
+        "join_to_sql_values_string(payload.arrs) AS sqlv, ",
+        "map_size(payload.pairs) AS msz, ",
+        "map_to_redis_hset_args('bad') AS hset, ",
+        "map_get('a.b', payload.nested) AS mg, ",
+        "map_put('a.c', 2, payload.nested) AS mp, ",
+        "hexstr2bin('0x5152d', '0x') AS hx, ",
+        "int('1.0') AS iv, ",
+        "base64_decode(base64_encode('???!', 'urlsafe', 'unknown_opt', 'no_padding'), 'no_padding', 'urlsafe', 'extra') AS b64, ",
+        "unzip(zip('hello')) AS zp ",
+        "FROM \"trf03/#\"",
+    );
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rule_test",
+            json!({
+                "sql": sql,
+                "topic": "trf03/1",
+                "payload": {
+                    "esc": "\\a\\x41",
+                    "items": [null, 42],
+                    "ne_items": [null, "", "hit"],
+                    "arrs": [[4, 5]],
+                    "pairs": [["k", "v"]],
+                    "nested": {"a": "{\"b\":1}"}
+                }
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "rule_test failed: {body}");
+    assert_eq!(body["matched"], json!(true));
+    assert_eq!(body["projected"]["tz_hms"], json!(10_800));
+    assert_eq!(body["projected"]["tz_null"], json!(0));
+    assert_eq!(body["projected"]["fd"], json!("2024-01-01 08:00:00 +08:00"));
+    assert_eq!(body["projected"]["dts"], json!(1_704_067_200));
+    assert_eq!(body["projected"]["f_empty"], json!(""));
+    assert_eq!(body["projected"]["f2s"], json!("3.1"));
+    assert_eq!(body["projected"]["padded"], json!("wxxyzwx"));
+    assert_eq!(body["projected"]["rep"], json!("axbxcY"));
+    assert_eq!(body["projected"]["rx"], json!("m<kk>pn<k>"));
+    assert_eq!(body["projected"]["unesc"], json!("\u{0007}A"));
+    assert_eq!(body["projected"]["sp"], json!("run:3"));
+    assert_eq!(body["projected"]["coal"], json!(42));
+    assert_eq!(body["projected"]["coal_ne"], json!("hit"));
+    assert_eq!(body["projected"]["empty_obj"], json!(true));
+    assert_eq!(body["projected"]["sqlv"], json!("'[4,5]'"));
+    assert_eq!(body["projected"]["msz"], json!(1));
+    assert_eq!(body["projected"]["hset"], json!(["map_to_redis_hset_args"]));
+    assert_eq!(body["projected"]["mg"], json!(1));
+    assert_eq!(body["projected"]["mp"], json!({"a": {"b": 1, "c": 2}}));
+    assert_eq!(body["projected"]["hx"], json!("\u{0005}\u{0015}\u{002d}"));
+    assert_eq!(body["projected"]["iv"], json!(1));
+    assert_eq!(body["projected"]["b64"], json!("???!"));
+    assert_eq!(body["projected"]["zp"], json!("hello"));
+
+    // Rule creation accepts static offset literals '+03:00:00' and 'local'.
+    let (status, created) = server
+        .post_auth(
+            "/api/v5/rules",
+            json!({
+                "id": "trf03-tz-rule",
+                "sql": "SELECT timezone_to_offset_seconds('+03:00:00') AS a, timezone_to_second('local') AS b FROM \"trf03/#\"",
+                "actions": []
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "create rule with static offsets: {created}");
+
+    // Rule creation refuses named zones.
+    let (status, refused) = server
+        .post_auth(
+            "/api/v5/rules",
+            json!({
+                "id": "trf03-named-tz-refused",
+                "sql": "SELECT timezone_to_offset_seconds('Mars/Olympus') AS a FROM \"trf03/#\"",
+                "actions": []
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "named zone must be refused: {refused}");
+}
+
+#[tokio::test]
+async fn rule_test_exercises_trf01_arrays_ranges_aliases_operators_and_is_null() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    let sql = concat!(
+        "SELECT [1..3] AS rng, [payload.a, \"topic\", 'c'] AS arr, ",
+        "payload.x[-2].y AS neg, 1 AS c[-0], 0 AS c[0], ",
+        "payload.cmd AS cmd, 7 div 2 AS d, 5 mod 3 AS m, ",
+        "'hi ' + payload.who AS greet, ",
+        "is_null(payload.missing) AS miss, is_not_null(payload.v) AS expl ",
+        r#"FROM "trf01/#" WHERE cmd.ok = true"#,
+    );
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rule_test",
+            json!({
+                "sql": sql,
+                "topic": "trf01/1",
+                "payload": {
+                    "a": 9,
+                    "x": [1, {"y": 3}, 4],
+                    "cmd": {"ok": true},
+                    "who": "team",
+                    "v": null
+                }
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "rule_test failed: {body}");
+    assert_eq!(body["matched"], json!(true));
+    assert_eq!(body["projected"]["rng"], json!([1, 2, 3]));
+    assert_eq!(body["projected"]["arr"], json!([9, "trf01/1", "c"]));
+    assert_eq!(body["projected"]["neg"], json!(3));
+    assert_eq!(body["projected"]["c"], json!([0, 1]));
+    assert_eq!(body["projected"]["d"], json!(3));
+    assert_eq!(body["projected"]["m"], json!(2));
+    assert_eq!(body["projected"]["greet"], json!("hi team"));
+    assert_eq!(body["projected"]["miss"], json!(true));
+    assert_eq!(body["projected"]["expl"], json!(true));
+}
+
+#[tokio::test]
+async fn rule_test_exercises_trf02_foreach_context_malformed_json_and_jq() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    // 1. FOREACH explicit AS alias without DO preserves parent context.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rule_test",
+            json!({
+                "sql": r#"FOREACH payload.items AS it FROM "trf02/#""#,
+                "topic": "trf02/a",
+                "payload": {"items": [10, 20]}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "foreach no-DO failed: {body}");
+    assert_eq!(body["matched"], json!(true));
+    let rows = body["projected"].as_array().expect("projected array");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["it"], json!(10));
+    assert_eq!(rows[0]["metadata"], json!({"rule_id": "dry-run"}));
+    assert_eq!(rows[0]["user_properties"], json!({}));
+    assert!(rows[0]["timestamp"].as_i64().is_some());
+    assert!(rows[0].get("clientid").is_none());
+
+    // 2. Top-level array payload in FOREACH.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rule_test",
+            json!({
+                "sql": r#"FOREACH payload AS item DO item.data AS next_data FROM "trf02/#""#,
+                "topic": "trf02/b",
+                "payload": [{"data": "v1"}, {"data": "v2"}]
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "top-level array failed: {body}");
+    assert_eq!(
+        body["projected"],
+        json!([{"next_data": "v1"}, {"next_data": "v2"}])
+    );
+
+    // 3. Cascaded bindings with two-phase WHERE and empty result.
+    let cascaded_sql = concat!(
+        "FOREACH payload.p AS p, p.s AS s, s.items AS it ",
+        r#"DO p.id AS id, it AS val FROM "trf02/#" WHERE s.page = '2'"#,
+    );
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rule_test",
+            json!({
+                "sql": cascaded_sql,
+                "topic": "trf02/c",
+                "payload": {"p": {"id": 5, "s": {"page": "2", "items": [1, 2]}}}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "cascaded foreach failed: {body}");
+    assert_eq!(
+        body["projected"],
+        json!([{"id": 5, "val": 1}, {"id": 5, "val": 2}])
+    );
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rule_test",
+            json!({
+                "sql": r#"FOREACH payload.items AS it DO it AS v FROM "trf02/#""#,
+                "topic": "trf02/d",
+                "payload": {"items": []}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "empty foreach failed: {body}");
+    assert_eq!(body["matched"], json!(true));
+    assert_eq!(body["projected"], json!([]));
+
+    // 4. Synthetic context injection and SELECT * key-stripping.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rule_test",
+            json!({
+                "sql": r#"SELECT *, user_properties AS up FROM "trf02/#""#,
+                "topic": "trf02/e",
+                "payload": {"a": 1}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "select star failed: {body}");
+    assert_eq!(body["projected"], json!({"a": 1, "up": {}}));
+
+    // 5. Malformed JSON payload.* traversal returns HTTP 400.
+    let (status, _body) = server
+        .post_auth(
+            "/api/v5/rule_test",
+            json!({
+                "sql": r#"SELECT payload.a[1..4] AS c FROM "trf02/#""#,
+                "topic": "trf02/f",
+                "payload": r#"{"x":[0,1,2,3,}"#
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400);
+
+    // 6. std_jq dot-paths, .[], +, | and invalid filter returning HTTP 400.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rule_test",
+            json!({
+                "sql": r#"SELECT jq('.a|.[]', payload) AS items, jq('.n + .n', payload) AS doubled FROM "trf02/#""#,
+                "topic": "trf02/g",
+                "payload": {"a": [1, 2], "n": 4}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200, "jq rule_test failed: {body}");
+    assert_eq!(body["projected"]["items"], json!([1, 2]));
+    assert_eq!(body["projected"]["doubled"], json!([8]));
+
+    let (status, _body) = server
+        .post_auth(
+            "/api/v5/rule_test",
+            json!({
+                "sql": r#"SELECT jq('.a | [', payload) AS bad FROM "trf02/#""#,
+                "topic": "trf02/h",
+                "payload": {"a": 1}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400);
+}

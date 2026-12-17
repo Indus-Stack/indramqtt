@@ -33,7 +33,12 @@ Connector settings:
 | Setting | Required | Meaning |
 |---|---|---|
 | `bootstrap_hosts` | yes | Broker list, `host:port` pairs. |
-| `authentication` | no | Only `none` is supported. SASL is refused. |
+| `authentication` | no | `none` or `{mechanism, username, password}` (`plain`, `scram_sha_256`, `scram_sha_512`). Supports `file:` and `env:` secret refs on `password`. |
+| `ssl.enable` | no | TLS switch, default `false`. |
+| `ssl.cacertfile` | no | Path to CA certificate PEM file (`ca_cert_file` alias). |
+| `ssl.certfile` | no | Path to client certificate PEM file (`client_cert_file` alias). Must pair with `ssl.keyfile`. |
+| `ssl.keyfile` | no | Path to client private key PEM file (`client_key_file` alias). Must pair with `ssl.certfile`. |
+| `ssl.verify` | no | Verify server hostname, default `true` (`verify_hostname` alias). |
 
 Action settings:
 
@@ -42,6 +47,8 @@ Action settings:
 | `topic` | yes | Target topic template, `${topic}` supported. |
 | `message.key` | no | Record key template (`${topic}`, `${payload}`, `${payload.<field>}`, `${client_id}`). Absent means a null key. |
 | `partition_strategy` | no | `random` (default) or `key_dispatch` (sticky murmur2 hash). |
+| `partitions` | no | Optional partition count (`>= 1`). When omitted, the driver queries broker metadata. |
+| `compression` | no | `none` (default), `gzip`, `snappy`, `lz4`, or `zstd`. |
 | `required_acks` | no | `all_isr` (default), `leader_only`, or `none`. |
 | `kafka_headers` | no | One template rendered to a JSON object or array of key/value pairs. |
 | `kafka_ext_headers` | no | Array of `{kafka_ext_header_key, kafka_ext_header_value}` templates. |
@@ -101,6 +108,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",

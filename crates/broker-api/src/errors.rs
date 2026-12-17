@@ -321,19 +321,26 @@ mod tests {
         assert_eq!(renamed.message(), "b");
     }
 
-    #[test]
-    fn error_body_has_exactly_code_and_message_keys() {
+    #[tokio::test]
+    async fn error_body_has_exactly_code_and_message_keys() {
         // The shape is exactly `{code, message}`: no extra keys, no
         // nesting, no renamed fields.
         for err in every_variant() {
-            let value = serde_json::json!({
-                "code": err.code(),
-                "message": err.message(),
-            });
-            let object = value.as_object().expect("error body is an object");
-            assert_eq!(object.len(), 2);
-            assert!(object.contains_key("code"));
-            assert!(object.contains_key("message"));
+            let expected_status = err.status_code();
+            let expected_code = err.code().to_string();
+            let expected_message = err.message().to_string();
+            let (status, body) = response_parts(err).await;
+            assert_eq!(status, expected_status, "status for {expected_code}");
+            let object = body.as_object().expect("error body is an object");
+            assert_eq!(object.len(), 2, "key count for {expected_code}: {body}");
+            assert_eq!(
+                object.get("code").and_then(|v| v.as_str()),
+                Some(expected_code.as_str())
+            );
+            assert_eq!(
+                object.get("message").and_then(|v| v.as_str()),
+                Some(expected_message.as_str())
+            );
         }
     }
 

@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Security
+- **ecdsa 0.17.0 → 0.17.1**: fixes advisory RUSTSEC-2026-0675 (P-521 prehash signing reuses the RFC 6979 nonce and discloses the private key).
 - **serde_json 1.0.151 → 1.0.157**: fixes advisories RUSTSEC-2026-0649 (deserializing `RawValue` from `Map` skips JSON validation) and RUSTSEC-2026-0650 (stack overflow when parsing untrusted input into `Value` involving `$serde_json::private::RawValue`).
 
 ## [2026.11.0-beta.1] - 2026-11-27

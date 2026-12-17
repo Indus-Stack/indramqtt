@@ -99,7 +99,6 @@ indramqtt --config-dir /etc/indramqtt --check-config
 | `--jwks-cache-ttl-secs` | integer | `300` | `jwks.cache_ttl_secs` | Keep cached JWKS keys this long. |
 | `--jwks-clock-skew-secs` | integer | `60` | `jwks.clock_skew_secs` | Allow this JWT clock skew. |
 | `--jwks-ca-cert` | string | `empty (system roots)` | `jwks.ca_cert` | Trust this CA for the JWKS endpoint. |
-| `--jwks-insecure-skip-verify` | flag | `false` | `none (tests only)` | Skip TLS checks for the JWKS endpoint. |
 | `--dbauth-postgres-url` | string | `empty (disabled)` | `dbauth.postgres_url` | Enable database auth with PostgreSQL. |
 | `--dbauth-mysql-url` | string | `empty (disabled)` | `dbauth.mysql_url` | Enable database auth with MySQL. |
 | `--dbauth-redis-url` | string | `empty (disabled)` | `dbauth.redis_url` | Enable database auth with Redis. |
@@ -1123,26 +1122,6 @@ Verified: `indramqtt --help` exits 0 and shows `--jwks-ca-cert`. See `../_verifi
 Notes:
 
 - Set the same value under `jwks.ca_cert`.
-- The drift test checks this flag against live `--help`.
-
-### `--jwks-insecure-skip-verify`
-
-Skip TLS checks for the JWKS endpoint.
-
-Kind: `flag`. Default: `false`. Setting: `none (tests only)`.
-
-Example:
-
-```sh no-test
-# Presence in --help is checked. This call is illustrative.
-indramqtt --config-dir /etc/indramqtt --jwks-insecure-skip-verify
-```
-
-Verified: `indramqtt --help` exits 0 and shows `--jwks-insecure-skip-verify`. See `../_verified/cli/flag-jwks-insecure-skip-verify.json`.
-
-Notes:
-
-- This flag maps to no setting.
 - The drift test checks this flag against live `--help`.
 
 ### `--dbauth-postgres-url`

@@ -1,0 +1,434 @@
+//! Shared validation and parsing helpers for v5 actions and connectors.
+//!
+//! Keeps `actions.rs`, `action_sinks.rs`, and `rules.rs` small while
+//! failing closed on unsupported or malformed operator inputs.
+
+use axum::{
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use std::time::Duration;
+
+use crate::v5::actions::ActionRecord;
+use crate::v5::rules::{
+    extract_target_host_port, probe_health_check_timeout, probe_kind_needs_target,
+};
+
+const MS_PER_SECOND: u64 = 1_000;
+const MS_PER_MINUTE: u64 = 60 * MS_PER_SECOND;
+const MS_PER_HOUR: u64 = 60 * MS_PER_MINUTE;
+const MS_PER_DAY: u64 = 24 * MS_PER_HOUR;
+
+/// Reject `fallback_actions` on `POST /api/v5/actions` and
+/// `PUT /api/v5/actions/{id}` when present and non-empty or non-array.
+///
+/// Omitted or `[]` is accepted.
+pub(crate) fn reject_non_empty_fallback_actions(body: &serde_json::Value) -> Result<(), String> {
+    let Some(value) = body.get("fallback_actions") else {
+        return Ok(());
+    };
+    match value {
+        serde_json::Value::Array(items) if items.is_empty() => Ok(()),
+        serde_json::Value::Array(_) => {
+            Err("field `fallback_actions` is not supported yet; omit it or pass []".to_string())
+        }
+        _ => Err("field `fallback_actions` must be an empty array []".to_string()),
+    }
+}
+
+/// Parsed DynamoDB partition and sort key types (`"S"`, `"N"`, or `"B"`).
+#[cfg(feature = "dynamodb")]
+pub(crate) struct DynamoKeyTypes {
+    pub(crate) partition_key_type: String,
+    pub(crate) sort_key_type: String,
+}
+
+fn param_value<'a>(record: &'a ActionRecord, key: &str) -> Option<&'a serde_json::Value> {
+    record
+        .parameters
+        .get(key)
+        .or_else(|| record.params.get(key))
+}
+
+#[cfg(feature = "dynamodb")]
+fn normalize_dynamo_key_type(
+    action_id: &str,
+    field: &str,
+    value: &serde_json::Value,
+) -> Result<String, String> {
+    let Some(text) = value.as_str() else {
+        return Err(format!(
+            "action {action_id:?} field `parameters.{field}` must be \"S\", \"N\", or \"B\""
+        ));
+    };
+    match text.trim().to_ascii_uppercase().as_str() {
+        "S" => Ok("S".to_string()),
+        "N" => Ok("N".to_string()),
+        "B" => Ok("B".to_string()),
+        _ => Err(format!(
+            "action {action_id:?} field `parameters.{field}` must be \"S\", \"N\", or \"B\": {text:?}"
+        )),
+    }
+}
+
+#[cfg(feature = "dynamodb")]
+fn resolve_dynamo_key_pair(
+    record: &ActionRecord,
+    primary: &str,
+    alias: &str,
+) -> Result<String, String> {
+    let primary_val = match param_value(record, primary) {
+        Some(v) if !v.is_null() => Some(normalize_dynamo_key_type(&record.id, primary, v)?),
+        _ => None,
+    };
+    let alias_val = match param_value(record, alias) {
+        Some(v) if !v.is_null() => Some(normalize_dynamo_key_type(&record.id, alias, v)?),
+        _ => None,
+    };
+    match (primary_val, alias_val) {
+        (Some(p), Some(a)) if p != a => Err(format!(
+            "action {:?} has conflicting `{primary}` ({p:?}) and `{alias}` ({a:?})",
+            record.id
+        )),
+        (Some(p), _) => Ok(p),
+        (None, Some(a)) => Ok(a),
+        (None, None) => Ok("S".to_string()),
+    }
+}
+
+/// Parse `partition_key_type`/`hash_key_type` and `sort_key_type`/`range_key_type`.
+///
+/// Accepts `"S"`, `"N"`, `"B"` case-insensitively and defaults to `"S"`.
+/// Rejects invalid values or conflicting aliases.
+#[cfg(feature = "dynamodb")]
+pub(crate) fn parse_dynamodb_key_config(record: &ActionRecord) -> Result<DynamoKeyTypes, String> {
+    let partition_key_type =
+        resolve_dynamo_key_pair(record, "partition_key_type", "hash_key_type")?;
+    let sort_key_type = resolve_dynamo_key_pair(record, "sort_key_type", "range_key_type")?;
+    Ok(DynamoKeyTypes {
+        partition_key_type,
+        sort_key_type,
+    })
+}
+
+/// Parse `rotation.retention_period` into milliseconds.
+///
+/// Accepts `"infinity"` (`None`), bare positive integer days (`7` or `"7"`),
+/// or duration strings (`"7d"`, `"24h"`, `"30m"`, `"3600s"`, `"500ms"`).
+/// Rejects `<= 0` or invalid strings.
+pub(crate) fn parse_disk_log_retention_ms(
+    action_id: &str,
+    connector: &str,
+    connector_doc: &serde_json::Value,
+) -> Result<Option<u64>, String> {
+    let Some(rotation) = connector_doc.get("rotation") else {
+        return Ok(None);
+    };
+    let Some(value) = rotation.get("retention_period") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let bad = |detail: &str| {
+        format!(
+            "connector {connector:?} field `rotation.retention_period` {detail} (action {action_id:?})"
+        )
+    };
+    match value {
+        serde_json::Value::Number(num) => {
+            let Some(days) = num.as_u64().filter(|d| *d > 0) else {
+                return Err(bad("must be > 0"));
+            };
+            days.checked_mul(MS_PER_DAY)
+                .map(Some)
+                .ok_or_else(|| bad("overflows u64 milliseconds"))
+        }
+        serde_json::Value::String(raw) => {
+            let text = raw.trim();
+            if text.eq_ignore_ascii_case("infinity") {
+                return Ok(None);
+            }
+            if text.is_empty() {
+                return Err(bad("must not be empty"));
+            }
+            if text.bytes().all(|b| b.is_ascii_digit()) {
+                let days = text
+                    .parse::<u64>()
+                    .map_err(|_| bad(&format!("is invalid: {raw:?}")))?;
+                if days == 0 {
+                    return Err(bad("must be > 0"));
+                }
+                return days
+                    .checked_mul(MS_PER_DAY)
+                    .map(Some)
+                    .ok_or_else(|| bad("overflows u64 milliseconds"));
+            }
+            let lower = text.to_ascii_lowercase();
+            let (num_part, unit_ms) = if let Some(n) = lower.strip_suffix("ms") {
+                (n, 1_u64)
+            } else if let Some(n) = lower.strip_suffix('d') {
+                (n, MS_PER_DAY)
+            } else if let Some(n) = lower.strip_suffix('h') {
+                (n, MS_PER_HOUR)
+            } else if let Some(n) = lower.strip_suffix('m') {
+                (n, MS_PER_MINUTE)
+            } else if let Some(n) = lower.strip_suffix('s') {
+                (n, MS_PER_SECOND)
+            } else {
+                return Err(bad(&format!("is invalid: {raw:?}")));
+            };
+            if num_part.is_empty() || !num_part.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(bad(&format!("is invalid: {raw:?}")));
+            }
+            let count = num_part
+                .parse::<u64>()
+                .map_err(|_| bad(&format!("is invalid: {raw:?}")))?;
+            if count == 0 {
+                return Err(bad("must be > 0"));
+            }
+            count
+                .checked_mul(unit_ms)
+                .map(Some)
+                .ok_or_else(|| bad("overflows u64 milliseconds"))
+        }
+        _ => Err(bad("must be a positive integer or duration string")),
+    }
+}
+
+/// Reject unsupported `parameters.template` and non-UTC `rotation.timezone` on `disk_log`.
+pub(crate) fn reject_disk_log_unsupported(
+    record: &ActionRecord,
+    connector: &str,
+    connector_doc: &serde_json::Value,
+) -> Result<(), String> {
+    if let Some(tpl) = param_value(record, "template") {
+        if !tpl.is_null() {
+            return Err(format!(
+                "action {:?} field `parameters.template` is not supported on disk_log",
+                record.id
+            ));
+        }
+    }
+    if let Some(tz_val) = connector_doc
+        .get("rotation")
+        .and_then(|r| r.get("timezone"))
+    {
+        if !tz_val.is_null() {
+            let is_utc = tz_val.as_str().is_some_and(|tz| {
+                let t = tz.trim();
+                t.eq_ignore_ascii_case("utc") || t.eq_ignore_ascii_case("z") || t == "+00:00"
+            });
+            if !is_utc {
+                return Err(format!(
+                    "connector {connector:?} field `rotation.timezone` only supports UTC (action {:?})",
+                    record.id
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reject `application_name` and `disable_prepared_statements: true` on `pgsql`.
+pub(crate) fn reject_pgsql_unimplemented_fields(
+    action_id: &str,
+    connector: &str,
+    connector_doc: &serde_json::Value,
+) -> Result<(), String> {
+    if let Some(val) = connector_doc.get("disable_prepared_statements") {
+        if !val.is_null() && !val.as_bool().is_some_and(|b| !b) {
+            return Err(format!(
+                "connector {connector:?} field `disable_prepared_statements` is not supported (action {action_id:?})"
+            ));
+        }
+    }
+    if let Some(val) = connector_doc.get("application_name") {
+        if !val.is_null() {
+            return Err(format!(
+                "connector {connector:?} field `application_name` is not supported (action {action_id:?})"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reject Timestream-for-InfluxDB keys on `aws_timestream` with a clear recommendation.
+pub(crate) fn reject_timestream_influxdb_fields(
+    kind: &str,
+    doc: &serde_json::Value,
+) -> Result<(), String> {
+    if !kind.trim().eq_ignore_ascii_case("aws_timestream") {
+        return Ok(());
+    }
+    const INFLUX_KEYS: &[&str] = &["bucket", "org", "token", "write_syntax"];
+    let check_obj = |obj: &serde_json::Map<String, serde_json::Value>| -> Option<&'static str> {
+        INFLUX_KEYS
+            .iter()
+            .copied()
+            .find(|key| obj.get(*key).is_some_and(|v| !v.is_null()))
+    };
+    let found = doc.as_object().and_then(check_obj).or_else(|| {
+        doc.get("parameters")
+            .and_then(|p| p.as_object())
+            .and_then(check_obj)
+    });
+    if let Some(key) = found {
+        return Err(format!(
+            "`aws_timestream` targets AWS Timestream for LiveAnalytics and does not support `{key}`; use connector type `influxdb` for Timestream for InfluxDB"
+        ));
+    }
+    Ok(())
+}
+
+/// Parse Timestream precision (`"s"`, `"ms"`, `"us"`, `"ns"` and uppercase names).
+pub(crate) fn parse_timestream_precision(
+    param_prec: Option<&str>,
+    connector_doc: &serde_json::Value,
+    action_id: &str,
+) -> Result<broker_connectors_enterprise::timestream::TimestreamTimeUnit, String> {
+    use broker_connectors_enterprise::timestream::TimestreamTimeUnit;
+    let conn_prec = connector_doc
+        .get("precision")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw = param_prec.or(conn_prec).unwrap_or("ms");
+    match raw {
+        "s" | "SECONDS" => Ok(TimestreamTimeUnit::Seconds),
+        "ms" | "MILLISECONDS" => Ok(TimestreamTimeUnit::Milliseconds),
+        "us" | "MICROSECONDS" => Ok(TimestreamTimeUnit::Microseconds),
+        "ns" | "NANOSECONDS" => Ok(TimestreamTimeUnit::Nanoseconds),
+        other => {
+            let target = if param_prec.is_some() {
+                "field `parameters.precision`"
+            } else {
+                "connector setting `precision`"
+            };
+            Err(format!(
+                "action {action_id:?} {target} must be one of s, ms, us, ns: ({other:?})"
+            ))
+        }
+    }
+}
+
+/// True when `value` is a supported Timestream precision (`s`, `ms`, `us`, `ns` or uppercase names).
+pub(crate) fn is_valid_timestream_precision(value: &str) -> bool {
+    matches!(
+        value,
+        "s" | "SECONDS" | "ms" | "MILLISECONDS" | "us" | "MICROSECONDS" | "ns" | "NANOSECONDS"
+    )
+}
+
+/// Validate action and connector inputs on `POST /api/v5/actions` so invalid
+/// `disk_log`, `dynamodb`, `pgsql`, and `pulsar` inputs return HTTP 400
+/// (`BAD_REQUEST`) before `stage_action_sink`.
+pub(crate) fn validate_action_create(
+    connectors: &crate::v5::rules::ConnectorStore,
+    entry: &ActionRecord,
+) -> Result<(), String> {
+    let kind = crate::v5::action_sinks::canonical_action_kind(&entry.action_type);
+    let connector_doc = if entry.connector.is_empty() {
+        None
+    } else {
+        super::rules::resolve_action_connector(connectors, &entry.connector).map(|(_, doc)| doc)
+    };
+    match kind {
+        "disk_log" => {
+            let doc = connector_doc.as_ref().unwrap_or(&serde_json::Value::Null);
+            reject_disk_log_unsupported(entry, &entry.connector, doc)?;
+            parse_disk_log_retention_ms(&entry.id, &entry.connector, doc)?;
+        }
+        #[cfg(feature = "dynamodb")]
+        "dynamodb" => {
+            parse_dynamodb_key_config(entry)?;
+        }
+        "pgsql" => {
+            if let Some(doc) = connector_doc.as_ref() {
+                reject_pgsql_unimplemented_fields(&entry.id, &entry.connector, doc)?;
+            }
+        }
+        "pulsar" => {
+            if let Some(doc) = connector_doc.as_ref() {
+                super::pulsar_auth::parse_pulsar_action_auth(
+                    doc,
+                    entry.connector.trim(),
+                    &entry.id,
+                )?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// InfluxDB authenticated probe for `POST /api/v5/connectors_probe`:
+/// HTTP 204 on a successful probe, HTTP 400 (`TEST_FAILED`) on any probe
+/// failure, `None` for every non-influxdb kind. The probe is bounded by
+/// `timeout` and never follows redirects.
+pub(crate) async fn maybe_probe_influxdb_response(
+    kind: &str,
+    body: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
+    timeout: Duration,
+) -> Option<Response> {
+    if kind != "influxdb" {
+        return None;
+    }
+    let result = broker_connectors::influxdb::probe_influxdb_doc_bounded(body, ssrf, timeout).await;
+    match result {
+        Ok(()) => Some(StatusCode::NO_CONTENT.into_response()),
+        Err(reason) => Some(influxdb_probe_failed(reason)),
+    }
+}
+
+fn influxdb_probe_failed(message: impl ToString) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "code": "TEST_FAILED",
+            "message": message.to_string()
+        })),
+    )
+        .into_response()
+}
+
+/// Probe connector reachability with SSRF validation: validates the
+/// target through the SSRF guard before dialing, then does a TCP
+/// reachability check. For InfluxDB, runs the authenticated HTTP
+/// probe. Returns true when the target is reachable (or no network
+/// target is needed for this kind), false otherwise.
+pub(crate) async fn probe_connector_reachable_with_ssrf(
+    body: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
+) -> bool {
+    let kind = body.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    if kind == "kafka_consumer" && body.get("authentication").is_some_and(|a| a.is_object()) {
+        return super::sources::probe_kafka_connector_doc(body)
+            .await
+            .is_ok();
+    }
+    if kind == "influxdb" {
+        return broker_connectors::influxdb::probe_influxdb_doc_bounded(
+            body,
+            ssrf,
+            probe_health_check_timeout(body),
+        )
+        .await
+        .is_ok();
+    }
+    match extract_target_host_port(body) {
+        Some(target) => {
+            if broker_rules::ssrf_guard::validate_probe_target(&target, ssrf).is_err() {
+                return false;
+            }
+            let dial_target = broker_rules::ssrf_guard::probe_dial_target(&target);
+            let timeout = probe_health_check_timeout(body);
+            broker_connectors::http_ssrf::probe_tcp_reachable(&dial_target, timeout, ssrf)
+                .await
+                .is_ok()
+        }
+        None => !probe_kind_needs_target(kind),
+    }
+}

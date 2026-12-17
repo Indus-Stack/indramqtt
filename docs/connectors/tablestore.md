@@ -1,27 +1,27 @@
 ---
 title: "Tablestore connector"
-description: "Write rule results as Tablestore wide-column rows."
+description: "Write rule results to Alibaba Cloud Tablestore tables."
 sidebar:
   order: 66
 ---
 
 # Tablestore connector
 
-The Tablestore connector writes rule results as rows in an Alibaba Cloud Tablestore table.
+The Tablestore connector writes rule results to Alibaba Cloud Tablestore tables with the OTS Protobuf and PlainBuffer protocol.
 
-Use it for wide-column telemetry in Alibaba Cloud. The action names the table, the primary key tags and the attribute fields.
+Use it for timeseries or wide-column telemetry in Alibaba Cloud. The action selects the storage model, the table, and the fields.
 
 ```mermaid
 flowchart LR
     Rule["rule engine"] -- "action table and fields" --> Action["tablestore action"]
-    Action -- "OTS rows" --> Sink["tablestore sink"]
-    Sink -- "BatchWriteRow" --> Table["Tablestore table"]
+    Action -- "PutTimeseriesData (protobuf)" --> Ts["Timeseries table"]
+    Action -- "BatchWriteRow (protobuf + PlainBuffer)" --> Wc["Wide-column table"]
 ```
 
 ## Before you start
 
 - Create a Tablestore instance and a table.
-- Note the endpoint, instance name and access keys.
+- Note the endpoint, instance name, and access keys.
 - This kind is not verified against the live service in the MVP.
 
 ## Settings
@@ -32,16 +32,21 @@ flowchart LR
 | `instance_name` | yes | Instance name. |
 | `access_key_id` | yes | Access key ID. |
 | `access_key_secret` | yes | Access key secret. |
+| `sts_token` | no | Optional STS security token. |
 
 | Action setting | Required | Meaning |
 |---|---|---|
 | `table_name` | yes | Target table. |
-| `measurement` | yes | Measurement name. |
-| `fields` | yes | Non-empty list of `{column, value}` objects. |
-| `tags` | no | Primary-key columns as name to template pairs. |
-| `timestamp` | no | Timestamp template when `tags` is empty. |
+| `storage_model_type` | no | `"timeseries"` or `"wide_column"`. Defaults from `measurement` or `primary_keys`. |
+| `measurement` | timeseries | Measurement name. |
+| `data_source` | no | Optional timeseries data source template. |
+| `tags` | no | Timeseries tag name-to-template pairs. |
+| `fields` | timeseries | Non-empty list of `{column, value}` objects. |
+| `timestamp` | no | Unix microseconds template. Defaults to current UTC microseconds. |
+| `meta_update_model` | no | `"MUM_NORMAL"` (default) or `"MUM_IGNORE"`. |
+| `primary_keys` | wide_column | Non-empty list of primary-key mappings. |
 
-Example action:
+Example timeseries action:
 
 ```json
 {
@@ -50,17 +55,20 @@ Example action:
   "connector": "ots-instance",
   "parameters": {
     "table_name": "events",
+    "storage_model_type": "timeseries",
     "measurement": "telemetry",
     "tags": {"device": "${client_id}"},
-    "fields": [{"column": "temp", "value": "${payload.temp}"}]
+    "fields": [{"column": "temp", "value": "${payload.temp}"}],
+    "meta_update_model": "MUM_NORMAL"
   }
 }
 ```
 
 ## Limits
 
-- A missing table, measurement or fields list answers 400 and names the field.
-- The action needs a primary key. Set `tags`, or a `${...}` timestamp.
+- An unknown `storage_model_type` or `meta_update_model` returns 400.
+- A missing `table_name`, `measurement` (timeseries), `fields` (timeseries), or `primary_keys` (wide_column) returns 400.
+- All OTS requests send `application/x-protobuf` bodies signed with `x-ots-signature` and ISO-8601 UTC `x-ots-date`.
 - A failed row batch counts one failed forward on the action.
 - An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
@@ -95,6 +103,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 body = json.dumps({"name": "docs-ots-1", "type": "tablestore",
                    "endpoint": "http://127.0.0.1:9", "instance_name": "i",
                    "access_key_id": "ak", "access_key_secret": "sk"}).encode()
@@ -239,9 +256,10 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length)
         received.append((self.path,
                          {k.lower(): v for k, v in self.headers.items()}, body))
-        out = json.dumps({"tables": [{"rows": [{"is_ok": True}]}]}).encode()
+        table_msg = b"\x0a\x09telemetry\x12\x02\x08\x01"
+        out = b"\x0a" + bytes([len(table_msg)]) + table_msg
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "application/x-protobuf")
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
@@ -255,6 +273,15 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 mqtt_port = int(os.environ.get("MQTT_PORT", "1883"))
 api_port = int(os.environ.get("API_PORT", "18083"))
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{api_port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 
 def call(method, path, body=None):
     data = None if body is None else json.dumps(body).encode()
@@ -338,35 +365,31 @@ while not received and time.time() < deadline:
     time.sleep(0.1)
 assert received, "no BatchWriteRow request arrived"
 path, headers, body = received[0]
-assert path == "/api/BatchWriteRow", path
+assert path == "/BatchWriteRow", path
+assert headers.get("content-type") == "application/x-protobuf", headers
 assert headers.get("x-ots-apiversion") == "2015-12-31", headers
+assert headers.get("x-ots-accesskeyid") == "AKID", headers
 assert headers.get("x-ots-instancename") == "docs-instance", headers
+assert headers.get("x-ots-date", "").endswith("Z"), headers
 
 md5 = base64.b64encode(hashlib.md5(body).digest()).decode()
 assert headers.get("x-ots-contentmd5") == md5, headers
 sts = (
-    "/api/BatchWriteRow\nPOST\n" + md5 + "\n"
+    "/BatchWriteRow\nPOST\n\n"
+    "x-ots-accesskeyid:AKID\n"
     "x-ots-apiversion:2015-12-31\n"
+    "x-ots-contentmd5:" + md5 + "\n"
     "x-ots-date:" + headers["x-ots-date"] + "\n"
     "x-ots-instancename:docs-instance\n"
 )
 signature = base64.b64encode(
     hmac.new(b"secret", sts.encode(), hashlib.sha1).digest()).decode()
-assert headers.get("authorization") == f"OTS AKID:{signature}", headers
+assert headers.get("x-ots-signature") == signature, headers
 
-doc = json.loads(body)
-table = doc["tables"][0]
-assert table["table_name"] == "telemetry", table
-rows = table["rows"]
-assert len(rows) == 1, rows
-row = rows[0]
-assert row["operation"] == "put", row
-keys = {item["name"]: (item["type"], item["value"])
-        for item in row["primary_keys"]}
-attrs = {item["name"]: (item["type"], item["value"])
-         for item in row["attributes"]}
-assert keys == {"device_id": ("string", "sensor-7")}, keys
-assert attrs["temperature"] == ("double", 21.5), attrs
+assert b"telemetry" in body, body
+assert b"\x75\x00\x00\x00" in body, body
+assert b"device_id" in body and b"sensor-7" in body, body
+assert b"temperature" in body and struct.pack("<d", 21.5) in body, body
 print("delivered")
 PY
 ```
@@ -383,7 +406,7 @@ delivered
 - A value that does not match its declared column type fails the row. An integer accepts a whole-valued float.
 - A batch holds up to `batch_size` rows. The buffer holds at most `buffer_capacity` rows and fails closed when full.
 - The sink sends every row to the one configured `table_name`. A failed row set requeues only the failed rows, up to 4 times. The first retry waits at least 200 ms; the delay doubles to a 2 s ceiling.
-- A 429 or a 5xx answer retries the batch with backoff. A 4xx answer is terminal. A malformed response body is a dispatch error.
+- A 429 or a 5xx answer retries the batch with backoff. A 4xx answer is terminal. A non-Protobuf or malformed response body is a transient connection error.
 - A failed batch restores its rows in order and engages backoff.
 - The sink runs behind the rule engine bounded queue. A slow endpoint never stalls publishers.
 - The tier is enterprise. The kind ships in the default build.

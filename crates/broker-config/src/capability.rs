@@ -636,13 +636,26 @@ pub static KIND_ROWS: &[KindRow] = &[
     },
     KindRow {
         name: "snowflake",
-        aliases: &["snowflake_streaming", "snowflake_aggregated", "snow", "sf"],
+        aliases: &["snowflake_streaming", "snow", "sf"],
         family: "object-store",
         owner: "MV-02d",
         state: KindState::Ready,
         connector: true,
         action: true,
         source: true,
+        feature: None,
+        default_build: true,
+        full_build: true,
+    },
+    KindRow {
+        name: "snowflake_aggregated",
+        aliases: &[],
+        family: "object-store",
+        owner: "CX-01",
+        state: KindState::Refused("CX-01"),
+        connector: false,
+        action: false,
+        source: false,
         feature: None,
         default_build: true,
         full_build: true,
@@ -1102,6 +1115,7 @@ mod tests {
         ("RM-01", false),
         ("MV-04", false),
         ("D3", false),
+        ("CX-01", false),
     ];
 
     /// Every row's state follows from its owner ticket and the plan's

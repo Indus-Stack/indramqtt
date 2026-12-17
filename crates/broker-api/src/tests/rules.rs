@@ -596,10 +596,6 @@ async fn rules_builtin_functions_refuse_what_the_broker_cannot_do() {
         ("bad-retain", json!({"topic": "a", "retain": "sometimes"})),
         ("open-template", json!({"topic": "a/${b"})),
         ("unknown-arg", json!({"topic": "a", "color": "red"})),
-        (
-            "content-type",
-            json!({"topic": "a", "mqtt_properties": {"Content-Type": "text/plain"}}),
-        ),
     ] {
         let (status, body) = server
             .post_auth(
@@ -615,6 +611,39 @@ async fn rules_builtin_functions_refuse_what_the_broker_cannot_do() {
     // Nothing was stored.
     let (_, list) = server.get_auth("/api/v5/rules", &token).await;
     assert_eq!(list["data"].as_array().map(Vec::len), Some(0));
+
+    // All five MQTT v5 properties, empty direct_dispatch, and ${$}/${} templates are accepted.
+    let (status, body) = server
+        .post_auth(
+            "/api/v5/rules",
+            json!({
+                "name": "v5-props-and-templates",
+                "sql": sql,
+                "actions": [{
+                    "function": "republish",
+                    "args": {
+                        "topic": "a/out",
+                        "payload": "${$}:${}",
+                        "direct_dispatch": "",
+                        "mqtt_properties": {
+                            "Payload-Format-Indicator": "1",
+                            "Message-Expiry-Interval": "60",
+                            "Content-Type": "application/json",
+                            "Response-Topic": "reply/${clientid}",
+                            "Correlation-Data": "${corr}"
+                        }
+                    }
+                }]
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "v5-props-and-templates answered {body}");
+    let created_id = body["id"].as_str().expect("created rule id").to_string();
+    let (status, _) = server
+        .delete_auth(&format!("/api/v5/rules/{created_id}"), &token)
+        .await;
+    assert_eq!(status, 204);
 
     // The empty forms that the management console sends are accepted.
     let (status, body) = server
@@ -1153,10 +1182,12 @@ async fn rule_metrics_unknown_is_404_and_honest() {
     assert_eq!(
         keys,
         vec![
+            "actions.discarded",
             "actions.failed",
             "actions.success",
             "actions.total",
             "failed",
+            "failed.exception",
             "failed.no_result",
             "matched",
             "passed"
@@ -1308,6 +1339,116 @@ async fn rule_metrics_move_on_real_traffic_and_reset_zeroes() {
 }
 
 #[tokio::test]
+async fn rule_metrics_tracks_failed_exception_and_no_result_independently() {
+    struct NoopBrokerSink;
+    #[async_trait::async_trait]
+    impl broker_rules::BrokerSink for NoopBrokerSink {
+        async fn publish(
+            &self,
+            _topic: broker_protocol::Topic,
+            _payload: bytes::Bytes,
+            _qos: broker_protocol::QoS,
+            _retain: bool,
+        ) -> Result<(), broker_rules::RuleEngineError> {
+            Ok(())
+        }
+    }
+
+    let (server, state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let broker_sink: std::sync::Arc<dyn broker_rules::BrokerSink> =
+        std::sync::Arc::new(NoopBrokerSink);
+
+    // Rule 1: WHERE false increments failed.no_result, leaving failed.exception at 0.
+    let (status, created_nores) = server
+        .post_auth(
+            "/api/v5/rules",
+            json!({
+                "name": "df26-no-result",
+                "sql": r#"SELECT 1 FROM "df26/nores" WHERE false"#,
+                "enable": true,
+                "actions": []
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201);
+    let nores_id = created_nores["id"].as_str().expect("rule id").to_string();
+
+    state
+        .engine
+        .dispatch_ingress(
+            &broker_protocol::Topic::new("df26/nores").expect("valid topic"),
+            &bytes::Bytes::from_static(b"hi"),
+            broker_protocol::QoS::ExactlyOnce,
+            &broker_sink,
+        )
+        .await;
+
+    let (status, body) = server
+        .get_auth(&format!("/api/v5/rules/{nores_id}/metrics"), &token)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["metrics"]["matched"], json!(1));
+    assert_eq!(body["metrics"]["passed"], json!(0));
+    assert_eq!(body["metrics"]["failed"], json!(1));
+    assert_eq!(body["metrics"]["failed.no_result"], json!(1));
+    assert_eq!(body["metrics"]["failed.exception"], json!(0));
+
+    // Rule 2: map_get(1, 1) raises an evaluation exception, leaving failed.no_result at 0.
+    let (status, created_exc) = server
+        .post_auth(
+            "/api/v5/rules",
+            json!({
+                "name": "df26-exception",
+                "sql": r#"SELECT map_get(1, 1) FROM "df26/exc""#,
+                "enable": true,
+                "actions": []
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201);
+    let exc_id = created_exc["id"].as_str().expect("rule id").to_string();
+
+    state
+        .engine
+        .dispatch_ingress(
+            &broker_protocol::Topic::new("df26/exc").expect("valid topic"),
+            &bytes::Bytes::from_static(b"hi"),
+            broker_protocol::QoS::ExactlyOnce,
+            &broker_sink,
+        )
+        .await;
+
+    let (status, body) = server
+        .get_auth(&format!("/api/v5/rules/{exc_id}/metrics"), &token)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["metrics"]["matched"], json!(1));
+    assert_eq!(body["metrics"]["passed"], json!(0));
+    assert_eq!(body["metrics"]["failed"], json!(1));
+    assert_eq!(body["metrics"]["failed.no_result"], json!(0));
+    assert_eq!(body["metrics"]["failed.exception"], json!(1));
+
+    // Reset clears failed.exception as well.
+    let (status, _) = server
+        .send(
+            "PUT",
+            &format!("/api/v5/rules/{exc_id}/metrics/reset"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, 204);
+    let (status, body) = server
+        .get_auth(&format!("/api/v5/rules/{exc_id}/metrics"), &token)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["metrics"]["failed.exception"], json!(0));
+}
+
+#[tokio::test]
 async fn test_rules_test_endpoint() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
@@ -1427,4 +1568,21 @@ async fn test_rules_functions_catalog() {
         .find(|entry| entry["name"] == json!("avg"))
         .expect("avg in catalog");
     assert_eq!(avg["aggregate"], json!(true));
+}
+
+#[tokio::test]
+async fn rule_events_lists_schema_validation_failed_with_eleven_entries() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    let (status, body) = server.get_auth("/api/v5/rule_events", &token).await;
+    assert_eq!(status, 200, "rule_events answered {body}");
+    let events = body.as_array().expect("rule_events array");
+    assert_eq!(events.len(), 11);
+    assert!(
+        events
+            .iter()
+            .any(|entry| entry["event"] == json!("$events/schema_validation_failed")),
+        "schema_validation_failed in rule_events: {body}"
+    );
 }

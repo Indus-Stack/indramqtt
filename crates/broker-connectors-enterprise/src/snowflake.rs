@@ -1,15 +1,17 @@
 //! Snowflake streaming ingest sink (INDRA-182).
 //!
-//! Buffers MQTT events as column-mapped rows and ingests them with
-//! the Snowpipe Streaming rows API (`POST
-//! /v1/data/streaming/channels/{channel}/rows`): one JSON array of
-//! row objects per flush, authorized by an RS256 JWT assertion
-//! (issuer/subject `{ACCOUNT}.{USER}`, 60-minute expiry) minted per
-//! flush from the configured PKCS#8 private key. Tables normalize to
-//! uppercase; every row carries `_MQTT_TOPIC` / `_MQTT_TIMESTAMP`
-//! metadata columns.
+//! Buffers MQTT events as column-mapped rows and ingests them via
+//! `snowflake_v2::V2Transport` (Snowpipe Streaming REST API v2):
+//! `PUT /v2/streaming/databases/{db}/schemas/{schema}/pipes/{pipe}/channels/{channel}`
+//! to open a channel and obtain a continuation token, followed by
+//! `POST /v2/streaming/data/databases/{db}/schemas/{schema}/pipes/{pipe}/channels/{channel}/rows`
+//! with `application/x-ndjson` payloads, authorized by an RS256 JWT
+//! assertion (`KEYPAIR_JWT`, minted from `private_key_pem` or supplied
+//! via `jwt`). Tables normalize to uppercase; every row carries
+//! `_MQTT_TOPIC` / `_MQTT_TIMESTAMP` metadata columns.
 //!
-//! Terminal statuses (400/401/403) fail immediately; 429/503 and
+//! `400` triggers channel reopen and retry; `401`/`403` and other
+//! non-2xx statuses fail immediately; `429`, `5xx` (`500..=599`), and
 //! transport failures retry with jittered backoff.
 //!
 //! Production streaming runs on the hand-written
@@ -106,10 +108,18 @@ pub struct SnowflakeSinkConfig {
     pub database: String,
     /// Target schema name, e.g. `PUBLIC`.
     pub schema: String,
+    /// Target Snowpipe Streaming pipe name.
+    #[serde(default)]
+    pub pipe: String,
     /// Table template (`${topic}`, `${client_id}`, ...; uppercased).
+    #[serde(default)]
     pub table_template: String,
     /// PKCS#8 RSA private key PEM for JWT assertions.
+    #[serde(default)]
     pub private_key_pem: String,
+    /// Pre-minted bearer JWT (mutually exclusive with `private_key_pem`).
+    #[serde(default)]
+    pub jwt: Option<String>,
     /// Endpoint override; defaults to
     /// `https://{account}.snowflakecomputing.com`.
     #[serde(default)]
@@ -175,15 +185,18 @@ impl SnowflakeSinkConfig {
                 "snowflake table_template must not be empty".to_string(),
             ));
         }
-        if self.private_key_pem.trim().is_empty() {
+        let has_key = !self.private_key_pem.trim().is_empty();
+        let has_jwt = self.jwt.as_deref().is_some_and(|j| !j.trim().is_empty());
+        if has_key == has_jwt {
             return Err(ConnectorError::Dispatch(
-                "snowflake private_key_pem must not be empty".to_string(),
+                "snowflake requires exactly one of private_key_pem or jwt".to_string(),
             ));
         }
-        // Key must parse now (not at 3am during a flush).
-        jsonwebtoken::EncodingKey::from_rsa_pem(self.private_key_pem.as_bytes()).map_err(|e| {
-            ConnectorError::Dispatch(format!("snowflake private key rejected: {e}"))
-        })?;
+        if has_key {
+            jsonwebtoken::EncodingKey::from_rsa_pem(self.private_key_pem.as_bytes()).map_err(
+                |e| ConnectorError::Dispatch(format!("snowflake private key rejected: {e}")),
+            )?;
+        }
         if let Some(endpoint) = &self.endpoint {
             if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
                 return Err(ConnectorError::Dispatch(format!(
@@ -217,6 +230,17 @@ impl SnowflakeSinkConfig {
             ));
         }
         Ok(())
+    }
+
+    /// Effective Snowpipe Streaming pipe name (falls back to `table_template`
+    /// when `pipe` is omitted in legacy v1 connector configs).
+    pub fn effective_pipe(&self) -> &str {
+        let pipe = self.pipe.trim();
+        if pipe.is_empty() {
+            self.table_template.trim()
+        } else {
+            pipe
+        }
     }
 
     pub fn base_url(&self) -> String {
@@ -489,21 +513,12 @@ impl SnowflakeTransport for MockSnowflakeTransport {
     }
 }
 
-/// Production transport: `POST {rows-url}` with the rows array.
-pub struct HttpSnowflakeTransport {
-    url: String,
-    role: Option<String>,
-    client: reqwest::Client,
-}
+/// Production transport: delegates to Snowpipe Streaming REST API v2.
+pub struct HttpSnowflakeTransport(crate::snowflake_v2::V2Transport);
 
 impl HttpSnowflakeTransport {
     pub fn new(config: &SnowflakeSinkConfig, client: reqwest::Client) -> Result<Self> {
-        config.validate()?;
-        Ok(Self {
-            url: config.rows_url(),
-            role: config.role.clone(),
-            client,
-        })
+        Ok(Self(crate::snowflake_v2::V2Transport::new(config, client)?))
     }
 }
 
@@ -515,31 +530,7 @@ impl SnowflakeTransport for HttpSnowflakeTransport {
         rows: Vec<SnowflakeRowItem>,
         token: &str,
     ) -> Result<()> {
-        let mut request = self
-            .client
-            .post(&self.url)
-            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(render_rows_body(&rows));
-        if let Some(role) = &self.role {
-            request = request.header("X-Snowflake-Role", role.as_str());
-        }
-        let response = request
-            .send()
-            .await
-            .map_err(|e| ConnectorError::Connection(format!("snowflake insert failed: {e}")))?;
-        let status = response.status().as_u16();
-        if status == 429 || status == 503 {
-            return Err(ConnectorError::Connection(format!(
-                "snowflake throttled with {status}"
-            )));
-        }
-        if !(200..=299).contains(&status) {
-            return Err(ConnectorError::Dispatch(format!(
-                "snowflake insert failed with {status}"
-            )));
-        }
-        Ok(())
+        self.0.insert_rows(rows, token).await
     }
 }
 
@@ -820,6 +811,15 @@ impl SnowflakeSink {
 
     /// Mint a fresh JWT assertion for one flush (60-minute horizon).
     fn fresh_token(&self) -> Result<String> {
+        if let Some(jwt) = self
+            .config
+            .jwt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(jwt.to_string());
+        }
         let now = now_millis().max(0) as u64 / 1_000;
         build_jwt_assertion(
             &self.config.account,
@@ -1047,8 +1047,10 @@ mod tests {
             user: "indra_loader".to_string(),
             database: "IOT".to_string(),
             schema: "PUBLIC".to_string(),
+            pipe: "EVENTS_PIPE".to_string(),
             table_template: "TELEMETRY_${topic}".to_string(),
             private_key_pem: PRIVATE_PEM.to_string(),
+            jwt: None,
             endpoint: None,
             role: Some("LOADER".to_string()),
             channel: "INDRA_CHANNEL".to_string(),
@@ -1486,12 +1488,7 @@ mod tests {
         if let Some(value) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
             state.auth.lock().unwrap().push(value.to_string());
         }
-        state.roles.lock().unwrap().push(
-            headers
-                .get("x-snowflake-role")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string),
-        );
+
         state.bodies.lock().unwrap().push(body.to_vec());
         StatusCode::OK
     }
@@ -1500,13 +1497,33 @@ mod tests {
     /// what the transport posts, and verifies the RS256 Bearer
     /// signature against the public half (a fake that accepts any
     /// token would prove nothing about authentication).
+    async fn open_channel_ok(
+        State(state): State<Arc<CapturedStreamingPosts>>,
+        headers: axum::http::HeaderMap,
+    ) -> (StatusCode, String) {
+        state.roles.lock().unwrap().push(
+            headers
+                .get("x-snowflake-role")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string),
+        );
+        (
+            StatusCode::OK,
+            r#"{"next_continuation_token":"tok-1"}"#.to_string(),
+        )
+    }
+
     #[tokio::test]
     async fn test_streaming_rows_loopback_verifies_bearer() {
         install_snowflake_tls_provider();
         let captured = Arc::new(CapturedStreamingPosts::default());
         let app = Router::new()
             .route(
-                "/v1/data/streaming/channels/TESTCHAN/rows",
+                "/v2/streaming/databases/IOT/schemas/PUBLIC/pipes/EVENTS_PIPE/channels/TESTCHAN",
+                axum::routing::put(open_channel_ok),
+            )
+            .route(
+                "/v2/streaming/data/databases/IOT/schemas/PUBLIC/pipes/EVENTS_PIPE/channels/TESTCHAN/rows",
                 post(streaming_capture_handler),
             )
             .with_state(captured.clone());
@@ -1563,9 +1580,10 @@ mod tests {
         );
         let bodies = captured.bodies.lock().unwrap();
         assert_eq!(bodies.len(), 1);
+        let line = std::str::from_utf8(&bodies[0]).unwrap().trim();
         assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&bodies[0]).unwrap(),
-            serde_json::json!([{"DEVICE_ID": "s-1"}])
+            serde_json::from_str::<serde_json::Value>(line).unwrap(),
+            serde_json::json!({"DEVICE_ID": "s-1"})
         );
         server.abort();
     }

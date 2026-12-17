@@ -403,6 +403,13 @@ async fn rf2_13_date_time_edge_and_wrong_type_through_broker() {
         let val: serde_json::Value =
             serde_json::from_slice(&pkt.payload).expect("edge republish json");
         let ts_is_valid = input.get("ts").is_some_and(|v| v.is_i64());
+        let tz_expected = match input.get("tz") {
+            None | Some(serde_json::Value::Null) => serde_json::json!(0),
+            Some(serde_json::Value::Number(n)) if n.is_i64() => {
+                serde_json::Value::Number(n.clone())
+            }
+            _ => serde_json::Value::Null,
+        };
         for key in all_keys {
             if key == "ut1" && ts_is_valid {
                 assert_eq!(
@@ -418,6 +425,12 @@ async fn rf2_13_date_time_edge_and_wrong_type_through_broker() {
                 assert!(
                     val[key].is_null() || val[key].is_string(),
                     "unexpected {key} for {input}: {}",
+                    val[key]
+                );
+            } else if key == "tz1" || key == "tz2" {
+                assert_eq!(
+                    val[key], tz_expected,
+                    "expected {tz_expected} for {key} on input {input}, got {}",
                     val[key]
                 );
             } else {

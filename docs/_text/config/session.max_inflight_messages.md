@@ -1,3 +1,3 @@
-`session.max_inflight_messages` is the documented maximum of inflight unacknowledged QoS 1 and QoS 2 messages for a session.
+`session.max_inflight_messages` sets the server `Receive-Maximum` advertised in MQTT 5.0 `CONNACK` (bounded `1..=65535`).
 
-The boot path does not read this field. The live window comes from `session.max_qos1_inflight`.
+The boot path wires this field into the MQTT 5.0 `CONNACK` `Receive-Maximum` property. The per-session QoS 1 egress window stays on `session.max_qos1_inflight`.

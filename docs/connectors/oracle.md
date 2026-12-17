@@ -37,6 +37,7 @@ Set connector `type` to `oracle`.
 | `sid` | no | System identifier. One of `service_name` or `sid` is required. |
 | `role` | no | Only `normal` is accepted. Another value is refused. |
 | `pool_size` | no | Server sessions. Default is 8. Range is 1 to 1024. |
+| `ssl` | no | Optional TCPS TLS object (`enable`, `verify`, `cacertfile`, `certfile`, `keyfile`). `verify` defaults to `verify_peer`. |
 
 Set action `type` to `oracle` and `parameters.sql` to the statement.
 
@@ -90,6 +91,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def call(method, path, body=None):
     import urllib.error
     req = urllib.request.Request(

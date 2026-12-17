@@ -489,7 +489,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 setting_type: "u32",
                 default: "10000",
                 range: "0..=1000000 (0 = unlimited opt-in)",
-                doc: "Default max connections per authenticated username (0 = unlimited).",
+                doc: "Default max connections per username or anonymous client_id when no per-user override exists (0 = unlimited).",
             requires_restart: None,
             },
             FieldDoc {
@@ -497,7 +497,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 setting_type: "u32",
                 default: "0",
                 range: "0..=1000000 (0 = unlimited opt-in)",
-                doc: "Default max live connections per tenant (0 = unlimited).",
+                doc: "Default max live connections per tenant, including the default tenant (0 = unlimited).",
             requires_restart: None,
             },
             FieldDoc {
@@ -505,7 +505,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 setting_type: "u32",
                 default: "0",
                 range: "0..=100000 (0 = unlimited opt-in)",
-                doc: "Default max sessions per tenant (0 = unlimited).",
+                doc: "Default max sessions per tenant, including the default tenant (0 = unlimited).",
             requires_restart: None,
             },
             FieldDoc {
@@ -513,7 +513,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 setting_type: "u32",
                 default: "0",
                 range: "0..=100000 (0 = unlimited opt-in)",
-                doc: "Default max retained topics per tenant (0 = unlimited).",
+                doc: "Default max retained topics per tenant, including the default tenant (0 = unlimited).",
             requires_restart: None,
             },
             FieldDoc {
@@ -521,7 +521,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 setting_type: "u32",
                 default: "50000",
                 range: "0..=10000000 msg/s (0 = unlimited opt-in)",
-                doc: "Default token-bucket publish rate limit in messages per second (0 = unlimited).",
+                doc: "Default token-bucket publish rate limit in messages per second per username or anonymous client_id (0 = unlimited).",
             requires_restart: None,
             },
             FieldDoc {
@@ -529,7 +529,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 setting_type: "f64",
                 default: "2.0",
                 range: "1.0..=10.0",
-                doc: "Token bucket burst multiplier (allows bursts up to burst times rate).",
+                doc: "Token bucket burst multiplier; burst equals ceil(rate * burst_multiplier).",
             requires_restart: None,
             },
             FieldDoc {
@@ -553,7 +553,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 setting_type: "u32",
                 default: "65535",
                 range: "1..=65535",
-                doc: "Maximum inflight unacknowledged QoS 1 and QoS 2 messages.",
+                doc: "Maximum inflight unacknowledged QoS 1 and QoS 2 messages; bounds MQTT 5.0 CONNACK Receive-Maximum.",
             requires_restart: None,
             },
             FieldDoc {
@@ -607,7 +607,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
             FieldDoc {
                 path: "auth.password_hash",
                 setting_type: "enum string",
-                default: "\"sha256\"",
+                default: "\"bcrypt\"",
                 range: "sha256 | bcrypt",
                 doc: "Password hashing algorithm for stored credentials.",
             requires_restart: None,
@@ -623,7 +623,7 @@ pub fn field_docs() -> Vec<FieldDoc> {
             FieldDoc {
                 path: "auth.superusers",
                 setting_type: "string list",
-                default: "[\"admin\", \"root\"]",
+                default: "[]",
                 range: "0..=100 entries",
                 doc: "Superuser usernames bypassing ACL rules.",
             requires_restart: None,
@@ -908,10 +908,10 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 doc: "Replay-cache bound for Kerberos authenticators.",
             requires_restart: None,
             },
-            FieldDoc { path: "session.max_qos1_inflight", setting_type: "usize", default: "100", range: "1..=100000", doc: "Per-session QoS 1 inflight window bound.",
+            FieldDoc { path: "session.max_qos1_inflight", setting_type: "usize", default: "100", range: "1..=65535", doc: "Per-session QoS 1 inflight window bound.",
             requires_restart: None,
             },
-            FieldDoc { path: "session.max_qos1_spill", setting_type: "usize", default: "1000", range: "1..=100000", doc: "Per-session QoS 1 spill bound past the window.",
+            FieldDoc { path: "session.max_qos1_spill", setting_type: "usize", default: "1000", range: "1..=65535", doc: "Per-session QoS 1 spill bound past the window.",
             requires_restart: None,
             },
             FieldDoc { path: "session.topic_alias_maximum", setting_type: "u16", default: "10", range: "0..=65535", doc: "Inbound topic-alias maximum advertised in CONNACK.",
@@ -993,6 +993,9 @@ pub fn field_docs() -> Vec<FieldDoc> {
             requires_restart: None,
             },
             FieldDoc { path: "dbauth.cache_ttl_secs", setting_type: "u64", default: "60", range: "0..=3600", doc: "Seconds a cached database verdict stays valid.",
+            requires_restart: None,
+            },
+            FieldDoc { path: "dbauth.password_hash", setting_type: "enum string", default: "\"bcrypt\"", range: "sha256 | bcrypt", doc: "Password hashing algorithm for database authentication.",
             requires_restart: None,
             },
             FieldDoc { path: "webhook.pool_size", setting_type: "usize", default: "8", range: "1..=32", doc: "Concurrent requests allowed to the webhook endpoint.",
@@ -2071,13 +2074,13 @@ impl QuotasConf {
             "quotas.max_sessions_per_tenant",
             u64::from(self.max_sessions_per_tenant),
             0,
-            100_000,
+            65_535,
         )?;
         check_range_u64(
             "quotas.max_retained_per_tenant",
             u64::from(self.max_retained_per_tenant),
             0,
-            100_000,
+            65_535,
         )?;
         if !(1.0..=10.0).contains(&self.burst_multiplier) {
             return Err(invalid(
@@ -2232,19 +2235,14 @@ impl SessionConf {
             1,
             65_535,
         )?;
-        check_range_usize(
-            "session.max_qos0_backlog",
-            self.max_qos0_backlog,
-            1,
-            100_000,
-        )?;
+        check_range_usize("session.max_qos0_backlog", self.max_qos0_backlog, 1, 65_535)?;
         check_range_usize(
             "session.max_qos1_inflight",
             self.max_qos1_inflight,
             1,
-            100_000,
+            65_535,
         )?;
-        check_range_usize("session.max_qos1_spill", self.max_qos1_spill, 1, 100_000)?;
+        check_range_usize("session.max_qos1_spill", self.max_qos1_spill, 1, 65_535)?;
         check_range_u64(
             "session.topic_alias_maximum",
             u64::from(self.topic_alias_maximum),
@@ -2274,7 +2272,7 @@ impl SessionConf {
             "session.max_subscriptions",
             self.max_subscriptions,
             0,
-            100_000,
+            65_535,
         )?;
         Ok(())
     }
@@ -2404,15 +2402,13 @@ pub struct AuthPolicyConf {
     pub superusers: Vec<String>,
 }
 
-// Reason: SHA-256 is the portable default; bcrypt is the opt-in upgrade.
-// TODO(parity): whether additional algorithms should be accepted is undecided.
+// Reason: bcrypt is the hardened default; SHA-256 remains accepted for migration.
 fn default_password_hash() -> String {
-    "sha256".to_string()
+    "bcrypt".to_string()
 }
-// Reason: fail closed by default; the operator opts into anonymous access
-// explicitly. The shipped template sets this to true as its own opt-in.
+// Reason: fail closed by default; operators explicitly configure superusers.
 fn default_superusers() -> Vec<String> {
-    vec!["admin".to_string(), "root".to_string()]
+    Vec::new()
 }
 
 /// Password-hash algorithms the schema accepts.
@@ -2432,6 +2428,13 @@ impl Default for AuthPolicyConf {
 impl AuthPolicyConf {
     /// Validates auth policy.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if !self.enabled {
+            return Err(invalid(
+                "auth.enabled",
+                "false",
+                "disabling authentication is not supported: keep auth.enabled = true and set auth.allow_anonymous = true if anonymous access is desired",
+            ));
+        }
         if !KNOWN_PASSWORD_HASHES.contains(&self.password_hash.as_str()) {
             return Err(invalid(
                 "auth.password_hash",
@@ -2605,6 +2608,27 @@ impl ClusterConf {
                 "cluster.seed_nodes",
                 &format!("{} entries", self.seed_nodes.len()),
                 "clustering is not in the MVP: remove the entry and run single-node",
+            ));
+        }
+        if self.bind != default_cluster_bind() {
+            return Err(invalid(
+                "cluster.bind",
+                &self.bind,
+                "clustering is not in the MVP: remove cluster.bind and run single-node",
+            ));
+        }
+        if self.gossip_bind != default_gossip_bind() {
+            return Err(invalid(
+                "cluster.gossip_bind",
+                &self.gossip_bind,
+                "clustering is not in the MVP: remove cluster.gossip_bind and run single-node",
+            ));
+        }
+        if self.quic_bind != default_quic_bind() {
+            return Err(invalid(
+                "cluster.quic_bind",
+                &self.quic_bind,
+                "clustering is not in the MVP: remove cluster.quic_bind and run single-node",
             ));
         }
         check_bind("cluster.bind", &self.bind, false)?;
@@ -3169,6 +3193,9 @@ pub struct DbAuthConf {
     pub cache_size: usize,
     #[serde(default = "default_dbauth_cache_ttl")]
     pub cache_ttl_secs: u64,
+    /// Password hashing algorithm for database authentication.
+    #[serde(default = "default_dbauth_password_hash")]
+    pub password_hash: String,
 }
 
 fn default_dbauth_pool() -> usize {
@@ -3191,6 +3218,10 @@ fn default_dbauth_cache_size() -> usize {
 fn default_dbauth_cache_ttl() -> u64 {
     60
 }
+// Reason: bcrypt is the hardened default; SHA-256 remains accepted for legacy tables.
+fn default_dbauth_password_hash() -> String {
+    "bcrypt".to_string()
+}
 
 impl Default for DbAuthConf {
     fn default() -> Self {
@@ -3204,6 +3235,7 @@ impl Default for DbAuthConf {
             read_timeout_ms: default_dbauth_read_timeout(),
             cache_size: default_dbauth_cache_size(),
             cache_ttl_secs: default_dbauth_cache_ttl(),
+            password_hash: default_dbauth_password_hash(),
         }
     }
 }
@@ -3219,8 +3251,15 @@ impl DbAuthConf {
             60_000,
         )?;
         check_range_u64("dbauth.read_timeout_ms", self.read_timeout_ms, 100, 60_000)?;
-        check_range_usize("dbauth.cache_size", self.cache_size, 0, 100_000)?;
+        check_range_usize("dbauth.cache_size", self.cache_size, 0, 65_535)?;
         check_range_u64("dbauth.cache_ttl_secs", self.cache_ttl_secs, 0, 3_600)?;
+        if !KNOWN_PASSWORD_HASHES.contains(&self.password_hash.as_str()) {
+            return Err(invalid(
+                "dbauth.password_hash",
+                &self.password_hash,
+                "must be one of sha256, bcrypt",
+            ));
+        }
         Ok(())
     }
 }
@@ -3301,7 +3340,7 @@ impl WebhookConf {
             1_000,
             600_000,
         )?;
-        check_range_usize("webhook.cache_size", self.cache_size, 0, 100_000)?;
+        check_range_usize("webhook.cache_size", self.cache_size, 0, 65_535)?;
         check_range_u64("webhook.cache_ttl_secs", self.cache_ttl_secs, 0, 3_600)?;
         Ok(())
     }
@@ -3323,6 +3362,20 @@ impl Default for ObservabilityConf {
         Self {
             monitor_sample_secs: default_monitor_sample(),
         }
+    }
+}
+
+impl ObservabilityConf {
+    /// Validates observability sampling settings (`monitor_sample_secs` in `0..=3600`).
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.monitor_sample_secs > 3600 {
+            return Err(invalid(
+                "observability.monitor_sample_secs",
+                &self.monitor_sample_secs.to_string(),
+                "must be at most 3600",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -3385,6 +3438,7 @@ impl BrokerConfig {
         self.dbauth.validate()?;
         self.webhook.validate()?;
         self.mcp.validate()?;
+        self.observability.validate()?;
         self.prometheus.validate()?;
         self.authz_sources.validate()?;
         Ok(())
@@ -3588,7 +3642,7 @@ fn superusers_field() -> SchemaField {
     SchemaField {
         name: "superusers",
         field_type: "array",
-        default: serde_json::json!(["admin", "root"]),
+        default: serde_json::json!([]),
         description: "Superuser usernames bypassing ACL rules.",
         extra: serde_json::json!({"items": {"type": "string"}}),
     }
@@ -3887,42 +3941,42 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                     10_000,
                     0,
                     1_000_000,
-                    "Default max connections per authenticated username (0 = unlimited).",
+                    "Default max connections per username or anonymous client_id when no per-user override exists (0 = unlimited).",
                 ),
                 int_field(
                     "default_max_publish_rate",
                     50_000,
                     0,
                     10_000_000,
-                    "Default token-bucket publish rate limit in messages per second (0 = unlimited).",
+                    "Default token-bucket publish rate limit in messages per second per username or anonymous client_id (0 = unlimited).",
                 ),
                 num_field(
                     "burst_multiplier",
                     2.0,
                     1.0,
                     10.0,
-                    "Token bucket burst multiplier (allows bursts up to burst times rate).",
+                    "Token bucket burst multiplier; burst equals ceil(rate * burst_multiplier).",
                 ),
                 int_field(
                     "max_connections_per_tenant",
                     0,
                     0,
                     1_000_000,
-                    "Default max live connections per tenant (0 = unlimited).",
+                    "Default max live connections per tenant, including the default tenant (0 = unlimited).",
                 ),
                 int_field(
                     "max_sessions_per_tenant",
                     0,
                     0,
-                    100_000,
-                    "Default max sessions per tenant (0 = unlimited).",
+                    65_535,
+                    "Default max sessions per tenant, including the default tenant (0 = unlimited).",
                 ),
                 int_field(
                     "max_retained_per_tenant",
                     0,
                     0,
-                    100_000,
-                    "Default max retained topics per tenant (0 = unlimited).",
+                    65_535,
+                    "Default max retained topics per tenant, including the default tenant (0 = unlimited).",
                 ),
             ],
         ),
@@ -3948,27 +4002,27 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                     65_535,
                     1,
                     65_535,
-                    "Maximum inflight unacknowledged QoS 1 and QoS 2 messages.",
+                    "Maximum inflight unacknowledged QoS 1 and QoS 2 messages; bounds MQTT 5.0 CONNACK Receive-Maximum.",
                 ),
                 int_field(
                     "max_qos0_backlog",
                     1_000,
                     1,
-                    100_000,
+                    65_535,
                     "Per-subscriber QoS 0 egress backlog bound; past it the oldest queued QoS 0 frame drops.",
                 ),
                 int_field(
                     "max_qos1_inflight",
                     100,
                     1,
-                    100_000,
+                    65_535,
                     "Per-session QoS 1 inflight window bound.",
                 ),
                 int_field(
                     "max_qos1_spill",
                     1_000,
                     1,
-                    100_000,
+                    65_535,
                     "Per-session QoS 1 spill bound past the window.",
                 ),
                 int_field(
@@ -4003,7 +4057,7 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                     "max_subscriptions",
                     10_000,
                     0,
-                    100_000,
+                    65_535,
                     "Per-session subscription quota; 0 means unlimited.",
                 ),
             ],
@@ -4050,7 +4104,7 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                 ),
                 enum_field(
                     "password_hash",
-                    "sha256",
+                    "bcrypt",
                     KNOWN_PASSWORD_HASHES,
                     "Password hashing algorithm for stored credentials.",
                 ),
@@ -4416,7 +4470,7 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                     "cache_size",
                     1_024,
                     0,
-                    100_000,
+                    65_535,
                     "Cached database verdicts per source; 0 disables the cache.",
                 ),
                 int_field(
@@ -4425,6 +4479,12 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                     0,
                     3_600,
                     "Seconds a cached database verdict stays valid.",
+                ),
+                enum_field(
+                    "password_hash",
+                    "bcrypt",
+                    KNOWN_PASSWORD_HASHES,
+                    "Password hashing algorithm for database authentication.",
                 ),
             ],
         ),
@@ -4464,7 +4524,7 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                     "cache_size",
                     1_024,
                     0,
-                    100_000,
+                    65_535,
                     "Cached webhook verdicts; 0 disables the cache.",
                 ),
                 int_field(
@@ -4743,7 +4803,7 @@ pub fn validate_json_sample(sample: &serde_json::Value) -> Result<(), String> {
     let backlog = get("session", "max_qos0_backlog")?
         .as_u64()
         .ok_or_else(|| "session.max_qos0_backlog must be an integer".to_string())?;
-    if !(1..=100_000).contains(&backlog) {
+    if !(1..=65_535).contains(&backlog) {
         return Err("session.max_qos0_backlog out of range".to_string());
     }
     Ok(())

@@ -92,3 +92,12 @@ codegen-units = 1
 # connection, and the other connections continue. With "abort", one
 # panic stops the broker for all clients.
 panic = "unwind"
+
+# Compile password-hashing primitives with optimizations in dev/test builds so
+# default bcrypt cost 12 runs at realistic (~200 ms) latency instead of ~1.2 s+
+# unoptimized, preventing socket/HTTP timeouts under CI load.
+[profile.dev.package.bcrypt]
+opt-level = 3
+
+[profile.dev.package.blowfish]
+opt-level = 3

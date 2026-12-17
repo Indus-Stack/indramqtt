@@ -30,8 +30,8 @@ async fn ta_076_mqtt_3_1_malformed_connect_closes_without_connack() {
     let kernel = spawn_kernel("ta076-v31-malformed", None).await;
     let mut sock = dial(kernel.mqtt_port).await;
 
-    // Reserved connect flag bit 0 set is malformed in MQTT 3.1.
-    send(&mut sock, &connect31_with_flags("ta76-v31-mal", 0x03, 60)).await;
+    // Will flag set with Will QoS 3 (0x1E) is malformed in MQTT 3.1 (DF-32: reserved bit 0 is tolerated on v3.1).
+    send(&mut sock, &connect31_with_flags("ta76-v31-mal", 0x1E, 60)).await;
 
     let closed = tokio::time::timeout(STEP, read_mqtt_packet(&mut sock)).await;
     assert!(

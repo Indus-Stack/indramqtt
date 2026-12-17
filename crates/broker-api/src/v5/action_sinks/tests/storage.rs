@@ -9,7 +9,10 @@ fn canonical_action_kind_maps_every_mv02d_alias() {
     assert_eq!(canonical_action_kind("bq"), "bigquery");
     assert_eq!(canonical_action_kind("gbq"), "bigquery");
     assert_eq!(canonical_action_kind("snowflake_streaming"), "snowflake");
-    assert_eq!(canonical_action_kind("snowflake_aggregated"), "snowflake");
+    assert_eq!(
+        canonical_action_kind("snowflake_aggregated"),
+        "snowflake_aggregated"
+    );
     assert_eq!(canonical_action_kind("ots"), "tablestore");
     assert_eq!(canonical_action_kind("delta_lake"), "databricks");
 }
@@ -30,7 +33,6 @@ fn action_owned_kind_covers_the_mv02d_kinds() {
         "disk_log",
         "snowflake",
         "snowflake_streaming",
-        "snowflake_aggregated",
         "tablestore",
         "ots",
     ] {
@@ -38,6 +40,7 @@ fn action_owned_kind_covers_the_mv02d_kinds() {
     }
     assert!(!action_owned_kind("databricks"));
     assert!(!action_owned_kind("delta_lake"));
+    assert!(!action_owned_kind("snowflake_aggregated"));
 }
 
 #[cfg(feature = "s3")]
@@ -90,7 +93,7 @@ async fn dynamodb_action_builder_requires_the_table_and_hash_key() {
         "aws_access_key_id": "AKID",
         "aws_secret_access_key": "secret",
     });
-    let error = build_dynamodb_action_sink(&rec, &doc, &ActionResourceOpts::default())
+    let error = build_dynamodb_sink(&rec, &doc)
         .err()
         .expect("a missing table refuses");
     assert!(error.contains("table"), "{error}");
@@ -104,8 +107,7 @@ async fn dynamodb_action_builder_requires_the_table_and_hash_key() {
             "template": "{\"id\":\"${payload.id}\",\"temp\":\"${payload.temp}\"}",
         }),
     );
-    let sink = build_dynamodb_action_sink(&rec, &doc, &ActionResourceOpts::default())
-        .expect("a full dynamo pair builds");
+    let sink = build_dynamodb_sink(&rec, &doc).expect("a full dynamo pair builds");
     assert_eq!(sink.kind(), "dynamodb");
 }
 

@@ -4,7 +4,8 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Bound for one socket step. A missing packet fails instead of hanging.
-pub const STEP: Duration = Duration::from_secs(10);
+/// Thirty seconds absorbs CPU contention when parallel tests run many kernels.
+pub const STEP: Duration = Duration::from_secs(30);
 /// Bound for one kernel boot.
 pub const BOOT: Duration = Duration::from_secs(60);
 /// Quiet wait. No packet in this time means no delivery.

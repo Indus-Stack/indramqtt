@@ -85,7 +85,7 @@ impl EngineConfigStore {
     /// Seed from the registry's current snapshot and persist every later
     /// mutation back through it. Kernel boot path; defaults yield today's
     /// behaviour (system messages skipped, jq at `10s` on the native
-    /// backend, request filtering off, selects namespace-scoped).
+    /// backend, request filtering on, selects namespace-scoped).
     pub fn from_registry(registry: &Arc<ConfigRegistry>) -> Self {
         let store = Self::from_conf(&registry.snapshot().rule_engine);
         *store.registry.write() = Some(Arc::clone(registry));
@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(got.jq_function_default_timeout, "10s");
         assert_eq!(got.jq_timeout_ms(), 10_000);
         assert_eq!(got.jq_implementation_module, "jq_nif");
-        assert!(!got.ssrf.enable);
+        assert!(got.ssrf.enable);
         assert!(got.limit_selects_in_namespace);
     }
 
@@ -251,16 +251,24 @@ mod tests {
     #[test]
     fn ssrf_allows_delegates_to_stored_policy() {
         let store = EngineConfigStore::new();
-        // SSRF is off by default: every host is allowed.
+        // SSRF is enabled by default: the guard denies loopback and allows public IPs.
+        assert!(!store.ssrf_allows("127.0.0.1"));
+        assert!(store.ssrf_allows("1.2.3.4"));
+
+        // Disable SSRF: the guard allows every host.
+        let mut disabled = store.get();
+        disabled.ssrf.enable = false;
+        store.replace(disabled).expect("valid replace");
         assert!(store.ssrf_allows("127.0.0.1"));
         assert!(store.ssrf_allows("blocked.internal"));
 
-        // Enable SSRF and deny a host: the guard is consulted live.
+        // Enable SSRF and deny a host: the guard applies the updated policy.
         let mut next = store.get();
         next.ssrf.enable = true;
         next.ssrf.deny_hosts = vec!["blocked.internal".to_string()];
         store.replace(next).expect("valid replace");
 
+        assert!(!store.ssrf_allows("127.0.0.1"));
         assert!(!store.ssrf_allows("blocked.internal"));
         assert!(!store.ssrf_allows("BLOCKED.INTERNAL"));
         assert!(store.ssrf_allows("1.2.3.4"));

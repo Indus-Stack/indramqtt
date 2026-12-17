@@ -71,14 +71,14 @@ fn std_corpus_60_plus() {
         r#"SELECT payload.x FROM "t/#""#,
         "t/a",
         serde_json::json!({"payload": {"x": 1}}),
-        serde_json::json!({"x": 1}),
+        serde_json::json!({"payload": {"x": 1}}),
     );
     // 2: flat payload via injected `payload` (decoded JSON on first use).
     assert_match(
         r#"SELECT payload.x FROM "t/#""#,
         "t/a",
         serde_json::json!({"x": 2}),
-        serde_json::json!({"x": 2}),
+        serde_json::json!({"payload": {"x": 2}}),
     );
     // 3: AS alias.
     assert_match(
@@ -343,7 +343,7 @@ fn std_corpus_60_plus() {
         serde_json::json!({"x": 1}),
         serde_json::json!({"c": null}),
     );
-    // 41: FOREACH without DO emits {"item": element}.
+    // 41: FOREACH without DO emits {"item": element} plus parent context.
     {
         let (matched, projected) = eval_one(
             r#"FOREACH payload.items FROM "t/#""#,
@@ -351,10 +351,28 @@ fn std_corpus_60_plus() {
             &serde_json::json!({"items": [1, 2]}),
         );
         assert!(matched);
-        assert_eq!(
-            projected,
-            Some(serde_json::json!([{"item": 1}, {"item": 2}]))
-        );
+        let rows = projected
+            .expect("projected array")
+            .as_array()
+            .cloned()
+            .expect("array");
+        assert_eq!(rows.len(), 2);
+        for (idx, expected_item) in [1, 2].into_iter().enumerate() {
+            let row = rows[idx].as_object().expect("row object");
+            assert_eq!(row.get("item"), Some(&serde_json::json!(expected_item)));
+            assert_eq!(row.get("topic"), Some(&serde_json::json!("t/a")));
+            assert_eq!(
+                row.get("payload"),
+                Some(&serde_json::json!({"items": [1, 2]}))
+            );
+            assert_eq!(
+                row.get("metadata"),
+                Some(&serde_json::json!({"rule_id": "dry-run"}))
+            );
+            assert_eq!(row.get("user_properties"), Some(&serde_json::json!({})));
+            assert!(row.get("timestamp").and_then(|v| v.as_i64()).is_some());
+            assert!(!row.contains_key("clientid"));
+        }
     }
     // 42: FOREACH with DO projection.
     {
@@ -386,18 +404,26 @@ fn std_corpus_60_plus() {
         assert!(matched);
         assert_eq!(projected, Some(serde_json::json!([{"v": 2}, {"v": 3}])));
     }
-    // 45: FOREACH over an empty array yields no rows.
-    assert_no_match(
-        r#"FOREACH payload.items FROM "t/#""#,
-        "t/a",
-        serde_json::json!({"items": []}),
-    );
-    // 46: FOREACH over a non-array yields no rows.
-    assert_no_match(
-        r#"FOREACH payload.items FROM "t/#""#,
-        "t/a",
-        serde_json::json!({"items": 5}),
-    );
+    // 45: FOREACH over an empty array yields (true, Some([])).
+    {
+        let (matched, projected) = eval_one(
+            r#"FOREACH payload.items FROM "t/#""#,
+            "t/a",
+            &serde_json::json!({"items": []}),
+        );
+        assert!(matched);
+        assert_eq!(projected, Some(serde_json::json!([])));
+    }
+    // 46: FOREACH over a non-array yields (true, Some([])).
+    {
+        let (matched, projected) = eval_one(
+            r#"FOREACH payload.items FROM "t/#""#,
+            "t/a",
+            &serde_json::json!({"items": 5}),
+        );
+        assert!(matched);
+        assert_eq!(projected, Some(serde_json::json!([])));
+    }
     // 47: COUNTWINDOW batch aggregation.
     {
         let (matched, projected) = eval_one(

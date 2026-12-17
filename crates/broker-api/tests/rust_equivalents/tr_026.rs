@@ -85,7 +85,7 @@ async fn tr_026_client_jwks_explicit_none_removes() {
         .put(format!("{base_url}/api/v5/sso/oidc"))
         .bearer_auth(&admin_token)
         .json(&json!({
-            "enable": true,
+            "enable": false,
             "issuer": "https://idp.example.invalid",
             "client_jwks": {"type": "file", "file": file_content},
         }))
@@ -98,7 +98,7 @@ async fn tr_026_client_jwks_explicit_none_removes() {
         .put(format!("{base_url}/api/v5/sso/oidc"))
         .bearer_auth(&admin_token)
         .json(&json!({
-            "enable": true,
+            "enable": false,
             "issuer": "https://idp.example.invalid",
             "client_jwks": "none",
         }))

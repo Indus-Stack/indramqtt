@@ -11,8 +11,8 @@
 //! - `mqtt.max_inflight`: session QoS 1 window
 //!   (`crates/broker-session/src/lib.rs`, `SessionManager`). New
 //!   sessions inherit it.
-//! - `mqtt.max_mqueue_len`: session offline cap (`None` is the
-//!   documented `infinity`). New sessions inherit it.
+//! - `mqtt.max_mqueue_len`: finite session offline cap (`1..=1000000`,
+//!   default `1000`; `null`, `0`, and `"infinity"` are rejected). New sessions inherit it.
 //! - `mqtt.max_topic_alias`: session inbound alias cap, advertised in
 //!   CONNACK. New sessions inherit it.
 //! - `mqtt.keepalive_multiplier`: fixed at 1.5 by the native listener
@@ -174,20 +174,14 @@ pub async fn get_global_zone(State(state): State<ApiState>) -> Response {
     (StatusCode::OK, Json(global_zone_view(&state))).into_response()
 }
 
-/// Parse one `mqtt.max_mqueue_len` value: integer or `infinity`.
+/// Parse one `mqtt.max_mqueue_len` value: finite integer `1..=1_000_000`.
 fn parse_mqueue_len(raw: &serde_json::Value) -> Result<Option<u32>, String> {
-    if let Some(text) = raw.as_str() {
-        if text == "infinity" {
-            return Ok(None);
-        }
-        return Err("field `mqtt.max_mqueue_len` must be an integer or `infinity`".to_string());
-    }
     match raw.as_u64() {
         Some(value) if value >= 1 && value <= u64::from(MAX_GLOBAL_ZONE_MQUEUE_LEN) => {
             Ok(Some(value as u32))
         }
         _ => Err(format!(
-            "field `mqtt.max_mqueue_len` holds {raw}, must be 1..={} or `infinity`",
+            "field `mqtt.max_mqueue_len` holds {raw}, must be 1..={}",
             MAX_GLOBAL_ZONE_MQUEUE_LEN
         )),
     }
@@ -688,25 +682,22 @@ mod tests {
     #[tokio::test]
     async fn put_global_zone_applies_to_live_sessions() {
         let state = standalone_state();
-        let raw = r#"{"mqtt":{"max_inflight":64,"max_mqueue_len":"infinity","max_topic_alias":5}}"#;
+        let raw = r#"{"mqtt":{"max_inflight":64,"max_mqueue_len":500,"max_topic_alias":5}}"#;
         let (status, body) =
             parts(put_global_zone(State(state.clone()), Bytes::from_static(raw.as_bytes())).await)
                 .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["mqtt"]["max_inflight"], serde_json::json!(64));
-        assert_eq!(
-            body["mqtt"]["max_mqueue_len"],
-            serde_json::json!("infinity")
-        );
+        assert_eq!(body["mqtt"]["max_mqueue_len"], serde_json::json!(500));
         assert_eq!(body["mqtt"]["max_topic_alias"], serde_json::json!(5));
         // The broker session directory enforces the new knobs.
         assert_eq!(state.sessions.max_qos1_inflight(), 64);
-        assert_eq!(state.sessions.max_offline_queue(), None);
+        assert_eq!(state.sessions.max_offline_queue(), Some(500));
         assert_eq!(state.sessions.max_topic_alias(), 5);
         // The registry snapshot carries the same knobs.
         let stored = state.config.snapshot().global_zone.clone();
         assert_eq!(stored.max_inflight, 64);
-        assert_eq!(stored.max_mqueue_len, None);
+        assert_eq!(stored.max_mqueue_len, Some(500));
         assert_eq!(stored.max_topic_alias, 5);
     }
 
@@ -719,7 +710,13 @@ mod tests {
             r#"{"mqtt":{"max_inflight":70000}}"#,
             r#"{"mqtt":{"max_topic_alias":70000}}"#,
             r#"{"mqtt":{"max_mqueue_len":0}}"#,
+            r#"{"mqtt":{"max_mqueue_len":"0"}}"#,
+            r#"{"mqtt":{"max_mqueue_len":"infinity"}}"#,
+            r#"{"mqtt":{"max_mqueue_len":null}}"#,
+            r#"{"mqtt":{"max_mqueue_len":1000001}}"#,
             r#"{"mqtt":{"max_mqueue_len":"huge"}}"#,
+            r#"{"mqtt":{"await_rel_timeout":0}}"#,
+            r#"{"mqtt":{"await_rel_timeout":86401}}"#,
             r#"{"mqtt":{"keepalive_multiplier":2.0}}"#,
             r#"{"force_gc":{"enable":true}}"#,
             r#"{"durable_sessions":{"enable":true}}"#,
@@ -754,7 +751,7 @@ mod tests {
         registry
             .commit(ConfigRoot::GlobalZone(GlobalZoneConf {
                 max_inflight: 48,
-                max_mqueue_len: None,
+                max_mqueue_len: Some(500),
                 max_topic_alias: 7,
                 max_awaiting_rel: 100,
                 await_rel_timeout: 300,
@@ -765,7 +762,7 @@ mod tests {
         let again = broker_config::ConfigRegistry::load(&dir).expect("stored registry reloads");
         let zone = again.snapshot().global_zone.clone();
         assert_eq!(zone.max_inflight, 48);
-        assert_eq!(zone.max_mqueue_len, None);
+        assert_eq!(zone.max_mqueue_len, Some(500));
         assert_eq!(zone.max_topic_alias, 7);
         assert_eq!(zone.max_awaiting_rel, 100);
         assert_eq!(zone.await_rel_timeout, 300);

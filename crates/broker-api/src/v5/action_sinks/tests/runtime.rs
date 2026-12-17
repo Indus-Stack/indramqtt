@@ -407,6 +407,7 @@ async fn runtime_closed_inflight_subtracts_each_batch_row_from_queuing_once() {
             payload: Bytes::from_static(b"{}"),
             qos: QoS::AtMostOnce,
             enqueued: Instant::now(),
+            rule_counters: None,
         })
         .collect();
 

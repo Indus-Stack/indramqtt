@@ -62,7 +62,8 @@ flowchart LR
 | redshift |  | relational | MV-02a | ready | yes | yes | yes | - | yes | yes |
 | rocketmq |  | message-broker | RM-01 | pending RM-01 | yes | yes | yes | - | yes | yes |
 | s3 | minio | object-store | MV-02d | ready | yes | yes | yes | s3 | no | yes |
-| snowflake | snowflake_streaming, snowflake_aggregated, snow, sf | object-store | MV-02d | ready | yes | yes | yes | - | yes | yes |
+| snowflake | snowflake_streaming, snow, sf | object-store | MV-02d | ready | yes | yes | yes | - | yes | yes |
+| snowflake_aggregated |  | object-store | CX-01 | refused CX-01 | no | no | no | - | yes | yes |
 | sparkplug_b | sparkplug, spb | device | MV-03c | ready | yes | yes | yes | - | yes | yes |
 | tablestore | ots | object-store | MV-02d | ready | yes | yes | yes | - | yes | yes |
 | tdengine | td, taos | time-series | MV-02b | ready | yes | yes | yes | - | yes | yes |

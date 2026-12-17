@@ -86,7 +86,7 @@ fn ssl_prop() -> Value {
         "type": "object",
         "properties": {
             "enable": { "type": "boolean", "default": false },
-            "verify": { "type": "string", "enum": ["verify_none", "verify_peer"], "default": "verify_none" },
+            "verify": { "type": "string", "enum": ["verify_none", "verify_peer"], "default": "verify_peer" },
             "server_name_indication": { "type": "string", "default": "disable" },
             "cacertfile": { "type": "string", "default": "" },
             "certfile": { "type": "string", "default": "" },
@@ -343,6 +343,12 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                 "virtual_host": str_prop("/"),
                 "username": str_prop("guest"),
                 "password": pwd_prop(),
+                "pool_size": {
+                    "type": "integer",
+                    "default": super::object_storage_batch::DEFAULT_RABBITMQ_POOL_SIZE,
+                    "minimum": 1,
+                    "maximum": super::object_storage_batch::MAX_RABBITMQ_POOL_SIZE
+                },
                 "ssl": ssl_prop()
             }),
             &["name", "server", "username", "password"],
@@ -358,6 +364,13 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                 "servers": str_prop("pulsar://127.0.0.1:6650"),
                 "tenant": str_prop("public"),
                 "namespace": str_prop("default"),
+                "authentication": json!({
+                    "type": "object",
+                    "properties": {
+                        "type": enum_prop(&["none", "token"], "none"),
+                        "token": pwd_prop()
+                    }
+                }),
                 "ssl": ssl_prop()
             }),
             &["name", "servers"],
@@ -686,6 +699,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                 "username": str_prop("sa"),
                 "password": pwd_prop(),
                 "pool_size": int_prop(8),
+                "trust_server_certificate": bool_prop(false),
                 "ssl": ssl_prop()
             }),
             &["name", "server", "database"],
@@ -701,6 +715,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                 "username": str_prop("sa"),
                 "password": pwd_prop(),
                 "pool_size": int_prop(8),
+                "trust_server_certificate": bool_prop(false),
                 "ssl": ssl_prop()
             }),
             &["name", "server", "database"],

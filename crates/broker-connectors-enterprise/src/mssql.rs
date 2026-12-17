@@ -139,9 +139,9 @@ pub struct MssqlSinkConfig {
     /// Query shape (default 5-column insert).
     #[serde(default)]
     pub query_mode: MssqlQueryMode,
-    /// Accept self-signed/untrusted server certificates (default true
-    /// for edge environments; only governs TLS deployments).
-    #[serde(default = "default_true")]
+    /// Accept self-signed/untrusted server certificates (default false;
+    /// fail-closed unless `ssl.verify == "verify_none"` or explicit opt-in).
+    #[serde(default)]
     pub trust_server_certificate: bool,
     /// Rows per batch (default 200).
     #[serde(default = "default_batch_size")]
@@ -164,10 +164,6 @@ pub struct MssqlSinkConfig {
     /// Network connect/query timeout in ms (default 5000).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// Validates a custom MSSQL SQL template before parameter binding: rejects
@@ -1052,6 +1048,7 @@ pub struct DriverMssqlTransport {
     config: MssqlSinkConfig,
     client: tokio::sync::Mutex<Option<DriverClient>>,
     timeout: Duration,
+    encryption_off: bool,
 }
 
 impl DriverMssqlTransport {
@@ -1071,7 +1068,21 @@ impl DriverMssqlTransport {
             config: config.clone(),
             client: tokio::sync::Mutex::new(None),
             timeout: config.timeout(),
+            encryption_off: false,
         })
+    }
+
+    /// Set `EncryptionLevel::Off` for `ssl.enable: false` and return effective level.
+    pub fn with_encryption_off(mut self, off: bool) -> Self {
+        self.encryption_off = off;
+        self
+    }
+    pub fn effective_encryption_level(&self) -> tiberius::EncryptionLevel {
+        if self.encryption_off {
+            tiberius::EncryptionLevel::Off
+        } else {
+            tiberius::EncryptionLevel::NotSupported
+        }
     }
 
     /// Driver login for the sink's stored credentials.
@@ -1099,9 +1110,7 @@ impl DriverMssqlTransport {
         if self.config.trust_server_certificate {
             driver.trust_cert();
         }
-        // Plaintext when the server allows it. The driver uses TLS
-        // when the server requires encryption. This keeps both modes.
-        driver.encryption(tiberius::EncryptionLevel::NotSupported);
+        driver.encryption(self.effective_encryption_level());
         Ok(driver)
     }
 
@@ -1244,6 +1253,15 @@ impl PooledMssqlTransport {
 
     /// Build one driver session per entry from the sink config.
     pub fn new(config: &MssqlSinkConfig, pool_size: usize) -> Result<Self> {
+        Self::new_with_encryption_off(config, pool_size, false)
+    }
+
+    /// Build one driver session per entry with explicit `EncryptionLevel::Off` control.
+    pub fn new_with_encryption_off(
+        config: &MssqlSinkConfig,
+        pool_size: usize,
+        encryption_off: bool,
+    ) -> Result<Self> {
         if pool_size == 0 {
             return Err(ConnectorError::Dispatch(
                 "mssql pool_size must be >= 1".to_string(),
@@ -1251,7 +1269,9 @@ impl PooledMssqlTransport {
         }
         let mut members: Vec<Arc<dyn MssqlTransport>> = Vec::with_capacity(pool_size);
         for _ in 0..pool_size {
-            members.push(Arc::new(DriverMssqlTransport::new(config)?));
+            members.push(Arc::new(
+                DriverMssqlTransport::new(config)?.with_encryption_off(encryption_off),
+            ));
         }
         Self::from_members(members)
     }

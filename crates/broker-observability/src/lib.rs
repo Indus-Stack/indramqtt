@@ -80,6 +80,8 @@ pub struct Metrics {
     tenant_conn_refused: AtomicU64,
     tenant_sess_refused: AtomicU64,
     tenant_retained_dropped: AtomicU64,
+    // Refusals caused by a full bounded quota key table after idle eviction.
+    quota_table_full_refusals: AtomicU64,
     // QoS 1 downlinks spilled past the in-memory window into the bounded
     // per-session overflow buffer (B4-01). Each bump means one live
     // delivery that IS still tracked for DUP redelivery, unlike
@@ -192,6 +194,7 @@ pub struct MetricsSnapshot {
     pub tenant_conn_refused: u64,
     pub tenant_sess_refused: u64,
     pub tenant_retained_dropped: u64,
+    pub quota_table_full_refusals: u64,
     pub transport_sent: u64,
     pub transport_send_failed: u64,
     pub egress_qos0_shed: u64,
@@ -760,6 +763,17 @@ impl Metrics {
         self.tenant_sess_refused.load(Ordering::Relaxed)
     }
 
+    /// Record the latest cumulative quota table-full refusal count.
+    pub fn set_quota_table_full_refusals(&self, count: u64) {
+        self.quota_table_full_refusals
+            .store(count, Ordering::Relaxed);
+    }
+
+    /// Refusals caused by a full bounded quota key table after idle eviction.
+    pub fn quota_table_full_refusals(&self) -> u64 {
+        self.quota_table_full_refusals.load(Ordering::Relaxed)
+    }
+
     pub fn tenant_retained_dropped(&self) -> u64 {
         self.tenant_retained_dropped.load(Ordering::Relaxed)
     }
@@ -978,6 +992,7 @@ impl Metrics {
             tenant_conn_refused: self.tenant_conn_refused(),
             tenant_sess_refused: self.tenant_sess_refused(),
             tenant_retained_dropped: self.tenant_retained_dropped(),
+            quota_table_full_refusals: self.quota_table_full_refusals(),
             transport_sent: self.transport_sent(),
             transport_send_failed: self.transport_send_failed(),
             egress_qos0_shed: self.egress_qos0_shed(),
@@ -1097,7 +1112,10 @@ impl Metrics {
               indramqtt_puback_deferred_total {}\n\
                # HELP indramqtt_puback_deferred_released_total Deferred PUBACKs released after credit arrived.\n\
                # TYPE indramqtt_puback_deferred_released_total counter\n\
-               indramqtt_puback_deferred_released_total {}\n",
+               indramqtt_puback_deferred_released_total {}\n\
+               # HELP indramqtt_quota_table_full_refusals_total CONNECT or PUBLISH requests refused because the bounded quota key table was full after idle eviction.\n\
+               # TYPE indramqtt_quota_table_full_refusals_total counter\n\
+               indramqtt_quota_table_full_refusals_total {}\n",
             self.messages_received(),
             self.messages_forwarded(),
             self.messages_dropped(),
@@ -1122,6 +1140,7 @@ impl Metrics {
             self.egress_qos0_shed(),
             self.puback_deferred(),
             self.puback_deferred_released(),
+            self.quota_table_full_refusals(),
         );
         let mut out = base;
         out.push_str(

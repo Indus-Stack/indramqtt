@@ -926,23 +926,109 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_gzip_compression_logic() {
-        let points = vec![OpenTsdbDataPoint {
-            metric: "test.metric".to_string(),
-            timestamp: 1000,
-            value: 99.9,
-            tags: HashMap::new(),
-        }];
+    #[tokio::test]
+    async fn test_gzip_compression_logic() {
+        use flate2::read::GzDecoder;
+        use std::io::Read;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
 
-        let json_bytes = serde_json::to_vec(&points).unwrap();
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&json_bytes).unwrap();
-        let compressed = encoder.finish().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
 
-        assert!(!compressed.is_empty());
-        assert_eq!(compressed[0], 0x1f); // gzip magic 1
-        assert_eq!(compressed[1], 0x8b); // gzip magic 2
+        let server_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let header_end;
+            loop {
+                let n = sock.read(&mut tmp).await.expect("read headers");
+                assert!(n > 0, "unexpected EOF reading headers");
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = pos + 4;
+                    break;
+                }
+            }
+            let headers_raw = String::from_utf8_lossy(&buf[..header_end]).to_string();
+            let content_length = headers_raw
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    if k.eq_ignore_ascii_case("content-length") {
+                        v.trim().parse::<usize>().ok()
+                    } else {
+                        None
+                    }
+                })
+                .expect("content-length header");
+            while buf.len() < header_end + content_length {
+                let n = sock.read(&mut tmp).await.expect("read body");
+                assert!(n > 0, "unexpected EOF reading body");
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let body = buf[header_end..header_end + content_length].to_vec();
+
+            let resp_body = r#"{"success":1,"failed":0,"errors":[]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            sock.write_all(resp.as_bytes())
+                .await
+                .expect("write response");
+            (headers_raw, body)
+        });
+
+        let mut cfg = sample_http_config();
+        cfg.endpoint = format!("http://{addr}");
+        cfg.compression = OpenTsdbCompression::Gzip;
+        let transport = Arc::new(NetworkOpenTsdbTransport::new(&cfg));
+        let sink = OpenTsdbSink::new(cfg, transport).expect("valid sink");
+
+        let topic = Topic::new("sensors/temp").expect("valid topic");
+        sink.send(
+            &topic,
+            &Bytes::from_static(br#"{"host":"node-42","temperature":99.9}"#),
+            QoS::AtLeastOnce,
+        )
+        .await
+        .expect("send succeeds");
+        sink.flush().await.expect("flush succeeds");
+
+        let (headers_raw, body) = server_task.await.expect("server task");
+        let has_gzip_header = headers_raw.lines().any(|line| {
+            line.split_once(':').is_some_and(|(k, v)| {
+                k.eq_ignore_ascii_case("content-encoding") && v.trim().eq_ignore_ascii_case("gzip")
+            })
+        });
+        assert!(
+            has_gzip_header,
+            "missing Content-Encoding: gzip in {headers_raw}"
+        );
+        assert!(body.len() >= 2, "gzip body too short");
+        assert_eq!(body[0], 0x1f); // gzip magic 1
+        assert_eq!(body[1], 0x8b); // gzip magic 2
+
+        let mut decoder = GzDecoder::new(&body[..]);
+        let mut decompressed = Vec::new();
+        decoder
+            .read_to_end(&mut decompressed)
+            .expect("valid gzip payload");
+        let points: Vec<OpenTsdbDataPoint> =
+            serde_json::from_slice(&decompressed).expect("valid OpenTSDB JSON");
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].metric, "factory.telemetry");
+        assert_eq!(points[0].value, 99.9);
+        assert_eq!(
+            points[0].tags.get("host").map(String::as_str),
+            Some("node-42")
+        );
+        assert_eq!(
+            points[0].tags.get("sensor").map(String::as_str),
+            Some("temp")
+        );
     }
 
     #[test]

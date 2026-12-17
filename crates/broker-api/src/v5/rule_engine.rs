@@ -188,7 +188,7 @@ mod tests {
             before["jq_implementation_module"],
             serde_json::json!("jq_nif")
         );
-        assert_eq!(before["ssrf"]["enable"], serde_json::json!(false));
+        assert_eq!(before["ssrf"]["enable"], serde_json::json!(true));
         assert_eq!(
             before["limit_selects_in_namespace"],
             serde_json::json!(true)
@@ -214,7 +214,7 @@ mod tests {
                 "deny_cidrs": ["192.168.0.0/16"],
                 "deny_hosts": ["example.internal"],
             },
-            "limit_selects_in_namespace": false,
+            "limit_selects_in_namespace": true,
         });
         let body = Bytes::from(serde_json::to_vec(&update).expect("update is JSON"));
         let (status, applied) = response_parts(
@@ -253,7 +253,7 @@ mod tests {
                 "deny_cidrs": ["192.168.0.0/16"],
                 "deny_hosts": ["example.internal"],
             },
-            "limit_selects_in_namespace": false,
+            "limit_selects_in_namespace": true,
         });
         let body = Bytes::from(serde_json::to_vec(&full).expect("full is JSON"));
         let (status, _) = response_parts(
@@ -307,6 +307,7 @@ mod tests {
             serde_json::json!({"ssrf": {"allow_cidrs": ["not-a-cidr"]}}),
             serde_json::json!({"ssrf": {"deny_cidrs": ["10.0.0.0/33"]}}),
             serde_json::json!({"ssrf": "yes"}),
+            serde_json::json!({"limit_selects_in_namespace": false}),
             serde_json::json!({"limit_selects_in_namespace": 1}),
             serde_json::json!({"unknown_field": 1}),
             serde_json::json!({"ssrf": {"enable": true, "bogus": true}}),
@@ -353,7 +354,7 @@ mod tests {
         assert_eq!(defaults.jq_function_default_timeout, "10s");
         assert_eq!(defaults.jq_timeout_ms(), 10_000);
         assert_eq!(defaults.jq_implementation_module, "jq_nif");
-        assert!(!defaults.ssrf.enable);
+        assert!(defaults.ssrf.enable);
         assert!(defaults.limit_selects_in_namespace);
         defaults.validate().expect("documented defaults validate");
     }

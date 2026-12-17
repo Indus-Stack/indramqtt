@@ -37,7 +37,7 @@ Set `kind` to `timestream`. The alias `aws_timestream` selects the same runtime.
 | `measures` | yes | Payload field to measure type map: `DOUBLE`, `BIGINT`, `BOOLEAN`, `VARCHAR`, `TIMESTAMP`. |
 | `endpoint` | no | Custom ingest endpoint. Default is the regional endpoint. |
 | `measure` | no | Measure name template. Default `metrics`. |
-| `precision` | no | `ms`, `us` or `ns`. Default `ms`. |
+| `precision` | no | `s`, `ms`, `us` or `ns`. Default `ms`. |
 | `dimensions` | no | Extra dimension templates. Every record carries the `topic` dimension. |
 
 The action may override `table`, `measures`, `measure`, `precision` and `dimensions` per target.
@@ -234,6 +234,15 @@ python3 - <<'PY'
 import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 def post(body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
@@ -289,7 +298,7 @@ ok
 
 ### `precision`
 
-Timestamp precision. Type: string. Required: no. Allowed: `ms`, `us`, `ns`. Default `ms`. A wrong value is 400.
+Timestamp precision. Type: string. Required: no. Allowed: `s`, `ms`, `us`, `ns`. Default `ms`. A wrong value is 400.
 
 ```sh test
 python3 - <<'PY'
@@ -308,7 +317,7 @@ def post(body):
 status, body = post({"name": "ts-precision-bad", "type": "timestream",
                      "database": "db", "table": "m", "region": "r",
                      "access_key_id": "k", "secret_access_key": "s",
-                     "measures": {"f": "DOUBLE"}, "precision": "s"})
+                     "measures": {"f": "DOUBLE"}, "precision": "bad"})
 assert status == 400 and "precision" in body["message"], body
 print("ok")
 PY
@@ -418,7 +427,7 @@ ok
 
 ## Limits
 
-- Seconds have no sink resolution. Only `ms`, `us` and `ns` pass.
+- Allowed precisions are `s`, `ms`, `us`, and `ns`.
 - A throttled write retries with backoff. Rejected records requeue by index.
 - An empty measure set stops the batch with a failure.
 - An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
@@ -427,7 +436,7 @@ ok
 
 This connector is also known as `aws_timestream` and `ts`. Old links to `/connectors/aws_timestream/` redirect here.
 
-The v1 route accepts `timestream`, `ts`, and `aws_timestream`. The v5 route accepts `timestream` and `aws_timestream`.
+The v1 route accepts `timestream`, `ts`, and `aws_timestream`. The v5 route accepts `timestream` and `aws_timestream`. Both target Amazon Timestream for LiveAnalytics; for Timestream for InfluxDB, use connector type `influxdb`.
 
 ## Next steps
 
@@ -566,6 +575,15 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 mqtt_port = int(os.environ.get("MQTT_PORT", "1883"))
 api_port = int(os.environ.get("API_PORT", "18083"))
 key = os.environ["API_KEY"]
+urllib.request.urlopen(
+    urllib.request.Request(
+        f"http://127.0.0.1:{api_port}/api/v5/rule_engine",
+        data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
+        method="PUT",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    ),
+    timeout=5,
+).read()
 
 def call(method, path, body=None):
     data = None if body is None else json.dumps(body).encode()

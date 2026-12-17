@@ -353,13 +353,6 @@
           "setting": "jwks.ca_cert"
         },
         {
-          "default": "false",
-          "effect": "Skip TLS checks for the JWKS endpoint.",
-          "flag": "--jwks-insecure-skip-verify",
-          "kind": "flag",
-          "setting": "none (tests only)"
-        },
-        {
           "default": "empty (disabled)",
           "effect": "Enable database auth with PostgreSQL.",
           "flag": "--dbauth-postgres-url",

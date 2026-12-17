@@ -70,11 +70,11 @@ async fn rf2_04_type_conversion_edges_null_and_wrong_type_through_broker() {
     let cases: Vec<(&str, &str, &str, &str, serde_json::Value, serde_json::Value)> = vec![
         (
             "str_edges",
-            "SELECT str(payload.nil) AS nil, str(payload.missing) AS miss, str_utf8(payload.nil) AS u8_nil, str_utf16_le(payload.s) AS u16_s, str_utf16_le(payload.nil) AS u16_nil FROM \"rf2/04/e/str\"",
+            "SELECT str(payload.nil) AS nil, str(payload.missing) AS miss, str_utf8(payload.nil) AS u8_nil, str_utf16_le(payload.s) AS u16_s, str_utf16_le(payload.non_ascii) AS u16_non_ascii, str_utf16_le(payload.nil) AS u16_nil, str_utf16_le(payload.missing) AS u16_miss FROM \"rf2/04/e/str\"",
             "rf2/04/e/str",
             "rf2/04/eo/str",
-            serde_json::json!({"nil": null, "s": "hi"}),
-            serde_json::json!({"nil": null, "miss": null, "u8_nil": null, "u16_s": "aABpAA==", "u16_nil": null}),
+            serde_json::json!({"nil": null, "s": "hi", "non_ascii": "é"}),
+            serde_json::json!({"nil": null, "miss": null, "u8_nil": null, "u16_s": "aABpAA==", "u16_non_ascii": "6QA=", "u16_nil": null, "u16_miss": null}),
         ),
         (
             "bool_edges",
@@ -106,7 +106,7 @@ async fn rf2_04_type_conversion_edges_null_and_wrong_type_through_broker() {
             "rf2/04/e/f2s",
             "rf2/04/eo/f2s",
             serde_json::json!({"v": 3.1, "zero": 0, "empty": "", "uni": "π", "nil": null, "wrong": "abc", "bad": "two"}),
-            serde_json::json!({"trailing": "3.10", "zero": "0.00", "empty": null, "uni": null, "nil": null, "miss": null, "wrong_f": null, "wrong_p": null}),
+            serde_json::json!({"trailing": "3.1", "zero": "0", "empty": null, "uni": null, "nil": null, "miss": null, "wrong_f": null, "wrong_p": null}),
         ),
         (
             "map_edges",

@@ -10,7 +10,8 @@ use broker_connectors::{render_template, render_template_with};
 use broker_protocol::{QoS, Topic, TopicFilter};
 use broker_rules::{
     parse_function_action, render_republish, republish_args_from_json, validate_republish_args,
-    BackpressurePolicy, BrokerSink, InputMessage, RepublishMessage, RuleEngine, RuleEngineError,
+    BackpressurePolicy, BrokerSink, InputMessage, RepublishMessage, RuleAction, RuleEngine,
+    RuleEngineError,
 };
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -32,6 +33,17 @@ impl RecordingSink {
     fn drain_raw(&self) -> Vec<(String, Bytes)> {
         let mut guard = self.published.lock().expect("recording sink lock");
         std::mem::take(&mut *guard)
+    }
+
+    fn drain_json(&self) -> Vec<(String, Value)> {
+        self.drain_raw()
+            .into_iter()
+            .map(|(topic, bytes)| {
+                let value: Value =
+                    serde_json::from_slice(&bytes).expect("republished payload parses as JSON");
+                (topic, value)
+            })
+            .collect()
     }
 }
 
@@ -71,6 +83,7 @@ fn render_republish_row(
             topic: &topic,
             qos: QoS::AtMostOnce,
             retain: false,
+            payload: None,
         },
     )
 }
@@ -413,5 +426,129 @@ async fn tr_107_template_missing_bindings_undefined_and_strict_error() {
     assert!(
         flat_err.contains("unknown template variable \"p1\""),
         "unexpected error: {flat_err}"
+    );
+}
+
+#[tokio::test]
+async fn tr_107_row_3_join_to_sql_values_string_arrays() {
+    let sql = r#"SELECT join_to_sql_values_string(payload.items) AS out FROM "t/#""#;
+    let payload = json!({
+        "items": [
+            "a'b",
+            [4, 5, 6],
+            [{"k": 1, "v": "x'y"}]
+        ]
+    });
+    let (matched, projected) =
+        broker_rules::try_evaluate(Some(sql), None, "t/sqlv", &payload).expect("SQL evaluates");
+    assert!(matched);
+    assert_eq!(
+        projected,
+        Some(json!({"out": "'a''b', '[4,5,6]', '[{\"k\":1,\"v\":\"x''y\"}]'"}))
+    );
+
+    let sink = Arc::new(RecordingSink::new());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let engine = RuleEngine::new(TEST_QUEUE_CAPACITY, BackpressurePolicy::DropNewest);
+    engine
+        .create_rule_with_id(
+            "tr107-r3".to_string(),
+            "tr107-r3".to_string(),
+            TopicFilter::new("t/#").expect("valid filter"),
+            Some(sql.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/sqlv").expect("valid topic"),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .expect("create rule");
+    let raw = serde_json::to_vec(&payload).expect("serialize payload");
+    engine
+        .dispatch_ingress(
+            &Topic::new("t/sqlv").expect("valid topic"),
+            &Bytes::from(raw),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    let rows = sink.drain_json();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].1,
+        json!({"out": "'a''b', '[4,5,6]', '[{\"k\":1,\"v\":\"x''y\"}]'"})
+    );
+}
+
+#[tokio::test]
+async fn tr_107_row_01_negative_one_based_array_indexing() {
+    let sql = concat!(
+        "SELECT payload.arr[-1] AS last, payload.arr[-2] AS second_last, ",
+        "payload.arr[-4] AS oob, payload.arr[0] AS zero, ",
+        r#"payload.x[-2].y AS nested FROM "t/#""#,
+    );
+    let payload = json!({"arr": [10, 20, 30], "x": [1, {"y": 3}, 4]});
+    let expected = json!({"last": 30, "second_last": 20, "oob": null, "zero": null, "nested": 3});
+    let (m, p) = broker_rules::try_evaluate(Some(sql), None, "t/1", &payload).expect("eval");
+    assert!(m);
+    assert_eq!(p, Some(expected.clone()));
+
+    let engine = RuleEngine::new(TEST_QUEUE_CAPACITY, BackpressurePolicy::DropOldest);
+    let sink = Arc::new(RecordingSink::new());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    engine
+        .create_rule_with_id(
+            "tr107-r1".to_string(),
+            "tr107-r1".to_string(),
+            TopicFilter::new("t/#").expect("valid filter"),
+            Some(sql.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/tr107").expect("valid out topic"),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .expect("rule creates");
+    let matched = engine
+        .dispatch_ingress(
+            &Topic::new("t/1").expect("valid topic"),
+            &Bytes::from_static(br#"{"arr":[10,20,30],"x":[1,{"y":3},4]}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    assert_eq!(matched, 1);
+    assert_eq!(sink.drain_json(), vec![("out/tr107".to_string(), expected)]);
+}
+
+#[test]
+fn tr_107_template_dollar_escape_renders_literal_dollar() {
+    let tmpl = "k1:${k1},k2:${$}{k2},k3:${$}{${k3}},lit:${$}{$}";
+    let strict = broker_connectors::render_template(
+        tmpl,
+        &[("k1", "7".to_string()), ("k3", "TOKEN".to_string())],
+    )
+    .expect("strict template renders");
+    assert_eq!(strict, "k1:7,k2:${k2},k3:${TOKEN},lit:${$}");
+
+    let RuleAction::RepublishFn { args } = broker_rules::parse_function_action(
+        "republish",
+        Some(&json!({"topic": "out/esc", "payload": tmpl})),
+    )
+    .expect("republish parses") else {
+        panic!("expected RepublishFn");
+    };
+    let topic = Topic::new("in/esc").expect("in/esc");
+    let input = broker_rules::InputMessage {
+        topic: &topic,
+        qos: QoS::AtMostOnce,
+        retain: false,
+        payload: None,
+    };
+    let row = Bytes::from_static(br#"{"k1":7,"k3":"TOKEN"}"#);
+    let rendered = broker_rules::render_republish(&args, &row, input).expect("republish renders");
+    assert_eq!(
+        rendered.payload,
+        Bytes::from_static(b"k1:7,k2:${k2},k3:${TOKEN},lit:${$}")
     );
 }

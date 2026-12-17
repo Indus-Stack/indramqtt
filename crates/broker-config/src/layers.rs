@@ -983,7 +983,7 @@ fn load_error(file: impl Into<String>, reason: impl Into<String>) -> ConfigError
 /// variable) and unknown `INDRA_*` variables.
 pub fn load_layered(config_dir: &Path, cli: &CliOverrides) -> Result<LayeredConfig, ConfigError> {
     let env: Vec<(String, String)> = std::env::vars()
-        .filter(|(name, _)| name.starts_with(ENV_PREFIX) && !is_credential_env(name))
+        .filter(|(name, _)| name.starts_with(ENV_PREFIX) && !is_exempt_env(name))
         .collect();
     load_layered_from(config_dir, &env, cli)
 }
@@ -997,10 +997,26 @@ pub fn load_layered(config_dir: &Path, cli: &CliOverrides) -> Result<LayeredConf
 /// - `INDRA_API_KEYS` gives the operator API keys to the broker.
 /// - `INDRA_API_KEY` is the key that `indra ctl` sends. An operator can
 ///   export it in the shell that starts the broker.
-pub const CREDENTIAL_ENV_VARS: &[&str] = &["INDRA_API_KEYS", "INDRA_API_KEY"];
+/// - `INDRA_ADMIN_INITIAL_PASSWORD` sets the initial administrator password
+///   on first boot when no administrator accounts are persisted yet.
+pub const CREDENTIAL_ENV_VARS: &[&str] = &[
+    "INDRA_API_KEYS",
+    "INDRA_API_KEY",
+    "INDRA_ADMIN_INITIAL_PASSWORD",
+];
+
+/// Process-level `INDRA_*` control variables that are not schema settings.
+///
+/// - `INDRA_ALLOW_INSECURE_TEST_FLAGS` gates hidden test-only CLI flags such
+///   as `--jwks-insecure-skip-verify`.
+pub const NON_SETTING_ENV_VARS: &[&str] = &["INDRA_ALLOW_INSECURE_TEST_FLAGS"];
 
 fn is_credential_env(name: &str) -> bool {
     CREDENTIAL_ENV_VARS.contains(&name)
+}
+
+fn is_exempt_env(name: &str) -> bool {
+    is_credential_env(name) || NON_SETTING_ENV_VARS.contains(&name)
 }
 
 /// Resolve the startup configuration from an explicit environment list.
@@ -1092,6 +1108,9 @@ fn load_layered_from(
     // first so the canonical double-underscore forms win when both are set.
     let mut canonical: Vec<&(String, String)> = Vec::new();
     for pair in env {
+        if is_exempt_env(&pair.0) {
+            continue;
+        }
         if let Some(path) = legacy_env_path(&pair.0) {
             let layer = Layer::Env(pair.0.clone());
             merge_env_value(
@@ -2202,6 +2221,7 @@ mod tests {
         let _env = EnvGuard::set(&[
             ("INDRA_API_KEYS", "key-one,key-two"),
             ("INDRA_API_KEY", "key-one"),
+            ("INDRA_ADMIN_INITIAL_PASSWORD", "InitPass9"),
         ]);
         let layered = load_layered(&dir, &CliOverrides::default())
             .expect("credential variables are not settings");
@@ -2209,7 +2229,23 @@ mod tests {
         assert!(layered
             .provenance()
             .values()
-            .all(|layer| !format!("{layer:?}").contains("INDRA_API_KEY")));
+            .all(|layer| !format!("{layer:?}").contains("INDRA_API_KEY")
+                && !format!("{layer:?}").contains("INDRA_ADMIN_INITIAL_PASSWORD")));
+        scrub(&dir);
+    }
+
+    #[test]
+    fn allow_insecure_test_flags_env_does_not_refuse_startup() {
+        let _serial = ENV_SERIAL.lock().expect("env serial");
+        let dir = unique_dir("allow-insecure-flag");
+        std::fs::create_dir_all(&dir).expect("create config dir");
+        let _env = EnvGuard::set(&[("INDRA_ALLOW_INSECURE_TEST_FLAGS", "1")]);
+        let layered = load_layered(&dir, &CliOverrides::default())
+            .expect("INDRA_ALLOW_INSECURE_TEST_FLAGS must be accepted by load_layered");
+        assert!(layered
+            .provenance()
+            .values()
+            .all(|layer| !format!("{layer:?}").contains("INDRA_ALLOW_INSECURE_TEST_FLAGS")));
         scrub(&dir);
     }
 

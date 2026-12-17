@@ -569,3 +569,43 @@ async fn tr_108_arithmetic_operators_add_sub_mul_div_mod() {
     assert_eq!(dz_count, 1);
     assert!(sink.drain_rows().is_empty());
 }
+
+#[test]
+fn tr_108_empty_placeholder_renders_root_context_like_dot() {
+    let RuleAction::RepublishFn { args: root_empty } = broker_rules::parse_function_action(
+        "republish",
+        Some(&json!({"topic": "out/root", "payload": "${}"})),
+    )
+    .expect("republish ${} parses") else {
+        panic!("expected RepublishFn");
+    };
+    let RuleAction::RepublishFn { args: root_dot } = broker_rules::parse_function_action(
+        "republish",
+        Some(&json!({"topic": "out/root", "payload": "${.}"})),
+    )
+    .expect("republish ${.} parses") else {
+        panic!("expected RepublishFn");
+    };
+
+    let topic = Topic::new("in/root").expect("in/root");
+    let input = broker_rules::InputMessage {
+        topic: &topic,
+        qos: QoS::AtMostOnce,
+        retain: false,
+        payload: None,
+    };
+    let row = Bytes::from_static(br#"{"a":1,"b":"ok"}"#);
+    let rendered_empty =
+        broker_rules::render_republish(&root_empty, &row, input).expect("render ${}");
+    let rendered_dot = broker_rules::render_republish(&root_dot, &row, input).expect("render ${.}");
+    assert_eq!(rendered_empty.payload, rendered_dot.payload);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&rendered_empty.payload).expect("json"),
+        json!({"a": 1, "b": "ok"})
+    );
+
+    // Strict template rendering with fixed variables still errors when "" is absent.
+    let err = broker_connectors::render_template("a/${}", &[("topic", "t".to_string())])
+        .expect_err("strict ${} without empty key errors");
+    assert!(err.to_string().contains("unknown template variable"));
+}

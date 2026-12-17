@@ -535,7 +535,7 @@ async fn tr_104_base64_decode_with_options() {
     .expect("urlsafe without no_padding rejects unpadded input");
     assert_eq!(bad_unpadded, Some(json!({"out": null})));
 
-    // Unknown option returns null.
+    // Ignore unknown string options and run standard decoding.
     let (_, bad_opt) = broker_rules::try_evaluate(
         Some(r#"SELECT base64_decode(payload.b64, 'invalid_opt') AS out FROM "t/#""#),
         None,
@@ -543,7 +543,7 @@ async fn tr_104_base64_decode_with_options() {
         &json!({"b64": "aGVsbG8="}),
     )
     .expect("unknown option evaluates");
-    assert_eq!(bad_opt, Some(json!({"out": null})));
+    assert_eq!(bad_opt, Some(json!({"out": "hello"})));
 
     let engine = new_engine();
     let sink = Arc::new(RecordingSink::new());
@@ -586,5 +586,300 @@ async fn tr_104_base64_decode_with_options() {
             "out/b64-opts".to_string(),
             json!({"u": "???!", "n": "???!", "un": "???!"})
         )]
+    );
+}
+
+async fn run_dispatch_104(
+    id: &str,
+    filter: &str,
+    sql: &str,
+    topic: &str,
+    body: &[u8],
+) -> Vec<(String, Value)> {
+    let engine = new_engine();
+    let sink = Arc::new(RecordingSink::new());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    engine
+        .create_rule_with_id(
+            id.to_string(),
+            id.to_string(),
+            TopicFilter::new(filter).expect("valid filter"),
+            Some(sql.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/tr104").expect("valid out topic"),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .expect("rule creates");
+    let _ = engine
+        .dispatch_ingress(
+            &Topic::new(topic).expect("valid topic"),
+            &Bytes::copy_from_slice(body),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    sink.drain_json()
+}
+
+#[tokio::test]
+async fn tr_104_row_01_infix_div_and_mod() {
+    let sql = concat!(
+        "SELECT 2 mod 2 AS mod1, mod(3, 2) AS mod2, ",
+        "4 div 2 AS div1, div(7, 2) AS div2, ",
+        r#"1 mod 0 AS mz, 1 div 0 AS dz FROM "t/#""#,
+    );
+    let expected = json!({"mod1": 0, "mod2": 1, "div1": 2, "div2": 3, "mz": null, "dz": null});
+    let (m, p) = broker_rules::try_evaluate(Some(sql), None, "t/1", &json!({})).expect("eval");
+    assert!(m);
+    assert_eq!(p, Some(expected.clone()));
+    assert_eq!(
+        run_dispatch_104("r1", "t/#", sql, "t/1", b"{}").await,
+        vec![("out/tr104".to_string(), expected)]
+    );
+}
+
+#[tokio::test]
+async fn tr_104_row_02_json_decode_keeps_raw_payload_string() {
+    let sql = r#"SELECT json_decode(payload) AS p, payload FROM "t3/#", "t1" WHERE p.x = 1"#;
+    let raw = r#"{"x":1}"#;
+    let expected = json!({"p": {"x": 1}, "payload": raw});
+    let (m, p) = broker_rules::try_evaluate(Some(sql), None, "t1", &json!(raw)).expect("eval");
+    assert!(m);
+    assert_eq!(p, Some(expected.clone()));
+    assert_eq!(
+        run_dispatch_104("r2", "#", sql, "t1", br#""{\"x\":1}""#).await,
+        vec![("out/tr104".to_string(), expected)]
+    );
+}
+
+#[tokio::test]
+async fn tr_104_row_05_json_decode_passthrough_and_where_alias() {
+    let sql = r#"SELECT json_decode(payload) AS p FROM "t/#" WHERE p.x = 1 AND p.y = 2"#;
+    let input = json!({"x": 1, "y": 2});
+    let (m, p) = broker_rules::try_evaluate(Some(sql), None, "t/1", &input).expect("eval");
+    assert!(m);
+    assert_eq!(p, Some(json!({"p": {"x": 1, "y": 2}})));
+    assert_eq!(
+        run_dispatch_104("r5", "t/#", sql, "t/1", br#"{"x":1,"y":2}"#).await,
+        vec![("out/tr104".to_string(), json!({"p": {"x": 1, "y": 2}}))]
+    );
+}
+
+#[tokio::test]
+async fn tr_104_row_08_on_demand_payload_decode_and_indexed_alias() {
+    let sql = r#"SELECT payload, 'STEVE' AS payload.data[1].name FROM "t/#""#;
+    let raw = r#"{"data":[{"id":1,"name":"OLD"},{"id":2}]}"#;
+    let expected = json!({"payload": {"data": [{"id": 1, "name": "STEVE"}, {"id": 2}]}});
+    let (m, p) = broker_rules::try_evaluate(Some(sql), None, "t/1", &json!(raw)).expect("eval");
+    assert!(m);
+    assert_eq!(p, Some(expected.clone()));
+    assert_eq!(
+        run_dispatch_104(
+            "r8",
+            "t/#",
+            sql,
+            "t/1",
+            br#""{\"data\":[{\"id\":1,\"name\":\"OLD\"},{\"id\":2}]}""#,
+        )
+        .await,
+        vec![("out/tr104".to_string(), expected)]
+    );
+}
+
+#[test]
+fn tr_104_republish_v5_properties_leading_dot_and_empty_flags() {
+    let RuleAction::RepublishFn { args } = parse_function_action(
+        "republish",
+        Some(&json!({
+            "topic": "out/v5",
+            "payload": "${.payload.leaf_json}",
+            "direct_dispatch": "",
+            "retain": "",
+            "mqtt_properties": {
+                "Payload-Format-Indicator": "${.payload.pfi}",
+                "Message-Expiry-Interval": "${.payload.mei}",
+                "Content-Type": "${missing_ct}",
+                "Response-Topic": "reply/${device}",
+                "Correlation-Data": "${corr}"
+            }
+        })),
+    )
+    .expect("republish parses") else {
+        panic!("expected RepublishFn");
+    };
+
+    let topic = Topic::new("in/v5").expect("in/v5");
+    let input = broker_rules::InputMessage {
+        topic: &topic,
+        qos: QoS::AtLeastOnce,
+        retain: true,
+        payload: None,
+    };
+    let row = Bytes::from_static(
+        br#"{"payload":"{\"pfi\":257,\"mei\":0,\"leaf_json\":\"{\\\"a\\\":1}\"}","device":"d1","corr":"cid-9"}"#,
+    );
+    let rendered = broker_rules::render_republish(&args, &row, input).expect("render succeeds");
+    assert!(!rendered.retain);
+    assert_eq!(rendered.payload, Bytes::from_static(br#"{"a":1}"#));
+    assert_eq!(rendered.properties.payload_format, Some(1));
+    assert_eq!(rendered.properties.message_expiry, Some(0));
+    assert_eq!(
+        rendered.properties.content_type.as_deref(),
+        Some("undefined")
+    );
+    assert_eq!(
+        rendered.properties.response_topic.as_deref(),
+        Some("reply/d1")
+    );
+    assert_eq!(
+        rendered.properties.correlation_data.as_deref(),
+        Some(b"cid-9".as_slice())
+    );
+}
+
+#[test]
+fn tr_104_uncoercible_v5_int_props_omit_instead_of_erroring() {
+    let RuleAction::RepublishFn { args } = parse_function_action(
+        "republish",
+        Some(&json!({
+            "topic": "out/v5",
+            "mqtt_properties": {
+                "Payload-Format-Indicator": "${bad_pfi}",
+                "Message-Expiry-Interval": "${bad_mei}"
+            }
+        })),
+    )
+    .expect("template parses") else {
+        panic!("expected RepublishFn");
+    };
+    let topic = Topic::new("in/v5").expect("in/v5");
+    let input = broker_rules::InputMessage {
+        topic: &topic,
+        qos: QoS::AtMostOnce,
+        retain: false,
+        payload: None,
+    };
+    let row = Bytes::from_static(br#"{"bad_pfi":"not-int","bad_mei":"nan"}"#);
+    let rendered = broker_rules::render_republish(&args, &row, input).expect("omit instead of err");
+    assert_eq!(rendered.properties.payload_format, None);
+    assert_eq!(rendered.properties.message_expiry, None);
+}
+
+#[tokio::test]
+async fn tr_104_message_dropped_pub_props_and_schema_validation_event() {
+    let engine = new_engine();
+    assert_eq!(broker_rules::EventSource::all().len(), 11);
+    assert_eq!(
+        broker_rules::EventSource::parse("$events/schema_validation_failed"),
+        Some(broker_rules::EventSource::SchemaValidationFailed)
+    );
+    let sources = engine.list_event_sources();
+    assert_eq!(sources.len(), 11);
+    let schema_src = sources
+        .iter()
+        .find(|s| s.name == "$events/schema_validation_failed")
+        .expect("schema_validation_failed listed");
+    assert_eq!(
+        schema_src.fields,
+        vec![
+            "clientid",
+            "username",
+            "peerhost",
+            "topic",
+            "qos",
+            "publish_received_at",
+            "payload",
+            "validation",
+        ]
+    );
+
+    let sink = Arc::new(RecordingSink::new());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let action = parse_function_action(
+        "republish",
+        Some(&json!({
+            "topic": "out/dropped",
+            "payload": "${.}"
+        })),
+    )
+    .expect("republish parses");
+    engine
+        .create_rule_with_id(
+            "drop-pub-props".to_string(),
+            "drop-pub-props".to_string(),
+            TopicFilter::new("$events/message_dropped").expect("filter"),
+            Some(r#"SELECT * FROM "$events/message_dropped""#.to_string()),
+            true,
+            vec![action],
+        )
+        .expect("rule creates");
+
+    engine.fire_message_dropped(broker_rules::MessageDroppedEvent {
+        client_id: "c1".to_string(),
+        username: None,
+        peerhost: None,
+        topic: "t/1".to_string(),
+        qos: 0,
+        reason: "quota_exceeded".to_string(),
+        pub_props: Some(json!({"User-Property": {"k": "v"}})),
+    });
+    engine.fire_message_dropped(broker_rules::MessageDroppedEvent {
+        client_id: "c2".to_string(),
+        username: None,
+        peerhost: None,
+        topic: "t/2".to_string(),
+        qos: 0,
+        reason: "quota_exceeded".to_string(),
+        pub_props: None,
+    });
+    drain_events(&engine, &sink_obj).await;
+    let rows = sink.drain_json();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].1["pub_props"], json!({"User-Property": {"k": "v"}}));
+    assert!(rows[1].1.get("pub_props").is_none());
+
+    // Default ${user_properties} falls back to pub_props.'User-Property'.
+    let RuleAction::RepublishFn { args } =
+        parse_function_action("republish", Some(&json!({"topic": "out/up"})))
+            .expect("default user_properties parses")
+    else {
+        panic!("expected RepublishFn");
+    };
+    let topic = Topic::new("in/up").expect("in/up");
+    let input = broker_rules::InputMessage {
+        topic: &topic,
+        qos: QoS::AtMostOnce,
+        retain: false,
+        payload: None,
+    };
+    let row = Bytes::from_static(br#"{"pub_props":{"User-Property":{"a":"1"}}}"#);
+    let rendered = broker_rules::render_republish(&args, &row, input).expect("fallback renders");
+    assert_eq!(
+        rendered.properties.user_properties,
+        vec![("a".to_string(), "1".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn tr_104_row_10_user_properties_default_and_map_put() {
+    let sql = concat!(
+        "SELECT json_decode(payload) AS p, payload, ",
+        "map_put('inject_key', 'inject_val', user_properties) AS user_properties ",
+        r#"FROM "t3/#", "t1" WHERE p.x = 1"#,
+    );
+    let raw = r#"{"x":1}"#;
+    let expected = json!({
+        "p": {"x": 1},
+        "payload": r#"{"x":1}"#,
+        "user_properties": {"inject_key": "inject_val"},
+    });
+    let (m, p) = broker_rules::try_evaluate(Some(sql), None, "t3/a", &json!(raw)).expect("eval");
+    assert!(m);
+    assert_eq!(p, Some(expected.clone()));
+    assert_eq!(
+        run_dispatch_104("r10", "t1", sql, "t1", br#""{\"x\":1}""#).await,
+        vec![("out/tr104".to_string(), expected)]
     );
 }

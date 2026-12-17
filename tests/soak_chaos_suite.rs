@@ -366,6 +366,27 @@ async fn test_soak_streaming_sql_tumbling_and_sliding_windows() {
 
 #[tokio::test]
 async fn test_soak_sql_into_grand_parallel_fanout() {
+    struct CountingConnectorSink {
+        count: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl broker_connectors::Sink for CountingConnectorSink {
+        async fn send(
+            &self,
+            _topic: &Topic,
+            _payload: &Bytes,
+            _qos: QoS,
+        ) -> broker_connectors::Result<()> {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn kind(&self) -> &'static str {
+            "test-counter"
+        }
+    }
+
     let engine = RuleEngine::new(4096, BackpressurePolicy::Block);
     let sink = Arc::new(StressBrokerSink::default());
     let broker_sink: Arc<dyn BrokerSink> = sink.clone();
@@ -379,7 +400,14 @@ async fn test_soak_sql_into_grand_parallel_fanout() {
         "influx_ts",
         "pg_db",
     ] {
-        destination_counters.insert(name.to_string(), Arc::new(AtomicUsize::new(0)));
+        let counter = Arc::new(AtomicUsize::new(0));
+        engine.connectors().register(
+            *name,
+            Arc::new(CountingConnectorSink {
+                count: Arc::clone(&counter),
+            }),
+        );
+        destination_counters.insert(name.to_string(), counter);
     }
 
     let filter = TopicFilter::new("telemetry/#").unwrap();
@@ -415,11 +443,22 @@ async fn test_soak_sql_into_grand_parallel_fanout() {
             .await;
     }
 
-    // Rule actions evaluated under backpressure without panic or deadlocks
+    for (dest, counter) in &destination_counters {
+        assert_eq!(
+            counter.load(Ordering::Relaxed),
+            400,
+            "destination {dest} expected 400 deliveries"
+        );
+    }
+
     let rules = engine.list_rules();
     assert_eq!(rules.len(), 6);
     for rule in rules {
-        assert!(rule.enabled);
+        assert!(rule.enabled, "rule {} must remain enabled", rule.name);
+        assert_eq!(rule.matched_cnt.load(Ordering::Relaxed), 500);
+        assert_eq!(rule.passed_cnt.load(Ordering::Relaxed), 400);
+        assert_eq!(rule.actions_success_cnt.load(Ordering::Relaxed), 400);
+        assert_eq!(rule.actions_failed_cnt.load(Ordering::Relaxed), 0);
     }
 }
 
@@ -445,6 +484,7 @@ async fn test_soak_sensor_ingest_sql_transform_to_disk_and_storage() {
         compression: DiskLogCompression::Gzip,
         max_backup_files: Some(50),
         max_retention_days: None,
+        max_retention_ms: None,
         sync_mode: DiskSyncMode::EveryBatch,
         timeout_ms: None,
     };
@@ -885,7 +925,7 @@ async fn test_e2e_sequential_all_free_targets_with_rule_engine_and_zero_disk_res
                     topic_template: "kafka-events-${topic}".to_string(),
                     partition_key_field: Some("device".to_string()),
                     key_template: None,
-                    partitions: 8,
+                    partitions: Some(8),
                     client_id: "e2e-tester".to_string(),
                     acks: "all".to_string(),
                     batch_max_records: 50,
@@ -894,6 +934,9 @@ async fn test_e2e_sequential_all_free_targets_with_rule_engine_and_zero_disk_res
                     headers_template: None,
                     extra_headers: Vec::new(),
                     header_encode_mode: KafkaHeaderEncodeMode::None,
+                    sasl: None,
+                    tls: Default::default(),
+                    compression: Default::default(),
                 },
                 kafka_transport.clone(),
             )
@@ -1050,6 +1093,7 @@ async fn test_e2e_sequential_all_free_targets_with_rule_engine_and_zero_disk_res
             compression: DiskLogCompression::Gzip,
             max_backup_files: Some(10),
             max_retention_days: None,
+            max_retention_ms: None,
             sync_mode: DiskSyncMode::EveryBatch,
             timeout_ms: None,
         };
@@ -1549,7 +1593,7 @@ async fn test_e2e_user_creation_authorisation_acl_rules_and_tenant_isolation() {
                 topic_template: "tenant-alpha-events".to_string(),
                 partition_key_field: Some("device".to_string()),
                 key_template: None,
-                partitions: 4,
+                partitions: Some(4),
                 client_id: "alpha-client".to_string(),
                 acks: "all".to_string(),
                 batch_max_records: 50,
@@ -1558,6 +1602,9 @@ async fn test_e2e_user_creation_authorisation_acl_rules_and_tenant_isolation() {
                 headers_template: None,
                 extra_headers: Vec::new(),
                 header_encode_mode: KafkaHeaderEncodeMode::None,
+                sasl: None,
+                tls: Default::default(),
+                compression: Default::default(),
             },
             alpha_transport.clone(),
         )
@@ -1576,7 +1623,7 @@ async fn test_e2e_user_creation_authorisation_acl_rules_and_tenant_isolation() {
                 topic_template: "tenant-beta-events".to_string(),
                 partition_key_field: Some("device".to_string()),
                 key_template: None,
-                partitions: 4,
+                partitions: Some(4),
                 client_id: "beta-client".to_string(),
                 acks: "all".to_string(),
                 batch_max_records: 50,
@@ -1585,6 +1632,9 @@ async fn test_e2e_user_creation_authorisation_acl_rules_and_tenant_isolation() {
                 headers_template: None,
                 extra_headers: Vec::new(),
                 header_encode_mode: KafkaHeaderEncodeMode::None,
+                sasl: None,
+                tls: Default::default(),
+                compression: Default::default(),
             },
             beta_transport.clone(),
         )
@@ -1747,7 +1797,7 @@ async fn test_e2e_gateways_enterprise_auth_and_durable_stream_replay() {
                 topic_template: "coap-kafka-events".to_string(),
                 partition_key_field: Some("sensor".to_string()),
                 key_template: None,
-                partitions: 4,
+                partitions: Some(4),
                 client_id: "coap-ingest-tester".to_string(),
                 acks: "all".to_string(),
                 batch_max_records: 10,
@@ -1756,6 +1806,9 @@ async fn test_e2e_gateways_enterprise_auth_and_durable_stream_replay() {
                 headers_template: None,
                 extra_headers: Vec::new(),
                 header_encode_mode: KafkaHeaderEncodeMode::None,
+                sasl: None,
+                tls: Default::default(),
+                compression: Default::default(),
             },
             kafka_transport.clone(),
         )

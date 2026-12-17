@@ -17,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::{mpsc, Mutex};
 
+pub mod action_counters;
 /// Rule-engine settings store: validated structs, registry persistence and
 /// the subscriber callback feeding the fire-path snapshot (W3-10).
 pub mod engine_config;
@@ -26,12 +27,25 @@ pub mod events;
 /// Built-in rule functions of the reference API (`republish`, `console`):
 /// parser, validator, read-route projection and the template renderer.
 pub mod functions;
+mod republish_props;
 /// Bounded on-disk spill buffer behind [`BackpressurePolicy::SpillToDisk`].
 pub mod spill;
 pub mod ssrf_guard;
+mod std_date;
+mod std_encoding;
+/// Standard rule SQL evaluation helpers: nested projection, dotted aliases,
+/// `FOREACH` expansion, and structured evaluation error propagation.
+mod std_eval;
+mod std_eval_expr;
+mod std_eval_sql;
+mod std_foreach;
+mod std_jq;
+mod std_map;
+mod std_path;
 /// Standard rule SQL dialect front end: parser plus lowering onto the
 /// streaming engine's AST (one engine, one fast path).
 pub mod std_sql;
+mod std_str;
 /// Standard rule-dialect built-in functions (RQ-03): inventory in
 /// `FUNCTIONS.md`, implementations registered as user functions on the
 /// streaming engine's public registry. No engine source is changed.
@@ -96,6 +110,7 @@ pub enum EventSource {
     MessageAcked,
     MessageDropped,
     DeliveryDropped,
+    SchemaValidationFailed,
 }
 
 impl EventSource {
@@ -112,6 +127,7 @@ impl EventSource {
             EventSource::MessageAcked => "$events/message_acked",
             EventSource::MessageDropped => "$events/message_dropped",
             EventSource::DeliveryDropped => "$events/delivery_dropped",
+            EventSource::SchemaValidationFailed => "$events/schema_validation_failed",
         }
     }
 
@@ -131,6 +147,7 @@ impl EventSource {
         EventSource::MessageAcked,
         EventSource::MessageDropped,
         EventSource::DeliveryDropped,
+        EventSource::SchemaValidationFailed,
     ];
 
     /// Number of event sources served by this broker (the length of
@@ -194,12 +211,28 @@ impl EventSource {
             EventSource::MessageAcked => {
                 &["clientid", "username", "peerhost", "topic", "qos", "msg_id"]
             }
-            EventSource::MessageDropped => {
-                &["clientid", "username", "peerhost", "topic", "qos", "reason"]
-            }
+            EventSource::MessageDropped => &[
+                "clientid",
+                "username",
+                "peerhost",
+                "topic",
+                "qos",
+                "reason",
+                "pub_props",
+            ],
             EventSource::DeliveryDropped => {
                 &["clientid", "username", "peerhost", "topic", "qos", "reason"]
             }
+            EventSource::SchemaValidationFailed => &[
+                "clientid",
+                "username",
+                "peerhost",
+                "topic",
+                "qos",
+                "publish_received_at",
+                "payload",
+                "validation",
+            ],
         }
     }
 }
@@ -1002,25 +1035,31 @@ pub struct Rule {
     pub passed_cnt: Arc<AtomicU64>,
     #[serde(skip_serializing)]
     pub failed_cnt: Arc<AtomicU64>,
-    /// SQL rows that produced no result. The reference API reports this
-    /// as `failed.no_result`. A rule without a result increments both
-    /// this counter and `failed_cnt`.
+    /// SQL rows that produced no result (`failed.no_result`). A rule
+    /// without a result increments both this counter and `failed_cnt`.
     #[serde(skip_serializing)]
     pub no_result_cnt: Arc<AtomicU64>,
+    /// SQL rows that failed with a runtime evaluation error
+    /// (`failed.exception`). Increments alongside `failed_cnt`.
+    #[serde(skip_serializing)]
+    pub exception_cnt: Arc<AtomicU64>,
     #[serde(skip_serializing)]
     pub actions_total_cnt: Arc<AtomicU64>,
     #[serde(skip_serializing)]
     pub actions_success_cnt: Arc<AtomicU64>,
     #[serde(skip_serializing)]
     pub actions_failed_cnt: Arc<AtomicU64>,
+    #[serde(skip_serializing)]
+    pub actions_discarded_cnt: Arc<AtomicU64>,
 }
 
 /// Per-action outcome counters shared with every `run_actions` call site.
 #[derive(Debug, Clone)]
-struct ActionCounters {
-    total: Arc<AtomicU64>,
-    success: Arc<AtomicU64>,
-    failed: Arc<AtomicU64>,
+pub(crate) struct ActionCounters {
+    pub(crate) total: Arc<AtomicU64>,
+    pub(crate) success: Arc<AtomicU64>,
+    pub(crate) failed: Arc<AtomicU64>,
+    pub(crate) discarded: Arc<AtomicU64>,
 }
 
 impl ActionCounters {
@@ -1029,6 +1068,7 @@ impl ActionCounters {
             total: rule.actions_total_cnt.clone(),
             success: rule.actions_success_cnt.clone(),
             failed: rule.actions_failed_cnt.clone(),
+            discarded: rule.actions_discarded_cnt.clone(),
         }
     }
 }
@@ -1632,6 +1672,7 @@ impl runtime::RuleOutputSink for BrokerRuleSink {
             &disabled,
             &action_metrics,
             false,
+            None,
         )
         .await;
         self.task_counters.inc_sink_out(1);
@@ -1798,6 +1839,7 @@ pub struct MessageDroppedEvent {
     pub topic: String,
     pub qos: u8,
     pub reason: String,
+    pub pub_props: Option<serde_json::Value>,
 }
 
 /// Arguments for $events/delivery_dropped
@@ -2122,6 +2164,7 @@ impl RuleEngine {
             &disabled,
             &action_metrics,
             false,
+            None,
         )
         .await;
     }
@@ -2389,9 +2432,11 @@ impl RuleEngine {
             passed_cnt: Arc::new(AtomicU64::new(0)),
             failed_cnt: Arc::new(AtomicU64::new(0)),
             no_result_cnt: Arc::new(AtomicU64::new(0)),
+            exception_cnt: Arc::new(AtomicU64::new(0)),
             actions_total_cnt: Arc::new(AtomicU64::new(0)),
             actions_success_cnt: Arc::new(AtomicU64::new(0)),
             actions_failed_cnt: Arc::new(AtomicU64::new(0)),
+            actions_discarded_cnt: Arc::new(AtomicU64::new(0)),
         };
         let rule_arc = Arc::new(rule);
         self.rules.write().insert(id.clone(), rule_arc.clone());
@@ -2831,9 +2876,11 @@ impl RuleEngine {
             passed_cnt: old.passed_cnt.clone(),
             failed_cnt: old.failed_cnt.clone(),
             no_result_cnt: old.no_result_cnt.clone(),
+            exception_cnt: old.exception_cnt.clone(),
             actions_total_cnt: old.actions_total_cnt.clone(),
             actions_success_cnt: old.actions_success_cnt.clone(),
             actions_failed_cnt: old.actions_failed_cnt.clone(),
+            actions_discarded_cnt: old.actions_discarded_cnt.clone(),
         };
         let rule_arc = Arc::new(rule);
         if let Some(task) = self.rule_tasks.write().remove(id) {
@@ -3230,6 +3277,9 @@ impl RuleEngine {
                 "reason".to_string(),
                 serde_json::Value::String(event.reason),
             );
+            if let Some(pub_props) = event.pub_props {
+                m.insert("pub_props".to_string(), pub_props);
+            }
             m
         });
     }
@@ -4099,12 +4149,19 @@ impl RuleEngine {
                 windowed.push(rule.clone());
                 continue;
             }
-            let outputs = apply_rule(rule, topic, payload, qos);
-            if outputs.is_empty() {
-                rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
-                rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
+            let outputs = match apply_rule(rule, topic, payload, qos) {
+                std_eval::RuleEvalOutcome::Rows(rows) => rows,
+                std_eval::RuleEvalOutcome::NoResult => {
+                    rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                    rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                std_eval::RuleEvalOutcome::Exception => {
+                    rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                    rule.exception_cnt.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+            };
             rule.passed_cnt.fetch_add(1, Ordering::Relaxed);
             for data in outputs {
                 run_actions_in_tenant(
@@ -4121,6 +4178,7 @@ impl RuleEngine {
                     &disabled,
                     &action_metrics,
                     retain,
+                    Some(payload.as_ref()),
                 )
                 .await;
             }
@@ -4213,12 +4271,20 @@ impl RuleEngine {
                         windowed_for_event.push(rule.clone());
                         continue;
                     }
-                    let outputs = apply_rule(rule, &event.topic, &event.payload, QoS::AtMostOnce);
-                    if outputs.is_empty() {
-                        rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
-                        rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
-                        continue;
-                    }
+                    let outputs =
+                        match apply_rule(rule, &event.topic, &event.payload, QoS::AtMostOnce) {
+                            std_eval::RuleEvalOutcome::Rows(rows) => rows,
+                            std_eval::RuleEvalOutcome::NoResult => {
+                                rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                                rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
+                            std_eval::RuleEvalOutcome::Exception => {
+                                rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                                rule.exception_cnt.fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
+                        };
                     rule.passed_cnt.fetch_add(1, Ordering::Relaxed);
                     for data in outputs {
                         run_actions_in_tenant(
@@ -4235,6 +4301,7 @@ impl RuleEngine {
                             disabled,
                             action_metrics,
                             false,
+                            Some(event.payload.as_ref()),
                         )
                         .await;
                     }
@@ -4321,6 +4388,7 @@ async fn run_actions_in_tenant(
     disabled: &HashSet<String>,
     action_metrics: &HashMap<String, Arc<ActionMetrics>>,
     input_retain: bool,
+    input_payload: Option<&[u8]>,
 ) {
     for action in actions {
         match action {
@@ -4334,6 +4402,7 @@ async fn run_actions_in_tenant(
                     topic,
                     qos: qos_cap,
                     retain: input_retain,
+                    payload: input_payload,
                 };
                 let outcome = match functions::render_republish(args, &payload, input) {
                     Ok(message) => match broker_sink {
@@ -4418,103 +4487,19 @@ async fn run_actions_in_tenant(
                 );
             }
             RuleAction::ForwardConnector { connector_id } => {
-                // One dispatch key owns one metric record. A v5 rule
-                // fires under `action:{id}` and counts there. A bare id
-                // that names a v1 connector must never credit a v5
-                // action. A bare id for a kind with no owned runtime
-                // (legacy state, pending kinds, console) still falls
-                // back to its `action:{id}` record so its failure
-                // counts. A bare id whose v5 action owns a runtime
-                // never falls back: the runtime counts itself, and a
-                // v1 forward with the same name stays out, including
-                // after a restart when the v1 id is gone but the v5
-                // runtime was rebuilt.
-                // One lock read serves this forward. `forward_lookup`
-                // reads the registry once for the sink, the v1 flag
-                // and the action-sink check together.
-                let lookup = connectors.forward_lookup(connector_id);
-                let per_action = action_metrics.get(connector_id).or_else(|| {
-                    if broker_config::is_v5_action_sink_key(connector_id) {
-                        return None;
-                    }
-                    if lookup.is_v1 {
-                        return None;
-                    }
-                    if lookup.has_action_sink {
-                        return None;
-                    }
-                    let action_key = broker_config::v5_action_sink_key(connector_id);
-                    action_metrics.get(&action_key)
-                });
-                // W3-04: a disabled action is skipped at fire time. RO-01
-                // records the shed message against the action's dropped
-                // counters, so an operator sees why nothing was sent.
-                if disabled.contains(connector_id) {
-                    if let Some(record) = per_action {
-                        record.matched.fetch_add(1, Ordering::Relaxed);
-                        record.dropped.fetch_add(1, Ordering::Relaxed);
-                        record
-                            .dropped_resource_stopped
-                            .fetch_add(1, Ordering::Relaxed);
-                    }
-                    continue;
-                }
-                // RO-01: an action-owned runtime counts its own matched,
-                // success, failed and drop outcomes. The rule counters stay
-                // here so rule metrics keep their meaning. A plain
-                // connector forward is counted here as before.
-                // The sink comes from the single lookup above, so
-                // delivery takes no second lock.
-                let (outcome, owns_metrics) = match lookup.sink {
-                    Some(ref sink) => {
-                        let owns = sink.owns_action_metrics();
-                        (sink.send(topic, &payload, qos_cap).await, owns)
-                    }
-                    None => (
-                        Err(broker_connectors::ConnectorError::UnknownConnector(
-                            connector_id.to_string(),
-                        )),
-                        false,
-                    ),
-                };
-                if let Err(e) = outcome {
-                    counters.total.fetch_add(1, Ordering::Relaxed);
-                    counters.failed.fetch_add(1, Ordering::Relaxed);
-                    if let Some(record) = per_action {
-                        if !owns_metrics {
-                            record.total.fetch_add(1, Ordering::Relaxed);
-                            record.matched.fetch_add(1, Ordering::Relaxed);
-                            record.failed.fetch_add(1, Ordering::Relaxed);
-                        }
-                        if matches!(&e, broker_connectors::ConnectorError::UnknownConnector(_)) {
-                            record.dropped.fetch_add(1, Ordering::Relaxed);
-                            record
-                                .dropped_resource_not_found
-                                .fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                    if let Some(suppressed) =
-                        forward_failure_should_log(throttle, rule_id, connector_id, now_ms())
-                    {
-                        tracing::warn!(
-                            rule_id = %rule_id,
-                            connector = %connector_id,
-                            error = %e,
-                            suppressed = suppressed,
-                            "Rule connector forward failed; continuing with remaining actions"
-                        );
-                    }
-                } else {
-                    counters.total.fetch_add(1, Ordering::Relaxed);
-                    counters.success.fetch_add(1, Ordering::Relaxed);
-                    if let Some(record) = per_action {
-                        if !owns_metrics {
-                            record.total.fetch_add(1, Ordering::Relaxed);
-                            record.matched.fetch_add(1, Ordering::Relaxed);
-                            record.success.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                }
+                action_counters::dispatch_forward_action(
+                    rule_id,
+                    connector_id,
+                    topic,
+                    &payload,
+                    qos_cap,
+                    connectors,
+                    counters,
+                    throttle,
+                    disabled,
+                    action_metrics,
+                )
+                .await;
             }
         }
     }
@@ -4820,7 +4805,13 @@ async fn flush_rule_window(
     for (topic, mut row, injected) in
         aggregate_partitioned_with_metadata(stmt, agg_input, rule_id, false)
     {
-        strip_injected_keys(&mut row, std_has_wildcard, std_explicit_keys, &injected);
+        std_eval::strip_injected_keys(
+            &mut row,
+            std_has_wildcard,
+            std_explicit_keys,
+            &injected,
+            false,
+        );
         let object = row;
         let bytes = match serde_json::to_vec(&serde_json::Value::Object(object)) {
             Ok(bytes) => Bytes::from(bytes),
@@ -5029,7 +5020,7 @@ fn check_one_call(name: &str, args: &[Expr]) -> Result<(), String> {
     }
     if lower == "timezone_to_second" || lower == "timezone_to_offset_seconds" {
         if let Some(zone) = args.first().and_then(literal_text) {
-            if stdlib::is_named_zone(zone) {
+            if std_date::is_named_zone(zone) {
                 return Err(format!(
                     "unsupported time zone {zone:?} (field `sql_query`)"
                 ));
@@ -5038,7 +5029,7 @@ fn check_one_call(name: &str, args: &[Expr]) -> Result<(), String> {
     }
     if lower == "date_to_unix_ts" && args.len() == 4 {
         if let Some(zone) = args.get(1).and_then(literal_text) {
-            if stdlib::is_named_zone(zone) {
+            if std_date::is_named_zone(zone) {
                 return Err(format!(
                     "unsupported time zone {zone:?} (field `sql_query`)"
                 ));
@@ -5169,7 +5160,9 @@ fn refuse_unsupported_sql_calls(
         refuse_unsupported_sql_calls(next, None)?;
     }
     if let Some(plan) = foreach {
-        check_expr_calls(&plan.array)?;
+        for binding in &plan.bindings {
+            check_expr_calls(&binding.expr)?;
+        }
         if let Some(fields) = plan.fields.as_ref() {
             for (expr, _) in fields {
                 check_expr_calls(expr)?;
@@ -5390,6 +5383,7 @@ fn build_std_record(
     topic: &Topic,
     payload: &Bytes,
     qos: QoS,
+    rule_id: &str,
 ) -> (
     serde_json::Map<String, serde_json::Value>,
     Vec<String>,
@@ -5421,100 +5415,8 @@ fn build_std_record(
         record.insert("qos".to_string(), serde_json::Value::from(u8::from(qos)));
         injected.push("qos".to_string());
     }
+    std_foreach::inject_std_context(&mut record, &mut injected, rule_id);
     (record, injected, payload_is_object)
-}
-
-/// Strip injected message keys from a `SELECT *` expansion so it keeps
-/// projecting exactly the payload fields. Keys named explicitly by the
-/// select list (`explicit_keys`: aliases, bare identifiers, dotted leaves)
-/// always survive.
-fn strip_injected_keys(
-    row: &mut serde_json::Map<String, serde_json::Value>,
-    has_wildcard: bool,
-    explicit_keys: &[String],
-    injected: &[String],
-) {
-    if !has_wildcard {
-        return;
-    }
-    row.retain(|key, _| !injected.contains(key) || explicit_keys.contains(key));
-}
-
-/// Output key for one `FOREACH ... DO` field without an `AS` alias: a bare
-/// identifier keeps its name, a dotted path keeps its leaf (mirroring the
-/// engine's flattened projection), otherwise a positional `col_<idx>`.
-fn foreach_output_key(expr: &rekuiper_sql::Expr, idx: usize) -> String {
-    match expr {
-        rekuiper_sql::Expr::Identifier(name) => name.clone(),
-        rekuiper_sql::Expr::FieldAccess { field: leaf, .. } => leaf.clone(),
-        rekuiper_sql::Expr::Index { base, .. } | rekuiper_sql::Expr::Slice { base, .. } => {
-            foreach_output_key(base, idx)
-        }
-        _ => format!("col_{idx}"),
-    }
-}
-
-/// Expand one `FOREACH` ingress into one projected row per array element.
-///
-/// Each element binds as `item` in an extended record (base message fields
-/// plus `item`); the rule `WHERE` and the per-element `INCASE` guard are
-/// both evaluated per element (fail closed on non-boolean/Null), and `DO`
-/// fields project per element (no `DO` emits `{"item": element}`).
-/// A non-array array value yields no rows. Window clauses never reach here
-/// (the front end rejects `FOREACH` with a window).
-fn expand_foreach_rows(
-    stmt: &SelectStmt,
-    plan: &ForeachPlan,
-    base: &serde_json::Map<String, serde_json::Value>,
-) -> Vec<serde_json::Map<String, serde_json::Value>> {
-    let array_value = Evaluator::eval_val(&plan.array, base);
-    let elements = match array_value {
-        serde_json::Value::Array(items) => items,
-        _ => return Vec::new(),
-    };
-    // Bound: one output row per input element; no accumulation beyond the
-    // input array itself. Reason: `FOREACH` fans out over the array the
-    // message already carries.
-    let mut out = Vec::with_capacity(elements.len());
-    for element in elements {
-        let mut extended = base.clone();
-        extended.insert("item".to_string(), element);
-        let passes_where = match stmt.where_clause.as_ref() {
-            Some(condition) => Evaluator::eval_bool(condition, &extended),
-            None => true,
-        };
-        if !passes_where {
-            continue;
-        }
-        let passes_incase = match plan.incase.as_ref() {
-            Some(condition) => Evaluator::eval_bool(condition, &extended),
-            None => true,
-        };
-        if !passes_incase {
-            continue;
-        }
-        match plan.fields.as_ref() {
-            None => {
-                let mut row = serde_json::Map::new();
-                if let Some(item) = extended.get("item") {
-                    row.insert("item".to_string(), item.clone());
-                }
-                out.push(row);
-            }
-            Some(fields) => {
-                let mut row = serde_json::Map::new();
-                for (idx, (expr, alias)) in fields.iter().enumerate() {
-                    let value = Evaluator::eval_val(expr, &extended);
-                    let key = alias
-                        .clone()
-                        .unwrap_or_else(|| foreach_output_key(expr, idx));
-                    row.insert(key, value);
-                }
-                out.push(row);
-            }
-        }
-    }
-    out
 }
 
 /// Replace the stream reference after the first top-level FROM with a
@@ -5617,7 +5519,8 @@ fn from_target_text(sql: &str) -> Option<String> {
 /// without changing the engine crate.
 ///
 /// The engine resolves `substr`, `split`, `concat`, `length`,
-/// `base64_encode`, `base64_decode` and `rtrim` against its own built-ins
+/// `base64_encode`, `base64_decode`, `rtrim`, `format_date`, `replace`,
+/// `coalesce` and `zip` against its own built-ins
 /// before consulting the registered-function table, so a same-name
 /// wrapper registered from outside can never take effect. Rewriting here
 /// (outside the engine) is the from-outside-crate implementation: user
@@ -5637,6 +5540,10 @@ pub fn rewrite_colliding_functions(sql: &str) -> String {
         ("rtrim", "std_rtrim"),
         ("format_date", "std_format_date"),
         ("replace", "std_replace"),
+        ("upper", "std_upper"),
+        ("lower", "std_lower"),
+        ("coalesce", "std_coalesce"),
+        ("zip", "std_zip"),
     ];
     let bytes = sql.as_bytes();
     let n = bytes.len();
@@ -5796,60 +5703,35 @@ pub fn try_evaluate(
         // INVARIANT: FOREACH execution plan requires a valid compiled rule statement.
         #[allow(clippy::expect_used)]
         let stmt_ref = stmt.as_ref().expect("foreach always carries a statement");
-        match payload {
-            serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
-                let bases: Vec<serde_json::Map<String, serde_json::Value>> = match payload {
-                    serde_json::Value::Object(map) => {
-                        vec![build_std_value_record(&probe, map.clone(), payload).0]
-                    }
-                    serde_json::Value::Array(elements) => elements
-                        .iter()
-                        .filter_map(|element| match element {
-                            serde_json::Value::Object(map) => {
-                                Some(build_std_value_record(&probe, map.clone(), element).0)
-                            }
-                            _ => None,
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                let mut rows: Vec<serde_json::Value> = Vec::new();
-                for base in &bases {
-                    for row in expand_foreach_rows(stmt_ref, plan, base) {
-                        rows.push(serde_json::Value::Object(row));
-                    }
-                }
-                if rows.is_empty() {
-                    return Ok((false, None));
-                }
-                if matches!(payload, serde_json::Value::Object(_)) {
-                    return Ok((true, Some(serde_json::Value::Array(rows))));
-                }
-                return Ok((true, Some(serde_json::Value::Array(rows))));
-            }
-            _ => {
-                let (base, _) = build_std_value_record(&probe, serde_json::Map::new(), payload);
-                let rows: Vec<serde_json::Value> = expand_foreach_rows(stmt_ref, plan, &base)
-                    .into_iter()
-                    .map(serde_json::Value::Object)
-                    .collect();
-                if rows.is_empty() {
-                    return Ok((false, None));
-                }
-                return Ok((true, Some(serde_json::Value::Array(rows))));
-            }
-        }
+        let (base, _, raw_payload, _) = std_eval::prepare_value_record(&probe, payload);
+        let ctx = stdlib::RuleContext {
+            topic: Some(probe.as_str().to_string()),
+            record: base.clone(),
+            payload_raw: raw_payload,
+            rule_id: "dry-run".to_string(),
+            dry_run: true,
+            ..Default::default()
+        };
+        let _guard = stdlib::RuleContextGuard::enter(ctx);
+        return match std_foreach::expand_foreach_rows(stmt_ref, plan, &base)? {
+            None => Ok((false, None)),
+            Some(rows) => Ok((
+                true,
+                Some(serde_json::Value::Array(
+                    rows.into_iter().map(serde_json::Value::Object).collect(),
+                )),
+            )),
+        };
     }
     match payload {
         serde_json::Value::Array(elements) => {
-            // Batch dry-run: multi-event aggregation over the object
-            // elements (non-objects skipped), one row per group.
             let records: Vec<AggregateRecord<Vec<String>>> = elements
                 .iter()
                 .filter_map(|element| match element {
                     serde_json::Value::Object(map) => {
                         let (record, injected) = if is_std {
-                            build_std_value_record(&probe, map.clone(), element)
+                            let (rec, inj, _, _) = std_eval::prepare_value_record(&probe, element);
+                            (rec, inj)
                         } else {
                             (map.clone(), Vec::new())
                         };
@@ -5862,21 +5744,19 @@ pub fn try_evaluate(
                 return Ok((false, None));
             }
             match stmt {
-                None => {
-                    // No SQL: the batch passes through as given.
-                    Ok((true, Some(payload.clone())))
-                }
+                None => Ok((true, Some(payload.clone()))),
                 Some(stmt) => {
                     let rows: Vec<serde_json::Value> =
                         aggregate_partitioned_with_metadata(&stmt, records, "dry-run", true)
                             .into_iter()
                             .map(|(_, mut row, injected)| {
                                 if is_std {
-                                    strip_injected_keys(
+                                    std_eval::strip_injected_keys(
                                         &mut row,
                                         has_wildcard,
                                         &explicit_keys,
                                         &injected,
+                                        false,
                                     );
                                 }
                                 serde_json::Value::Object(row)
@@ -5890,79 +5770,56 @@ pub fn try_evaluate(
                 }
             }
         }
-        serde_json::Value::Object(map) => {
-            let (record, injected) = if is_std {
-                let base: serde_json::Map<String, serde_json::Value> = map.clone();
-                build_std_value_record(&probe, base, payload)
+        _ => {
+            if !is_std && !payload.is_object() {
+                return Ok((false, None));
+            }
+            let (record, injected, raw_payload, payload_is_object) = if is_std {
+                std_eval::prepare_value_record(&probe, payload)
+            } else if let serde_json::Value::Object(map) = payload {
+                (map.clone(), Vec::new(), None, true)
             } else {
-                (map.clone(), Vec::new())
+                return Ok((false, None));
             };
             match stmt {
                 None => Ok((true, Some(payload.clone()))),
                 Some(stmt) => {
-                    stdlib::ensure_stdlib_registered();
                     let ctx = stdlib::RuleContext {
                         topic: Some(probe.as_str().to_string()),
                         record: record.clone(),
-                        payload_raw: serde_json::to_string(&payload).ok(),
+                        payload_raw: raw_payload
+                            .clone()
+                            .or_else(|| serde_json::to_string(&payload).ok()),
                         rule_id: "dry-run".to_string(),
                         dry_run: true,
                         ..Default::default()
                     };
                     let _guard = stdlib::RuleContextGuard::enter(ctx);
-                    match Evaluator::eval_select(&stmt, &record) {
-                        Some(projected) => {
-                            let mut projected: serde_json::Map<String, serde_json::Value> =
-                                projected.into_iter().collect();
-                            if is_std {
-                                strip_injected_keys(
-                                    &mut projected,
-                                    has_wildcard,
-                                    &explicit_keys,
-                                    &injected,
-                                );
-                            }
-                            let object: serde_json::Map<String, serde_json::Value> = projected;
-                            Ok((true, Some(serde_json::Value::Object(object))))
+                    if is_std {
+                        match std_eval::eval_std_select(
+                            &stmt,
+                            &record,
+                            raw_payload.as_deref(),
+                            &injected,
+                            has_wildcard,
+                            &explicit_keys,
+                            payload_is_object,
+                        )? {
+                            Some(value) => Ok((true, Some(value))),
+                            None => Ok((false, None)),
                         }
-                        None => Ok((false, None)),
-                    }
-                }
-            }
-        }
-        _ => {
-            if !is_std {
-                return Ok((false, None));
-            }
-            let (record, injected) =
-                build_std_value_record(&probe, serde_json::Map::new(), payload);
-            match stmt {
-                None => Ok((true, Some(payload.clone()))),
-                Some(stmt) => {
-                    stdlib::ensure_stdlib_registered();
-                    let ctx = stdlib::RuleContext {
-                        topic: Some(probe.as_str().to_string()),
-                        record: record.clone(),
-                        payload_raw: serde_json::to_string(&payload).ok(),
-                        rule_id: "dry-run".to_string(),
-                        dry_run: true,
-                        ..Default::default()
-                    };
-                    let _guard = stdlib::RuleContextGuard::enter(ctx);
-                    match Evaluator::eval_select(&stmt, &record) {
-                        Some(projected) => {
-                            let mut projected: serde_json::Map<String, serde_json::Value> =
-                                projected.into_iter().collect();
-                            strip_injected_keys(
-                                &mut projected,
-                                has_wildcard,
-                                &explicit_keys,
-                                &injected,
-                            );
-                            let object: serde_json::Map<String, serde_json::Value> = projected;
-                            Ok((true, Some(serde_json::Value::Object(object))))
+                    } else {
+                        let projected = Evaluator::eval_select(&stmt, &record);
+                        if stdlib::current_eval_failed() {
+                            return Err(std_eval::eval_error_message());
                         }
-                        None => Ok((false, None)),
+                        match projected {
+                            Some(row) => Ok((
+                                true,
+                                Some(serde_json::Value::Object(row.into_iter().collect())),
+                            )),
+                            None => Ok((false, None)),
+                        }
                     }
                 }
             }
@@ -6004,31 +5861,6 @@ fn parse_rule_sql_for_tester(sql: &str) -> Result<ParsedStdRule, String> {
             }
         }
     }
-}
-
-/// Build the dry-run evaluation record from an object map plus the raw
-/// payload value: the object keys stay at top level, and `payload`/`topic`
-/// are injected only when absent (`qos` is omitted here: the tester carries
-/// no QoS, never a constant standing in for it). Returns the record plus
-/// the keys this call injected (for the wildcard strip).
-fn build_std_value_record(
-    topic: &Topic,
-    mut base: serde_json::Map<String, serde_json::Value>,
-    payload: &serde_json::Value,
-) -> (serde_json::Map<String, serde_json::Value>, Vec<String>) {
-    let mut injected = Vec::new();
-    if !base.contains_key("payload") {
-        base.insert("payload".to_string(), payload.clone());
-        injected.push("payload".to_string());
-    }
-    if !base.contains_key("topic") {
-        base.insert(
-            "topic".to_string(),
-            serde_json::Value::String(topic.as_str().to_string()),
-        );
-        injected.push("topic".to_string());
-    }
-    (base, injected)
 }
 
 /// Split a trailing `INTO connector("<id>")` clause off a rule SQL
@@ -6153,30 +5985,44 @@ fn split_into_connector(sql: &str) -> Result<(String, Option<String>), RuleEngin
 ///
 /// The caller already matched the rule against the topic through
 /// [`rule_matches_ingress`], so this does not repeat the source check.
-fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> Vec<Bytes> {
+fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> std_eval::RuleEvalOutcome {
     let stmt = match rule.parsed_query.as_ref() {
         Some(stmt) => stmt,
-        None => return vec![payload.clone()],
+        None => return std_eval::RuleEvalOutcome::Rows(vec![payload.clone()]),
     };
     if let Some(plan) = rule.std_foreach.as_ref() {
-        // FOREACH WHERE evaluates per element with `item` bound
-        // (expand_foreach_rows applies `stmt.where_clause` to the
-        // extended record carrying `item`).
-        let (base, _, _) = build_std_record(topic, payload, qos);
-        let rows = expand_foreach_rows(stmt, plan, &base);
+        let (base, _, _) = build_std_record(topic, payload, qos, &rule.id);
+        stdlib::ensure_stdlib_registered();
+        let ctx = stdlib::RuleContext {
+            topic: Some(topic.as_str().to_string()),
+            qos: Some(qos as u8),
+            record: base.clone(),
+            payload_raw: std::str::from_utf8(payload).ok().map(str::to_string),
+            payload_bytes: Some(payload.clone()),
+            rule_id: rule.id.clone(),
+            tenant: rule.tenant.clone(),
+            ..Default::default()
+        };
+        let _guard = stdlib::RuleContextGuard::enter(ctx);
+        let rows = match std_foreach::expand_foreach_rows(stmt, plan, &base) {
+            Ok(Some(rows)) => rows,
+            Ok(None) => return std_eval::RuleEvalOutcome::NoResult,
+            Err(_) => return std_eval::RuleEvalOutcome::Exception,
+        };
+        if stdlib::current_eval_failed() {
+            return std_eval::RuleEvalOutcome::Exception;
+        }
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let object = row;
-            if let Ok(bytes) = serde_json::to_vec(&serde_json::Value::Object(object)) {
+            if let Ok(bytes) = serde_json::to_vec(&serde_json::Value::Object(row)) {
                 out.push(Bytes::from(bytes));
-            } else {
-                tracing::warn!(
-                    rule_id = %rule.id,
-                    "FOREACH row not serializable; dropped"
-                );
             }
         }
-        return out;
+        return if out.is_empty() {
+            std_eval::RuleEvalOutcome::NoResult
+        } else {
+            std_eval::RuleEvalOutcome::Rows(out)
+        };
     }
     let is_std = !rule.std_sources.is_empty();
     if !is_std {
@@ -6187,11 +6033,14 @@ fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> Vec<Byte
             &rule.tenant,
             Some(topic),
             Some(qos),
-        )
-        .into_iter()
-        .collect();
+        );
     }
-    let (record, injected, payload_is_object) = build_std_record(topic, payload, qos);
+    let (record, injected, payload_is_object) = build_std_record(topic, payload, qos, &rule.id);
+    let raw_payload = injected
+        .iter()
+        .any(|k| k == "payload")
+        .then(|| std::str::from_utf8(payload).ok())
+        .flatten();
     stdlib::ensure_stdlib_registered();
     let ctx = stdlib::RuleContext {
         topic: Some(topic.as_str().to_string()),
@@ -6204,78 +6053,45 @@ fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> Vec<Byte
         ..Default::default()
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);
-    if stdlib::current_eval_failed() {
-        return Vec::new();
-    }
-    match Evaluator::eval_select(stmt, &record) {
-        Some(projected) if !stdlib::current_eval_failed() => {
-            let mut projected: serde_json::Map<String, serde_json::Value> =
-                projected.into_iter().collect();
-            strip_injected_keys(
-                &mut projected,
-                rule.std_has_wildcard,
-                &rule.std_explicit_keys,
-                &injected,
-            );
-            // SELECT * keeps the payload fields only. A plain
-            // payload yields no field after the strip, so the
-            // row is empty. The window path yields the same.
-            // When the projection equals the input object, forward
-            // the raw bytes so input spacing stays on the wire.
-            // Reuse the single parse from `build_std_record`.
-            // No second parse runs on this path.
-            let object: serde_json::Map<String, serde_json::Value> = projected;
-            let mut same =
-                payload_is_object && object.len() == record.len().saturating_sub(injected.len());
-            if same {
-                for (key, value) in object.iter() {
-                    if injected.iter().any(|name| name == key) {
-                        same = false;
-                        break;
-                    }
-                    if record.get(key) != Some(value) {
-                        same = false;
-                        break;
-                    }
-                }
-            }
-            if same {
-                for (key, value) in record.iter() {
-                    if injected.iter().any(|name| name == key) {
-                        continue;
-                    }
-                    if object.get(key) != Some(value) {
-                        same = false;
-                        break;
-                    }
-                }
-            }
-            // Order decides: a reordered projection serializes in
-            // select order. Raw bytes stay only for the same order.
-            if same {
-                let record_keys = record
-                    .keys()
-                    .filter(|key| !injected.iter().any(|name| name == *key));
-                if !record_keys.eq(object.keys()) {
+    let value = match std_eval::eval_std_select(
+        stmt,
+        &record,
+        raw_payload,
+        &injected,
+        rule.std_has_wildcard,
+        &rule.std_explicit_keys,
+        payload_is_object,
+    ) {
+        Ok(Some(val)) => val,
+        Ok(None) => return std_eval::RuleEvalOutcome::NoResult,
+        Err(_) => return std_eval::RuleEvalOutcome::Exception,
+    };
+    if let serde_json::Value::Object(ref object) = value {
+        let mut same =
+            payload_is_object && object.len() == record.len().saturating_sub(injected.len());
+        if same {
+            for (key, val) in object.iter() {
+                if injected.iter().any(|name| name == key) || record.get(key) != Some(val) {
                     same = false;
-                }
-            }
-            if same {
-                return vec![payload.clone()];
-            }
-            match serde_json::to_vec(&serde_json::Value::Object(object)) {
-                Ok(bytes) => vec![Bytes::from(bytes)],
-                Err(e) => {
-                    tracing::warn!(
-                        rule_id = %rule.id,
-                        error = %e,
-                        "SQL rule skipped: projected payload not serializable"
-                    );
-                    Vec::new()
+                    break;
                 }
             }
         }
-        _ => Vec::new(),
+        if same {
+            let record_keys = record
+                .keys()
+                .filter(|key| !injected.iter().any(|name| name == *key));
+            if !record_keys.eq(object.keys()) {
+                same = false;
+            }
+        }
+        if same {
+            return std_eval::RuleEvalOutcome::Rows(vec![payload.clone()]);
+        }
+    }
+    match serde_json::to_vec(&value) {
+        Ok(bytes) => std_eval::RuleEvalOutcome::Rows(vec![Bytes::from(bytes)]),
+        Err(_) => std_eval::RuleEvalOutcome::NoResult,
     }
 }
 
@@ -6297,20 +6113,14 @@ fn apply_sql(
     tenant: &str,
     topic: Option<&Topic>,
     qos: Option<QoS>,
-) -> Option<Bytes> {
+) -> std_eval::RuleEvalOutcome {
     let stmt = match parsed {
-        None => return Some(payload.clone()),
+        None => return std_eval::RuleEvalOutcome::Rows(vec![payload.clone()]),
         Some(stmt) => stmt,
     };
     let record: serde_json::Map<String, serde_json::Value> = match serde_json::from_slice(payload) {
         Ok(serde_json::Value::Object(map)) => map,
-        _ => {
-            tracing::debug!(
-                rule_id = %rule_id,
-                "SQL rule skipped: ingress payload is not a JSON object"
-            );
-            return None;
-        }
+        _ => return std_eval::RuleEvalOutcome::NoResult,
     };
     stdlib::ensure_stdlib_registered();
     let ctx = stdlib::RuleContext {
@@ -6324,30 +6134,19 @@ fn apply_sql(
         ..Default::default()
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);
+    let projected = Evaluator::eval_select(stmt, &record);
     if stdlib::current_eval_failed() {
-        return None;
+        return std_eval::RuleEvalOutcome::Exception;
     }
-    match Evaluator::eval_select(stmt, &record) {
-        Some(projected) if !stdlib::current_eval_failed() => {
-            // Keep the evaluator's projection order in the JSON object.
-            // The projection is serialized. Input spacing is not
-            // preserved on this path.
-            let object: serde_json::Map<String, serde_json::Value> =
-                projected.into_iter().collect();
+    match projected {
+        Some(row) => {
+            let object: serde_json::Map<String, serde_json::Value> = row.into_iter().collect();
             match serde_json::to_vec(&serde_json::Value::Object(object)) {
-                Ok(bytes) => Some(Bytes::from(bytes)),
-                Err(e) => {
-                    tracing::warn!(
-                        rule_id = %rule_id,
-                        error = %e,
-                        "SQL rule skipped: projected payload not serializable"
-                    );
-                    None
-                }
+                Ok(bytes) => std_eval::RuleEvalOutcome::Rows(vec![Bytes::from(bytes)]),
+                Err(_) => std_eval::RuleEvalOutcome::NoResult,
             }
         }
-        // WHERE predicate false: rule does not fire.
-        _ => None,
+        None => std_eval::RuleEvalOutcome::NoResult,
     }
 }
 

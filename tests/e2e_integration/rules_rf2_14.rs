@@ -215,40 +215,39 @@ fn rf2_14_rule_inventory_coverage_check() {
 /// End-to-end `getenv` tests through real MQTT sockets and `/api/v5/rules`.
 #[tokio::test]
 async fn rf2_14_getenv_through_broker() {
-    let kernel = spawn_kernel("").await;
+    let kernel = spawn_kernel_with_env(
+        "",
+        &[
+            (
+                "INDRAMQTT_RULE_GETENV_ALLOWLIST",
+                Some("RF2_14_ALLOWED_PRESENT,RF2_14_ALLOWED_ABSENT"),
+            ),
+            ("RF2_14_ALLOWED_PRESENT", Some("ok-value")),
+            ("RF2_14_ALLOWED_ABSENT", None),
+        ],
+    )
+    .await;
     let mut sub = mv00_connect(&kernel, "rf2-14-getenv-sub").await;
     let mut pub_sock = mv00_connect(&kernel, "rf2-14-getenv-pub").await;
     let mut pid = 10u16;
 
-    let path_val = eval_rule_once(
+    let allow_val = eval_rule_once(
         &kernel,
         &mut sub,
         &mut pub_sock,
         &mut pid,
         RuleProbe {
-            rid: "rf2_14_getenv_path_ours",
-            sql: "SELECT getenv('PATH') AS v FROM \"rf2_14/getenv/path_ours\"",
-            in_topic: "rf2_14/getenv/path_ours",
+            rid: "rf2_14_getenv_allow_ours",
+            sql: "SELECT getenv('RF2_14_ALLOWED_PRESENT') AS present, getenv('RF2_14_ALLOWED_ABSENT') AS absent, getenv('PATH') AS blocked FROM \"rf2_14/getenv/allow_ours\"",
+            in_topic: "rf2_14/getenv/allow_ours",
             in_payload: serde_json::json!({"x": 1}),
-            rep_topic: "rf2_14/out/getenv_path_ours",
+            rep_topic: "rf2_14/out/getenv_allow_ours",
         },
     )
     .await;
-    let path_allowed = std::env::var("INDRAMQTT_RULE_GETENV_ALLOWLIST")
-        .unwrap_or_default()
-        .split(',')
-        .any(|name| name.trim() == "PATH");
-    if path_allowed {
-        let s = path_val["v"]
-            .as_str()
-            .expect("allowlisted getenv('PATH') string");
-        assert!(
-            !s.is_empty(),
-            "allowlisted getenv('PATH') should be non-empty"
-        );
-    } else {
-        assert_eq!(path_val["v"], serde_json::Value::Null);
-    }
+    assert_eq!(allow_val["present"], serde_json::json!("ok-value"));
+    assert_eq!(allow_val["absent"], serde_json::json!(""));
+    assert_eq!(allow_val["blocked"], serde_json::Value::Null);
 
     let big_key = "k".repeat(5000);
     let edge_val = eval_rule_once(
@@ -350,7 +349,7 @@ async fn rf2_14_proc_dict_through_broker() {
         &mut pid,
         RuleProbe {
             rid: "rf2_14_proc_rt_ours",
-            sql: "SELECT proc_dict_put('k1', payload.v) AS p, proc_dict_get('k1') AS g, proc_dict_del('k1') AS d, proc_dict_get('k1') AS after, proc_dict_get('missing') AS gm, proc_dict_del('missing') AS dm FROM \"rf2_14/proc/rt_ours\"",
+            sql: "SELECT proc_dict_put('k1', payload.v) AS p, proc_dict_get('k1') AS g, proc_dict_put('k1', 'updated') AS p2, proc_dict_get('k1') AS g2, proc_dict_del('k1') AS d, proc_dict_get('k1') AS after, proc_dict_get('missing') AS gm, proc_dict_del('missing') AS dm FROM \"rf2_14/proc/rt_ours\"",
             in_topic: "rf2_14/proc/rt_ours",
             in_payload: serde_json::json!({"v": "hello"}),
             rep_topic: "rf2_14/out/proc_rt_ours",
@@ -362,7 +361,9 @@ async fn rf2_14_proc_dict_through_broker() {
         serde_json::json!({
             "p": "hello",
             "g": "hello",
-            "d": "hello",
+            "p2": "updated",
+            "g2": "updated",
+            "d": "updated",
             "after": null,
             "gm": null,
             "dm": null,
@@ -377,7 +378,7 @@ async fn rf2_14_proc_dict_through_broker() {
         &mut pid,
         RuleProbe {
             rid: "rf2_14_proc_edges_ours",
-            sql: "SELECT proc_dict_put('', 0) AS p_empty, proc_dict_put('neg', -42) AS p_neg, proc_dict_put('big', 9007199254740991) AS p_big, proc_dict_put('键🔑', '值') AS p_uni, proc_dict_get('键🔑') AS g_uni, proc_dict_del('') AS d_empty, proc_dict_del('neg') AS d_neg, proc_dict_del('big') AS d_big, proc_dict_del('键🔑') AS d_uni, proc_dict_put(null, 1) AS p_null, proc_dict_get(payload.missing) AS g_miss, proc_dict_del(null) AS d_null, proc_dict_put(123, 'v') AS p_int, proc_dict_get(123) AS g_int, proc_dict_del(123) AS d_int, proc_dict_put(payload.k, 'v') AS p_cap FROM \"rf2_14/proc/edges_ours\"",
+            sql: "SELECT proc_dict_put('', 0) AS p_empty, proc_dict_put('neg', -42) AS p_neg, proc_dict_put('big', 9007199254740991) AS p_big, proc_dict_put('键🔑', '值') AS p_uni, proc_dict_get('键🔑') AS g_uni, proc_dict_del('') AS d_empty, proc_dict_del('neg') AS d_neg, proc_dict_del('big') AS d_big, proc_dict_del('键🔑') AS d_uni, proc_dict_put(null, 1) AS p_null, proc_dict_get(payload.missing) AS g_miss, proc_dict_del(null) AS d_null, proc_dict_put(123, 'v') AS p_int, proc_dict_get(123) AS g_int, proc_dict_del(123) AS d_int, proc_dict_put(payload.k, 'v') AS p_cap, proc_dict_get(payload.k) AS g_cap FROM \"rf2_14/proc/edges_ours\"",
             in_topic: "rf2_14/proc/edges_ours",
             in_payload: serde_json::json!({"k": big_key}),
             rep_topic: "rf2_14/out/proc_edges_ours",
@@ -403,6 +404,7 @@ async fn rf2_14_proc_dict_through_broker() {
             "g_int": "v",
             "d_int": "v",
             "p_cap": null,
+            "g_cap": null,
         })
     );
 
@@ -430,7 +432,7 @@ async fn rf2_14_kv_store_through_broker() {
         &mut pid,
         RuleProbe {
             rid: "rf2_14_kv_rt_ours",
-            sql: "SELECT kv_store_put('rf2_14_k1', payload.v) AS p, kv_store_get('rf2_14_k1') AS g1, kv_store_get('rf2_14_k1', 'dflt') AS g2, kv_store_del('rf2_14_k1') AS d, kv_store_get('rf2_14_k1') AS after1, kv_store_get('rf2_14_k1', 'dflt') AS after2, kv_store_get('rf2_14_miss') AS gm, kv_store_del('rf2_14_miss') AS dm FROM \"rf2_14/kv/rt_ours\"",
+            sql: "SELECT kv_store_put('rf2_14_k1', payload.v) AS p, kv_store_get('rf2_14_k1') AS g1, kv_store_get('rf2_14_k1', 'dflt') AS g2, kv_store_put('rf2_14_k1', 'updated') AS p2, kv_store_get('rf2_14_k1') AS g3, kv_store_del('rf2_14_k1') AS d, kv_store_get('rf2_14_k1') AS after1, kv_store_get('rf2_14_k1', 'dflt') AS after2, kv_store_get('rf2_14_miss') AS gm, kv_store_del('rf2_14_miss') AS dm FROM \"rf2_14/kv/rt_ours\"",
             in_topic: "rf2_14/kv/rt_ours",
             in_payload: serde_json::json!({"v": "hello"}),
             rep_topic: "rf2_14/out/kv_rt_ours",
@@ -443,7 +445,9 @@ async fn rf2_14_kv_store_through_broker() {
             "p": "hello",
             "g1": "hello",
             "g2": "hello",
-            "d": "hello",
+            "p2": "updated",
+            "g3": "updated",
+            "d": "updated",
             "after1": null,
             "after2": "dflt",
             "gm": null,
@@ -459,7 +463,7 @@ async fn rf2_14_kv_store_through_broker() {
         &mut pid,
         RuleProbe {
             rid: "rf2_14_kv_edges_ours",
-            sql: "SELECT kv_store_put('', 0) AS p_empty, kv_store_put('neg', -42) AS p_neg, kv_store_put('big', 9007199254740991) AS p_big, kv_store_put('键🔑', '值') AS p_uni, kv_store_get('键🔑') AS g_uni, kv_store_del('') AS d_empty, kv_store_del('neg') AS d_neg, kv_store_del('big') AS d_big, kv_store_del('键🔑') AS d_uni, kv_store_put(null, 1) AS p_null, kv_store_get(payload.missing) AS g_miss, kv_store_del(null) AS d_null, kv_store_put(123, 'v') AS p_int, kv_store_get(123) AS g_int, kv_store_del(123) AS d_int, kv_store_put(payload.k, 'v') AS p_cap, kv_store_get('miss_n', null) AS g_dn FROM \"rf2_14/kv/edges_ours\"",
+            sql: "SELECT kv_store_put('', 0) AS p_empty, kv_store_put('neg', -42) AS p_neg, kv_store_put('big', 9007199254740991) AS p_big, kv_store_put('键🔑', '值') AS p_uni, kv_store_get('键🔑') AS g_uni, kv_store_del('') AS d_empty, kv_store_del('neg') AS d_neg, kv_store_del('big') AS d_big, kv_store_del('键🔑') AS d_uni, kv_store_put(null, 1) AS p_null, kv_store_get(payload.missing) AS g_miss, kv_store_del(null) AS d_null, kv_store_put(123, 'v') AS p_int, kv_store_get(123) AS g_int, kv_store_del(123) AS d_int, kv_store_put(payload.k, 'v') AS p_cap, kv_store_get(payload.k) AS g_cap, kv_store_get('miss_n', null) AS g_dn FROM \"rf2_14/kv/edges_ours\"",
             in_topic: "rf2_14/kv/edges_ours",
             in_payload: serde_json::json!({"k": big_key}),
             rep_topic: "rf2_14/out/kv_edges_ours",
@@ -485,6 +489,7 @@ async fn rf2_14_kv_store_through_broker() {
             "g_int": "v",
             "d_int": "v",
             "p_cap": null,
+            "g_cap": null,
             "g_dn": null,
         })
     );

@@ -25,18 +25,143 @@
 //!   the node.
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-    Json,
+    extract::{FromRequestParts, Path, State},
+    http::{request::Parts, StatusCode},
+    response::{IntoResponse, Json, Response},
 };
 use bytes::Bytes;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use crate::admin_users::RecoverGuard;
+use crate::errors::ApiError;
 use crate::pagination::{meta_page, paginate, PageParams};
 use crate::ApiState;
+///
+/// Parsed directly from `parts.uri.query()` — does NOT use
+/// `axum::extract::Query` or `serde_urlencoded`, which passes `%ZZ`
+/// literally as `"%ZZ"`. Decodes `+` as space, validates `%XX` hex escapes
+/// (rejects `%ZZ` etc.), and validates UTF-8 (rejects `%FF` etc.).
+/// Leaves `page`/`limit`/unknown keys intact for `PageParams`.
+#[derive(Debug, Default)]
+pub struct RetainerMessagesQuery {
+    /// Optional topic filter. `None` or `Some("")` means match all messages.
+    pub topic: Option<String>,
+}
+
+fn is_hex(b: u8) -> bool {
+    b.is_ascii_hexdigit()
+}
+
+fn from_hex_pair(high: u8, low: u8) -> u8 {
+    let h = match high {
+        b'0'..=b'9' => high - b'0',
+        b'A'..=b'F' => high - b'A' + 10,
+        b'a'..=b'f' => high - b'a' + 10,
+        _ => unreachable!(),
+    };
+    let l = match low {
+        b'0'..=b'9' => low - b'0',
+        b'A'..=b'F' => low - b'A' + 10,
+        b'a'..=b'f' => low - b'a' + 10,
+        _ => unreachable!(),
+    };
+    (h << 4) | l
+}
+
+fn decode_topic_value(value: &str) -> Result<String, ApiError> {
+    let bytes = value.as_bytes();
+    let mut result = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                if i + 2 >= bytes.len() {
+                    return Err(ApiError::BadRequest(
+                        "malformed %XX escape in topic".to_string(),
+                    ));
+                }
+                let high = bytes[i + 1];
+                let low = bytes[i + 2];
+                if !is_hex(high) || !is_hex(low) {
+                    return Err(ApiError::BadRequest(
+                        "malformed %XX escape in topic".to_string(),
+                    ));
+                }
+                let decoded = from_hex_pair(high, low);
+                // Check if this single byte is valid UTF-8 (it always is as a u8,
+                // but we need to validate the full sequence later)
+                result.push(decoded);
+                i += 3;
+            }
+            b'+' => {
+                // Decode bare + as space; %2B etc. are already decoded above.
+                result.push(b' ');
+                i += 1;
+            }
+            other => {
+                result.push(other);
+                i += 1;
+            }
+        }
+    }
+
+    // Validate that the full result is valid UTF-8
+    String::from_utf8(result)
+        .map_err(|_| ApiError::BadRequest("non-UTF-8 bytes in topic".to_string()))
+}
+
+/// Parse the query string for the `topic` parameter only.
+/// - `+` decoded as space
+/// - `%XX` validated (invalid `%ZZ` returns 400)
+/// - `%2B` → `+`, `%23` → `#`
+/// - Invalid UTF-8 returns 400
+/// - Duplicate `topic` keys returned as 400
+/// - Bare `?topic` (no `=`) treated as `""`
+/// - Non-`topic` keys leave `PageParams` behavior intact
+fn parse_topic_query(query: &str) -> Result<Option<String>, ApiError> {
+    let mut topic_value: Option<String> = None;
+    let mut seen_topic = false;
+
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+
+        if key == "topic" {
+            if seen_topic {
+                return Err(ApiError::BadRequest("duplicate topic key".to_string()));
+            }
+            seen_topic = true;
+
+            let decoded = decode_topic_value(value)?;
+            topic_value = Some(decoded);
+        }
+        // non-`topic` keys are ignored here; PageParams handles them
+    }
+
+    Ok(topic_value)
+}
+
+#[async_trait::async_trait]
+impl<S> FromRequestParts<S> for RetainerMessagesQuery
+where
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let query = parts.uri.query();
+        let topic = if let Some(query) = query {
+            match parse_topic_query(query) {
+                Ok(t) => t,
+                Err(error) => return Err(error.into_response()),
+            }
+        } else {
+            None
+        };
+        Ok(RetainerMessagesQuery { topic })
+    }
+}
 
 /// Default retained-delivery settings, matching the documented defaults.
 const DEFAULT_ENABLE: bool = true;
@@ -843,19 +968,31 @@ pub async fn get_retainer_message(
 /// [`broker_storage::MAX_RETAINED_MESSAGES`] clones under short store
 /// locks); delivery never waits on it and no new buffering is added to
 /// fan-out or fan-in.
-pub async fn list_retainer_messages(State(state): State<ApiState>, params: PageParams) -> Response {
-    let filter = match broker_protocol::TopicFilter::new("#") {
-        Ok(valid) => valid,
-        Err(error) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({
-                    "code": "INTERNAL_ERROR",
-                    "message": error.to_string(),
-                })),
-            )
-                .into_response();
-        }
+pub async fn list_retainer_messages(
+    State(state): State<ApiState>,
+    params: PageParams,
+    query: RetainerMessagesQuery,
+) -> Response {
+    let filter = match query.topic.as_deref() {
+        None | Some("") => match broker_protocol::TopicFilter::new("#") {
+            Ok(valid) => valid,
+            Err(_) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({
+                        "code": "INTERNAL_ERROR",
+                        "message": "failed to create topic filter",
+                    })),
+                )
+                    .into_response();
+            }
+        },
+        Some(raw) => match broker_protocol::TopicFilter::new(raw) {
+            Ok(valid) => valid,
+            Err(error) => {
+                return crate::errors::ApiError::BadRequest(error.to_string()).into_response()
+            }
+        },
     };
     let matched = match state.retained.find_matching(&filter).await {
         Ok(rows) => rows,
@@ -1188,6 +1325,7 @@ mod tests {
                     page: 1,
                     limit: 100,
                 },
+                RetainerMessagesQuery::default(),
             )
             .await,
         )
@@ -1211,7 +1349,12 @@ mod tests {
 
         // W0 paging slices after filtering: page 1 of limit 1 has more to come.
         let (status, first) = response_parts(
-            list_retainer_messages(State(state.clone()), PageParams { page: 1, limit: 1 }).await,
+            list_retainer_messages(
+                State(state.clone()),
+                PageParams { page: 1, limit: 1 },
+                RetainerMessagesQuery::default(),
+            )
+            .await,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1219,7 +1362,12 @@ mod tests {
         assert_eq!(first["meta"]["hasnext"], serde_json::json!(true));
         assert_eq!(first["data"].as_array().expect("data").len(), 1);
         let (status, second) = response_parts(
-            list_retainer_messages(State(state.clone()), PageParams { page: 2, limit: 1 }).await,
+            list_retainer_messages(
+                State(state.clone()),
+                PageParams { page: 2, limit: 1 },
+                RetainerMessagesQuery::default(),
+            )
+            .await,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1263,6 +1411,7 @@ mod tests {
                     page: 1,
                     limit: 100,
                 },
+                RetainerMessagesQuery::default(),
             )
             .await,
         )
@@ -1285,6 +1434,7 @@ mod tests {
                     page: 1,
                     limit: 100,
                 },
+                RetainerMessagesQuery::default(),
             )
             .await,
         )
@@ -1376,6 +1526,7 @@ mod tests {
                     page: 1,
                     limit: 100,
                 },
+                RetainerMessagesQuery::default(),
             )
             .await,
         )

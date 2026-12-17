@@ -1325,13 +1325,17 @@ async fn pv06_source_types_and_probe_errors() {
     assert_eq!(st_cp, 400, "connectors_probe bad host: {body_cp}");
     assert_eq!(body_cp["code"], "TEST_FAILED", "{body_cp}");
 
+    let closed_port = {
+        let sock = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral loopback port");
+        sock.local_addr().expect("loopback local_addr").port()
+    };
     let (st_sp, body_sp) = broker
         .api(
             reqwest::Method::POST,
             "/api/v5/sources_probe",
             json!({
                 "type": "kafka_consumer",
-                "bootstrap_hosts": "bad_host:9999",
+                "bootstrap_hosts": format!("127.0.0.1:{closed_port}"),
                 "parameters": {"topic": "t0"}
             }),
         )

@@ -1,6 +1,6 @@
 {
-  "action": "Start the broker with a data plane bind address and check that `/healthz` answers OK.",
-  "config": "[cluster]\nquic_bind = \"127.0.0.1:9992\"\n",
+  "action": "Start the broker with the default `cluster.quic_bind` and check that `/healthz` answers OK.",
+  "config": "[cluster]\nquic_bind = \"0.0.0.0:9092\"\n",
   "item": "cluster.quic_bind",
   "kind": "setting",
   "output": "ok",

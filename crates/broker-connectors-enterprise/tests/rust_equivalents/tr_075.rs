@@ -21,6 +21,12 @@ async fn start_server() -> (String, ApiState) {
         broker_rules::BackpressurePolicy::DropOldest,
     ));
     let state = ApiState::standalone(engine);
+    let mut re_cfg = state.rule_engine_config.get();
+    re_cfg.ssrf.allow_cidrs.push("127.0.0.1/32".to_string());
+    state
+        .rule_engine_config
+        .replace(re_cfg)
+        .expect("allow loopback ssrf in test server");
     let app = broker_api::router(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

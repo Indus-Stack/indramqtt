@@ -304,15 +304,15 @@ async fn ta_094_create_subscription_non_shared() {
     kernel.finish().await;
 }
 
-/// Verifies `$share/group1/topic/1` honours MQTT 5 options and rejects `no_local=true`.
-/// When `0x8F`, `retain_as_published`, `retain_handling`, or `sub_id` fails, its assertion fails.
+/// Verifies `$share/group1/topic/1` honours MQTT 5 options and disconnects on `no_local=true`.
+/// When `0x82`, `retain_as_published`, `retain_handling`, or `sub_id` fails, its assertion fails.
 #[tokio::test]
 async fn ta_094_create_subscription_shared() {
     let kernel = spawn_kernel("ta-094-share-opt", None).await;
     let filter = "$share/group1/topic/1";
     let topic = "topic/1";
 
-    // Store a retained message before subscribing to verify retain_handling=2.
+    // Store a retained message before subscribing to verify shared subscriptions receive no retained.
     let mut pub_sock = dial(kernel.mqtt_port).await;
     send(&mut pub_sock, &connect5("ta94-sh-opt-pub", true, 60, 0)).await;
     let (head, _) = recv(&mut pub_sock).await;
@@ -325,20 +325,26 @@ async fn ta_094_create_subscription_shared() {
     let (head, _) = recv(&mut pub_sock).await;
     assert_eq!(head, 0x40);
 
+    let mut bad_sub = dial(kernel.mqtt_port).await;
+    send(&mut bad_sub, &connect5("ta94-sh-opt-bad", true, 60, 0)).await;
+    let (head, _) = recv(&mut bad_sub).await;
+    assert_eq!(head & 0xF0, 0x20);
+
+    // MQTT 5 [MQTT-3.8.3-4] forbids no_local=true (0x04) on shared subscriptions: DISCONNECT 0x82.
+    send(&mut bad_sub, &subscribe_v5(1, &[(filter, 0x2D)], 1)).await;
+    let (head, body) = recv(&mut bad_sub).await;
+    assert_eq!(head, 0xE0, "no_local=true on shared sends DISCONNECT");
+    assert_eq!(
+        body.first().copied(),
+        Some(0x82),
+        "no_local=true on shared subscription returns Protocol Error 0x82"
+    );
+    drop(bad_sub);
+
     let mut sub_sock = dial(kernel.mqtt_port).await;
     send(&mut sub_sock, &connect5("ta94-sh-opt-sub", true, 60, 0)).await;
     let (head, _) = recv(&mut sub_sock).await;
     assert_eq!(head & 0xF0, 0x20);
-
-    // MQTT 5 forbids no_local=true (0x04) on shared subscriptions: broker returns 0x8F.
-    send(&mut sub_sock, &subscribe_v5(1, &[(filter, 0x2D)], 1)).await;
-    let (head, body) = recv(&mut sub_sock).await;
-    assert_eq!(head, 0x90, "SUBACK arrives");
-    assert_eq!(
-        *body.last().expect("reason code"),
-        0x8F,
-        "no_local=true on shared subscription returns 0x8F"
-    );
 
     // Subscribe with QoS 1 | retain_as_published (0x08) | retain_handling=2 (0x20).
     send(&mut sub_sock, &subscribe_v5(2, &[(filter, 0x29)], 1)).await;

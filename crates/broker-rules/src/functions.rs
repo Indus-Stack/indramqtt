@@ -37,13 +37,7 @@ pub const MAX_REPUBLISH_USER_PROPERTIES: usize = 16;
 /// Longest key or value of a user property, in bytes.
 pub const MAX_REPUBLISH_PROPERTY_LEN: usize = 1024;
 /// Longest template text in the arguments, in bytes.
-const MAX_TEMPLATE_LEN: usize = 64 * 1024;
-
-const PROP_PAYLOAD_FORMAT: &str = "Payload-Format-Indicator";
-const PROP_MESSAGE_EXPIRY: &str = "Message-Expiry-Interval";
-/// MQTT properties of the reference API that the kernel publish path
-/// cannot carry. A non-empty value is refused.
-const UNSUPPORTED_PROPS: [&str; 3] = ["Content-Type", "Correlation-Data", "Response-Topic"];
+pub(crate) const MAX_TEMPLATE_LEN: usize = 64 * 1024;
 
 /// Why a function item of the `actions` list was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,10 +51,16 @@ pub enum FunctionActionError {
 /// MQTT v5 properties a republished message carries.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RepublishProperties {
-    /// Payload format indicator, 0 or 1.
-    pub payload_format: u8,
-    /// Message expiry interval in seconds; 0 means unset.
-    pub message_expiry: u32,
+    /// Payload format indicator masked to the low 8 bits (`0..=255`), or `None` when omitted.
+    pub payload_format: Option<u8>,
+    /// Message expiry interval in seconds, or `None` when omitted.
+    pub message_expiry: Option<u32>,
+    /// Content-Type property, or `None` when omitted.
+    pub content_type: Option<String>,
+    /// Response-Topic property, or `None` when omitted.
+    pub response_topic: Option<String>,
+    /// Correlation-Data property as raw bytes, or `None` when omitted.
+    pub correlation_data: Option<Vec<u8>>,
     /// User properties in order.
     pub user_properties: Vec<(String, String)>,
 }
@@ -68,7 +68,12 @@ pub struct RepublishProperties {
 impl RepublishProperties {
     /// True when no property is set.
     pub fn is_empty(&self) -> bool {
-        self.payload_format == 0 && self.message_expiry == 0 && self.user_properties.is_empty()
+        self.payload_format.is_none()
+            && self.message_expiry.is_none()
+            && self.content_type.is_none()
+            && self.response_topic.is_none()
+            && self.correlation_data.is_none()
+            && self.user_properties.is_empty()
     }
 }
 
@@ -96,6 +101,9 @@ pub struct InputMessage<'a> {
     pub qos: QoS,
     /// Retain flag of the input message.
     pub retain: bool,
+    /// Original ingress payload bytes, used when a template interpolates
+    /// `${payload}` over an empty `SELECT *` row from a non-JSON-object input.
+    pub payload: Option<&'a [u8]>,
 }
 
 // ---------------------------------------------------------------------------
@@ -262,6 +270,12 @@ pub fn validate_republish_args(args: &RepublishArgs) -> Result<(), String> {
         }
         check_template_syntax(name, text)?;
     }
+    if has_unclosed_or_empty_placeholder(&args.topic) {
+        return Err(
+            "argument `topic` is not a valid template: unclosed or empty placeholder (field `args`)"
+                .to_string(),
+        );
+    }
     if !args.topic.contains("${") {
         Topic::validate(&args.topic).map_err(|e| format!("argument `topic` is not valid: {e}"))?;
     }
@@ -290,45 +304,14 @@ pub fn validate_republish_args(args: &RepublishArgs) -> Result<(), String> {
                 .to_string(),
         );
     }
-    for (key, text) in &args.mqtt_properties {
-        let key = key.as_str();
-        if UNSUPPORTED_PROPS.contains(&key) {
-            if text.is_empty() {
-                continue;
-            }
-            return Err(format!(
-                "mqtt_properties.{key} is not supported by this broker (field `args`)"
-            ));
-        }
-        if key != PROP_PAYLOAD_FORMAT && key != PROP_MESSAGE_EXPIRY {
-            return Err(format!(
-                "unknown MQTT property {key:?} in mqtt_properties (field `args`)"
-            ));
-        }
-        if text.len() > MAX_TEMPLATE_LEN {
-            return Err(format!("mqtt_properties.{key} is too long (field `args`)"));
-        }
-        check_template_syntax(key, text)?;
-        if !text.contains("${") && !text.is_empty() {
-            if key == PROP_PAYLOAD_FORMAT && !matches!(text.as_str(), "0" | "1") {
-                return Err(format!(
-                    "mqtt_properties.{key} must be 0 or 1 (field `args`)"
-                ));
-            }
-            if key == PROP_MESSAGE_EXPIRY && text.parse::<u32>().is_err() {
-                return Err(format!(
-                    "mqtt_properties.{key} must be a number of seconds (field `args`)"
-                ));
-            }
-        }
-    }
+    crate::republish_props::validate_mqtt_properties(&args.mqtt_properties)?;
     Ok(())
 }
 
 fn check_flag(name: &str, flag: &RepublishFlag) -> Result<(), String> {
     if let RepublishFlag::Template(text) = flag {
         check_template_syntax(name, text)?;
-        if !text.contains("${") && !matches!(text.trim(), "true" | "false") {
+        if !text.contains("${") && !matches!(text.trim(), "true" | "false" | "") {
             return Err(format!(
                 "argument `{name}` must be true or false, or a template (field `args`)"
             ));
@@ -337,16 +320,30 @@ fn check_flag(name: &str, flag: &RepublishFlag) -> Result<(), String> {
     Ok(())
 }
 
-/// Run the shared scanner with a lookup that accepts every name. It
-/// reports an unclosed or empty `${}`.
-fn check_template_syntax(name: &str, text: &str) -> Result<(), String> {
+/// Run the shared scanner with a lookup that accepts every name.
+/// Unclosed `${` passes through literally; `${$}` emits `$`; `${}` looks up `""`.
+pub(crate) fn check_template_syntax(name: &str, text: &str) -> Result<(), String> {
     broker_connectors::render_template_with(text, |_| Some(String::new()))
         .map(|_| ())
         .map_err(|e| format!("argument `{name}` is not a valid template: {e} (field `args`)"))
 }
 
+fn has_unclosed_or_empty_placeholder(mut rest: &str) -> bool {
+    while let Some(pos) = rest.find("${") {
+        let after = &rest[pos + 2..];
+        let Some(end) = after.find('}') else {
+            return true;
+        };
+        if end == 0 {
+            return true;
+        }
+        rest = &after[end + 1..];
+    }
+    false
+}
+
 /// The variable name when the whole text is one `${name}` reference.
-fn single_placeholder(text: &str) -> Option<&str> {
+pub(crate) fn single_placeholder(text: &str) -> Option<&str> {
     let inner = text.trim().strip_prefix("${")?.strip_suffix('}')?;
     if inner.is_empty() || inner.contains('}') || inner.contains("${") {
         return None;
@@ -440,33 +437,56 @@ impl<'a> RowVars<'a> {
 
     /// The value a name stands for, as JSON.
     fn value(&self, name: &str) -> Option<Value> {
-        if name == "." {
-            return self.object().cloned().or_else(|| {
-                Some(Value::String(
-                    String::from_utf8_lossy(self.raw).into_owned(),
-                ))
-            });
+        if name == "." || name.is_empty() {
+            if let Some(obj) = self.object() {
+                return Some(obj.clone());
+            }
+            return Some(
+                serde_json::from_slice::<Value>(self.raw).unwrap_or_else(|_| {
+                    Value::String(String::from_utf8_lossy(self.raw).into_owned())
+                }),
+            );
         }
-        let path = split_path(name)?;
+        let path = crate::republish_props::split_path(name)?;
         let first = *path.first()?;
         let object = self.object();
-        if let Some(found) = object.and_then(|o| walk(o, &path)) {
-            return Some(found.clone());
+        if let Some(found) = object.and_then(|o| crate::republish_props::walk(o, &path)) {
+            return Some(found);
         }
         match first {
             "payload" => {
-                let has_field = object
+                if let Some(payload_val) = object
                     .and_then(Value::as_object)
-                    .is_some_and(|o| o.contains_key("payload"));
-                if has_field {
+                    .and_then(|o| o.get("payload"))
+                {
+                    // Decode a JSON-encoded string `payload` when traversing nested keys.
+                    if path.len() > 1 {
+                        if let Value::String(encoded) = payload_val {
+                            if let Ok(decoded) = serde_json::from_str::<Value>(encoded) {
+                                return crate::republish_props::walk(&decoded, &path[1..]);
+                            }
+                        }
+                    }
                     return None;
                 }
                 if path.len() == 1 {
+                    if self.raw == b"{}" {
+                        if let Some(orig) = self.input.payload {
+                            if !matches!(
+                                serde_json::from_slice::<Value>(orig),
+                                Ok(Value::Object(_))
+                            ) {
+                                return Some(Value::String(
+                                    String::from_utf8_lossy(orig).into_owned(),
+                                ));
+                            }
+                        }
+                    }
                     return Some(Value::String(
                         String::from_utf8_lossy(self.raw).into_owned(),
                     ));
                 }
-                object.and_then(|o| walk(o, &path[1..])).cloned()
+                object.and_then(|o| crate::republish_props::walk(o, &path[1..]))
             }
             "topic" if path.len() == 1 => {
                 Some(Value::String(self.input.topic.as_str().to_string()))
@@ -482,54 +502,9 @@ impl<'a> RowVars<'a> {
     }
 }
 
-/// Split a variable name at the dots outside single quotes.
-fn split_path(name: &str) -> Option<Vec<&str>> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut quoted = false;
-    for (index, ch) in name.char_indices() {
-        match ch {
-            '\'' => quoted = !quoted,
-            '.' if !quoted => {
-                parts.push(unquote(&name[start..index]));
-                start = index + 1;
-            }
-            _ => {}
-        }
-    }
-    if quoted {
-        return None;
-    }
-    parts.push(unquote(&name[start..]));
-    if parts.iter().any(|p| p.is_empty()) {
-        return None;
-    }
-    Some(parts)
-}
-
-fn unquote(segment: &str) -> &str {
-    segment
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-        .unwrap_or(segment)
-}
-
-/// Follow a path through objects and, for a numeric segment, arrays.
-fn walk<'v>(root: &'v Value, path: &[&str]) -> Option<&'v Value> {
-    let mut current = root;
-    for segment in path {
-        current = match current {
-            Value::Object(map) => map.get(*segment)?,
-            Value::Array(items) => items.get(segment.parse::<usize>().ok()?)?,
-            _ => return None,
-        };
-    }
-    Some(current)
-}
-
 /// The text of one JSON value as a template inserts it: a string as is,
 /// anything else as JSON.
-fn text_of(value: &Value) -> String {
+pub(crate) fn text_of(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         other => other.to_string(),
@@ -555,7 +530,7 @@ pub fn render_republish(
 
     // The default payload template is the result row itself. Skip the
     // scanner and the JSON parse for it.
-    let payload = if args.payload == "${payload}" && !row_has_payload_field(&vars) {
+    let payload = if args.payload == "${payload}" {
         result.clone()
     } else {
         let text = broker_connectors::render_template_with(&args.payload, |name| {
@@ -586,52 +561,16 @@ pub fn render_republish(
     let retain = !direct && resolve_flag(&args.retain, &vars, "retain")?;
 
     let mut properties = RepublishProperties::default();
-    for (key, text) in &args.mqtt_properties {
-        if text.is_empty() || UNSUPPORTED_PROPS.contains(&key.as_str()) {
-            continue;
-        }
-        let rendered = broker_connectors::render_template_with(text, |name| {
-            Some(vars.text(name).unwrap_or_default())
-        })
-        .map_err(|e| format!("{key} template: {e}"))?;
-        let rendered = rendered.trim();
-        if rendered.is_empty() {
-            continue;
-        }
-        if key == PROP_PAYLOAD_FORMAT {
-            properties.payload_format = match rendered {
-                "0" => 0,
-                "1" => 1,
-                _ => return Err(format!("{key} must be 0 or 1, got {rendered:?}")),
-            };
-        } else if key == PROP_MESSAGE_EXPIRY {
-            properties.message_expiry = rendered
-                .parse::<u32>()
-                .map_err(|_| format!("{key} must be a number of seconds, got {rendered:?}"))?;
-        }
-    }
-    if let Some(name) = single_placeholder(&args.user_properties) {
-        if let Some(Value::Object(map)) = vars.value(name) {
-            for (key, value) in map {
-                if value.is_null() {
-                    continue;
-                }
-                let value = text_of(&value);
-                if key.is_empty()
-                    || key.len() > MAX_REPUBLISH_PROPERTY_LEN
-                    || value.len() > MAX_REPUBLISH_PROPERTY_LEN
-                {
-                    return Err("a user property is empty or too long".to_string());
-                }
-                properties.user_properties.push((key, value));
-            }
-            if properties.user_properties.len() > MAX_REPUBLISH_USER_PROPERTIES {
-                return Err(format!(
-                    "more than {MAX_REPUBLISH_USER_PROPERTIES} user properties"
-                ));
-            }
-        }
-    }
+    crate::republish_props::render_mqtt_properties(
+        &args.mqtt_properties,
+        |name| vars.text(name),
+        &mut properties,
+    )?;
+    crate::republish_props::render_user_properties(
+        &args.user_properties,
+        |name| vars.value(name),
+        &mut properties,
+    )?;
 
     Ok(RepublishMessage {
         topic,
@@ -640,17 +579,6 @@ pub fn render_republish(
         retain,
         properties,
     })
-}
-
-/// True when the result row is a JSON object with its own `payload` key.
-fn row_has_payload_field(vars: &RowVars<'_>) -> bool {
-    // A row that does not start with `{` cannot hold a key, so the
-    // parse is skipped for raw payloads.
-    vars.raw.first() == Some(&b'{')
-        && vars
-            .object()
-            .and_then(Value::as_object)
-            .is_some_and(|o| o.contains_key("payload"))
 }
 
 fn resolve_flag(flag: &RepublishFlag, vars: &RowVars<'_>, name: &str) -> Result<bool, String> {
@@ -672,7 +600,12 @@ mod tests {
     use serde_json::json;
 
     fn input(topic: &Topic, qos: QoS, retain: bool) -> InputMessage<'_> {
-        InputMessage { topic, qos, retain }
+        InputMessage {
+            topic,
+            qos,
+            retain,
+            payload: None,
+        }
     }
 
     fn args(value: Value) -> RepublishArgs {
@@ -743,8 +676,8 @@ mod tests {
         let row = Bytes::from_static(br#"{"props":{"k":"v","n":3}}"#);
         let m = render_republish(&a, &row, input(&topic, QoS::AtMostOnce, false)).unwrap();
         assert!(!m.retain);
-        assert_eq!(m.properties.message_expiry, 30);
-        assert_eq!(m.properties.payload_format, 1);
+        assert_eq!(m.properties.message_expiry, Some(30));
+        assert_eq!(m.properties.payload_format, Some(1));
         assert_eq!(
             m.properties.user_properties,
             vec![
@@ -773,8 +706,6 @@ mod tests {
             json!({"topic": "a", "qos": "five"}),
             json!({"topic": "a", "retain": "maybe"}),
             json!({"topic": "a", "extra": 1}),
-            json!({"topic": "a", "payload": "${open"}),
-            json!({"topic": "a", "mqtt_properties": {"Content-Type": "text/plain"}}),
             json!({"topic": "a", "mqtt_properties": {"Bogus": "x"}}),
             json!({"topic": "a", "user_properties": "plain text"}),
         ] {

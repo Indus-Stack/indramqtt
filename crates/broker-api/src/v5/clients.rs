@@ -10,6 +10,7 @@ use broker_protocol::{QoS, Topic, TopicFilter};
 use broker_router::Subscription;
 use bytes::Bytes;
 use serde::Deserialize;
+use std::sync::Arc;
 
 use crate::errors::ApiError;
 use crate::pagination::{meta_page, paginate, PageParams};
@@ -52,18 +53,24 @@ fn resolve_bare_client(
     client_id: &str,
 ) -> Option<(String, std::sync::Arc<broker_session::Session>)> {
     if let Some(session) = state.sessions.get(client_id) {
+        if session.is_detached_expired(broker_session::now_ms()) {
+            return None;
+        }
         return Some((
             broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
             session,
         ));
     }
     let mut hits = state.sessions.sessions_for_client(client_id);
-    hits.retain(|(tenant, _)| tenant.as_str() != broker_session::tenant::DEFAULT_TENANT_ID);
+    hits.retain(|(tenant, s)| {
+        tenant.as_str() != broker_session::tenant::DEFAULT_TENANT_ID
+            && !s.is_detached_expired(broker_session::now_ms())
+    });
     if hits.len() == 1 {
-        hits.pop()
-    } else {
-        None
+        let (tenant, session) = hits.pop()?;
+        return Some((tenant.to_string(), session));
     }
+    None
 }
 
 /// Resolve one scoped per-client read to its owning tenant plus
@@ -79,6 +86,7 @@ fn resolve_scoped_client(
         Some(tenant) => state
             .sessions
             .get_in_tenant(tenant, client_id)
+            .filter(|session| !session.is_detached_expired(broker_session::now_ms()))
             .map(|session| (tenant.to_string(), session)),
     }
 }
@@ -606,24 +614,26 @@ fn apply_single_subscribe(
             return Err(ApiError::ClientIdNotFound("client not found".to_string()));
         }
     };
+    apply_resolved_subscribe(state, &tenant, &session, client_id, entry)
+}
+
+/// Extract subscription logic into a reusable function. On failure the
+/// router route is cleaned up so state stays consistent.
+fn apply_resolved_subscribe(
+    state: &ApiState,
+    tenant: &str,
+    session: &Arc<broker_session::Session>,
+    client_id: &str,
+    entry: &serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
     let (filter, qos, nl, rap, rh) = parse_subscribe_entry(entry)?;
     // Offline sessions use 0 until a live re-subscribe replaces it.
     let conn_id = (*session.conn_id.read()).unwrap_or(0);
 
-    // B4-08 bound: a new entry past the subscription-table cap is denied
-    // fail closed with the documented quota error, registering nothing
-    // and changing no session state (no session mirror on failure).
-    let stored = state.router.subscribe(
-        &filter,
-        Subscription::new_in_tenant(client_id, conn_id, qos, &tenant),
-    );
-    if !stored {
-        return Err(ApiError::TooManyRequests(
-            "subscription table full".to_string(),
-        ));
-    }
-    state.sessions.add_subscription_with_options_in_tenant(
-        &tenant,
+    // Try to add subscription to session. On failure, clean up router route
+    // so state stays consistent and return ClientIdNotFound.
+    let stored = state.sessions.try_add_subscription_with_options_in_tenant(
+        tenant,
         client_id,
         filter.clone(),
         qos,
@@ -631,6 +641,32 @@ fn apply_single_subscribe(
         rap,
         rh,
     );
+    if !stored {
+        // Clean up the route we tried to add, so the router trie
+        // does not hold a dangling reference.
+        state
+            .router
+            .unsubscribe_in_tenant(&filter, client_id, tenant);
+        return Err(ApiError::ClientIdNotFound(format!(
+            "client {client_id} not found"
+        )));
+    }
+
+    // B4-08 bound: a new entry past the subscription-table cap is denied
+    // fail closed with the documented quota error, registering nothing
+    // and changing no session state (no session mirror on failure).
+    let router_stored = state.router.subscribe(
+        &filter,
+        Subscription::new_in_tenant(client_id, conn_id, qos, tenant),
+    );
+    if !router_stored {
+        // Clean up the session subscription we just added, so the session
+        // mirror does not hold a dangling reference.
+        state.sessions.remove_subscription(client_id, &filter);
+        return Err(ApiError::TooManyRequests(
+            "subscription table full".to_string(),
+        ));
+    }
 
     Ok(serde_json::json!({
         "clientid": client_id,
@@ -1504,7 +1540,13 @@ fn build_publish_deliveries_in_tenant(
                         let downlink_id = if effective == 0 {
                             0u16
                         } else {
-                            session.next_packet_id()
+                            match session.try_next_packet_id() {
+                                Some(id) => id,
+                                None => {
+                                    state.metrics.inc_inflight_dropped();
+                                    continue;
+                                }
+                            }
                         };
                         if effective == 1 {
                             // B4-01: window fast path, spill past it (still
@@ -1554,6 +1596,7 @@ fn build_publish_deliveries_in_tenant(
                                 publish_at_ms: None,
                                 message_expiry_interval: None,
                                 v5_props: broker_session::StoredV5Props::default(),
+                                shared_group: None,
                             });
                             // Fail closed: a false return means the durable
                             // append failed and nothing was queued, so neither
@@ -1768,7 +1811,13 @@ impl broker_rules::BrokerSink for ApiBrokerSink {
                             let downlink_id = if effective == 0 {
                                 0u16
                             } else {
-                                session.next_packet_id()
+                                match session.try_next_packet_id() {
+                                    Some(id) => id,
+                                    None => {
+                                        self.metrics.inc_inflight_dropped();
+                                        continue;
+                                    }
+                                }
                             };
                             if effective == 1 {
                                 // B4-01: spill past the window, still
@@ -1825,6 +1874,7 @@ impl broker_rules::BrokerSink for ApiBrokerSink {
                                     publish_at_ms: None,
                                     message_expiry_interval: None,
                                     v5_props: broker_session::StoredV5Props::default(),
+                                    shared_group: None,
                                 });
                                 // Fail closed: a false return means the
                                 // durable append failed and nothing was
@@ -2297,6 +2347,7 @@ mod tests {
             publish_at_ms: None,
             message_expiry_interval: None,
             v5_props: broker_session::StoredV5Props::default(),
+            shared_group: None,
         };
         let rendered = mqueue_entry_json(&qm, "plain");
         assert!(
@@ -3220,5 +3271,61 @@ mod tests {
             .request("DELETE", "/api/v5/clients/tm09-ghost", Some(&admin))
             .await;
         assert_eq!(status, 404);
+    }
+
+    /// A subscribe resolved against a detached-expired session in a
+    /// non-default tenant fails with ClientIdNotFound: no router route is
+    /// added and the live default-tenant route of the same client id stays.
+    #[test]
+    fn apply_resolved_subscribe_rejects_detached_expired_session() {
+        use broker_protocol::QoS;
+        let state = standalone_state();
+        let client_id = "df42-unit-dup";
+        let filter = TopicFilter::new("df42/unit/dup").expect("unit filter is valid");
+        let entry = serde_json::json!({"topic": "df42/unit/dup", "qos": 1});
+
+        // Default-tenant live namesake: its route must survive.
+        let (default_session, _) = state.sessions.get_or_create_in_tenant(
+            broker_session::tenant::DEFAULT_TENANT_ID,
+            client_id,
+            true,
+        );
+        state.sessions.bind_session(&default_session, 9501);
+        state.router.subscribe(
+            &filter,
+            Subscription::new_in_tenant(
+                client_id,
+                9501,
+                QoS::AtMostOnce,
+                broker_session::tenant::DEFAULT_TENANT_ID,
+            ),
+        );
+        state.sessions.add_subscription_with_options_in_tenant(
+            broker_session::tenant::DEFAULT_TENANT_ID,
+            client_id,
+            filter.clone(),
+            QoS::AtMostOnce,
+            0,
+            0,
+            0,
+        );
+
+        // Non-default-tenant namesake: detached, disconnect stamped, expired.
+        let (expired, _) = state
+            .sessions
+            .get_or_create_in_tenant("df42-unit-t", client_id, true);
+        expired.set_session_expiry(1);
+        *expired.connected.write() = false;
+        *expired.ended_at_ms.write() = Some(broker_session::now_ms().saturating_sub(60_000));
+        assert!(expired.is_detached_expired(broker_session::now_ms()));
+
+        let result = apply_resolved_subscribe(&state, "df42-unit-t", &expired, client_id, &entry);
+        let Err(ApiError::ClientIdNotFound(message)) = result else {
+            panic!("expired detached subscribe must fail: {result:?}");
+        };
+        assert!(message.contains(client_id), "{message}");
+
+        assert!(default_session.subscriptions.read().contains_key(&filter));
+        assert!(expired.subscriptions.read().is_empty());
     }
 }

@@ -100,6 +100,7 @@ pub struct AuthzSourceRegistry {
     /// load: no lock, no map lookup and no reference-count write. Every
     /// change of `counters` goes through [`AuthzSourceRegistry::sync_built_in`].
     built_in: arc_swap::ArcSwapOption<AuthzSourceCounters>,
+    version: std::sync::atomic::AtomicU64,
 }
 
 /// Why [`AuthzSourceRegistry::reorder`] refused a new order.
@@ -228,6 +229,7 @@ impl AuthzSourceRegistry {
             save_lock: parking_lot::Mutex::new(()),
             counters: parking_lot::RwLock::new(HashMap::new()),
             built_in: arc_swap::ArcSwapOption::empty(),
+            version: std::sync::atomic::AtomicU64::new(0),
         };
         registry.seed_from_snapshot(conf);
         registry
@@ -254,6 +256,8 @@ impl AuthzSourceRegistry {
             .collect::<Vec<_>>();
         *self.inner.write() = entries.clone();
         self.snapshot.store(Arc::new(entries.clone()));
+        self.version
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         // Counters never persist: a re-seed restarts every source at zero.
         let mut counters = self.counters.write();
         counters.clear();
@@ -274,6 +278,8 @@ impl AuthzSourceRegistry {
             .collect::<Vec<_>>();
         *self.inner.write() = entries.clone();
         self.snapshot.store(Arc::new(entries.clone()));
+        self.version
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         // Counters never persist: a restart (or re-seed) starts every
         // source at zero. Bounded by the source cap: one record per
         // seeded type, never more than MAX_AUTHZ_SOURCES entries.
@@ -291,6 +297,11 @@ impl AuthzSourceRegistry {
     /// read only; clones at most the capped list under one short lock.
     pub fn list(&self) -> Vec<AuthzSourceEntry> {
         self.inner.read().clone()
+    }
+
+    /// Monotonic version bumped on every source registry change.
+    pub fn version(&self) -> u64 {
+        self.version.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Lock-free snapshot for readers: one `Arc` load, no write lock, at
@@ -349,6 +360,8 @@ impl AuthzSourceRegistry {
         self.persist(conf).map_err(SourceInsertError::Persist)?;
         *self.inner.write() = next.clone();
         self.snapshot.store(Arc::new(next));
+        self.version
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         // One bounded counter record per source type; a re-created
         // type after a delete restarts at zero.
         {
@@ -439,6 +452,8 @@ impl AuthzSourceRegistry {
         self.persist(conf).map_err(SourceReorderError::Persist)?;
         *self.inner.write() = reordered.clone();
         self.snapshot.store(Arc::new(reordered));
+        self.version
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(())
     }
 
@@ -487,6 +502,8 @@ impl AuthzSourceRegistry {
         self.persist(conf).map_err(SourceMoveError::Persist)?;
         *self.inner.write() = next.clone();
         self.snapshot.store(Arc::new(next.clone()));
+        self.version
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(next)
     }
 
@@ -525,6 +542,8 @@ impl AuthzSourceRegistry {
         self.persist(conf).map_err(SourceRemoveError::Persist)?;
         *self.inner.write() = next.clone();
         self.snapshot.store(Arc::new(next));
+        self.version
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         {
             let mut counters = self.counters.write();
             counters.remove(source_type);
@@ -583,6 +602,8 @@ impl AuthzSourceRegistry {
         self.persist(conf).map_err(SourceUpdateError::Persist)?;
         *self.inner.write() = next.clone();
         self.snapshot.store(Arc::new(next));
+        self.version
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         // Counters survive config/enable replaces: they are live, not
         // config. Ensure the record exists for registries seeded
         // before counters landed.

@@ -70,8 +70,12 @@ async fn mn10_influxdb_field_string_doubles_backslashes_through_broker() {
         .publish("mn10-esc-pub", "mn10/esc", br#"{"msg":"line1\nline2"}"#, 0)
         .await;
 
-    target.wait_for_count(1, WAIT_TIMEOUT).await;
-    let records = target.records();
+    target.wait_for_count(3, WAIT_TIMEOUT).await;
+    let records: Vec<_> = target
+        .records()
+        .into_iter()
+        .filter(|r| !r.body.is_empty())
+        .collect();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].method, "POST");
     assert_eq!(records[0].path, "/api/v2/write?org=o&bucket=b&precision=ms");
@@ -142,8 +146,12 @@ async fn mn10_influxdb_measurement_escapes_specials_through_broker() {
         .publish("mn10-meas-pub", "mn10/meas", br#"{"v":1}"#, 0)
         .await;
 
-    target.wait_for_count(1, WAIT_TIMEOUT).await;
-    let records = target.records();
+    target.wait_for_count(3, WAIT_TIMEOUT).await;
+    let records: Vec<_> = target
+        .records()
+        .into_iter()
+        .filter(|r| !r.body.is_empty())
+        .collect();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].method, "POST");
     assert_eq!(records[0].path, "/api/v2/write?org=o&bucket=b&precision=ms");

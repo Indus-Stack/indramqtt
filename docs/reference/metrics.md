@@ -46,6 +46,7 @@ The text exposition serves these names.
 | `indramqtt_offline_queue_evicted_total` | counter | count | Offline-queue entries evicted for detached durable sessions. | HELP text |
 | `indramqtt_puback_deferred_released_total` | counter | count | Deferred PUBACKs released after credit arrived. | HELP text |
 | `indramqtt_puback_deferred_total` | counter | count | QoS 1 publishes whose PUBACK is deferred for credit. | HELP text |
+| `indramqtt_quota_table_full_refusals_total` | counter | count | CONNECT or PUBLISH requests refused because the bounded quota key table was full after idle eviction. | HELP text |
 | `indramqtt_rule_spill_dropped_total` | counter | count | Rule-ingress overflow events refused (no spill directory, oversize event, disk cap, I/O error). | HELP text |
 | `indramqtt_rule_spill_recovered_total` | counter | count | Rule-ingress events found on disk when a spill directory opened. | HELP text |
 | `indramqtt_rule_spill_replayed_total` | counter | count | Spilled rule-ingress events replayed to the consumer in order. | HELP text |

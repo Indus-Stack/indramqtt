@@ -534,3 +534,169 @@ async fn t_ws_sub_protocols_mqtt_equivalents() {
 
     k.finish().await;
 }
+
+#[tokio::test]
+async fn ws_default_proxy_address_allow_ignores_forwarded_header() {
+    let k = boot_kernel(
+        "default-allow",
+        "proxy_address_header = \"x-forwarded-for\"\n",
+        "",
+    )
+    .await;
+    assert_eq!(
+        ws_ip(
+            &k,
+            "ws-default-empty-allow-cli",
+            &[("X-Forwarded-For", "198.51.100.77")],
+        )
+        .await,
+        "127.0.0.1"
+    );
+    k.finish().await;
+}
+
+#[test]
+fn jwks_insecure_skip_verify_hidden_and_gated() {
+    let bin = env!("CARGO_BIN_EXE_indramqtt");
+    let help = std::process::Command::new(bin)
+        .arg("--help")
+        .output()
+        .expect("run indramqtt --help");
+    assert!(help.status.success());
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        !help_text.contains("jwks-insecure-skip-verify"),
+        "--jwks-insecure-skip-verify must be hidden from --help"
+    );
+
+    let out = std::process::Command::new(bin)
+        .arg("--jwks-insecure-skip-verify")
+        .env_remove("INDRA_ALLOW_INSECURE_TEST_FLAGS")
+        .output()
+        .expect("run indramqtt with --jwks-insecure-skip-verify");
+    assert!(
+        !out.status.success(),
+        "--jwks-insecure-skip-verify must fail without INDRA_ALLOW_INSECURE_TEST_FLAGS=1"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("INDRA_ALLOW_INSECURE_TEST_FLAGS=1"),
+        "expected env var hint in stderr, got: {stderr}"
+    );
+
+    // Allowed path: INDRA_ALLOW_INSECURE_TEST_FLAGS=1 is exempted from
+    // load_layered unknown-setting rejection and allows startup with the flag.
+    let ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let cfg_dir =
+        std::env::temp_dir().join(format!("indramqtt-jwks-flag-{}-{ns}", std::process::id()));
+    std::fs::create_dir_all(&cfg_dir).expect("create temp cfg dir");
+    let ok = std::process::Command::new(bin)
+        .arg("--check-config")
+        .arg("--jwks-insecure-skip-verify")
+        .arg("--config-dir")
+        .arg(&cfg_dir)
+        .env("INDRA_ALLOW_INSECURE_TEST_FLAGS", "1")
+        .output()
+        .expect("run indramqtt --check-config with INDRA_ALLOW_INSECURE_TEST_FLAGS=1");
+    let _ = std::fs::remove_dir_all(&cfg_dir);
+    assert!(
+        ok.status.success(),
+        "--jwks-insecure-skip-verify must succeed with INDRA_ALLOW_INSECURE_TEST_FLAGS=1: stdout={} stderr={}",
+        String::from_utf8_lossy(&ok.stdout),
+        String::from_utf8_lossy(&ok.stderr),
+    );
+    assert!(
+        String::from_utf8_lossy(&ok.stdout).contains("ok"),
+        "expected ok from --check-config, got: {}",
+        String::from_utf8_lossy(&ok.stdout)
+    );
+}
+
+#[tokio::test]
+async fn jwks_insecure_skip_verify_boots_real_broker_when_allowed() {
+    let ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tag = format!("jwks-allow-{}-{ns}", std::process::id());
+    let data_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-data"));
+    let cfg_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
+    std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
+    let (bl, tcp, api_port) = (free_port(), free_port(), free_port());
+    let toml_body = format!(
+        concat!(
+            "[node]\n",
+            "id = \"{tag}\"\n",
+            "data_dir = \"{data}\"\n",
+            "brokerlink_bind = \"127.0.0.1:{bl}\"\n",
+            "[listeners.tcp]\n",
+            "bind = \"127.0.0.1:{tcp}\"\n",
+            "native = true\n",
+            "[listeners.tls]\n",
+            "enabled = false\n",
+            "[listeners.ws]\n",
+            "enabled = false\n",
+            "[listeners.wss]\n",
+            "enabled = false\n",
+            "[listeners.api]\n",
+            "bind = \"127.0.0.1:{api_port}\"\n",
+            "[logging]\n",
+            "level = \"warn\"\n",
+        ),
+        tag = tag,
+        data = data_dir.display(),
+        bl = bl,
+        tcp = tcp,
+        api_port = api_port,
+    );
+    std::fs::write(cfg_dir.join("indra.toml"), toml_body).expect("write indra.toml");
+    let mut child = tokio::process::Command::new(kernel_binary())
+        .arg("--config-dir")
+        .arg(&cfg_dir)
+        .arg("--jwks-insecure-skip-verify")
+        .env("INDRA_ALLOW_INSECURE_TEST_FLAGS", "1")
+        .env("INDRA_API_KEYS", API_KEY)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn indramqtt with --jwks-insecure-skip-verify");
+
+    let client = reqwest::Client::new();
+    let deadline = Instant::now() + BOOT;
+    let mut ready = false;
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            let mut stderr = String::new();
+            if let Some(mut pipe) = child.stderr.take() {
+                let _ = pipe.read_to_string(&mut stderr).await;
+            }
+            let _ = std::fs::remove_dir_all(&data_dir);
+            let _ = std::fs::remove_dir_all(&cfg_dir);
+            panic!(
+                "broker exited early ({status}) with INDRA_ALLOW_INSECURE_TEST_FLAGS=1: {stderr}"
+            );
+        }
+        if let Ok(Ok(res)) = tokio::time::timeout(
+            Duration::from_millis(400),
+            client
+                .get(format!("http://127.0.0.1:{api_port}/healthz"))
+                .send(),
+        )
+        .await
+        {
+            if res.status().is_success() {
+                ready = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let _ = child.kill().await;
+    let _ = std::fs::remove_dir_all(&data_dir);
+    let _ = std::fs::remove_dir_all(&cfg_dir);
+    assert!(
+        ready,
+        "broker must become healthy when INDRA_ALLOW_INSECURE_TEST_FLAGS=1"
+    );
+}

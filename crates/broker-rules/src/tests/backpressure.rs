@@ -1,39 +1,46 @@
 use super::*;
 
-struct MockInput {
-    policy: BackpressurePolicy,
-}
-
-#[async_trait]
-impl EventInput for MockInput {
-    async fn push(&self, _event: StreamEvent) -> Result<PushOutcome, RuleEngineError> {
-        match self.policy {
-            BackpressurePolicy::DropNewest => {
-                Ok(PushOutcome::Dropped(OverflowReason::DroppedNewest))
-            }
-            _ => Ok(PushOutcome::Enqueued),
-        }
-    }
-}
-
 fn test_event(topic: &str, payload: &'static [u8]) -> StreamEvent {
     StreamEvent::new(Topic::new(topic).unwrap(), Bytes::from_static(payload))
 }
 
 #[tokio::test]
 async fn test_event_input_mock() {
-    let input = MockInput {
-        policy: BackpressurePolicy::DropNewest,
-    };
-    let event = StreamEvent {
+    let engine = RuleEngine::new(1, BackpressurePolicy::DropNewest);
+    let input = engine.input();
+    let event1 = StreamEvent {
         topic: Topic::new("sensors/temp").unwrap(),
         payload: Bytes::from_static(b"{\"temp\": 23}"),
         timestamp_millis: 1700000000,
         client_id: Some("c1".to_string()),
     };
+    let event2 = StreamEvent {
+        topic: Topic::new("sensors/temp").unwrap(),
+        payload: Bytes::from_static(b"{\"temp\": 24}"),
+        timestamp_millis: 1700000001,
+        client_id: Some("c1".to_string()),
+    };
 
-    let outcome = input.push(event).await.unwrap();
-    assert_eq!(outcome, PushOutcome::Dropped(OverflowReason::DroppedNewest));
+    let outcome1 = EventInput::push(input.as_ref(), event1).await.unwrap();
+    assert_eq!(outcome1, PushOutcome::Enqueued);
+
+    let outcome2 = EventInput::push(input.as_ref(), event2).await.unwrap();
+    assert_eq!(
+        outcome2,
+        PushOutcome::Dropped(OverflowReason::DroppedNewest)
+    );
+
+    let drained = input.next_event().await.expect("first event drained");
+    assert_eq!(drained.payload, Bytes::from_static(b"{\"temp\": 23}"));
+
+    let event3 = StreamEvent {
+        topic: Topic::new("sensors/temp").unwrap(),
+        payload: Bytes::from_static(b"{\"temp\": 25}"),
+        timestamp_millis: 1700000002,
+        client_id: Some("c1".to_string()),
+    };
+    let outcome3 = EventInput::push(input.as_ref(), event3).await.unwrap();
+    assert_eq!(outcome3, PushOutcome::Enqueued);
 }
 
 #[tokio::test]

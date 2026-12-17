@@ -1201,17 +1201,133 @@ mod tests {
         assert!(SdkRedshiftTransport::new(&bad).is_err());
     }
 
-    #[test]
-    fn test_sdk_batch_splitting_respects_vendor_limit() {
+    #[tokio::test]
+    async fn test_sdk_batch_splitting_respects_vendor_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
         // Vendor `BatchExecuteStatement` `Sqls` max is 40: a 100-row
-        // sink batch must ride 40 + 40 + 20, never one call of 100.
+        // sink batch must ride 40 + 40 + 20 through `execute_batch`.
         assert_eq!(REDSHIFT_MAX_SQLS_PER_BATCH, 40);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let captured_batches: Arc<parking_lot::Mutex<Vec<Vec<String>>>> =
+            Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let batches_srv = Arc::clone(&captured_batches);
+
+        let server_task = tokio::spawn(async move {
+            let mut next_id = 0usize;
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let batches = Arc::clone(&batches_srv);
+                tokio::spawn(async move {
+                    loop {
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let header_end;
+                        loop {
+                            let n = match sock.read(&mut tmp).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => n,
+                            };
+                            buf.extend_from_slice(&tmp[..n]);
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = pos + 4;
+                                break;
+                            }
+                        }
+                        let headers_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                        let content_length = headers_str
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                if k.eq_ignore_ascii_case("content-length") {
+                                    v.trim().parse::<usize>().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                        while buf.len() < header_end + content_length {
+                            let n = match sock.read(&mut tmp).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => n,
+                            };
+                            buf.extend_from_slice(&tmp[..n]);
+                        }
+                        let body = &buf[header_end..header_end + content_length];
+                        let target = headers_str
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                if k.eq_ignore_ascii_case("x-amz-target") {
+                                    Some(v.trim().to_string())
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or_default();
+
+                        let resp_body = if target.contains("BatchExecuteStatement") {
+                            let parsed: serde_json::Value =
+                                serde_json::from_slice(body).expect("valid batch JSON");
+                            let sqls: Vec<String> = parsed["Sqls"]
+                                .as_array()
+                                .expect("Sqls array")
+                                .iter()
+                                .map(|v| v.as_str().expect("sql string").to_string())
+                                .collect();
+                            batches.lock().push(sqls);
+                            next_id += 1;
+                            format!(r#"{{"Id":"stmt-{next_id}"}}"#)
+                        } else if target.contains("DescribeStatement") {
+                            let parsed: serde_json::Value =
+                                serde_json::from_slice(body).expect("valid describe JSON");
+                            let id = parsed["Id"].as_str().unwrap_or("stmt-0");
+                            format!(r#"{{"Id":"{id}","Status":"FINISHED"}}"#)
+                        } else {
+                            "{}".to_string()
+                        };
+
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/x-amz-json-1.1\r\nContent-Length: {}\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        if sock.write_all(resp.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut config = test_config();
+        config.endpoint = Some(format!("http://{addr}"));
+        let transport = SdkRedshiftTransport::with_polling(&config, Duration::from_millis(1), 5)
+            .expect("sdk transport builds");
         let statements: Vec<String> = (0..100).map(|n| format!("SELECT {n}")).collect();
-        let chunks: Vec<&[String]> = statements.chunks(REDSHIFT_MAX_SQLS_PER_BATCH).collect();
-        assert_eq!(chunks.len(), 3);
-        assert_eq!(chunks[0].len(), 40);
-        assert_eq!(chunks[1].len(), 40);
-        assert_eq!(chunks[2].len(), 20);
+        let req = RedshiftBatchRequest {
+            database: "analytics".to_string(),
+            cluster_identifier: None,
+            workgroup_name: Some("iot-workgroup".to_string()),
+            db_user: None,
+            statements: statements.clone(),
+        };
+        transport
+            .execute_batch(&req)
+            .await
+            .expect("execute_batch succeeds");
+        server_task.abort();
+
+        let recorded = captured_batches.lock().clone();
+        let lengths: Vec<usize> = recorded.iter().map(Vec::len).collect();
+        assert_eq!(lengths, vec![40, 40, 20]);
+        let flattened: Vec<String> = recorded.into_iter().flatten().collect();
+        assert_eq!(flattened, statements);
     }
 
     #[tokio::test]

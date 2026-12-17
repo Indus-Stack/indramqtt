@@ -117,17 +117,17 @@ async fn mv02c_connector_settings_refused_at_create_and_update() {
     for (kind, body) in [
         (
             "mongodb",
-            json!({"name": "mv02c-set-mongo", "server": "127.0.0.1:9",
+            json!({"name": "mv02c-set-mongo", "server": "1.2.3.4:9",
                        "database": "db"}),
         ),
         (
             "couchbase",
-            json!({"name": "mv02c-set-cb", "server": "127.0.0.1:9",
+            json!({"name": "mv02c-set-cb", "server": "1.2.3.4:9",
                        "username": "u", "password": "p"}),
         ),
         (
             "elasticsearch",
-            json!({"name": "mv02c-set-es", "server": "127.0.0.1:9"}),
+            json!({"name": "mv02c-set-es", "server": "1.2.3.4:9"}),
         ),
     ] {
         for (field, value) in [
@@ -192,12 +192,12 @@ async fn mv02c_connector_create_refuses_missing_fields_through_the_broker() {
     for (kind, body, field) in [
         (
             "mongodb",
-            json!({"name": "mv02c-miss-mongo", "server": "127.0.0.1:9"}),
+            json!({"name": "mv02c-miss-mongo", "server": "1.2.3.4:9"}),
             "database",
         ),
         (
             "couchbase",
-            json!({"name": "mv02c-miss-couch", "server": "127.0.0.1:9"}),
+            json!({"name": "mv02c-miss-couch", "server": "1.2.3.4:9"}),
             "username",
         ),
         ("elasticsearch", json!({"name": "mv02c-miss-es"}), "server"),
@@ -226,6 +226,7 @@ async fn mv02c_probe_success_and_required_fields_through_the_broker() {
     let registry = Arc::new(ConfigRegistry::load(&dir).expect("fresh data dir loads defaults"));
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
 
     // MongoDB success needs the HELLO answer, not only a TCP port.
     let mongo_fake = Mv02cMongoFake::start().await;
@@ -444,6 +445,7 @@ async fn mv02c_probe_https_success_uses_tls() {
 
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("https://127.0.0.1:{port}");
     let (status, body) = server
         .post_auth(
@@ -534,7 +536,8 @@ async fn mv02c_probe_client_trusts_the_process_root_file() {
         tls.flush().is_ok()
     });
 
-    let client = crate::v5::rules::probe_http_client();
+    let client = crate::v5::rules::probe_http_client(&broker_config::SsrfConf::default())
+        .expect("probe http client");
     let target = format!("127.0.0.1:{port}");
     let result = crate::v5::rules::probe_http_root_with(&client, &target, true).await;
     assert!(
@@ -552,6 +555,7 @@ async fn mv02c_probe_client_trusts_the_process_root_file() {
 async fn probe_failures_report_documented_code() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     // Port 9 is closed, so each probe reaches its failure branch.
     // The connector registry accepts `http`; the action registry
     // (W3-01 catalogue) serves `webhook` for the same URL shape.
@@ -646,6 +650,7 @@ async fn connectors_probe_is_stateless_with_documented_shapes() {
     // publish and deliver never touch the probe path.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     // Valid probe: known kind with nothing to dial, so reachable by
     // validation alone. Must not create a connector: the list count is
     // unchanged afterwards and the probe id reads back 404.

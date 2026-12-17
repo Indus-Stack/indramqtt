@@ -37,11 +37,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::errors::ApiError;
 use crate::ApiState;
 
-/// Tenant ids this broker never manages (TM-02).
-/// Reason: the documented deny list keeps reserved names out of the
-/// namespace space, so internal scopes never collide with tenants.
-const DENY_NAMESPACES: [&str; 4] = ["global", "undefined", "null", "none"];
-
 /// Upper bound for explicitly managed namespaces (TM-02).
 /// Reason: one entry is one map header plus short strings, so 1024
 /// entries bound the table near tens of KiB while covering installs far
@@ -401,7 +396,7 @@ fn validate_ns_id(name: &str) -> Result<(), String> {
     if name.chars().any(|c| c.is_control()) {
         return Err(format!("field `ns` {name:?} must not hold control chars"));
     }
-    if DENY_NAMESPACES.contains(&name) {
+    if broker_config::is_reserved_tenant_namespace(name) {
         return Err(format!("namespace {name:?} is reserved"));
     }
     Ok(())
@@ -416,10 +411,37 @@ fn validate_ns_config(config: &serde_json::Value) -> Result<(), String> {
     let Some(map) = config.as_object() else {
         return Err("field `config` must be a JSON object".to_string());
     };
+    for key in map.keys() {
+        if key != "limits" {
+            return Err(format!(
+                "unknown namespace config key `{key}`: only `limits` is supported"
+            ));
+        }
+    }
     if let Some(limits) = map.get("limits") {
         parse_ns_limits(limits)?;
     }
     Ok(())
+}
+
+/// Strip exported tenant resource arrays (`connectors`, `actions`, `rules`)
+/// from a bulk-import namespace config document so `validate_ns_config`
+/// still rejects every unknown config key while export/import round-trips.
+fn strip_bulk_import_resources(config: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let Some(map) = config.as_object() else {
+        return Err("field `config` must be a JSON object".to_string());
+    };
+    let mut cleaned = serde_json::Map::new();
+    for (key, value) in map {
+        if matches!(key.as_str(), "connectors" | "actions" | "rules") {
+            if !value.is_array() {
+                return Err(format!("field `{key}` must be a JSON array"));
+            }
+            continue;
+        }
+        cleaned.insert(key.clone(), value.clone());
+    }
+    Ok(serde_json::Value::Object(cleaned))
 }
 
 /// External credential backend keys refused in per-tenant configs.
@@ -1365,14 +1387,18 @@ pub async fn bulk_import_ns_configs(State(state): State<ApiState>, body: bytes::
             return ApiError::BadRequest("the default namespace config is not managed".to_string())
                 .into_response();
         }
-        if let Err(message) = validate_ns_config(config) {
-            return ApiError::BadRequest(message).into_response();
-        }
         // The map import refuses the same external keys as the single
         // write path, before anything applies. A refused import stores
         // nothing, also on a dry run.
         if let Some(refusal) = refuse_external_login_key(config) {
             return refusal;
+        }
+        let cleaned = match strip_bulk_import_resources(config) {
+            Ok(cleaned) => cleaned,
+            Err(message) => return ApiError::BadRequest(message).into_response(),
+        };
+        if let Err(message) = validate_ns_config(&cleaned) {
+            return ApiError::BadRequest(message).into_response();
         }
     }
     if dry_run {
@@ -1392,7 +1418,11 @@ pub async fn bulk_import_ns_configs(State(state): State<ApiState>, body: bytes::
         .into_response();
     }
     for (ns, config) in &configs {
-        if let Err(message) = state.namespaces.upsert_config(ns, config.clone()) {
+        let cleaned = match strip_bulk_import_resources(config) {
+            Ok(cleaned) => cleaned,
+            Err(message) => return ApiError::BadRequest(message).into_response(),
+        };
+        if let Err(message) = state.namespaces.upsert_config(ns, cleaned) {
             return ApiError::BadRequest(message).into_response();
         }
         apply_ns_retained_cap(&state, ns, config);
@@ -1854,7 +1884,7 @@ mod mt_tests {
             })
         );
         // Config stores and reads back exactly what the operator sent.
-        let config = serde_json::json!({"session": {"max_sessions": 10}});
+        let config = serde_json::json!({"limits": {"max_sessions": 10}});
         let (status, body) = server
             .send(
                 "PUT",
@@ -1882,7 +1912,7 @@ mod mt_tests {
                 "POST",
                 "/api/v5/mt/bulk_import_configs",
                 Some(serde_json::json!([
-                    {"ns": "tm02-iso-c", "config": {"session": {"max_sessions": 3}}}
+                    {"ns": "tm02-iso-c", "config": {"limits": {"max_sessions": 3}}}
                 ])),
                 Some(&admin),
             )
@@ -1961,7 +1991,7 @@ mod mt_tests {
         let store = NamespaceStore::new();
         assert!(store.is_empty());
         assert!(store.create("default").is_err());
-        for denied in ["global", "undefined", "null", "none"] {
+        for denied in ["global", "undefined", "null", "none", "GLOBAL", "NULL"] {
             assert!(store.create(denied).is_err(), "{denied} stays reserved");
         }
         assert!(store.create(&"n".repeat(MAX_NS_ID_LEN + 1)).is_err());

@@ -36,8 +36,11 @@
 // (`MAX_AUTHZ_DECISIONS_PER_CLIENT`) keeps entries bounded and expiry
 // stays lazy (TTL bounds staleness once the authorize path consults it).
 
-use broker_config::{AuthzNodeCacheConf, ConfigRegistry};
+use broker_config::{parse_settings_duration_to_ms, AuthzNodeCacheConf, ConfigRegistry};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Why [`AuthzNodeCache::replace`] refused an update.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,32 +57,82 @@ pub enum AuthzCacheUpdateError {
 /// Management writes validate the candidate before swapping it into view;
 /// readers load the snapshot without taking a write lock. Publish and
 /// deliver never touch either.
+/// Cache key for node-wide publish/subscribe authorization decisions.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AuthzCacheKey {
+    pub tenant: String,
+    pub clientid: String,
+    pub username: Option<String>,
+    pub action: &'static str,
+    pub topic: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CacheEntry {
+    allowed: bool,
+    expires_at: Instant,
+    seq: u64,
+}
+
+#[derive(Debug, Default)]
+struct DecisionCacheInner {
+    entries: HashMap<AuthzCacheKey, CacheEntry>,
+    order: VecDeque<(AuthzCacheKey, u64)>,
+    next_seq: u64,
+}
+
+fn cache_ttl_ms(conf: &AuthzNodeCacheConf) -> u64 {
+    parse_settings_duration_to_ms(&conf.cache_ttl).unwrap_or(60_000)
+}
+
 pub struct AuthzNodeCache {
     current: arc_swap::ArcSwap<AuthzNodeCacheConf>,
     registry: parking_lot::RwLock<Option<Arc<ConfigRegistry>>>,
     save_lock: parking_lot::Mutex<()>,
+    enabled: AtomicBool,
+    max_count: AtomicUsize,
+    ttl_ms: AtomicU64,
+    decisions: parking_lot::RwLock<DecisionCacheInner>,
+    hits: AtomicU64,
+    misses: AtomicU64,
 }
 
 impl AuthzNodeCache {
     /// Default policy with no persistence hook.
     pub fn new() -> Self {
+        let conf = AuthzNodeCacheConf::default();
+        let ttl = cache_ttl_ms(&conf);
+        let enabled = conf.enable;
+        let max_count = conf.max_count;
         Self {
-            current: arc_swap::ArcSwap::from(Arc::new(AuthzNodeCacheConf::default())),
+            current: arc_swap::ArcSwap::from(Arc::new(conf)),
             registry: parking_lot::RwLock::new(None),
             save_lock: parking_lot::Mutex::new(()),
+            enabled: AtomicBool::new(enabled),
+            max_count: AtomicUsize::new(max_count),
+            ttl_ms: AtomicU64::new(ttl),
+            decisions: parking_lot::RwLock::new(DecisionCacheInner::default()),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
         }
+    }
+
+    fn apply_policy_atomics(&self, conf: &AuthzNodeCacheConf) {
+        self.enabled.store(conf.enable, Ordering::Release);
+        self.max_count.store(conf.max_count, Ordering::Release);
+        self.ttl_ms.store(cache_ttl_ms(conf), Ordering::Release);
     }
 
     /// Seed from a validated config root. Memory-only.
     pub fn from_conf(conf: &AuthzNodeCacheConf) -> Self {
         let store = Self::new();
         store.current.store(Arc::new(conf.clone()));
+        store.apply_policy_atomics(conf);
         store
     }
 
     /// Seed from the registry's current snapshot and persist every later
-    /// mutation back through it. Kernel boot path; defaults yield today's
-    /// behaviour (caching enabled, 50 000 entries, 60 s TTL).
+    /// mutation back through it.
     pub fn from_registry(registry: &Arc<ConfigRegistry>) -> Self {
         let store = Self::from_conf(&registry.snapshot().authz_node_cache);
         *store.registry.write() = Some(Arc::clone(registry));
@@ -87,15 +140,16 @@ impl AuthzNodeCache {
     }
 
     /// Attach the registry and replace the current contents with its
-    /// snapshot, in place on the same instance.
+    /// snapshot, in place on the same instance, clearing cached verdicts.
     pub fn seed_from_registry(&self, registry: &Arc<ConfigRegistry>) {
-        self.current
-            .store(Arc::new(registry.snapshot().authz_node_cache.clone()));
+        let conf = registry.snapshot().authz_node_cache.clone();
+        self.current.store(Arc::new(conf.clone()));
+        self.apply_policy_atomics(&conf);
+        self.clear();
         *self.registry.write() = Some(Arc::clone(registry));
     }
 
     /// Lock-free snapshot for readers: one `Arc` load, no write lock.
-    /// Publish and deliver never call this.
     pub fn snapshot(&self) -> Arc<AuthzNodeCacheConf> {
         self.current.load_full()
     }
@@ -105,28 +159,158 @@ impl AuthzNodeCache {
         (*self.current.load_full()).clone()
     }
 
-    /// Whether verdicts are cached on this node. Consulted on the
-    /// management plane only (the authorize path keeps its current
-    /// behaviour until a BENCH'd hot-path task wires the consult).
+    /// Whether verdicts are cached on this node.
     pub fn is_enabled(&self) -> bool {
-        self.current.load().enable
+        self.enabled.load(Ordering::Acquire)
     }
 
     /// Current entry cap.
     pub fn max_count(&self) -> usize {
-        self.current.load().max_count
+        self.max_count.load(Ordering::Acquire)
+    }
+
+    /// Number of cached authorization decisions.
+    pub fn len(&self) -> usize {
+        self.decisions.read().entries.len()
+    }
+
+    /// True when no authorization decisions are cached.
+    pub fn is_empty(&self) -> bool {
+        self.decisions.read().entries.is_empty()
+    }
+
+    /// Cumulative cache hits.
+    pub fn hits(&self) -> u64 {
+        self.hits.load(Ordering::Relaxed)
+    }
+
+    /// Cumulative cache misses.
+    pub fn misses(&self) -> u64 {
+        self.misses.load(Ordering::Relaxed)
+    }
+
+    /// Look up a cached publish/subscribe authorization decision.
+    pub fn lookup(
+        &self,
+        tenant: &str,
+        clientid: &str,
+        username: Option<&str>,
+        action: &'static str,
+        topic: &str,
+    ) -> Option<bool> {
+        if !self.enabled.load(Ordering::Acquire) {
+            return None;
+        }
+        let key = AuthzCacheKey {
+            tenant: tenant.to_string(),
+            clientid: clientid.to_string(),
+            username: username.map(str::to_string),
+            action,
+            topic: topic.to_string(),
+        };
+        let now = Instant::now();
+        let expired = {
+            let inner = self.decisions.read();
+            if inner.entries.is_empty() {
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            match inner.entries.get(&key) {
+                Some(entry) if now < entry.expires_at => {
+                    self.hits.fetch_add(1, Ordering::Relaxed);
+                    return Some(entry.allowed);
+                }
+                Some(_) => true,
+                None => {
+                    self.misses.fetch_add(1, Ordering::Relaxed);
+                    return None;
+                }
+            }
+        };
+        if expired {
+            let mut inner = self.decisions.write();
+            if inner
+                .entries
+                .get(&key)
+                .is_some_and(|entry| Instant::now() >= entry.expires_at)
+            {
+                inner.entries.remove(&key);
+            }
+        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+
+    /// Insert or refresh one authorization decision, evicting oldest entries
+    /// whenever the cache would exceed `max_count`.
+    pub fn insert(
+        &self,
+        tenant: &str,
+        clientid: &str,
+        username: Option<&str>,
+        action: &'static str,
+        topic: &str,
+        allowed: bool,
+    ) {
+        if !self.enabled.load(Ordering::Acquire) {
+            return;
+        }
+        let cap = self.max_count.load(Ordering::Acquire);
+        if cap == 0 {
+            return;
+        }
+        let ttl = Duration::from_millis(self.ttl_ms.load(Ordering::Acquire));
+        let expires_at = Instant::now() + ttl;
+        let key = AuthzCacheKey {
+            tenant: tenant.to_string(),
+            clientid: clientid.to_string(),
+            username: username.map(str::to_string),
+            action,
+            topic: topic.to_string(),
+        };
+        let mut inner = self.decisions.write();
+        let seq = inner.next_seq;
+        inner.next_seq = inner.next_seq.wrapping_add(1);
+        inner.entries.insert(
+            key.clone(),
+            CacheEntry {
+                allowed,
+                expires_at,
+                seq,
+            },
+        );
+        inner.order.push_back((key, seq));
+        while inner.entries.len() > cap {
+            let Some((old_key, old_seq)) = inner.order.pop_front() else {
+                break;
+            };
+            if inner
+                .entries
+                .get(&old_key)
+                .is_some_and(|entry| entry.seq == old_seq)
+            {
+                inner.entries.remove(&old_key);
+            }
+        }
+        if inner.order.len() > cap.saturating_mul(2).max(16) {
+            let inner_ref = &mut *inner;
+            let entries = &inner_ref.entries;
+            inner_ref
+                .order
+                .retain(|(k, s)| entries.get(k).is_some_and(|entry| entry.seq == *s));
+        }
+    }
+
+    /// Evict every cached authorization decision on this node.
+    pub fn clear(&self) {
+        let mut inner = self.decisions.write();
+        inner.entries.clear();
+        inner.order.clear();
     }
 
     /// Replace the stored policy with a full-replacement candidate.
-    ///
-    /// Validate-all-before-apply: the candidate is validated before it
-    /// can become visible, so invalid state is never observable. On
-    /// success the snapshot, the persisted registry and any future
-    /// consults all move together; the in-memory swap precedes the
-    /// atomic save (mirroring the sibling settings stores), so a save
-    /// failure surfaces as [`AuthzCacheUpdateError::Persist`] while the
-    /// validated value stays. Management-plane only: one short swap per
-    /// request; publish and deliver never touch this store.
+    /// Rejects `max_count == 0` or `max_count > 100_000` without clamping,
+    /// and invalidates cached decisions on apply.
     pub fn replace(
         &self,
         next: AuthzNodeCacheConf,
@@ -135,6 +319,8 @@ impl AuthzNodeCache {
             .map_err(|e| AuthzCacheUpdateError::Invalid(e.to_string()))?;
         let _guard = self.save_lock.lock();
         self.current.store(Arc::new(next.clone()));
+        self.apply_policy_atomics(&next);
+        self.clear();
         if let Some(registry) = self.registry.read().clone() {
             registry
                 .commit_authz_node_cache(next.clone())
@@ -237,5 +423,58 @@ mod tests {
         let restarted = AuthzNodeCache::from_registry(&reloaded);
         assert_eq!(restarted.get(), next);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn decision_cache_respects_key_isolation_ttl_eviction_and_max_bound() {
+        let store = AuthzNodeCache::new();
+        // Reject max_count == 0 and max_count == 100_001 without clamping.
+        let mut over_cap = store.get();
+        over_cap.max_count = 100_001;
+        assert!(matches!(
+            store.replace(over_cap),
+            Err(AuthzCacheUpdateError::Invalid(_))
+        ));
+
+        // Tight cap = 2, short TTL = 40ms.
+        let mut policy = store.get();
+        policy.enable = true;
+        policy.max_count = 2;
+        policy.cache_ttl = "40ms".to_string();
+        store.replace(policy).expect("valid tight policy");
+
+        store.insert("t1", "c1", Some("u1"), "publish", "a/1", true);
+        store.insert("t1", "c1", Some("u1"), "subscribe", "a/1", false);
+        assert_eq!(store.len(), 2);
+        assert_eq!(
+            store.lookup("t1", "c1", Some("u1"), "publish", "a/1"),
+            Some(true)
+        );
+        assert_eq!(
+            store.lookup("t1", "c1", Some("u1"), "subscribe", "a/1"),
+            Some(false)
+        );
+        // Different tenant, clientid, username, or topic does not collide.
+        assert_eq!(store.lookup("t2", "c1", Some("u1"), "publish", "a/1"), None);
+        assert_eq!(store.lookup("t1", "c2", Some("u1"), "publish", "a/1"), None);
+        assert_eq!(store.lookup("t1", "c1", Some("u2"), "publish", "a/1"), None);
+        assert_eq!(store.lookup("t1", "c1", None, "publish", "a/1"), None);
+
+        // Third entry evicts oldest (`publish` `a/1`).
+        store.insert("t1", "c1", Some("u1"), "publish", "a/2", true);
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.lookup("t1", "c1", Some("u1"), "publish", "a/1"), None);
+        assert_eq!(
+            store.lookup("t1", "c1", Some("u1"), "publish", "a/2"),
+            Some(true)
+        );
+
+        // TTL expires entries.
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(store.lookup("t1", "c1", Some("u1"), "publish", "a/2"), None);
+        assert_eq!(
+            store.lookup("t1", "c1", Some("u1"), "subscribe", "a/1"),
+            None
+        );
     }
 }

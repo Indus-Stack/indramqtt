@@ -198,9 +198,12 @@ fn render_line_at(
 struct InfluxDbSinkInner {
     config: InfluxDbSinkConfig,
     client: reqwest::Client,
+    ssrf: broker_config::SsrfConf,
+    probe_client: reqwest::Client,
     buffer: parking_lot::Mutex<BatchQueue<InfluxRow>>,
     backoff: parking_lot::Mutex<BackoffState>,
     sent_batches: AtomicU64,
+    health: parking_lot::Mutex<Option<crate::SinkHealth>>,
     /// Last emitted timestamp in the configured precision. InfluxDB
     /// overwrites points that share measurement, tag set, field key and
     /// timestamp, so rapid writes at coarse precisions (e.g. ms) would
@@ -217,14 +220,45 @@ pub struct InfluxDbSink {
 
 impl InfluxDbSink {
     pub fn new(config: InfluxDbSinkConfig, client: reqwest::Client) -> Result<Self> {
+        Self::with_client_and_ssrf(config, client, broker_config::SsrfConf::default())
+    }
+
+    /// Construct an InfluxDB sink with an SSRF-guarded HTTP client.
+    pub fn new_with_ssrf(
+        config: InfluxDbSinkConfig,
+        ssrf: &broker_config::SsrfConf,
+    ) -> Result<Self> {
+        let client = crate::http_ssrf::build_http_client(ssrf, Some(config.request_timeout()))
+            .map_err(|err| ConnectorError::Connection(format!("influxdb client error: {err}")))?;
+        Self::with_client_and_ssrf(config, client, ssrf.clone())
+    }
+
+    /// Construct an InfluxDB sink with an explicit HTTP client and SSRF policy.
+    pub fn with_client_and_ssrf(
+        config: InfluxDbSinkConfig,
+        client: reqwest::Client,
+        ssrf: broker_config::SsrfConf,
+    ) -> Result<Self> {
         config.validate()?;
         let linger = Duration::from_millis(config.batch_timeout_ms);
+        let probe_client =
+            crate::http_ssrf::build_webhook_http_client(&ssrf, Some(config.request_timeout()))
+                .map_err(|err| {
+                    ConnectorError::Connection(format!("influxdb probe client error: {err}"))
+                })?;
+
         let inner = Arc::new(InfluxDbSinkInner {
             buffer: parking_lot::Mutex::new(BatchQueue::new(config.batch_size, linger)),
             config,
             client,
+            ssrf,
+            probe_client,
             backoff: parking_lot::Mutex::new(BackoffState::default()),
             sent_batches: AtomicU64::new(0),
+            health: parking_lot::Mutex::new(Some(crate::SinkHealth {
+                healthy: false,
+                reason: Some("health check pending".to_string()),
+            })),
             last_timestamp: AtomicI64::new(0),
         });
         // A stale partial batch must flush without a new publish.
@@ -324,6 +358,10 @@ impl InfluxDbSinkInner {
         self.backoff.lock().check()?;
         let (rows, oldest) = self.buffer.lock().take_batch();
         if rows.is_empty() {
+            *self.health.lock() = Some(crate::SinkHealth {
+                healthy: true,
+                reason: None,
+            });
             return Ok(());
         }
         let mut guard = crate::BatchGuard::new(rows, {
@@ -337,9 +375,20 @@ impl InfluxDbSinkInner {
             body.push_str(&row.line);
             body.push('\n');
         }
+        let write_url = self.write_url();
+        if let Err(reason) = crate::http_ssrf::validate_http_url(&write_url, &self.ssrf) {
+            self.backoff.lock().failure();
+            *self.health.lock() = Some(crate::SinkHealth {
+                healthy: false,
+                reason: Some("influxdb write failed: SSRF refusal".to_string()),
+            });
+            return Err(ConnectorError::Connection(format!(
+                "influxdb write failed: {reason}"
+            )));
+        }
         let response = match self
             .client
-            .post(self.write_url())
+            .post(write_url)
             .query(&[
                 ("org", self.config.org.as_str()),
                 ("bucket", self.config.bucket.as_str()),
@@ -355,6 +404,10 @@ impl InfluxDbSinkInner {
             Ok(res) => res,
             Err(e) => {
                 self.backoff.lock().failure();
+                *self.health.lock() = Some(crate::SinkHealth {
+                    healthy: false,
+                    reason: Some("influxdb write failed".to_string()),
+                });
                 return Err(ConnectorError::Connection(format!(
                     "influxdb write failed: {e}"
                 )));
@@ -362,15 +415,31 @@ impl InfluxDbSinkInner {
         };
         if !response.status().is_success() {
             self.backoff.lock().failure();
-            return Err(ConnectorError::Dispatch(format!(
-                "influxdb {} answered {}",
-                self.config.endpoint,
-                response.status()
-            )));
+            let reason = match response.status().as_u16() {
+                401 | 403 => format!(
+                    "influxdb authentication failed: {} answered {}",
+                    self.config.endpoint,
+                    response.status()
+                ),
+                _ => format!(
+                    "influxdb {} answered {}",
+                    self.config.endpoint,
+                    response.status()
+                ),
+            };
+            *self.health.lock() = Some(crate::SinkHealth {
+                healthy: false,
+                reason: Some(reason.clone()),
+            });
+            return Err(ConnectorError::Dispatch(reason));
         }
         guard.complete();
         self.backoff.lock().success();
         self.sent_batches.fetch_add(1, Ordering::Relaxed);
+        *self.health.lock() = Some(crate::SinkHealth {
+            healthy: true,
+            reason: None,
+        });
         Ok(())
     }
 
@@ -407,6 +476,25 @@ impl InfluxDbSinkInner {
         }
         Ok(queue.push(InfluxRow { line }))
     }
+
+    /// Run one authenticated health check against the live InfluxDB target.
+    async fn probe(&self) -> std::result::Result<(), String> {
+        let result = probe_influxdb_with_client(
+            &self.config.endpoint,
+            &self.config.org,
+            &self.config.bucket,
+            &self.config.token,
+            &self.config.precision,
+            &self.ssrf,
+            &self.probe_client,
+        )
+        .await;
+        *self.health.lock() = Some(crate::SinkHealth {
+            healthy: result.is_ok(),
+            reason: result.as_ref().err().cloned(),
+        });
+        result
+    }
 }
 
 #[async_trait]
@@ -424,6 +512,14 @@ impl Sink for InfluxDbSink {
 
     fn pending_rows(&self) -> usize {
         self.inner.buffer.lock().len()
+    }
+
+    async fn probe(&self) -> std::result::Result<(), String> {
+        self.inner.probe().await
+    }
+
+    fn health(&self) -> Option<crate::SinkHealth> {
+        self.inner.health.lock().clone()
     }
 
     fn kind(&self) -> &'static str {
@@ -454,6 +550,196 @@ impl super::Connector for InfluxDbConnector {
     fn kind(&self) -> &'static str {
         self.sink.kind()
     }
+}
+
+/// Probe InfluxDB health with a pre-built HTTP client: POST an empty write
+/// to `{endpoint}/api/v2/write` with `Authorization: Token {token}` and
+/// `Content-Type: text/plain`. SSRF-validated, no redirects. Returns
+/// `Ok(())` on 2xx; on 401/403 the reason mentions the status and
+/// "authentication failed"; any other non-2xx, redirect refusal, SSRF
+/// refusal, or transport error fails with a reason string.
+pub async fn probe_influxdb_with_client(
+    endpoint: &str,
+    org: &str,
+    bucket: &str,
+    token: &str,
+    precision: &str,
+    ssrf: &broker_config::SsrfConf,
+    client: &reqwest::Client,
+) -> std::result::Result<(), String> {
+    // Resolve secret refs before URL normalization.
+    let endpoint = crate::resolve_field_secret(endpoint);
+    let org = crate::resolve_field_secret(org);
+    let bucket = crate::resolve_field_secret(bucket);
+    let token = crate::resolve_field_secret(token);
+    if endpoint.trim().is_empty() {
+        return Err("influxdb endpoint is empty".to_string());
+    }
+    // Normalize schemeless endpoints to http://.
+    let endpoint = if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
+        endpoint.to_string()
+    } else {
+        format!("http://{endpoint}")
+    };
+    let url = format!("{}/api/v2/write", endpoint.trim_end_matches('/'));
+    if let Err(reason) = crate::http_ssrf::validate_http_url(&url, ssrf) {
+        return Err(format!("influxdb probe SSRF refused: {reason}"));
+    }
+    let precision = if precision.is_empty() {
+        "ms"
+    } else {
+        precision
+    };
+    let response = client
+        .post(&url)
+        .query(&[
+            ("org", org),
+            ("bucket", bucket),
+            ("precision", precision.to_string()),
+        ])
+        .header("Authorization", format!("Token {token}"))
+        .header(reqwest::header::CONTENT_TYPE, "text/plain")
+        .body("")
+        .send()
+        .await
+        .map_err(|error| format!("influxdb probe failed: {error}"))?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return Err(format!(
+            "influxdb authentication failed: {} answered {}",
+            endpoint, status
+        ));
+    }
+    if (300..400).contains(&status.as_u16()) {
+        return Err(format!(
+            "influxdb probe refused redirect status {}",
+            status.as_u16()
+        ));
+    }
+    Err(format!(
+        "influxdb probe {} answered non-success",
+        status.as_u16()
+    ))
+}
+
+/// Probe InfluxDB health: POST an empty write to `{endpoint}/api/v2/write`
+/// with `Authorization: Token {token}` and `Content-Type: text/plain`.
+/// SSRF-validated, no redirects. Returns `Ok(())` on 2xx; on 401/403 the
+/// reason mentions the status and "authentication failed"; any other
+/// non-2xx, redirect refusal, SSRF refusal, or transport error fails with
+/// a reason string.
+pub async fn probe_influxdb(
+    endpoint: &str,
+    org: &str,
+    bucket: &str,
+    token: &str,
+    precision: &str,
+    ssrf: &broker_config::SsrfConf,
+) -> std::result::Result<(), String> {
+    let client = crate::http_ssrf::build_probe_http_client(ssrf)
+        .map_err(|error| format!("influxdb probe client error: {error}"))?;
+    probe_influxdb_with_client(endpoint, org, bucket, token, precision, ssrf, &client).await
+}
+
+/// Probe InfluxDB health from a connector document: reads `endpoint`,
+/// `url`, `server`, `bucket`, `org`, `token`, `precision` and optional
+/// `request_timeout_ms` from the top level or the `parameters` object,
+/// then runs an authenticated probe.
+pub async fn probe_influxdb_doc(
+    body: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
+) -> std::result::Result<(), String> {
+    let raw_endpoint = probe_influxdb_doc_field(body, &["endpoint", "url", "server"])
+        .ok_or_else(|| "influxdb endpoint is empty".to_string())?;
+    let resolved_endpoint = crate::resolve_field_secret(&raw_endpoint);
+    if resolved_endpoint.trim().is_empty() {
+        return Err("influxdb endpoint is empty".to_string());
+    }
+
+    let use_tls = probe_influxdb_doc_tls_enabled(body);
+    let normalized_endpoint = if resolved_endpoint.contains("://") {
+        resolved_endpoint
+    } else if use_tls {
+        format!("https://{resolved_endpoint}")
+    } else {
+        format!("http://{resolved_endpoint}")
+    };
+    let endpoint = normalized_endpoint.trim_end_matches('/').to_string();
+
+    let org = probe_influxdb_doc_field(body, &["org"]).unwrap_or_default();
+    let bucket = probe_influxdb_doc_field(body, &["bucket"]).unwrap_or_default();
+    let token = probe_influxdb_doc_field(body, &["token"])
+        .map(|t| crate::resolve_field_secret(&t))
+        .unwrap_or_default();
+
+    let precision_raw =
+        probe_influxdb_doc_field(body, &["precision"]).unwrap_or_else(|| "ms".to_string());
+    let precision = if ALLOWED_PRECISIONS.contains(&precision_raw.as_str()) {
+        precision_raw
+    } else {
+        "ms".to_string()
+    };
+
+    let timeout_ms = body
+        .get("request_timeout_ms")
+        .or_else(|| {
+            body.get("parameters")
+                .and_then(|p| p.get("request_timeout_ms"))
+        })
+        .and_then(|v| v.as_u64())
+        .filter(|&ms| ms > 0)
+        .unwrap_or(10_000);
+    let client =
+        crate::http_ssrf::build_webhook_http_client(ssrf, Some(Duration::from_millis(timeout_ms)))
+            .map_err(|error| format!("influxdb probe client error: {error}"))?;
+    probe_influxdb_with_client(&endpoint, &org, &bucket, &token, &precision, ssrf, &client).await
+}
+
+fn probe_influxdb_doc_tls_enabled(body: &serde_json::Value) -> bool {
+    let check = |obj: &serde_json::Value| {
+        obj.get("ssl")
+            .and_then(|s| s.get("enable"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+            || obj
+                .get("tls")
+                .and_then(|s| s.get("enable"))
+                .and_then(|v| v.as_bool())
+                == Some(true)
+    };
+    check(body) || body.get("parameters").is_some_and(check)
+}
+
+/// Probe InfluxDB health from a connector document, bounded by `timeout`.
+/// Returns `Err` with a timeout message when the probe does not complete
+/// within `timeout`.
+pub async fn probe_influxdb_doc_bounded(
+    body: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    tokio::time::timeout(timeout, probe_influxdb_doc(body, ssrf))
+        .await
+        .map_err(|_| format!("influxdb probe timed out after {}s", timeout.as_secs()))?
+}
+
+/// Read one probe field from the top level, then from the reference
+/// `parameters` object.
+fn probe_influxdb_doc_field(body: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    let read = |source: &serde_json::Value| {
+        keys.iter().find_map(|key| {
+            source
+                .get(*key)
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+        })
+    };
+    read(body).or_else(|| body.get("parameters").and_then(read))
 }
 
 #[cfg(test)]
@@ -639,13 +925,21 @@ mod tests {
         port
     }
 
+    fn loopback_ssrf() -> broker_config::SsrfConf {
+        broker_config::SsrfConf {
+            allow_cidrs: vec!["127.0.0.1/32".to_string()],
+            ..broker_config::SsrfConf::default()
+        }
+    }
+
     #[tokio::test]
     async fn test_batch_posts_line_protocol() {
         let captured = Arc::new(Captured::default());
         let port = serve_captured(captured.clone()).await;
         let mut config = test_config(&format!("http://127.0.0.1:{port}"));
         config.batch_size = 2;
-        let sink = InfluxDbSink::new(config, test_client()).unwrap();
+        let sink =
+            InfluxDbSink::with_client_and_ssrf(config, test_client(), loopback_ssrf()).unwrap();
 
         sink.send(
             &Topic::new("sensors/t1").unwrap(),
@@ -692,7 +986,8 @@ mod tests {
         let port = serve_captured(captured.clone()).await;
         let mut config = test_config(&format!("http://127.0.0.1:{port}"));
         config.batch_size = 10;
-        let sink = InfluxDbSink::new(config, test_client()).unwrap();
+        let sink =
+            InfluxDbSink::with_client_and_ssrf(config, test_client(), loopback_ssrf()).unwrap();
 
         sink.send(
             &Topic::new("sensors/t1").unwrap(),
@@ -721,7 +1016,9 @@ mod tests {
         let mut config = test_config(&format!("http://127.0.0.1:{port}"));
         config.batch_size = 1;
         config.measurement_template = "a\nb\rc,d e".to_string();
-        let sink = Arc::new(InfluxDbSink::new(config, test_client()).unwrap());
+        let sink = Arc::new(
+            InfluxDbSink::with_client_and_ssrf(config, test_client(), loopback_ssrf()).unwrap(),
+        );
         let manager = ConnectorManager::new();
         manager.register("sb27-influx", sink.clone());
 
@@ -755,7 +1052,9 @@ mod tests {
         let port = serve_captured(captured.clone()).await;
         let mut config = test_config(&format!("http://127.0.0.1:{port}"));
         config.batch_size = 1;
-        let sink = Arc::new(InfluxDbSink::new(config, test_client()).unwrap());
+        let sink = Arc::new(
+            InfluxDbSink::with_client_and_ssrf(config, test_client(), loopback_ssrf()).unwrap(),
+        );
         assert_eq!(sink.kind(), "influxdb");
         let manager = ConnectorManager::new();
         manager.register("qual-influx", sink.clone());
@@ -1115,5 +1414,165 @@ mod tests {
             Err(e) => eprintln!("qual cleanup FAILED for {measurement} (tolerated): {e}"),
         }
         eprintln!("qual done: rows={POINTS} measurement={measurement} cleaned measurement");
+    }
+
+    #[tokio::test]
+    async fn probe_influxdb_healthy_on_2xx() {
+        let captured = Arc::new(Captured::default());
+        *captured.status.lock().unwrap() = 204u16;
+        let port = serve_captured(captured.clone()).await;
+        let ssrf = loopback_ssrf();
+        let result = probe_influxdb(
+            &format!("http://127.0.0.1:{port}"),
+            "indra",
+            "mqtt",
+            "secret",
+            "ms",
+            &ssrf,
+        )
+        .await;
+        assert!(result.is_ok(), "expected healthy probe, got {result:?}");
+        assert_eq!(captured.auth.lock().unwrap().as_str(), "Token secret");
+        let query = captured.query.lock().unwrap().clone();
+        assert!(query.contains("org=indra"));
+        assert!(query.contains("bucket=mqtt"));
+        assert!(query.contains("precision=ms"));
+        assert_eq!(captured.body.lock().unwrap().as_str(), "");
+    }
+
+    #[tokio::test]
+    async fn probe_influxdb_unhealthy_on_401() {
+        let captured = Arc::new(Captured::default());
+        *captured.status.lock().unwrap() = 401u16;
+        let port = serve_captured(captured.clone()).await;
+        let ssrf = loopback_ssrf();
+        let result = probe_influxdb(
+            &format!("http://127.0.0.1:{port}"),
+            "indra",
+            "mqtt",
+            "bad-token",
+            "ms",
+            &ssrf,
+        )
+        .await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.contains("401"), "unexpected error: {err}");
+        assert!(
+            err.contains("authentication failed"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_influxdb_unhealthy_on_403() {
+        let captured = Arc::new(Captured::default());
+        *captured.status.lock().unwrap() = 403u16;
+        let port = serve_captured(captured.clone()).await;
+        let ssrf = loopback_ssrf();
+        let result = probe_influxdb(
+            &format!("http://127.0.0.1:{port}"),
+            "indra",
+            "mqtt",
+            "secret",
+            "ms",
+            &ssrf,
+        )
+        .await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.contains("403"), "unexpected error: {err}");
+        assert!(
+            err.contains("authentication failed"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_influxdb_refuses_redirect() {
+        let captured = Arc::new(Captured::default());
+        *captured.status.lock().unwrap() = 302u16;
+        let port = serve_captured(captured.clone()).await;
+        let ssrf = loopback_ssrf();
+        let result = probe_influxdb(
+            &format!("http://127.0.0.1:{port}"),
+            "indra",
+            "mqtt",
+            "secret",
+            "ms",
+            &ssrf,
+        )
+        .await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.contains("302"), "unexpected error: {err}");
+        assert!(err.contains("redirect"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn probe_influxdb_refuses_ssrf_denied_host() {
+        let ssrf = broker_config::SsrfConf {
+            deny_hosts: vec!["evil.example.com".to_string()],
+            ..broker_config::SsrfConf::default()
+        };
+        let result = probe_influxdb(
+            "http://evil.example.com:8086",
+            "indra",
+            "mqtt",
+            "secret",
+            "ms",
+            &ssrf,
+        )
+        .await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.contains("SSRF"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn probe_influxdb_empty_endpoint_fails_closed() {
+        let ssrf = loopback_ssrf();
+        let result = probe_influxdb("", "indra", "mqtt", "secret", "ms", &ssrf).await;
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.contains("empty"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn probe_influxdb_defaults_precision_to_ms() {
+        let captured = Arc::new(Captured::default());
+        *captured.status.lock().unwrap() = 204u16;
+        let port = serve_captured(captured.clone()).await;
+        let ssrf = loopback_ssrf();
+        let result = probe_influxdb(
+            &format!("http://127.0.0.1:{port}"),
+            "indra",
+            "mqtt",
+            "secret",
+            "",
+            &ssrf,
+        )
+        .await;
+        assert!(result.is_ok(), "expected healthy probe, got {result:?}");
+        let query = captured.query.lock().unwrap().clone();
+        assert!(query.contains("precision=ms"), "unexpected query: {query}");
+    }
+
+    #[tokio::test]
+    async fn probe_influxdb_normalizes_schemeless_endpoint() {
+        let captured = Arc::new(Captured::default());
+        *captured.status.lock().unwrap() = 204u16;
+        let port = serve_captured(captured.clone()).await;
+        let ssrf = loopback_ssrf();
+        let result = probe_influxdb(
+            &format!("127.0.0.1:{port}"),
+            "indra",
+            "mqtt",
+            "secret",
+            "ms",
+            &ssrf,
+        )
+        .await;
+        assert!(result.is_ok(), "expected healthy probe, got {result:?}");
     }
 }

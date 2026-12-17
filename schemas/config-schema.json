@@ -1,620 +1,506 @@
 {
-  "$id": "https://indramqtt.com/schemas/config-schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://indramqtt.com/schemas/config-schema.json",
+  "title": "IndraMQTT broker configuration",
   "description": "Typed schema for the IndraMQTT broker file configuration. Generated from the single source of truth in broker-config; do not edit by hand.",
+  "type": "object",
   "properties": {
-    "auth": {
+    "node": {
+      "type": "object",
       "properties": {
-        "allow_anonymous": {
-          "default": false,
-          "description": "Whether anonymous connections are accepted while no users are configured.",
-          "type": "boolean"
+        "id": {
+          "type": "string",
+          "default": "indra-node-1",
+          "description": "Unique identifier for this broker node within the cluster."
         },
-        "enabled": {
-          "default": true,
-          "description": "Whether authentication checks apply to client connects.",
-          "type": "boolean"
+        "data_dir": {
+          "type": "string",
+          "default": "./data",
+          "description": "Directory holding kernel persistent state (state.toml). Created on boot when missing."
         },
-        "password_hash": {
-          "default": "sha256",
-          "description": "Password hashing algorithm for stored credentials.",
-          "enum": [
-            "sha256",
-            "bcrypt"
-          ],
-          "type": "string"
-        },
-        "superusers": {
-          "default": [
-            "admin",
-            "root"
-          ],
-          "description": "Superuser usernames bypassing ACL rules.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
+        "brokerlink_bind": {
+          "type": "string",
+          "default": "127.0.0.1:18883",
+          "description": "Deprecated. Ignored. The kernel serves clients directly."
         }
-      },
-      "type": "object"
-    },
-    "cluster": {
-      "properties": {
-        "bind": {
-          "default": "127.0.0.1:19883",
-          "description": "Cluster SWIM UDP bind address for peer discovery and membership.",
-          "type": "string"
-        },
-        "enabled": {
-          "default": false,
-          "description": "Refused clustering switch. The broker fails boot when true.",
-          "type": "boolean"
-        },
-        "gossip_bind": {
-          "default": "0.0.0.0:7946",
-          "description": "Accepted gossip bind. The broker stores it. It binds clustering from --cluster-bind only.",
-          "type": "string"
-        },
-        "quic_bind": {
-          "default": "0.0.0.0:9092",
-          "description": "Accepted data plane bind. The broker stores it. It binds clustering from --cluster-bind only.",
-          "type": "string"
-        },
-        "seed_nodes": {
-          "default": [],
-          "description": "Refused seed list. The broker fails boot when not empty.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object"
-    },
-    "dbauth": {
-      "properties": {
-        "cache_size": {
-          "default": 1024,
-          "description": "Cached database verdicts per source; 0 disables the cache.",
-          "maximum": 100000,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "cache_ttl_secs": {
-          "default": 60,
-          "description": "Seconds a cached database verdict stays valid.",
-          "maximum": 3600,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "connect_timeout_ms": {
-          "default": 3000,
-          "description": "Timeout for connecting to an authentication database in milliseconds.",
-          "maximum": 60000,
-          "minimum": 100,
-          "type": "integer"
-        },
-        "mongodb_url": {
-          "default": "",
-          "description": "MongoDB URL for database authentication.",
-          "type": "string"
-        },
-        "mysql_url": {
-          "default": "",
-          "description": "MySQL URL for database authentication.",
-          "type": "string"
-        },
-        "pool_size": {
-          "default": 8,
-          "description": "Connections kept per authentication database.",
-          "maximum": 32,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "postgres_url": {
-          "default": "",
-          "description": "PostgreSQL URL for database authentication.",
-          "type": "string"
-        },
-        "read_timeout_ms": {
-          "default": 3000,
-          "description": "Timeout for one authentication lookup in milliseconds.",
-          "maximum": 60000,
-          "minimum": 100,
-          "type": "integer"
-        },
-        "redis_url": {
-          "default": "",
-          "description": "Redis URL for database authentication.",
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "delayed": {
-      "properties": {
-        "max_secs": {
-          "default": 86400,
-          "description": "Upper bound for delayed deferrals in seconds.",
-          "maximum": 86400,
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    },
-    "gateway": {
-      "properties": {
-        "coap_bind": {
-          "default": "",
-          "description": "CoAP gateway UDP listen address. Empty disables the gateway.",
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "jwks": {
-      "properties": {
-        "audience": {
-          "default": "",
-          "description": "Expected JWT audience.",
-          "type": "string"
-        },
-        "ca_cert": {
-          "default": "",
-          "description": "Extra CA certificate trusted for the JWKS endpoint.",
-          "type": "string"
-        },
-        "cache_max_keys": {
-          "default": 32,
-          "description": "Most JWKS keys held in the cache.",
-          "maximum": 256,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "cache_ttl_secs": {
-          "default": 300,
-          "description": "Seconds a cached JWKS key stays valid.",
-          "maximum": 86400,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "clock_skew_secs": {
-          "default": 60,
-          "description": "Clock skew tolerated when checking token times, in seconds.",
-          "maximum": 3600,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "fetch_timeout_ms": {
-          "default": 5000,
-          "description": "Timeout for one JWKS fetch in milliseconds.",
-          "maximum": 60000,
-          "minimum": 100,
-          "type": "integer"
-        },
-        "issuer": {
-          "default": "",
-          "description": "Expected JWT issuer.",
-          "type": "string"
-        },
-        "refresh_period_secs": {
-          "default": 300,
-          "description": "Seconds between background JWKS refreshes.",
-          "maximum": 86400,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "refresh_timeout_ms": {
-          "default": 5000,
-          "description": "Longest a CONNECT waits for a JWKS refresh in milliseconds.",
-          "maximum": 60000,
-          "minimum": 100,
-          "type": "integer"
-        },
-        "url": {
-          "default": "",
-          "description": "JWKS endpoint URL for JWT authentication.",
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "kerberos": {
-      "properties": {
-        "allowed_realms": {
-          "default": [],
-          "description": "Trusted client realms. Empty allows any realm that verifies.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "clock_skew_secs": {
-          "default": 300,
-          "description": "Clock-skew allowance in seconds for ticket validity and authenticator timestamps.",
-          "maximum": 3600,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "keytab_path": {
-          "default": "",
-          "description": "Keytab file for Kerberos authentication. Empty disables Kerberos.",
-          "type": "string"
-        },
-        "realm": {
-          "default": "",
-          "description": "Expected service realm. Empty disables the realm check on the service name.",
-          "type": "string"
-        },
-        "replay_max_entries": {
-          "default": 1024,
-          "description": "Replay-cache bound for Kerberos authenticators.",
-          "maximum": 8192,
-          "minimum": 16,
-          "type": "integer"
-        },
-        "role_map": {
-          "default": "",
-          "description": "Comma-separated principal=role mappings for verified client principals.",
-          "type": "string"
-        },
-        "service_principal": {
-          "default": "",
-          "description": "Service principal name held in the keytab.",
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "ldap": {
-      "properties": {
-        "base_dn": {
-          "default": "",
-          "description": "Base DN under which directory users are searched.",
-          "type": "string"
-        },
-        "bind_dn": {
-          "default": "",
-          "description": "Service account DN used for the initial bind plus search.",
-          "type": "string"
-        },
-        "bind_password": {
-          "default": "",
-          "description": "Service account password for the initial bind.",
-          "type": "string"
-        },
-        "ca_cert_path": {
-          "default": "",
-          "description": "Path to a PEM CA certificate for private directories.",
-          "type": "string"
-        },
-        "connect_timeout_ms": {
-          "default": 5000,
-          "description": "Timeout covering TCP connect plus TLS handshake.",
-          "maximum": 60000,
-          "minimum": 100,
-          "type": "integer"
-        },
-        "group_attribute": {
-          "default": "memberOf",
-          "description": "User-entry attribute listing directory groups.",
-          "type": "string"
-        },
-        "pool_size": {
-          "default": 8,
-          "description": "Bound on concurrent directory authentications.",
-          "maximum": 32,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "read_timeout_ms": {
-          "default": 5000,
-          "description": "Timeout covering each directory bind/search round-trip.",
-          "maximum": 60000,
-          "minimum": 100,
-          "type": "integer"
-        },
-        "required_group": {
-          "default": "",
-          "description": "Required group DN: the entry must list this DN to connect.",
-          "type": "string"
-        },
-        "server_url": {
-          "default": "",
-          "description": "Directory server URL for LDAP authentication. Empty disables LDAP.",
-          "type": "string"
-        },
-        "user_filter": {
-          "default": "(uid={username})",
-          "description": "User search filter with a {username} placeholder, escaped per RFC 4515.",
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "licence": {
-      "properties": {
-        "expiry_warn_days": {
-          "default": 30,
-          "description": "Days before expiry that the approaching-expiry alarm and log warning start.",
-          "maximum": 365,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "install_file": {
-          "default": "",
-          "description": "Install the licence token read from this path and exit.",
-          "type": "string"
-        },
-        "license_file": {
-          "default": "/etc/indramqtt/license.key",
-          "description": "Path to the enterprise cryptographic license key file.",
-          "type": "string"
-        },
-        "license_key": {
-          "default": "",
-          "description": "Enterprise commercial license key for multi-node clustering.",
-          "type": "string"
-        },
-        "request_out": {
-          "default": "",
-          "description": "Write the installation licence request to this path and exit.",
-          "type": "string"
-        },
-        "trusted_keys_path": {
-          "default": "",
-          "description": "Trusted licence-signing keys: a JSON file or directory of JSON files.",
-          "type": "string"
-        }
-      },
-      "type": "object"
+      }
     },
     "listeners": {
+      "type": "object",
       "properties": {
-        "api": {
-          "properties": {
-            "bind": {
-              "default": "0.0.0.0:18083",
-              "description": "Bind address for the management REST API. Empty disables the API.",
-              "type": "string"
-            },
-            "enabled": {
-              "default": true,
-              "description": "Whether the management REST API and dashboard serve requests.",
-              "type": "boolean"
-            }
-          },
-          "type": "object"
-        },
         "tcp": {
+          "type": "object",
           "properties": {
-            "backlog": {
-              "default": 1024,
-              "description": "Listener accept backlog for the plaintext MQTT listener.",
-              "maximum": 65536,
-              "minimum": 1,
-              "type": "integer"
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "Whether the plaintext MQTT listener accepts connections."
             },
             "bind": {
+              "type": "string",
               "default": "0.0.0.0:1883",
-              "description": "Bind address for the plaintext MQTT listener.",
-              "type": "string"
-            },
-            "enabled": {
-              "default": true,
-              "description": "Whether the plaintext MQTT listener accepts connections.",
-              "type": "boolean"
+              "description": "Bind address for the plaintext MQTT listener."
             },
             "max_connections": {
+              "type": "integer",
               "default": 1000000,
               "description": "Maximum concurrent connections on the plaintext MQTT listener.",
-              "maximum": 10000000,
               "minimum": 1,
-              "type": "integer"
+              "maximum": 10000000
+            },
+            "backlog": {
+              "type": "integer",
+              "default": 1024,
+              "description": "Listener accept backlog for the plaintext MQTT listener.",
+              "minimum": 1,
+              "maximum": 65536
             },
             "native": {
+              "type": "boolean",
               "default": false,
-              "description": "Deprecated. Ignored. The kernel always serves this listener.",
-              "type": "boolean"
+              "description": "Deprecated. Ignored. The kernel always serves this listener."
             }
-          },
-          "type": "object"
+          }
         },
         "tls": {
+          "type": "object",
           "properties": {
-            "bind": {
-              "default": "0.0.0.0:8883",
-              "description": "Bind address for the secure TLS MQTT listener.",
-              "type": "string"
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether the secure TLS MQTT listener accepts connections."
             },
-            "cacertfile": {
-              "default": "",
-              "description": "CA file for client certificate checks of the TLS listener.",
-              "type": "string"
+            "bind": {
+              "type": "string",
+              "default": "0.0.0.0:8883",
+              "description": "Bind address for the secure TLS MQTT listener."
             },
             "cert_file": {
+              "type": "string",
               "default": "",
-              "description": "Path to the PEM server certificate for the TLS listener.",
-              "type": "string"
-            },
-            "enabled": {
-              "default": false,
-              "description": "Whether the secure TLS MQTT listener accepts connections.",
-              "type": "boolean"
-            },
-            "fail_if_no_peer_cert": {
-              "default": false,
-              "description": "Whether the TLS listener refuses a handshake without a certificate.",
-              "type": "boolean"
+              "description": "Path to the PEM server certificate for the TLS listener."
             },
             "key_file": {
+              "type": "string",
               "default": "",
-              "description": "Path to the PEM private key for the TLS listener.",
-              "type": "string"
+              "description": "Path to the PEM private key for the TLS listener."
             },
             "native": {
+              "type": "boolean",
               "default": false,
-              "description": "Deprecated. Ignored. The kernel always serves this listener.",
-              "type": "boolean"
-            },
-            "peer_cert_as_clientid": {
-              "default": "disabled",
-              "description": "Source for the bind client identifier from the client certificate.",
-              "enum": [
-                "disabled",
-                "cn",
-                "dn"
-              ],
-              "type": "string"
-            },
-            "peer_cert_as_username": {
-              "default": "disabled",
-              "description": "Source for the bind username from the client certificate.",
-              "enum": [
-                "disabled",
-                "cn",
-                "dn"
-              ],
-              "type": "string"
+              "description": "Deprecated. Ignored. The kernel always serves this listener."
             },
             "psk_enabled": {
+              "type": "boolean",
               "default": false,
-              "description": "Switches the kernel TLS listener to pre-shared-key mode. Off keeps certificate handshakes unchanged. On boots with no certificate.",
-              "type": "boolean"
+              "description": "Whether the kernel TLS listener accepts pre-shared-key handshakes. Off keeps certificate handshakes unchanged. On serves PSK suites from the identity store with no certificate."
             },
             "psk_keys_file": {
+              "type": "string",
               "default": "",
-              "description": "Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty boots with an empty path.",
-              "type": "string"
+              "description": "Path to the PSK identity file of the kernel TLS listener. Use it only when PSK is on. Empty keeps the store empty, so every handshake fails closed."
+            },
+            "verify_client_cert": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether the TLS listener requests and verifies a client certificate."
             },
             "verify": {
+              "type": "string",
               "default": "verify_none",
               "description": "Client certificate chain check mode of the TLS listener.",
               "enum": [
                 "verify_none",
                 "verify_peer"
-              ],
-              "type": "string"
-            },
-            "verify_client_cert": {
-              "default": false,
-              "description": "Whether the TLS listener requests and verifies a client certificate.",
-              "type": "boolean"
-            }
-          },
-          "type": "object"
-        },
-        "ws": {
-          "properties": {
-            "bind": {
-              "default": "0.0.0.0:8083",
-              "description": "Bind address for the MQTT-over-WebSocket listener.",
-              "type": "string"
-            },
-            "enabled": {
-              "default": true,
-              "description": "Whether the MQTT-over-WebSocket listener accepts connections.",
-              "type": "boolean"
-            },
-            "native": {
-              "default": false,
-              "description": "Deprecated. Ignored. The kernel always serves this listener.",
-              "type": "boolean"
-            },
-            "path": {
-              "default": "/mqtt",
-              "description": "HTTP path serving MQTT-over-WebSocket traffic.",
-              "type": "string"
-            }
-          },
-          "type": "object"
-        },
-        "wss": {
-          "properties": {
-            "bind": {
-              "default": "0.0.0.0:8084",
-              "description": "Bind address for the secure WebSocket listener.",
-              "type": "string"
+              ]
             },
             "cacertfile": {
+              "type": "string",
               "default": "",
-              "description": "CA file for client certificate checks of the secure WebSocket listener.",
-              "type": "string"
-            },
-            "cert_file": {
-              "default": "",
-              "description": "Path to the PEM server certificate for the secure WebSocket listener.",
-              "type": "string"
-            },
-            "enabled": {
-              "default": false,
-              "description": "Whether the secure WebSocket listener accepts connections.",
-              "type": "boolean"
+              "description": "CA file for client certificate checks of the TLS listener."
             },
             "fail_if_no_peer_cert": {
+              "type": "boolean",
               "default": false,
-              "description": "Whether the secure WebSocket listener refuses a handshake without a certificate.",
-              "type": "boolean"
-            },
-            "key_file": {
-              "default": "",
-              "description": "Path to the PEM private key for the secure WebSocket listener.",
-              "type": "string"
-            },
-            "native": {
-              "default": false,
-              "description": "Deprecated. Ignored. The kernel always serves this listener.",
-              "type": "boolean"
-            },
-            "path": {
-              "default": "/mqtt",
-              "description": "HTTP path serving secure WebSocket traffic.",
-              "type": "string"
-            },
-            "peer_cert_as_clientid": {
-              "default": "disabled",
-              "description": "Source for the bind client identifier from the client certificate.",
-              "enum": [
-                "disabled",
-                "cn",
-                "dn"
-              ],
-              "type": "string"
+              "description": "Whether the TLS listener refuses a handshake without a certificate."
             },
             "peer_cert_as_username": {
+              "type": "string",
               "default": "disabled",
               "description": "Source for the bind username from the client certificate.",
               "enum": [
                 "disabled",
                 "cn",
                 "dn"
-              ],
-              "type": "string"
+              ]
+            },
+            "peer_cert_as_clientid": {
+              "type": "string",
+              "default": "disabled",
+              "description": "Source for the bind client identifier from the client certificate.",
+              "enum": [
+                "disabled",
+                "cn",
+                "dn"
+              ]
+            },
+            "post_quantum": {
+              "type": "string",
+              "default": "hybrid",
+              "description": "Post-quantum hybrid key exchange mode for TLS 1.3 handshakes.",
+              "enum": [
+                "hybrid",
+                "required",
+                "disabled"
+              ]
+            }
+          }
+        },
+        "ws": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "Whether the MQTT-over-WebSocket listener accepts connections."
+            },
+            "bind": {
+              "type": "string",
+              "default": "0.0.0.0:8083",
+              "description": "Bind address for the MQTT-over-WebSocket listener."
+            },
+            "path": {
+              "type": "string",
+              "default": "/mqtt",
+              "description": "HTTP path serving MQTT-over-WebSocket traffic."
+            },
+            "native": {
+              "type": "boolean",
+              "default": false,
+              "description": "Deprecated. Ignored. The kernel always serves this listener."
+            },
+            "check_origin_enable": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether the WebSocket listener validates the HTTP Origin header."
+            },
+            "allow_origin_absence": {
+              "type": "boolean",
+              "default": true,
+              "description": "Whether WebSocket upgrade requests without an Origin header are accepted."
+            },
+            "check_origins": {
+              "type": "string",
+              "default": "http://localhost:18083, http://127.0.0.1:18083",
+              "description": "Comma-separated list of allowed Origin values for WebSocket upgrades."
+            },
+            "proxy_address_header": {
+              "type": "string",
+              "default": "",
+              "description": "HTTP header used to resolve the client IP behind trusted proxies."
+            },
+            "proxy_address_allow": {
+              "type": "array",
+              "default": [],
+              "description": "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "max_frame_size": {
+              "type": "integer",
+              "default": 0,
+              "description": "Maximum WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5).",
+              "minimum": 0,
+              "maximum": 67108864
+            }
+          }
+        },
+        "wss": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether the secure WebSocket listener accepts connections."
+            },
+            "bind": {
+              "type": "string",
+              "default": "0.0.0.0:8084",
+              "description": "Bind address for the secure WebSocket listener."
+            },
+            "path": {
+              "type": "string",
+              "default": "/mqtt",
+              "description": "HTTP path serving secure WebSocket traffic."
+            },
+            "cert_file": {
+              "type": "string",
+              "default": "",
+              "description": "Path to the PEM server certificate for the secure WebSocket listener."
+            },
+            "key_file": {
+              "type": "string",
+              "default": "",
+              "description": "Path to the PEM private key for the secure WebSocket listener."
+            },
+            "native": {
+              "type": "boolean",
+              "default": false,
+              "description": "Deprecated. Ignored. The kernel always serves this listener."
+            },
+            "verify_client_cert": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether the secure WebSocket listener requests and verifies a client certificate."
             },
             "verify": {
+              "type": "string",
               "default": "verify_none",
               "description": "Client certificate chain check mode of the secure WebSocket listener.",
               "enum": [
                 "verify_none",
                 "verify_peer"
-              ],
-              "type": "string"
+              ]
             },
-            "verify_client_cert": {
+            "cacertfile": {
+              "type": "string",
+              "default": "",
+              "description": "CA file for client certificate checks of the secure WebSocket listener."
+            },
+            "fail_if_no_peer_cert": {
+              "type": "boolean",
               "default": false,
-              "description": "Whether the secure WebSocket listener requests and verifies a client certificate.",
-              "type": "boolean"
+              "description": "Whether the secure WebSocket listener refuses a handshake without a certificate."
+            },
+            "peer_cert_as_username": {
+              "type": "string",
+              "default": "disabled",
+              "description": "Source for the bind username from the client certificate.",
+              "enum": [
+                "disabled",
+                "cn",
+                "dn"
+              ]
+            },
+            "peer_cert_as_clientid": {
+              "type": "string",
+              "default": "disabled",
+              "description": "Source for the bind client identifier from the client certificate.",
+              "enum": [
+                "disabled",
+                "cn",
+                "dn"
+              ]
+            },
+            "check_origin_enable": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether the secure WebSocket listener validates the HTTP Origin header."
+            },
+            "allow_origin_absence": {
+              "type": "boolean",
+              "default": true,
+              "description": "Whether secure WebSocket upgrade requests without an Origin header are accepted."
+            },
+            "check_origins": {
+              "type": "string",
+              "default": "http://localhost:18083, http://127.0.0.1:18083",
+              "description": "Comma-separated list of allowed Origin values for secure WebSocket upgrades."
+            },
+            "proxy_address_header": {
+              "type": "string",
+              "default": "",
+              "description": "HTTP header used to resolve the client IP behind trusted proxies."
+            },
+            "proxy_address_allow": {
+              "type": "array",
+              "default": [],
+              "description": "Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "post_quantum": {
+              "type": "string",
+              "default": "hybrid",
+              "description": "Post-quantum hybrid key exchange mode for secure WebSocket TLS 1.3 handshakes.",
+              "enum": [
+                "hybrid",
+                "required",
+                "disabled"
+              ]
+            },
+            "max_frame_size": {
+              "type": "integer",
+              "default": 0,
+              "description": "Maximum secure WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5).",
+              "minimum": 0,
+              "maximum": 67108864
             }
-          },
-          "type": "object"
+          }
+        },
+        "api": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "Whether the management REST API and dashboard serve requests."
+            },
+            "bind": {
+              "type": "string",
+              "default": "0.0.0.0:18083",
+              "description": "Bind address for the management REST API. Empty disables the API."
+            },
+            "post_quantum": {
+              "type": "string",
+              "default": "hybrid",
+              "description": "Post-quantum hybrid key exchange mode for management API TLS 1.3 handshakes.",
+              "enum": [
+                "hybrid",
+                "required",
+                "disabled"
+              ]
+            }
+          }
         }
-      },
-      "type": "object"
+      }
+    },
+    "quotas": {
+      "type": "object",
+      "properties": {
+        "default_max_connections": {
+          "type": "integer",
+          "default": 10000,
+          "description": "Default max connections per username or anonymous client_id when no per-user override exists (0 = unlimited).",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "default_max_publish_rate": {
+          "type": "integer",
+          "default": 50000,
+          "description": "Default token-bucket publish rate limit in messages per second per username or anonymous client_id (0 = unlimited).",
+          "minimum": 0,
+          "maximum": 10000000
+        },
+        "burst_multiplier": {
+          "type": "number",
+          "default": 2.0,
+          "description": "Token bucket burst multiplier; burst equals ceil(rate * burst_multiplier).",
+          "minimum": 1.0,
+          "maximum": 10.0
+        },
+        "max_connections_per_tenant": {
+          "type": "integer",
+          "default": 0,
+          "description": "Default max live connections per tenant, including the default tenant (0 = unlimited).",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "max_sessions_per_tenant": {
+          "type": "integer",
+          "default": 0,
+          "description": "Default max sessions per tenant, including the default tenant (0 = unlimited).",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "max_retained_per_tenant": {
+          "type": "integer",
+          "default": 0,
+          "description": "Default max retained topics per tenant, including the default tenant (0 = unlimited).",
+          "minimum": 0,
+          "maximum": 100000
+        }
+      }
+    },
+    "session": {
+      "type": "object",
+      "properties": {
+        "max_session_expiry_secs": {
+          "type": "integer",
+          "default": 86400,
+          "description": "Max session expiry interval in seconds.",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "max_offline_queue": {
+          "type": "integer",
+          "default": 50000,
+          "description": "Maximum queued offline messages per session.",
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "max_inflight_messages": {
+          "type": "integer",
+          "default": 65535,
+          "description": "Maximum inflight unacknowledged QoS 1 and QoS 2 messages; bounds MQTT 5.0 CONNACK Receive-Maximum.",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "max_qos0_backlog": {
+          "type": "integer",
+          "default": 1000,
+          "description": "Per-subscriber QoS 0 egress backlog bound; past it the oldest queued QoS 0 frame drops.",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "max_qos1_inflight": {
+          "type": "integer",
+          "default": 100,
+          "description": "Per-session QoS 1 inflight window bound.",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "max_qos1_spill": {
+          "type": "integer",
+          "default": 1000,
+          "description": "Per-session QoS 1 spill bound past the window.",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "topic_alias_maximum": {
+          "type": "integer",
+          "default": 10,
+          "description": "Inbound topic-alias maximum advertised in CONNACK.",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "max_packet_size": {
+          "type": "integer",
+          "default": 1048576,
+          "description": "Largest MQTT packet in bytes. Sets the read limit and the WS frame cap. Advertised in CONNACK.",
+          "minimum": 1,
+          "maximum": 268435455
+        },
+        "keep_alive_grace": {
+          "type": "number",
+          "default": 1.5,
+          "description": "Keep-alive grace multiplier before disconnect.",
+          "minimum": 1.0,
+          "maximum": 5.0
+        },
+        "retry_interval_ms": {
+          "type": "integer",
+          "default": 30000,
+          "description": "Connected QoS 1/2 inflight retry interval in milliseconds; 0 disables connected retry.",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "max_subscriptions": {
+          "type": "integer",
+          "default": 10000,
+          "description": "Per-session subscription quota; 0 means unlimited.",
+          "minimum": 0,
+          "maximum": 100000
+        }
+      }
     },
     "logging": {
+      "type": "object",
       "properties": {
         "level": {
+          "type": "string",
           "default": "info",
           "description": "Logging verbosity for the kernel (trace, debug, info, warn, error).",
           "enum": [
@@ -623,227 +509,22 @@
             "info",
             "warn",
             "error"
-          ],
-          "type": "string"
+          ]
         }
-      },
-      "type": "object"
-    },
-    "mcp": {
-      "properties": {
-        "enabled": {
-          "default": true,
-          "description": "Whether the MCP endpoint on the management listener serves tool calls.",
-          "type": "boolean"
-        },
-        "read_only": {
-          "default": false,
-          "description": "Whether the MCP endpoint refuses mutating tool calls; only read-only tools stay available.",
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
-    "node": {
-      "properties": {
-        "brokerlink_bind": {
-          "default": "127.0.0.1:18883",
-          "description": "Deprecated. Ignored. The kernel serves clients directly.",
-          "type": "string"
-        },
-        "data_dir": {
-          "default": "./data",
-          "description": "Directory holding kernel persistent state (state.toml). Created on boot when missing.",
-          "type": "string"
-        },
-        "id": {
-          "default": "indra-node-1",
-          "description": "Unique identifier for this broker node within the cluster.",
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "observability": {
-      "properties": {
-        "monitor_sample_secs": {
-          "default": 10,
-          "description": "Monitor sampling interval in seconds.",
-          "maximum": 3600,
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    },
-    "persistence": {
-      "properties": {
-        "stream_dir": {
-          "default": "",
-          "description": "Durable stream journal directory. Empty disables journaling.",
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "prometheus": {
-      "properties": {
-        "collectors": {
-          "properties": {
-            "mnesia": {
-              "default": "disabled",
-              "description": "Stored collector name. The broker keeps it and shows it. No sampler reads it.",
-              "enum": [
-                "enabled",
-                "disabled"
-              ],
-              "type": "string"
-            },
-            "vm_dist": {
-              "default": "disabled",
-              "description": "Stored collector name. The broker keeps it and shows it. No sampler reads it.",
-              "enum": [
-                "enabled",
-                "disabled"
-              ],
-              "type": "string"
-            },
-            "vm_memory": {
-              "default": "disabled",
-              "description": "Stored collector name. The broker keeps it and shows it. No sampler reads it.",
-              "enum": [
-                "enabled",
-                "disabled"
-              ],
-              "type": "string"
-            },
-            "vm_msacc": {
-              "default": "disabled",
-              "description": "Stored collector name. The broker keeps it and shows it. No sampler reads it.",
-              "enum": [
-                "enabled",
-                "disabled"
-              ],
-              "type": "string"
-            },
-            "vm_statistics": {
-              "default": "disabled",
-              "description": "Stored collector name. The broker keeps it and shows it. No sampler reads it.",
-              "enum": [
-                "enabled",
-                "disabled"
-              ],
-              "type": "string"
-            },
-            "vm_system_info": {
-              "default": "disabled",
-              "description": "Stored collector name. The broker keeps it and shows it. No sampler reads it.",
-              "enum": [
-                "enabled",
-                "disabled"
-              ],
-              "type": "string"
-            }
-          },
-          "type": "object"
-        },
-        "enable_basic_auth": {
-          "default": true,
-          "description": "Require credentials on the scrape endpoints.",
-          "type": "boolean"
-        },
-        "latency_buckets": {
-          "default": "10ms, 100ms, 1s, 5s, 30s",
-          "description": "Latency histogram buckets for the exposition.",
-          "type": "string"
-        },
-        "push_gateway": {
-          "properties": {
-            "enable": {
-              "default": false,
-              "description": "Stored push intent. The broker runs no push client.",
-              "type": "boolean"
-            },
-            "interval": {
-              "default": "15s",
-              "description": "Push interval for the exposition.",
-              "type": "string"
-            },
-            "job_name": {
-              "default": "${name}/instance/${name}~${host}",
-              "description": "Job name template for each push.",
-              "type": "string"
-            },
-            "method": {
-              "default": "put",
-              "description": "Push method for the exposition.",
-              "enum": [
-                "put",
-                "post"
-              ],
-              "type": "string"
-            },
-            "url": {
-              "default": "http://127.0.0.1:9091",
-              "description": "Push target URL for the exposition.",
-              "type": "string"
-            }
-          },
-          "type": "object"
-        }
-      },
-      "type": "object"
-    },
-    "quotas": {
-      "properties": {
-        "burst_multiplier": {
-          "default": 2.0,
-          "description": "Token bucket burst multiplier (allows bursts up to burst times rate).",
-          "maximum": 10.0,
-          "minimum": 1.0,
-          "type": "number"
-        },
-        "default_max_connections": {
-          "default": 10000,
-          "description": "Default max connections per authenticated username (0 = unlimited).",
-          "maximum": 1000000,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "default_max_publish_rate": {
-          "default": 50000,
-          "description": "Default token-bucket publish rate limit in messages per second (0 = unlimited).",
-          "maximum": 10000000,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "max_connections_per_tenant": {
-          "default": 0,
-          "description": "Default max live connections per tenant (0 = unlimited).",
-          "maximum": 1000000,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "max_retained_per_tenant": {
-          "default": 0,
-          "description": "Default max retained topics per tenant (0 = unlimited).",
-          "maximum": 100000,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "max_sessions_per_tenant": {
-          "default": 0,
-          "description": "Default max sessions per tenant (0 = unlimited).",
-          "maximum": 100000,
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "type": "object"
+      }
     },
     "rules_engine": {
+      "type": "object",
       "properties": {
+        "window_channel_depth": {
+          "type": "integer",
+          "default": 65536,
+          "description": "Ingress ring buffer channel depth for stateful window worker tasks.",
+          "minimum": 1,
+          "maximum": 1000000
+        },
         "backpressure_policy": {
+          "type": "string",
           "default": "DropOldest",
           "description": "Default memory backpressure policy when the rule buffer is full.",
           "enum": [
@@ -852,145 +533,599 @@
             "DropOldest",
             "SpillToDisk",
             "RejectPublisher"
-          ],
-          "type": "string"
+          ]
         },
         "spill_dir": {
+          "type": "string",
           "default": "",
-          "description": "Rule ingress spill directory.",
-          "type": "string"
-        },
-        "window_channel_depth": {
-          "default": 65536,
-          "description": "Ingress ring buffer channel depth for stateful window worker tasks.",
-          "maximum": 1000000,
-          "minimum": 1,
-          "type": "integer"
+          "description": "Rule ingress spill directory."
         }
-      },
-      "type": "object"
+      }
     },
-    "session": {
+    "auth": {
+      "type": "object",
       "properties": {
-        "keep_alive_grace": {
-          "default": 1.5,
-          "description": "Keep-alive grace multiplier before disconnect.",
-          "maximum": 5.0,
-          "minimum": 1.0,
-          "type": "number"
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether authentication checks apply to client connects."
         },
-        "max_inflight_messages": {
-          "default": 65535,
-          "description": "Maximum inflight unacknowledged QoS 1 and QoS 2 messages.",
-          "maximum": 65535,
-          "minimum": 1,
-          "type": "integer"
+        "password_hash": {
+          "type": "string",
+          "default": "bcrypt",
+          "description": "Password hashing algorithm for stored credentials.",
+          "enum": [
+            "sha256",
+            "bcrypt"
+          ]
         },
-        "max_offline_queue": {
-          "default": 50000,
-          "description": "Maximum queued offline messages per session.",
-          "maximum": 1000000,
-          "minimum": 1,
-          "type": "integer"
+        "allow_anonymous": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether anonymous connections are accepted while no users are configured."
         },
-        "max_packet_size": {
-          "default": 1048576,
-          "description": "Largest MQTT packet in bytes. Sets the read limit and the WS frame cap. Advertised in CONNACK.",
-          "maximum": 268435455,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "max_qos0_backlog": {
-          "default": 1000,
-          "description": "Per-subscriber QoS 0 egress backlog bound; past it the oldest queued QoS 0 frame drops.",
-          "maximum": 100000,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "max_qos1_inflight": {
-          "default": 100,
-          "description": "Per-session QoS 1 inflight window bound.",
-          "maximum": 100000,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "max_qos1_spill": {
-          "default": 1000,
-          "description": "Per-session QoS 1 spill bound past the window.",
-          "maximum": 100000,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "max_session_expiry_secs": {
-          "default": 86400,
-          "description": "Max session expiry interval in seconds.",
-          "maximum": 2592000,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "topic_alias_maximum": {
-          "default": 10,
-          "description": "Inbound topic-alias maximum advertised in CONNACK.",
-          "maximum": 65535,
-          "minimum": 0,
-          "type": "integer"
+        "superusers": {
+          "type": "array",
+          "default": [],
+          "description": "Superuser usernames bypassing ACL rules.",
+          "items": {
+            "type": "string"
+          }
         }
-      },
-      "type": "object"
+      }
     },
-    "webhook": {
+    "cluster": {
+      "type": "object",
       "properties": {
-        "breaker_reset_ms": {
-          "default": 30000,
-          "description": "Milliseconds an open circuit breaker waits before retrying the webhook.",
-          "maximum": 600000,
-          "minimum": 1000,
-          "type": "integer"
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Refused clustering switch. The broker fails boot when true."
         },
-        "breaker_threshold": {
-          "default": 5,
-          "description": "Consecutive webhook failures that open the circuit breaker.",
-          "maximum": 100,
-          "minimum": 1,
-          "type": "integer"
+        "bind": {
+          "type": "string",
+          "default": "127.0.0.1:19883",
+          "description": "Cluster SWIM UDP bind address for peer discovery and membership."
         },
-        "cache_size": {
-          "default": 1024,
-          "description": "Cached webhook verdicts; 0 disables the cache.",
-          "maximum": 100000,
+        "gossip_bind": {
+          "type": "string",
+          "default": "0.0.0.0:7946",
+          "description": "Accepted gossip bind. The broker stores it. It binds clustering from --cluster-bind only."
+        },
+        "quic_bind": {
+          "type": "string",
+          "default": "0.0.0.0:9092",
+          "description": "Accepted data plane bind. The broker stores it. It binds clustering from --cluster-bind only."
+        },
+        "seed_nodes": {
+          "type": "array",
+          "default": [],
+          "description": "Refused seed list. The broker fails boot when not empty.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "post_quantum": {
+          "type": "string",
+          "default": "hybrid",
+          "description": "Post-quantum hybrid key exchange mode for cluster TLS 1.3 handshakes.",
+          "enum": [
+            "hybrid",
+            "required",
+            "disabled"
+          ]
+        }
+      }
+    },
+    "licence": {
+      "type": "object",
+      "properties": {
+        "license_file": {
+          "type": "string",
+          "default": "/etc/indramqtt/license.key",
+          "description": "Path to the enterprise cryptographic license key file."
+        },
+        "license_key": {
+          "type": "string",
+          "default": "",
+          "description": "Enterprise commercial license key for multi-node clustering."
+        },
+        "trusted_keys_path": {
+          "type": "string",
+          "default": "",
+          "description": "Trusted licence-signing keys: a JSON file or directory of JSON files."
+        },
+        "request_out": {
+          "type": "string",
+          "default": "",
+          "description": "Write the installation licence request to this path and exit."
+        },
+        "install_file": {
+          "type": "string",
+          "default": "",
+          "description": "Install the licence token read from this path and exit."
+        },
+        "expiry_warn_days": {
+          "type": "integer",
+          "default": 30,
+          "description": "Days before expiry that the approaching-expiry alarm and log warning start.",
           "minimum": 0,
-          "type": "integer"
+          "maximum": 365
+        }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "properties": {
+        "coap_bind": {
+          "type": "string",
+          "default": "",
+          "description": "CoAP gateway UDP listen address. Empty disables the gateway."
         },
-        "cache_ttl_secs": {
-          "default": 60,
-          "description": "Seconds a cached webhook verdict stays valid.",
-          "maximum": 3600,
-          "minimum": 0,
-          "type": "integer"
+        "coap_allow_insecure_network": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow the CoAP gateway to bind a non-loopback address. CoAP uses plain UDP, so passwords and session tokens are readable on the network. Set it only on a trusted network."
+        }
+      }
+    },
+    "persistence": {
+      "type": "object",
+      "properties": {
+        "stream_dir": {
+          "type": "string",
+          "default": "",
+          "description": "Durable stream journal directory. Empty disables journaling."
+        }
+      }
+    },
+    "ldap": {
+      "type": "object",
+      "properties": {
+        "server_url": {
+          "type": "string",
+          "default": "",
+          "description": "Directory server URL for LDAP authentication. Empty disables LDAP."
+        },
+        "base_dn": {
+          "type": "string",
+          "default": "",
+          "description": "Base DN under which directory users are searched."
+        },
+        "bind_dn": {
+          "type": "string",
+          "default": "",
+          "description": "Service account DN used for the initial bind plus search."
+        },
+        "bind_password": {
+          "type": "string",
+          "default": "",
+          "description": "Service account password for the initial bind."
+        },
+        "user_filter": {
+          "type": "string",
+          "default": "(uid={username})",
+          "description": "User search filter with a {username} placeholder, escaped per RFC 4515."
+        },
+        "group_attribute": {
+          "type": "string",
+          "default": "memberOf",
+          "description": "User-entry attribute listing directory groups."
+        },
+        "required_group": {
+          "type": "string",
+          "default": "",
+          "description": "Required group DN: the entry must list this DN to connect."
+        },
+        "ca_cert_path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to a PEM CA certificate for private directories."
         },
         "pool_size": {
+          "type": "integer",
+          "default": 8,
+          "description": "Bound on concurrent directory authentications.",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "connect_timeout_ms": {
+          "type": "integer",
+          "default": 5000,
+          "description": "Timeout covering TCP connect plus TLS handshake.",
+          "minimum": 100,
+          "maximum": 60000
+        },
+        "read_timeout_ms": {
+          "type": "integer",
+          "default": 5000,
+          "description": "Timeout covering each directory bind/search round-trip.",
+          "minimum": 100,
+          "maximum": 60000
+        }
+      }
+    },
+    "kerberos": {
+      "type": "object",
+      "properties": {
+        "keytab_path": {
+          "type": "string",
+          "default": "",
+          "description": "Keytab file for Kerberos authentication. Empty disables Kerberos."
+        },
+        "service_principal": {
+          "type": "string",
+          "default": "",
+          "description": "Service principal name held in the keytab."
+        },
+        "realm": {
+          "type": "string",
+          "default": "",
+          "description": "Expected service realm. Empty disables the realm check on the service name."
+        },
+        "allowed_realms": {
+          "type": "array",
+          "default": [],
+          "description": "Trusted client realms. Empty allows any realm that verifies.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "clock_skew_secs": {
+          "type": "integer",
+          "default": 300,
+          "description": "Clock-skew allowance in seconds for ticket validity and authenticator timestamps.",
+          "minimum": 1,
+          "maximum": 3600
+        },
+        "role_map": {
+          "type": "string",
+          "default": "",
+          "description": "Comma-separated principal=role mappings for verified client principals."
+        },
+        "replay_max_entries": {
+          "type": "integer",
+          "default": 1024,
+          "description": "Replay-cache bound for Kerberos authenticators.",
+          "minimum": 16,
+          "maximum": 8192
+        }
+      }
+    },
+    "delayed": {
+      "type": "object",
+      "properties": {
+        "max_secs": {
+          "type": "integer",
+          "default": 86400,
+          "description": "Upper bound for delayed deferrals in seconds.",
+          "minimum": 1,
+          "maximum": 86400
+        }
+      }
+    },
+    "observability": {
+      "type": "object",
+      "properties": {
+        "monitor_sample_secs": {
+          "type": "integer",
+          "default": 10,
+          "description": "Monitor sampling interval in seconds.",
+          "minimum": 0,
+          "maximum": 3600
+        }
+      }
+    },
+    "mcp": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether the MCP endpoint on the management listener serves tool calls."
+        },
+        "read_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether the MCP endpoint refuses mutating tool calls; only read-only tools stay available."
+        }
+      }
+    },
+    "jwks": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "default": "",
+          "description": "JWKS endpoint URL for JWT authentication."
+        },
+        "issuer": {
+          "type": "string",
+          "default": "",
+          "description": "Expected JWT issuer."
+        },
+        "audience": {
+          "type": "string",
+          "default": "",
+          "description": "Expected JWT audience."
+        },
+        "refresh_period_secs": {
+          "type": "integer",
+          "default": 300,
+          "description": "Seconds between background JWKS refreshes.",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "fetch_timeout_ms": {
+          "type": "integer",
+          "default": 5000,
+          "description": "Timeout for one JWKS fetch in milliseconds.",
+          "minimum": 100,
+          "maximum": 60000
+        },
+        "refresh_timeout_ms": {
+          "type": "integer",
+          "default": 5000,
+          "description": "Longest a CONNECT waits for a JWKS refresh in milliseconds.",
+          "minimum": 100,
+          "maximum": 60000
+        },
+        "cache_max_keys": {
+          "type": "integer",
+          "default": 32,
+          "description": "Most JWKS keys held in the cache.",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "cache_ttl_secs": {
+          "type": "integer",
+          "default": 300,
+          "description": "Seconds a cached JWKS key stays valid.",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "clock_skew_secs": {
+          "type": "integer",
+          "default": 60,
+          "description": "Clock skew tolerated when checking token times, in seconds.",
+          "minimum": 0,
+          "maximum": 3600
+        },
+        "ca_cert": {
+          "type": "string",
+          "default": "",
+          "description": "Extra CA certificate trusted for the JWKS endpoint."
+        }
+      }
+    },
+    "dbauth": {
+      "type": "object",
+      "properties": {
+        "postgres_url": {
+          "type": "string",
+          "default": "",
+          "description": "PostgreSQL URL for database authentication."
+        },
+        "mysql_url": {
+          "type": "string",
+          "default": "",
+          "description": "MySQL URL for database authentication."
+        },
+        "redis_url": {
+          "type": "string",
+          "default": "",
+          "description": "Redis URL for database authentication."
+        },
+        "mongodb_url": {
+          "type": "string",
+          "default": "",
+          "description": "MongoDB URL for database authentication."
+        },
+        "pool_size": {
+          "type": "integer",
+          "default": 8,
+          "description": "Connections kept per authentication database.",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "connect_timeout_ms": {
+          "type": "integer",
+          "default": 3000,
+          "description": "Timeout for connecting to an authentication database in milliseconds.",
+          "minimum": 100,
+          "maximum": 60000
+        },
+        "read_timeout_ms": {
+          "type": "integer",
+          "default": 3000,
+          "description": "Timeout for one authentication lookup in milliseconds.",
+          "minimum": 100,
+          "maximum": 60000
+        },
+        "cache_size": {
+          "type": "integer",
+          "default": 1024,
+          "description": "Cached database verdicts per source; 0 disables the cache.",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "cache_ttl_secs": {
+          "type": "integer",
+          "default": 60,
+          "description": "Seconds a cached database verdict stays valid.",
+          "minimum": 0,
+          "maximum": 3600
+        },
+        "password_hash": {
+          "type": "string",
+          "default": "bcrypt",
+          "description": "Password hashing algorithm for database authentication.",
+          "enum": [
+            "sha256",
+            "bcrypt"
+          ]
+        }
+      }
+    },
+    "webhook": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "default": "",
+          "description": "HTTP webhook verdict endpoint."
+        },
+        "pool_size": {
+          "type": "integer",
           "default": 8,
           "description": "Concurrent requests allowed to the webhook endpoint.",
-          "maximum": 32,
           "minimum": 1,
-          "type": "integer"
+          "maximum": 32
         },
         "timeout_ms": {
+          "type": "integer",
           "default": 2000,
           "description": "Timeout for one webhook request in milliseconds.",
-          "maximum": 60000,
           "minimum": 100,
-          "type": "integer"
+          "maximum": 60000
         },
-        "url": {
-          "default": "",
-          "description": "HTTP webhook verdict endpoint.",
-          "type": "string"
+        "breaker_threshold": {
+          "type": "integer",
+          "default": 5,
+          "description": "Consecutive webhook failures that open the circuit breaker.",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "breaker_reset_ms": {
+          "type": "integer",
+          "default": 30000,
+          "description": "Milliseconds an open circuit breaker waits before retrying the webhook.",
+          "minimum": 1000,
+          "maximum": 600000
+        },
+        "cache_size": {
+          "type": "integer",
+          "default": 1024,
+          "description": "Cached webhook verdicts; 0 disables the cache.",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "cache_ttl_secs": {
+          "type": "integer",
+          "default": 60,
+          "description": "Seconds a cached webhook verdict stays valid.",
+          "minimum": 0,
+          "maximum": 3600
         }
-      },
-      "type": "object"
+      }
+    },
+    "prometheus": {
+      "type": "object",
+      "properties": {
+        "enable_basic_auth": {
+          "type": "boolean",
+          "default": true,
+          "description": "Require credentials on the scrape endpoints."
+        },
+        "latency_buckets": {
+          "type": "string",
+          "default": "10ms, 100ms, 1s, 5s, 30s",
+          "description": "Latency histogram buckets for the exposition."
+        },
+        "push_gateway": {
+          "type": "object",
+          "properties": {
+            "enable": {
+              "type": "boolean",
+              "default": false,
+              "description": "Stored push intent. The broker runs no push client."
+            },
+            "url": {
+              "type": "string",
+              "default": "http://127.0.0.1:9091",
+              "description": "Push target URL for the exposition."
+            },
+            "interval": {
+              "type": "string",
+              "default": "15s",
+              "description": "Push interval for the exposition."
+            },
+            "job_name": {
+              "type": "string",
+              "default": "${name}/instance/${name}~${host}",
+              "description": "Job name template for each push."
+            },
+            "method": {
+              "type": "string",
+              "default": "put",
+              "description": "Push method for the exposition.",
+              "enum": [
+                "put",
+                "post"
+              ]
+            }
+          }
+        },
+        "collectors": {
+          "type": "object",
+          "properties": {
+            "mnesia": {
+              "type": "string",
+              "default": "disabled",
+              "description": "Stored collector name. The broker keeps it and shows it. No sampler reads it.",
+              "enum": [
+                "enabled",
+                "disabled"
+              ]
+            },
+            "vm_dist": {
+              "type": "string",
+              "default": "disabled",
+              "description": "Stored collector name. The broker keeps it and shows it. No sampler reads it.",
+              "enum": [
+                "enabled",
+                "disabled"
+              ]
+            },
+            "vm_memory": {
+              "type": "string",
+              "default": "disabled",
+              "description": "Stored collector name. The broker keeps it and shows it. No sampler reads it.",
+              "enum": [
+                "enabled",
+                "disabled"
+              ]
+            },
+            "vm_msacc": {
+              "type": "string",
+              "default": "disabled",
+              "description": "Stored collector name. The broker keeps it and shows it. No sampler reads it.",
+              "enum": [
+                "enabled",
+                "disabled"
+              ]
+            },
+            "vm_statistics": {
+              "type": "string",
+              "default": "disabled",
+              "description": "Stored collector name. The broker keeps it and shows it. No sampler reads it.",
+              "enum": [
+                "enabled",
+                "disabled"
+              ]
+            },
+            "vm_system_info": {
+              "type": "string",
+              "default": "disabled",
+              "description": "Stored collector name. The broker keeps it and shows it. No sampler reads it.",
+              "enum": [
+                "enabled",
+                "disabled"
+              ]
+            }
+          }
+        }
+      }
     }
-  },
-  "title": "IndraMQTT broker configuration",
-  "type": "object"
+  }
 }

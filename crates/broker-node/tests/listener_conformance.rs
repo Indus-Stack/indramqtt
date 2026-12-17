@@ -858,11 +858,7 @@ async fn lc_keepalive_timeout_closes_idle_client() {
     let kernel = spawn_kernel("keepalive", None).await;
     let mut idle = dial(kernel.mqtt_port).await;
     assert!(!connect_client(&mut idle, "lc-keep-idle", true, 2).await);
-    let closed = tokio::time::timeout(Duration::from_secs(10), read_mqtt_packet(&mut idle)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "idle socket closes"
-    );
+    assert_socket_closed_within(&mut idle, Duration::from_secs(10), "keepalive idle client").await;
 
     let mut steady = dial(kernel.mqtt_port).await;
     send(&mut steady, &connect311("lc-keep-steady", true, 0)).await;
@@ -884,28 +880,40 @@ async fn lc_connect_timeout_closes_silent_socket() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     let mut live = dial(kernel.mqtt_port).await;
     assert!(!connect_client(&mut live, "lc-conntime-live", true, 60).await);
-    let closed = tokio::time::timeout(Duration::from_secs(15), read_mqtt_packet(&mut silent)).await;
-    assert!(
-        closed.is_err() || matches!(&closed, Ok(Err(_))),
-        "silent socket closes"
-    );
+    assert_socket_closed_within(
+        &mut silent,
+        Duration::from_secs(15),
+        "silent connect timeout socket",
+    )
+    .await;
     kernel.finish().await;
 }
 
-/// Asserts that the peer closes the TCP socket without timing out.
-async fn assert_socket_closed(sock: &mut tokio::net::TcpStream, context: &str) {
+/// Asserts that the peer closes the TCP socket within `deadline` without timing out.
+async fn assert_socket_closed_within(
+    sock: &mut tokio::net::TcpStream,
+    deadline: Duration,
+    context: &str,
+) {
     let mut buf = [0u8; CLOSE_READ_BUF_BYTES];
-    match tokio::time::timeout(STEP, tokio::io::AsyncReadExt::read(sock, &mut buf)).await {
+    match tokio::time::timeout(deadline, tokio::io::AsyncReadExt::read(sock, &mut buf)).await {
         Ok(Ok(0)) => {}
         Ok(Err(err))
             if matches!(
                 err.kind(),
-                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::BrokenPipe
             ) => {}
         Ok(Ok(n)) => panic!("{context}: read {n} unexpected bytes: {:?}", &buf[..n]),
         Ok(Err(err)) => panic!("{context}: unexpected read error: {err}"),
         Err(_) => panic!("{context}: timed out waiting for socket close"),
     }
+}
+
+/// Asserts that the peer closes the TCP socket without timing out.
+async fn assert_socket_closed(sock: &mut tokio::net::TcpStream, context: &str) {
+    assert_socket_closed_within(sock, STEP, context).await;
 }
 
 /// The listener refuses connections beyond `max_connections`.
@@ -1753,8 +1761,7 @@ async fn lc_sa08_receive_maximum_zero_refused() {
     kernel.finish().await;
 }
 
-/// Reserved SUBSCRIBE option bits fail only that filter with 0x8F.
-/// The valid filter is granted and the connection stays open.
+/// MQTT 5.0 [MQTT-3.8.3-5]: reserved SUBSCRIBE option bits disconnect with 0x81.
 #[tokio::test]
 async fn lc_sa08_reserved_subscribe_options_fail_one_filter() {
     let kernel = spawn_kernel("sa08-subopt", None).await;
@@ -1770,25 +1777,12 @@ async fn lc_sa08_reserved_subscribe_options_fail_one_filter() {
     )
     .await;
     let (head, body) = recv(&mut sub).await;
-    assert_eq!(head, 0x90);
-    assert_eq!(&body[..2], &[0x00, 0x09]);
-    assert_eq!(&body[3..], &[0x8F, 0x00]);
-
-    let mut publisher = dial(kernel.mqtt_port).await;
-    assert!(!connect_client(&mut publisher, "lc-sa08-subopt-pub", true, 60).await);
-    send(
-        &mut publisher,
-        &publish311("lc/sa08/good", 0, 0, false, b"granted-bytes"),
-    )
-    .await;
-    let (head, body) = recv(&mut sub).await;
-    let got = parse_publish5(head, &body);
-    assert_eq!(got.payload, b"granted-bytes");
+    assert_eq!(head, 0xE0, "reserved bits send DISCONNECT");
+    assert_eq!(body.first().copied(), Some(0x81), "Malformed Packet 0x81");
     kernel.finish().await;
 }
 
-/// No-local on a shared subscription fails only that filter with
-/// 0x8F. The connection stays open.
+/// MQTT 5.0 [MQTT-3.8.3-4]: No Local = 1 on a shared subscription disconnects with 0x82.
 #[tokio::test]
 async fn lc_sa08_no_local_on_shared_fails_filter() {
     let kernel = spawn_kernel("sa08-nlshared", None).await;
@@ -1801,13 +1795,8 @@ async fn lc_sa08_no_local_on_shared_fails_filter() {
     let filter = "$share/lcgroup08/lc/sa08/nlshared";
     send(&mut sub, &subscribe_v5(10, &[(filter, 0x04)], 0)).await;
     let (head, body) = recv(&mut sub).await;
-    assert_eq!(head, 0x90);
-    assert_eq!(&body[..2], &[0x00, 0x0A]);
-    assert_eq!(&body[3..], &[0x8F]);
-    send(&mut sub, &[0xC0, 0x00]).await;
-    let (head, body) = recv(&mut sub).await;
-    assert_eq!(head, 0xD0, "connection stays open");
-    assert!(body.is_empty());
+    assert_eq!(head, 0xE0, "no_local on shared sends DISCONNECT");
+    assert_eq!(body.first().copied(), Some(0x82), "Protocol Error 0x82");
     kernel.finish().await;
 }
 

@@ -65,7 +65,7 @@ pub(crate) fn puback_packet_id_in_use(frame: &BrokerFrame, shared: &Shared) -> b
 /// - Outstanding QoS 1 packet id -> `DISCONNECT 0x82` (Protocol Error).
 /// - Reason code >= 0x80 -> abort QoS 2 outbound and resume queued deliveries.
 /// - `wait_rec` -> transition to `wait_comp` and send `PUBREL`.
-/// - Already in `wait_comp` -> `DISCONNECT 0x91` (Packet Identifier in use).
+/// - Already in `wait_comp` -> resend `PUBREL` (`[MQTT-4.3.3-1]`, `[MQTT-4.4.0-1]`).
 /// - Unknown packet id -> drop safely.
 pub(crate) fn handle_qos2_pubrec(frame: &BrokerFrame, shared: &Shared) -> Option<BrokerFrame> {
     let (packet_id, reason_code) = decode_qos2_meta_with_reason(&frame.metadata)?;
@@ -80,11 +80,8 @@ pub(crate) fn handle_qos2_pubrec(frame: &BrokerFrame, shared: &Shared) -> Option
         }
         return None;
     }
-    if session.complete_qos2_pubrec(packet_id) {
+    if session.complete_qos2_pubrec(packet_id) || session.has_qos2_outbound(packet_id) {
         return qos2_reply(OpCode::PubRelOut, frame, packet_id);
-    }
-    if session.has_qos2_outbound(packet_id) {
-        order_disconnect_reason(shared, frame.header.conn_id, V5_RC_PACKET_ID_IN_USE);
     }
     None
 }
@@ -239,19 +236,16 @@ pub(crate) fn enqueue_live_mqueue_forced(
         publish_at_ms: Some(broker_storage::now_ms()),
         message_expiry_interval: expiry,
         v5_props: v5_props.clone(),
+        shared_group: shared_group.cloned(),
     };
-    if session.push_live_mqueue_with_limit(queued, limit) {
-        if let Some(grp) = shared_group {
-            session.record_shared_mqueue_topic(topic.as_str(), grp.clone());
-        }
-    } else {
+    if !session.push_live_mqueue_with_limit(queued, limit) {
         metrics.inc_inflight_dropped();
     }
 }
 
-/// Redispatch unacknowledged QoS 1/2 and queued delivery-queue messages from a
-/// disconnecting shared-subscription member to other active members of the same
-/// shared group.
+/// Redispatch unacknowledged QoS 1 and queued (not yet transmitted)
+/// delivery-queue messages from a disconnecting shared-subscription member to
+/// other active members of the same shared group (`[MQTT-4.8.2-4..5]`).
 pub(crate) fn redispatch_shared_on_disconnect(
     shared: &Shared,
     session: &Arc<Session>,
@@ -289,6 +283,7 @@ pub(crate) fn redispatch_shared_on_disconnect(
                         publish_at_ms,
                         message_expiry_interval: expiry,
                         v5_props: stored_v5,
+                        shared_group: Some(group),
                     },
                     limit,
                 );
@@ -405,7 +400,9 @@ pub(crate) fn redispatch_shared_on_disconnect(
                 };
                 pid
             };
-            target.record_shared_inflight(pid, group.clone());
+            if effective == 1 {
+                target.record_shared_inflight(pid, group.clone());
+            }
             if let Some(frame) = v5_props::encode_publish_out_full_with_props(
                 target_conn,
                 topic.as_str(),

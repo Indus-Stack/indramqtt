@@ -8,6 +8,7 @@ internals: adjust the named values below, then start and connect.
 | Value | Where | Default | When to change it |
 |---|---|---|---|
 | `[node] id` | `deploy/compose/indra.toml` | `"indra-node-1"` | Give each node a unique id (matters once clustering is used). |
+| `INDRA_ADMIN_INITIAL_PASSWORD` | Shell environment | Required on first boot | Set a password with at least 8 characters, including a letter and a digit, before starting. |
 | `[auth] allow_anonymous` | `deploy/compose/indra.toml` | `true` | Set `false` for anything beyond evaluation, and create users first. |
 | `[logging] level` | `deploy/compose/indra.toml`, but `INDRA_LOGGING__LEVEL` in `docker-compose.yml` wins | file `info`, running `debug` | Change the environment entry to set the running level without editing the file. |
 | Listener binds | `deploy/compose/indra.toml` (`listeners.tcp/ws/api`) | `1883` / `8083` / `18083` on all interfaces | Change the bind and the related `ports:` entry in `docker-compose.yml` together. Set a listener in this file only. |
@@ -20,6 +21,7 @@ Every other setting keeps its schema default (see
 ## 2. Start
 
 ```bash
+export INDRA_ADMIN_INITIAL_PASSWORD="<choose-a-strong-password>"
 docker compose up -d --build
 docker compose ps
 ```
@@ -63,22 +65,12 @@ does not set it.
 
 ### Get an admin token
 
-Use the following commands in the same shell as the README example. They require curl and Python 3. On first login, replace both occurrences of `<choose-a-password>` with your new admin password. If you already changed it, run only the last login command with your current password.
+Use the following commands in the same shell as the README example. They require curl and Python 3. Use the `INDRA_ADMIN_INITIAL_PASSWORD` value you set before starting the container.
 
 ```bash
-# Log in as the first-boot default admin, rotate the password (a
-# must-change-password token answers nothing else), and keep the
-# fully-privileged token.
 TOKEN=$(curl -sf -X POST http://localhost:18083/api/v5/login \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"public"}' \
-  | python3 -c 'import sys,json; print(json.load(sys.stdin)["token"])')
-curl -sf -X PUT http://localhost:18083/api/v5/users/admin/change_pwd \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"old_pwd":"public","new_pwd":"<choose-a-password>"}'
-TOKEN=$(curl -sf -X POST http://localhost:18083/api/v5/login \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"<choose-a-password>"}' \
+  -d "{\"username\":\"admin\",\"password\":\"${INDRA_ADMIN_INITIAL_PASSWORD}\"}" \
   | python3 -c 'import sys,json; print(json.load(sys.stdin)["token"])')
 ```
 

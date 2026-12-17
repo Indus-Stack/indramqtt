@@ -89,6 +89,10 @@ path = "tests/tenant_rules_socket.rs"
 name = "tenant_metrics"
 path = "tests/tenant_metrics.rs"
 
+[[test]]
+name = "rust_equivalents"
+path = "tests/rust_equivalents/main.rs"
+
 [dependencies]
 brokerlink = { workspace = true }
 broker-protocol = { workspace = true }

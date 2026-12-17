@@ -797,11 +797,12 @@ async fn t_pubrec_packet_id_in_use_error() {
     send(&mut sub, &ack(0x50, p.packet_id)).await;
     assert_eq!(recv(&mut sub).await.0 & 0xF0, 0x60);
 
-    // Second PUBREC while in wait_comp -> DISCONNECT 0x91.
+    // Second PUBREC while in wait_comp -> resend PUBREL ([MQTT-4.3.3-1], [MQTT-4.4.0-1]).
     send(&mut sub, &ack(0x50, p.packet_id)).await;
-    let (disc_h, disc_b) = recv(&mut sub).await;
-    assert_eq!(disc_h, 0xE0);
-    assert_eq!(disc_b.first().copied(), Some(0x91));
+    let (rel_h, rel_b) = recv(&mut sub).await;
+    assert_eq!(rel_h, 0x62);
+    assert_eq!(u16::from_be_bytes([rel_b[0], rel_b[1]]), p.packet_id);
+    send(&mut sub, &ack(0x70, p.packet_id)).await;
     kernel.finish().await;
 }
 

@@ -2484,15 +2484,21 @@ done
 python3 - "$ACT_API_PORT" "$ACT_HOOK_PORT" "$API_KEY_GOOD" <<'PY'
 import json, sys, urllib.request
 api_port, hook_port, key = sys.argv[1], sys.argv[2], sys.argv[3]
-def post(path, body):
+def request(method, path, body):
     req = urllib.request.Request(
         f"http://127.0.0.1:{api_port}/api/v5{path}",
         data=json.dumps(body).encode(),
-        method="POST",
+        method=method,
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=5) as r:
         return r.status
+def post(path, body):
+    return request("POST", path, body)
+# The smoke webhook listens on loopback; allow 127.0.0.1/32 while keeping SSRF enabled by default.
+assert request("PUT", "/rule_engine", {
+    "ssrf": {"allow_cidrs": ["127.0.0.1/32"]},
+}) == 200
 assert post("/connectors", {
     "type": "http",
     "name": "smoke-http-conn",
@@ -2720,6 +2726,82 @@ PY
 kill "$PEND_KERNEL_PID" 2>/dev/null
 wait "$PEND_KERNEL_PID" 2>/dev/null
 PEND_KERNEL_PID=
+
+# --- 17. A kernel with no MQTT listener refuses to boot ---
+# An operator disables every MQTT listener in indra.toml. The kernel
+# must exit non-zero before the Management API and the CoAP gateway
+# bind, naming an actionable listener key instead of panicking. This
+# check uses its own config and ports so it does not disturb the
+# checks above.
+read -r NOMQTT_API_PORT NOMQTT_COAP_PORT <<EOF
+$(python3 - <<'PY'
+import socket
+socks = [socket.socket() for _ in range(2)]
+for s in socks:
+    s.bind(("127.0.0.1", 0))
+print(" ".join(str(s.getsockname()[1]) for s in socks))
+for s in socks:
+    s.close()
+PY
+)
+EOF
+mkdir -p "$ROOT/cfg-nomqtt" "$ROOT/data-nomqtt"
+cat > "$ROOT/cfg-nomqtt/indra.toml" <<EOF
+[node]
+id = "boot-smoke-nomqtt"
+data_dir = "$ROOT/data-nomqtt"
+
+[listeners.tcp]
+bind = "127.0.0.1:1883"
+enabled = false
+
+[listeners.tls]
+enabled = false
+
+[listeners.ws]
+enabled = false
+
+[listeners.wss]
+enabled = false
+
+[listeners.api]
+bind = "127.0.0.1:$NOMQTT_API_PORT"
+
+[logging]
+level = "warn"
+EOF
+"$KERNEL" --config-dir "$ROOT/cfg-nomqtt" \
+    --api-bind "127.0.0.1:$NOMQTT_API_PORT" \
+    --coap-bind "127.0.0.1:$NOMQTT_COAP_PORT" \
+    > "$ROOT/kernel-nomqtt.log" 2>&1
+NOMQTT_RC=$?
+python3 - "$NOMQTT_RC" "$ROOT/kernel-nomqtt.log" "$NOMQTT_API_PORT" <<'PY'
+import socket, sys
+rc, log_path, api_port = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+failures = 0
+def report(name, good):
+    global failures
+    print(("ok   " if good else "FAIL ") + name)
+    failures += 0 if good else 1
+with open(log_path, "r", errors="replace") as handle:
+    log = handle.read()
+report("a kernel with no MQTT listener exits non-zero", rc != 0)
+report("the refusal names the missing listener", "no MQTT listener is enabled" in log)
+report("the refusal names an actionable listener key", "listeners.tcp.enabled" in log)
+report("the refusal does not panic", "panic" not in log and "panicked" not in log)
+report("the Management API never binds", "Management API listening on" not in log)
+report("the CoAP gateway never binds", "CoAP gateway listening on" not in log)
+try:
+    sock = socket.create_connection(("127.0.0.1", int(api_port)), timeout=2)
+    sock.close()
+    refused = False
+except OSError:
+    refused = True
+report("the refused boot opens no Management API socket", refused)
+sys.exit(1 if failures else 0)
+PY
+[ $? = 0 ] || failures=$((failures + 1))
+rm -rf "$ROOT/cfg-nomqtt" "$ROOT/data-nomqtt"
 
 if [ "$failures" = 0 ]; then
     echo "boot smoke: all checks are satisfactory"

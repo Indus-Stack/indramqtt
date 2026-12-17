@@ -142,7 +142,7 @@ async fn rf2_11_our_edge_and_wrong_type_through_broker() {
             "sql": "SELECT json_decode(payload.emp_s) AS es, json_decode(payload.nil) AS nil, json_decode(payload.missing) AS mis, json_decode(payload.bad) AS bad, json_decode(payload.num) AS num, json_decode(payload.flag) AS flg, json_decode(payload.obj) AS obj FROM \"rf2_11/loc/jd_inv\"",
             "input": {"topic": "rf2_11/loc/jd_inv", "payload": {"emp_s": "", "nil": null, "bad": "{bad", "num": 123, "flag": true, "obj": {"k": 1}}, "qos": 0, "retain": false},
             "republish": {"topic": "rf2_11/out/loc/jd_inv", "qos": 0, "retain": false},
-            "expected": [{"topic": "rf2_11/out/loc/jd_inv", "payload": {"es": null, "nil": null, "mis": null, "bad": null, "num": null, "flg": null, "obj": null}, "qos": 0, "retain": false}],
+            "expected": [{"topic": "rf2_11/out/loc/jd_inv", "payload": {"es": null, "nil": null, "mis": null, "bad": null, "num": null, "flg": null, "obj": {"k": 1}}, "qos": 0, "retain": false}],
         }),
         serde_json::json!({
             "id": "rf2_11_local_td_invalid",

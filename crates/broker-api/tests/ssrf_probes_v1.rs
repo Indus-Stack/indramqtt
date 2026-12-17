@@ -60,6 +60,16 @@ async fn probes_reject_link_local_metadata_even_when_ssrf_disabled() {
     let token = create_admin_token(&state);
     let client = reqwest::Client::new();
 
+    // Explicitly disable SSRF so the test exercises the link-local floor with ssrf.enable == false.
+    let res = client
+        .put(format!("{base}/api/v5/rule_engine"))
+        .bearer_auth(&token)
+        .json(&json!({ "ssrf": { "enable": false } }))
+        .send()
+        .await
+        .expect("disable ssrf");
+    assert_eq!(res.status(), StatusCode::OK);
+
     for (path, body) in [
         (
             "/api/v5/connectors_probe",
@@ -250,6 +260,16 @@ async fn probe_http_root_does_not_follow_302_redirect() {
     let token = create_admin_token(&state);
     let client = reqwest::Client::new();
 
+    // Allow loopback so the probe actually dials the local 302 server instead of failing SSRF pre-check.
+    let res = client
+        .put(format!("{base}/api/v5/rule_engine"))
+        .bearer_auth(&token)
+        .json(&json!({ "ssrf": { "enable": true, "allow_cidrs": ["127.0.0.1/32"] } }))
+        .send()
+        .await
+        .expect("allow loopback ssrf");
+    assert_eq!(res.status(), StatusCode::OK);
+
     let trap_hits = Arc::new(AtomicUsize::new(0));
     let trap_state = Arc::clone(&trap_hits);
     let trap_app = Router::new()
@@ -342,9 +362,30 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
         .expect("get configs");
     assert_eq!(res.status(), StatusCode::OK);
     let all_configs: serde_json::Value = res.json().await.expect("parse all configs");
-    assert_eq!(all_configs["rule_engine"]["ssrf"]["enable"], json!(false));
+    assert_eq!(all_configs["rule_engine"]["ssrf"]["enable"], json!(true));
 
-    // Before enabling SSRF, a loopback probe dials the local TCP listener.
+    // By default SSRF is enabled, so a loopback probe is denied without dialing.
+    let res = client
+        .post(format!("{base}/api/v5/connectors_probe"))
+        .bearer_auth(&token)
+        .json(&json!({ "type": "http", "url": format!("http://127.0.0.1:{port}/") }))
+        .send()
+        .await
+        .expect("send default-denied probe");
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(hits.load(Ordering::Relaxed), 0);
+
+    // Disable SSRF via PUT /api/v5/configs?mode=merge and verify a loopback probe dials.
+    let res = client
+        .put(format!("{base}/api/v5/configs?mode=merge"))
+        .bearer_auth(&token)
+        .json(&json!({ "rule_engine": { "ssrf": { "enable": false } } }))
+        .send()
+        .await
+        .expect("merge rule_engine.ssrf disable");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!ssrf_reader().enable);
+
     let res = client
         .post(format!("{base}/api/v5/connectors_probe"))
         .bearer_auth(&token)

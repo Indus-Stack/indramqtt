@@ -23,7 +23,8 @@
 //! read as `Null` (fail closed).
 //!
 //! Colliding adapters (`substr`, `split`, `concat`, `length`,
-//! `base64_encode/2,3`, `base64_decode/2,3`, `rtrim`) are implemented and
+//! `base64_encode/2,3`, `base64_decode/2,3`, `rtrim`, `format_date`,
+//! `replace`, `coalesce`, `zip`) are implemented and
 //! registered here under both their standard names and internal `std_*`
 //! aliases. The engine resolves those names against its own built-ins
 //! before consulting the registry, so SQL text is rewritten by
@@ -84,7 +85,7 @@ pub fn jq_timeout_count() -> u64 {
     JQ_TIMEOUTS.load(Ordering::Relaxed)
 }
 
-fn count_jq_timeout() {
+pub(crate) fn count_jq_timeout() {
     JQ_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -104,6 +105,7 @@ pub struct RuleContext {
     pub payload_raw: Option<String>,
     pub payload_bytes: Option<bytes::Bytes>,
     pub eval_failed: bool,
+    pub eval_error: Option<String>,
     pub record: serde_json::Map<String, Value>,
     pub rule_id: String,
     pub tenant: String,
@@ -157,8 +159,23 @@ pub fn set_eval_failed() {
     CURRENT_CTX.with(|c| c.borrow_mut().eval_failed = true);
 }
 
+/// Record a typed evaluation error naming the failing function.
+pub fn set_eval_error(function: &str, reason: &str) {
+    CURRENT_CTX.with(|c| {
+        let mut ctx = c.borrow_mut();
+        ctx.eval_failed = true;
+        if ctx.eval_error.is_none() {
+            ctx.eval_error = Some(format!("{reason}: {function}"));
+        }
+    });
+}
+
 pub fn current_eval_failed() -> bool {
     CURRENT_CTX.with(|c| c.borrow().eval_failed)
+}
+
+pub fn current_eval_error() -> Option<String> {
+    CURRENT_CTX.with(|c| c.borrow().eval_error.clone())
 }
 
 pub fn current_payload_bytes() -> Option<bytes::Bytes> {
@@ -180,7 +197,7 @@ pub(crate) fn to_s(v: &Value) -> String {
     }
 }
 
-fn as_i64(v: &Value) -> Option<i64> {
+pub(crate) fn as_i64(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => {
             if let Some(i) = n.as_i64() {
@@ -199,7 +216,7 @@ fn as_i64(v: &Value) -> Option<i64> {
     }
 }
 
-fn as_f64(v: &Value) -> Option<f64> {
+pub(crate) fn as_f64(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
@@ -208,7 +225,7 @@ fn as_f64(v: &Value) -> Option<f64> {
     }
 }
 
-fn capped_string(s: String) -> Value {
+pub(crate) fn capped_string(s: String) -> Value {
     if s.len() > MAX_STDLIB_STRING_BYTES {
         Value::Null
     } else {
@@ -216,7 +233,7 @@ fn capped_string(s: String) -> Value {
     }
 }
 
-fn capped_array(items: Vec<Value>) -> Value {
+pub(crate) fn capped_array(items: Vec<Value>) -> Value {
     if items.len() > MAX_STDLIB_ARRAY_ELEMS {
         Value::Null
     } else {
@@ -224,7 +241,7 @@ fn capped_array(items: Vec<Value>) -> Value {
     }
 }
 
-fn str_arg(args: &[Value], i: usize) -> Option<String> {
+pub(crate) fn str_arg(args: &[Value], i: usize) -> Option<String> {
     match args.get(i) {
         // Fail closed on Null/missing rather than rendering an empty string.
         Some(Value::Null) | None => None,
@@ -232,7 +249,7 @@ fn str_arg(args: &[Value], i: usize) -> Option<String> {
     }
 }
 
-fn object_arg(v: &Value) -> Option<serde_json::Map<String, Value>> {
+pub(crate) fn object_arg(v: &Value) -> Option<serde_json::Map<String, Value>> {
     match v {
         Value::Object(m) => Some(m.clone()),
         Value::String(s) => match serde_json::from_str::<Value>(s) {
@@ -243,51 +260,14 @@ fn object_arg(v: &Value) -> Option<serde_json::Map<String, Value>> {
     }
 }
 
-fn split_path(path: &str) -> Vec<String> {
+pub(crate) fn split_path(path: &str) -> Vec<String> {
     path.split('.')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect()
 }
 
-fn get_path(obj: &serde_json::Map<String, Value>, path: &str) -> Value {
-    if path.is_empty() {
-        return obj.get("").cloned().unwrap_or(Value::Null);
-    }
-    let mut cur = Value::Object(obj.clone());
-    for part in split_path(path) {
-        match cur {
-            Value::Object(m) => match m.get(&part) {
-                Some(v) => cur = v.clone(),
-                None => return Value::Null,
-            },
-            _ => return Value::Null,
-        }
-    }
-    cur
-}
-
-fn put_path(obj: &mut serde_json::Map<String, Value>, path: &str, val: Value) {
-    if path.is_empty() {
-        obj.insert(String::new(), val);
-        return;
-    }
-    let parts = split_path(path);
-    if parts.is_empty() {
-        return;
-    }
-    let mut cur: &mut serde_json::Map<String, Value> = obj;
-    for part in &parts[..parts.len() - 1] {
-        if !cur.get(part).is_some_and(|v| v.is_object()) {
-            cur.insert(part.clone(), Value::Object(serde_json::Map::new()));
-        }
-        match cur.get_mut(part).and_then(|v| v.as_object_mut()) {
-            Some(next) => cur = next,
-            None => return,
-        }
-    }
-    cur.insert(parts[parts.len() - 1].clone(), val);
-}
+use crate::std_map::get_path;
 
 // ---------------------------------------------------------------------------
 // Bounded state for proc_dict / kv_store.
@@ -672,19 +652,7 @@ fn func_null(args: &[Value]) -> Value {
     Value::Null
 }
 
-fn func_coalesce_ne(args: &[Value]) -> Value {
-    if args.is_empty() {
-        return Value::Null;
-    }
-    for v in args {
-        match v {
-            Value::Null => continue,
-            Value::String(s) if s.is_empty() => continue,
-            other => return other.clone(),
-        }
-    }
-    Value::Null
-}
+use crate::std_map::{func_coalesce, func_coalesce_ne};
 
 fn func_div(args: &[Value]) -> Value {
     if args.len() != 2 {
@@ -1032,15 +1000,7 @@ fn func_bool(args: &[Value]) -> Value {
     }
 }
 
-fn func_int(args: &[Value]) -> Value {
-    if args.len() != 1 {
-        return Value::Null;
-    }
-    match as_i64(&args[0]) {
-        Some(i) => Value::from(i),
-        None => Value::Null,
-    }
-}
+use crate::std_encoding::func_int;
 
 fn func_float(args: &[Value]) -> Value {
     if args.len() != 1 && args.len() != 2 {
@@ -1065,22 +1025,9 @@ fn func_float(args: &[Value]) -> Value {
     serde_json::json!(x)
 }
 
-fn func_float2str(args: &[Value]) -> Value {
-    if args.len() != 2 {
-        return Value::Null;
-    }
-    let (Some(x), Some(p)) = (as_f64(&args[0]), as_i64(&args[1])) else {
-        return Value::Null;
-    };
-    // Reason: same f64 precision bound as func_float above (0-20 decimals
-    // are exactly representable in the fixed-precision rendering).
-    if !(0..=20).contains(&p) {
-        return Value::Null;
-    }
-    capped_string(format!("{x:.prec$}", prec = p as usize))
-}
+use crate::std_str::func_float2str;
 
-fn func_map(args: &[Value]) -> Value {
+pub(crate) fn func_map(args: &[Value]) -> Value {
     if args.len() != 1 {
         return Value::Null;
     }
@@ -1149,7 +1096,7 @@ fn func_bin2hexstr(args: &[Value]) -> Value {
     capped_string(hex)
 }
 
-fn hex_val(c: u8) -> Option<u8> {
+pub(crate) fn hex_val(c: u8) -> Option<u8> {
     match c {
         b'0'..=b'9' => Some(c - b'0'),
         b'a'..=b'f' => Some(c - b'a' + 10),
@@ -1158,47 +1105,7 @@ fn hex_val(c: u8) -> Option<u8> {
     }
 }
 
-fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    let b = s.as_bytes();
-    if !b.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(b.len() / 2);
-    let mut i = 0;
-    while i < b.len() {
-        let (Some(hi), Some(lo)) = (hex_val(b[i]), hex_val(b[i + 1])) else {
-            return None;
-        };
-        out.push((hi << 4) | lo);
-        i += 2;
-    }
-    Some(out)
-}
-
-fn func_hexstr2bin(args: &[Value]) -> Value {
-    if args.len() != 1 && args.len() != 2 {
-        return Value::Null;
-    }
-    let Some(mut s) = str_arg(args, 0) else {
-        return Value::Null;
-    };
-    if args.len() == 2 {
-        let Some(prefix) = str_arg(args, 1) else {
-            return Value::Null;
-        };
-        match s.strip_prefix(prefix.as_str()) {
-            Some(rest) => s = rest.to_string(),
-            None => return Value::Null,
-        }
-    }
-    let Some(bytes) = hex_decode(s.trim()) else {
-        return Value::Null;
-    };
-    match String::from_utf8(bytes) {
-        Ok(text) => capped_string(text),
-        Err(_) => Value::Null,
-    }
-}
+use crate::std_encoding::func_hexstr2bin;
 
 fn func_sqlserver_bin2hexstr(args: &[Value]) -> Value {
     if args.len() != 1 {
@@ -1298,19 +1205,7 @@ fn func_is_array(args: &[Value]) -> Value {
     Value::Bool(args[0].is_array())
 }
 
-fn func_is_empty(args: &[Value]) -> Value {
-    if args.len() != 1 {
-        return Value::Null;
-    }
-    let empty = match &args[0] {
-        Value::Null => true,
-        Value::String(s) => s.is_empty(),
-        Value::Array(a) => a.is_empty(),
-        Value::Object(m) => m.is_empty(),
-        _ => false,
-    };
-    Value::Bool(empty)
-}
+use crate::std_map::func_is_empty;
 
 // ---------------------------------------------------------------------------
 // 7. Strings
@@ -1506,132 +1401,9 @@ fn func_tokens(args: &[Value]) -> Value {
     capped_array(parts)
 }
 
-fn func_sprintf(args: &[Value]) -> Value {
-    if args.len() != 2 {
-        return Value::Null;
-    }
-    let Value::String(fmt) = &args[0] else {
-        return Value::Null;
-    };
-    let Value::Array(list) = &args[1] else {
-        return Value::Null;
-    };
-    // Bound: attacker-controlled arg lists on the publish path must not grow
-    // without limit; fail the evaluation with `Null` (same 10 000-element
-    // reason as MAX_STDLIB_ARRAY_ELEMS).
-    if list.len() > MAX_STDLIB_ARRAY_ELEMS {
-        return Value::Null;
-    }
-    let mut out = String::with_capacity(fmt.len() + list.len() * 8);
-    let mut arg_iter = list.iter();
-    let mut chars = fmt.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '~' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            // TODO(parity): full format-spec coverage; this implements the
-            // common `~s ~p ~w ~n` subset and `~~`.
-            Some('s') | Some('p') | Some('w') => match arg_iter.next() {
-                Some(v) => out.push_str(&to_s(v)),
-                None => return Value::Null,
-            },
-            Some('n') => out.push('\n'),
-            Some('~') => out.push('~'),
-            _ => return Value::Null,
-        }
-        if out.len() > MAX_STDLIB_STRING_BYTES {
-            return Value::Null;
-        }
-    }
-    capped_string(out)
-}
-
-fn func_pad(args: &[Value]) -> Value {
-    if args.len() < 2 || args.len() > 4 {
-        return Value::Null;
-    }
-    let Some(s) = str_arg(args, 0) else {
-        return Value::Null;
-    };
-    let Some(width) = as_i64(&args[1]) else {
-        return Value::Null;
-    };
-    if width < 0 || width as usize > MAX_STDLIB_STRING_BYTES {
-        return Value::Null;
-    }
-    let mut side = "trailing".to_string();
-    if args.len() >= 3 {
-        let Some(m) = args[2].as_str().map(|v| v.trim().to_ascii_lowercase()) else {
-            return Value::Null;
-        };
-        match m.as_str() {
-            "leading" | "trailing" | "both" => side = m,
-            _ => return Value::Null,
-        }
-    }
-    let mut pad_char = " ".to_string();
-    if args.len() == 4 {
-        let Some(c) = str_arg(args, 3) else {
-            return Value::Null;
-        };
-        if c.chars().count() != 1 {
-            return Value::Null;
-        }
-        pad_char = c;
-    }
-    let cur = s.chars().count() as i64;
-    if cur >= width {
-        return capped_string(s);
-    }
-    let need = (width - cur) as usize;
-    let pad: String = pad_char.chars().cycle().take(need).collect();
-    let out = match side.as_str() {
-        "leading" => format!("{pad}{s}"),
-        "both" => {
-            let left = need / 2;
-            let right = need - left;
-            let l: String = pad_char.chars().cycle().take(left).collect();
-            let r: String = pad_char.chars().cycle().take(right).collect();
-            format!("{l}{s}{r}")
-        }
-        _ => format!("{s}{pad}"),
-    };
-    capped_string(out)
-}
-
-fn func_replace(args: &[Value]) -> Value {
-    if args.len() != 3 && args.len() != 4 {
-        return Value::Null;
-    }
-    let (Some(src), Some(pat), Some(rep)) = (str_arg(args, 0), str_arg(args, 1), str_arg(args, 2))
-    else {
-        return Value::Null;
-    };
-    if pat.is_empty() {
-        return Value::Null;
-    }
-    if args.len() == 3 {
-        return capped_string(src.replace(pat.as_str(), rep.as_str()));
-    }
-    let Some(where_) = args[3].as_str().map(|v| v.trim().to_ascii_lowercase()) else {
-        return Value::Null;
-    };
-    let out = match where_.as_str() {
-        "all" => src.replace(pat.as_str(), rep.as_str()),
-        "leading" => match src.strip_prefix(pat.as_str()) {
-            Some(rest) => format!("{rep}{rest}"),
-            None => src,
-        },
-        "trailing" => match src.strip_suffix(pat.as_str()) {
-            Some(rest) => format!("{rest}{rep}"),
-            None => src,
-        },
-        _ => return Value::Null,
-    };
-    capped_string(out)
-}
+use crate::std_str::{
+    func_find, func_pad, func_regex_replace, func_replace, func_sprintf, func_sprintf_variadic,
+};
 
 fn func_regex_match(args: &[Value]) -> Value {
     if args.len() != 2 {
@@ -1655,20 +1427,6 @@ fn func_regex_match(args: &[Value]) -> Value {
         return Value::Null;
     };
     Value::Bool(compiled.is_match(&s))
-}
-
-fn func_regex_replace(args: &[Value]) -> Value {
-    if args.len() != 3 {
-        return Value::Null;
-    }
-    let (Some(src), Some(re), Some(rep)) = (str_arg(args, 0), str_arg(args, 1), str_arg(args, 2))
-    else {
-        return Value::Null;
-    };
-    let Ok(compiled) = regex::Regex::new(re.as_str()) else {
-        return Value::Null;
-    };
-    capped_string(compiled.replace_all(&src, rep.as_str()).into_owned())
 }
 
 fn func_regex_extract(args: &[Value]) -> Value {
@@ -1711,34 +1469,6 @@ fn func_ascii(args: &[Value]) -> Value {
     }
 }
 
-fn func_find(args: &[Value]) -> Value {
-    if args.len() != 2 && args.len() != 3 {
-        return Value::Null;
-    }
-    let (Some(s), Some(pat)) = (str_arg(args, 0), str_arg(args, 1)) else {
-        return Value::Null;
-    };
-    if pat.is_empty() {
-        return Value::Null;
-    }
-    let mut dir = "leading".to_string();
-    if args.len() == 3 {
-        let Some(d) = args[2].as_str().map(|v| v.trim().to_ascii_lowercase()) else {
-            return Value::Null;
-        };
-        match d.as_str() {
-            "leading" | "trailing" => dir = d,
-            _ => return Value::Null,
-        }
-    }
-    let found = if dir == "trailing" {
-        s.rfind(pat.as_str()).map(|pos| s[pos..].to_string())
-    } else {
-        s.find(pat.as_str()).map(|pos| s[pos..].to_string())
-    };
-    capped_string(found.unwrap_or_default())
-}
-
 fn func_join_to_string(args: &[Value]) -> Value {
     let (sep, list) = match args.len() {
         1 => match &args[0] {
@@ -1774,7 +1504,7 @@ fn func_join_to_string(args: &[Value]) -> Value {
 /// Render a float with 6 compact decimals for `map_to_redis_hset_args`
 /// (see FUNCTIONS.md): fixed 6 places, then trailing zeros trimmed while
 /// keeping one decimal digit so integral floats stay `X.0`.
-fn redis_float_str(f: f64) -> String {
+pub(crate) fn redis_float_str(f: f64) -> String {
     // Reason for 6 decimals: the documented wire rendering; fixed width
     // keeps the allocation bounded (at most a short stack-sized String).
     let s = format!("{f:.6}");
@@ -1786,149 +1516,9 @@ fn redis_float_str(f: f64) -> String {
     }
 }
 
-fn func_map_to_redis_hset_args(args: &[Value]) -> Value {
-    if args.len() != 1 {
-        return Value::Null;
-    }
-    let map = match &args[0] {
-        Value::Object(m) => m.clone(),
-        Value::String(s) => match serde_json::from_str::<Value>(s) {
-            Ok(Value::Object(m)) => m,
-            // Wrong types mean Null per the general semantics in
-            // FUNCTIONS.md (fail closed, never a marker value).
-            _ => return Value::Null,
-        },
-        // Wrong types mean Null per the general semantics in FUNCTIONS.md.
-        _ => return Value::Null,
-    };
-    let mut out = vec![Value::String("map_to_redis_hset_args".to_string())];
-    for (k, v) in map {
-        // Non-string keys are dropped per the documented behaviour.
-        if k.is_empty() {
-            continue;
-        }
-        let field = match v {
-            Value::String(s) => Value::String(s),
-            Value::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    Value::String(i.to_string())
-                } else if let Some(u) = n.as_u64() {
-                    Value::String(u.to_string())
-                } else if let Some(f) = n.as_f64() {
-                    // Allocates one short String for the 6-compact-decimal
-                    // rendering, like the other stringified results.
-                    Value::String(redis_float_str(f))
-                } else {
-                    Value::String(n.to_string())
-                }
-            }
-            Value::Bool(b) => Value::String(b.to_string()),
-            Value::Null => continue,
-            _ => Value::String(serde_json::to_string(&v).unwrap_or_default()),
-        };
-        out.push(Value::String(k));
-        out.push(field);
-        if out.len() > MAX_STDLIB_ARRAY_ELEMS {
-            return Value::Null;
-        }
-    }
-    capped_array(out)
-}
-
-fn quote_sql_value(v: &Value) -> String {
-    match v {
-        Value::Null => "NULL".to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => format!("'{}'", s.replace('\'', "''")),
-        Value::Array(items) => {
-            let inner: Vec<String> = items.iter().map(quote_sql_value).collect();
-            format!("({})", inner.join(", "))
-        }
-        Value::Object(_) => format!(
-            "'{}'",
-            serde_json::to_string(v)
-                .unwrap_or_default()
-                .replace('\'', "''")
-        ),
-    }
-}
-
-fn func_join_to_sql_values_string(args: &[Value]) -> Value {
-    if args.len() != 1 {
-        return Value::Null;
-    }
-    let Value::Array(items) = &args[0] else {
-        return Value::Null;
-    };
-    if items.len() > MAX_STDLIB_ARRAY_ELEMS {
-        return Value::Null;
-    }
-    // TODO(parity): exact quoting/escaping rules for nested values.
-    capped_string(
-        items
-            .iter()
-            .map(quote_sql_value)
-            .collect::<Vec<_>>()
-            .join(", "),
-    )
-}
-
-/// Outcome of one budgeted `jq` evaluation.
-enum JqEval {
-    /// The program ran inside the budget.
-    Values(Vec<Value>),
-    /// The program is valid but selects nothing.
-    Empty,
-    /// The deadline passed or the step budget ran out. Counted.
-    Timeout,
-}
-
-fn jq_dot_path_budgeted(prog: &str, doc: &Value, deadline: Instant) -> JqEval {
-    let p = prog.trim();
-    if Instant::now() >= deadline {
-        count_jq_timeout();
-        return JqEval::Timeout;
-    }
-    if p == "." {
-        return JqEval::Values(vec![doc.clone()]);
-    }
-    let Some(path) = p.strip_prefix('.') else {
-        return JqEval::Empty;
-    };
-    if path.is_empty() || path.contains('[') || path.contains('*') || path.contains('|') {
-        return JqEval::Empty;
-    }
-    // Stop a program past the step budget before traversal.
-    if path.split('.').count() > MAX_JQ_PATH_SEGMENTS {
-        count_jq_timeout();
-        return JqEval::Timeout;
-    }
-    let mut cur = doc.clone();
-    let mut steps = 0usize;
-    for part in path.split('.') {
-        steps += 1;
-        if steps > MAX_JQ_PATH_SEGMENTS {
-            count_jq_timeout();
-            return JqEval::Timeout;
-        }
-        if Instant::now() >= deadline {
-            count_jq_timeout();
-            return JqEval::Timeout;
-        }
-        if part.is_empty() {
-            return JqEval::Empty;
-        }
-        match cur {
-            Value::Object(m) => match m.get(part) {
-                Some(v) => cur = v.clone(),
-                None => return JqEval::Empty,
-            },
-            _ => return JqEval::Empty,
-        }
-    }
-    JqEval::Values(vec![cur])
-}
+use crate::std_map::{
+    func_join_to_sql_values_string, func_map_put, func_map_size, func_map_to_redis_hset_args,
+};
 
 fn jq_timeout_arg(value: &Value) -> Option<u64> {
     match value {
@@ -1939,99 +1529,44 @@ fn jq_timeout_arg(value: &Value) -> Option<u64> {
     .filter(|ms| (1..=MAX_JQ_CALL_TIMEOUT_MS).contains(ms))
 }
 
-fn func_jq(args: &[Value]) -> Value {
+pub(crate) fn eval_jq_call(args: &[Value]) -> Result<Value, String> {
     if args.len() != 2 && args.len() != 3 {
-        return Value::Null;
+        return Err("jq requires 2 or 3 arguments".to_string());
     }
-    let (Some(prog), doc) = (str_arg(args, 0), &args[1]) else {
-        return Value::Null;
+    let Some(prog) = str_arg(args, 0) else {
+        return Err("jq filter must be a string".to_string());
     };
+    let doc = &args[1];
     // Unit is milliseconds. The per-call value wins; without it the
     // documented default applies. Out-of-range values fail closed.
     let budget_ms = if args.len() == 3 {
-        let Some(ms) = jq_timeout_arg(&args[2]) else {
-            return Value::Null;
-        };
-        ms
+        jq_timeout_arg(&args[2]).ok_or_else(|| "invalid jq timeout".to_string())?
     } else {
         DEFAULT_JQ_TIMEOUT_MS
     };
     if prog.len() > MAX_STDLIB_STRING_BYTES {
-        return Value::Null;
+        return Err("jq filter exceeds maximum string length".to_string());
     }
     let doc_value = match doc {
         Value::String(s) => {
             if s.len() > MAX_STDLIB_STRING_BYTES {
-                return Value::Null;
+                return Err("jq input exceeds maximum string length".to_string());
             }
-            match serde_json::from_str::<Value>(s) {
-                Ok(v) => v,
-                Err(_) => return Value::Null,
-            }
+            serde_json::from_str::<Value>(s).map_err(|e| format!("invalid JSON for jq: {e}"))?
         }
         other => other.clone(),
     };
-    // The subset evaluates inline on the rule thread with cooperative
-    // stops: one deadline check per path segment plus the step budget.
-    // A stop returns `Null`, never a partial row.
     let deadline = Instant::now() + Duration::from_millis(budget_ms);
-    match jq_dot_path_budgeted(prog.as_str(), &doc_value, deadline) {
-        JqEval::Values(items) => capped_array(items),
-        JqEval::Empty => capped_array(Vec::new()),
-        JqEval::Timeout => Value::Null,
-    }
+    crate::std_jq::eval_jq(prog.as_str(), &doc_value, deadline)
+        .map(capped_array)
+        .map_err(|e| e.to_string())
 }
 
-fn func_unescape(args: &[Value]) -> Value {
-    if args.len() != 1 {
-        return Value::Null;
-    }
-    let Value::String(s) = &args[0] else {
-        return Value::Null;
-    };
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('\\') => out.push('\\'),
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some('b') => out.push('\u{0008}'),
-            Some('f') => out.push('\u{000C}'),
-            Some('v') => out.push('\u{000B}'),
-            Some('\'') => out.push('\''),
-            Some('"') => out.push('"'),
-            Some('?') => out.push('?'),
-            Some('x') => {
-                // Documented form is exactly `\xHH` (see FUNCTIONS.md):
-                // consume two hex digits only, so trailing hex stays
-                // literal (e.g. `\x4142` renders `A42`).
-                let hi = chars.next();
-                let lo = chars.next();
-                match (hi, lo) {
-                    (Some(h), Some(l)) if h.is_ascii_hexdigit() && l.is_ascii_hexdigit() => {
-                        let hex = format!("{h}{l}");
-                        match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                            Some(ch) => out.push(ch),
-                            None => return Value::Null,
-                        }
-                    }
-                    _ => return Value::Null,
-                }
-            }
-            _ => return Value::Null,
-        }
-        if out.len() > MAX_STDLIB_STRING_BYTES {
-            return Value::Null;
-        }
-    }
-    capped_string(out)
+fn func_jq(args: &[Value]) -> Value {
+    eval_jq_call(args).unwrap_or(Value::Null)
 }
+
+use crate::std_str::func_unescape;
 
 fn func_rm_prefix(args: &[Value]) -> Value {
     if args.len() != 2 {
@@ -2070,15 +1605,17 @@ fn func_map_new(args: &[Value]) -> Value {
 
 fn func_map_get(args: &[Value]) -> Value {
     if args.len() != 2 && args.len() != 3 {
+        set_eval_error("map_get", "badarg");
         return Value::Null;
     }
-    let Some(key) = args[0].as_str().map(str::to_string) else {
-        return Value::Null;
-    };
     let Some(obj) = object_arg(&args[1]) else {
-        if args.len() == 3 {
+        if args.len() == 3 && args[1].is_null() {
             return args[2].clone();
         }
+        set_eval_error("map_get", "badarg");
+        return Value::Null;
+    };
+    let Some(key) = args[0].as_str().map(str::to_string) else {
         return Value::Null;
     };
     let v = get_path(&obj, &key);
@@ -2088,31 +1625,32 @@ fn func_map_get(args: &[Value]) -> Value {
     v
 }
 
-fn func_map_put(args: &[Value]) -> Value {
-    if args.len() != 3 {
+fn func_upper(args: &[Value]) -> Value {
+    if args.len() != 1 {
+        set_eval_error("upper", "badarg");
         return Value::Null;
     }
-    let Some(key) = args[0].as_str().map(str::to_string) else {
-        return Value::Null;
-    };
-    let Some(mut obj) = object_arg(&args[2]) else {
-        return Value::Null;
-    };
-    // Bound: attacker-controlled maps on the publish path must not grow
-    // without limit; fail the evaluation with `Null`, never the broker.
-    // Reason: same 10 000-entry cap as MAX_STDLIB_ARRAY_ELEMS so rule
-    // projections stay small. `>=` (not `>`) so a full map refuses one more
-    // key instead of growing to cap + 1.
-    if obj.len() >= MAX_STDLIB_ARRAY_ELEMS {
+    match &args[0] {
+        Value::String(s) => capped_string(s.to_uppercase()),
+        _ => {
+            set_eval_error("upper", "badarg");
+            Value::Null
+        }
+    }
+}
+
+fn func_lower(args: &[Value]) -> Value {
+    if args.len() != 1 {
+        set_eval_error("lower", "badarg");
         return Value::Null;
     }
-    put_path(&mut obj, &key, args[1].clone());
-    // A dotted put can create nested objects; re-check the top level so the
-    // insert itself cannot push the map past the cap.
-    if obj.len() > MAX_STDLIB_ARRAY_ELEMS {
-        return Value::Null;
+    match &args[0] {
+        Value::String(s) => capped_string(s.to_lowercase()),
+        _ => {
+            set_eval_error("lower", "badarg");
+            Value::Null
+        }
     }
-    Value::Object(obj)
 }
 
 fn func_map_keys(args: &[Value]) -> Value {
@@ -2166,16 +1704,6 @@ fn func_map_to_entries(args: &[Value]) -> Value {
         out.push(Value::Object(m));
     }
     capped_array(out)
-}
-
-fn func_map_size(args: &[Value]) -> Value {
-    if args.len() != 1 {
-        return Value::Null;
-    }
-    let Some(obj) = object_arg(&args[0]) else {
-        return Value::Null;
-    };
-    Value::from(obj.len() as i64)
 }
 
 fn func_mget(args: &[Value]) -> Value {
@@ -2458,7 +1986,7 @@ fn func_map_to_range(args: &[Value]) -> Value {
 // 10b. Compression (base64 wire form; see FUNCTIONS.md)
 // ---------------------------------------------------------------------------
 
-fn bytes_arg(args: &[Value], i: usize) -> Option<Vec<u8>> {
+pub(crate) fn bytes_arg(args: &[Value], i: usize) -> Option<Vec<u8>> {
     match args.get(i) {
         Some(Value::String(s)) => Some(s.as_bytes().to_vec()),
         // Fail closed on Null/missing.
@@ -2497,33 +2025,11 @@ pub(crate) fn b64_to_bytes(s: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
-fn func_zip(args: &[Value]) -> Value {
-    if args.len() != 1 {
-        return Value::Null;
-    }
-    // Fail fast on huge text. Copying past the cap wastes memory.
-    if let Some(Value::String(s)) = args.first() {
-        if s.len() > MAX_STDLIB_STRING_BYTES {
-            return Value::Null;
-        }
-    }
-    let Some(raw) = bytes_arg(args, 0) else {
-        return Value::Null;
-    };
-    if raw.len() > MAX_STDLIB_STRING_BYTES {
-        return Value::Null;
-    }
-    let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    if enc.write_all(&raw).is_err() {
-        return Value::Null;
-    }
-    match enc.finish() {
-        Ok(out) => b64_of(&out),
-        Err(_) => Value::Null,
-    }
-}
+use crate::std_encoding::{
+    func_base64_decode_full, func_base64_encode_full, func_lz4_uncompress, func_zip,
+};
 
-fn zlib_decode_input(args: &[Value]) -> Option<Vec<u8>> {
+pub(crate) fn zlib_decode_input(args: &[Value]) -> Option<Vec<u8>> {
     if args.len() != 1 {
         return None;
     }
@@ -2651,101 +2157,6 @@ fn func_lz4_compress(args: &[Value]) -> Value {
     }
 }
 
-fn func_lz4_uncompress(args: &[Value]) -> Value {
-    let Some(data) = zlib_decode_input(args) else {
-        return Value::Null;
-    };
-    // Reason for `* 4`: same wire-form bound as `func_unzip` (base64
-    // ~4/3 plus LZ4 frame overhead); the expanded output stays capped.
-    if data.is_empty() || data.len() > MAX_STDLIB_STRING_BYTES * 4 {
-        return Value::Null;
-    }
-    let dec = lz4_flex::frame::FrameDecoder::new(data.as_slice());
-    let mut out = Vec::new();
-    let mut limited = dec.take((MAX_STDLIB_STRING_BYTES + 1) as u64);
-    if limited.read_to_end(&mut out).is_err() {
-        return Value::Null;
-    }
-    if out.len() > MAX_STDLIB_STRING_BYTES {
-        return Value::Null;
-    }
-    match String::from_utf8(out) {
-        Ok(s) => capped_string(s),
-        Err(_) => Value::Null,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 10c. Encode / decode
-// ---------------------------------------------------------------------------
-
-fn b64_options(args: &[Value], from: usize) -> Option<base64::engine::GeneralPurpose> {
-    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
-    let mut urlsafe = false;
-    let mut no_pad = false;
-    for arg in args.iter().skip(from) {
-        let opt = arg.as_str().map(|s| s.trim().to_ascii_lowercase())?;
-        match opt.as_str() {
-            "urlsafe" => urlsafe = true,
-            "no_padding" => no_pad = true,
-            _ => return None,
-        }
-    }
-    Some(match (urlsafe, no_pad) {
-        (false, false) => STANDARD,
-        (false, true) => STANDARD_NO_PAD,
-        (true, false) => URL_SAFE,
-        (true, true) => URL_SAFE_NO_PAD,
-    })
-}
-
-fn func_base64_encode_full(args: &[Value]) -> Value {
-    if args.is_empty() || args.len() > 3 {
-        return Value::Null;
-    }
-    if args[0].is_null() {
-        return Value::Null;
-    }
-    let engine = if args.len() == 1 {
-        use base64::engine::general_purpose::STANDARD;
-        STANDARD
-    } else {
-        let Some(e) = b64_options(args, 1) else {
-            return Value::Null;
-        };
-        e
-    };
-    use base64::Engine as _;
-    // Allocates one String for the encoded text, like the engine helper.
-    capped_string(engine.encode(to_s(&args[0]).as_bytes()))
-}
-
-fn func_base64_decode_full(args: &[Value]) -> Value {
-    if args.is_empty() || args.len() > 3 {
-        return Value::Null;
-    }
-    let Some(text) = args[0].as_str().map(str::to_string) else {
-        return Value::Null;
-    };
-    let engine = if args.len() == 1 {
-        use base64::engine::general_purpose::STANDARD;
-        STANDARD
-    } else {
-        let Some(e) = b64_options(args, 1) else {
-            return Value::Null;
-        };
-        e
-    };
-    use base64::Engine as _;
-    match engine.decode(text.trim()) {
-        Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(s) => capped_string(s),
-            Err(_) => Value::Null,
-        },
-        Err(_) => Value::Null,
-    }
-}
-
 fn func_json_encode(args: &[Value]) -> Value {
     if args.len() != 1 {
         return Value::Null;
@@ -2758,10 +2169,11 @@ fn func_json_decode(args: &[Value]) -> Value {
     if args.len() != 1 {
         return Value::Null;
     }
-    let Value::String(s) = &args[0] else {
-        return Value::Null;
-    };
-    serde_json::from_str(s).unwrap_or(Value::Null)
+    match &args[0] {
+        Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+        Value::Object(_) | Value::Array(_) => args[0].clone(),
+        _ => Value::Null,
+    }
 }
 
 fn func_term_encode(args: &[Value]) -> Value {
@@ -2785,7 +2197,7 @@ fn func_term_decode(args: &[Value]) -> Value {
 // 10d. Dates, UUID/system
 // ---------------------------------------------------------------------------
 
-fn parse_unit(s: &str) -> Option<&str> {
+pub(crate) fn parse_unit(s: &str) -> Option<&str> {
     match s.trim().to_ascii_lowercase().as_str() {
         "second" | "seconds" | "sec" | "s" => Some("second"),
         "millisecond" | "milliseconds" | "ms" => Some("millisecond"),
@@ -2798,7 +2210,7 @@ fn parse_unit(s: &str) -> Option<&str> {
     }
 }
 
-fn now_parts() -> (i64, u32) {
+pub(crate) fn now_parts() -> (i64, u32) {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| {
@@ -2836,7 +2248,7 @@ fn rfc3339_to_nanos(s: &str) -> Option<i64> {
     dt.timestamp_nanos_opt()
 }
 
-fn unit_from_secs(secs: i64, subsec_nanos: u32, unit: &str) -> Option<i64> {
+pub(crate) fn unit_from_secs(secs: i64, subsec_nanos: u32, unit: &str) -> Option<i64> {
     match unit {
         "second" => Some(secs),
         "millisecond" => secs
@@ -2966,270 +2378,7 @@ fn func_now_timestamp(args: &[Value]) -> Value {
     }
 }
 
-fn format_tokens(fmt: &str, dt: &chrono::DateTime<chrono::Utc>) -> String {
-    // TODO(parity): full token table; this covers the documented
-    // yyyy/MM/dd HH:mm:ss and fractional-second tokens.
-    use chrono::Datelike as _;
-    use chrono::Timelike as _;
-    let mut out = String::with_capacity(fmt.len() + 16);
-    let mut chars = fmt.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\'' {
-            // Quoted literal.
-            for q in chars.by_ref() {
-                if q == '\'' {
-                    break;
-                }
-                out.push(q);
-            }
-            continue;
-        }
-        let mut run = 1usize;
-        while chars.peek() == Some(&c) {
-            chars.next();
-            run += 1;
-        }
-        match c {
-            'y' => {
-                if run >= 4 {
-                    out.push_str(&format!("{:04}", dt.year()));
-                } else {
-                    out.push_str(&format!("{:02}", dt.year() % 100));
-                }
-            }
-            'M' => {
-                if run >= 3 {
-                    out.push_str(dt.format("%b").to_string().as_str());
-                } else {
-                    out.push_str(&format!("{:02}", dt.month()));
-                }
-            }
-            'd' => out.push_str(&format!("{:02}", dt.day())),
-            'H' => out.push_str(&format!("{:02}", dt.hour())),
-            'm' => out.push_str(&format!("{:02}", dt.minute())),
-            's' => out.push_str(&format!("{:02}", dt.second())),
-            'S' => {
-                let ms = dt.timestamp_subsec_millis();
-                if run >= 3 {
-                    out.push_str(&format!("{ms:03}"));
-                } else {
-                    out.push_str(&format!("{ms}"));
-                }
-            }
-            _ => {
-                for _ in 0..run {
-                    out.push(c);
-                }
-            }
-        }
-    }
-    out
-}
-
-fn parse_formatted(fmt: &str, input: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    // Minimal inverse of `format_tokens` for numeric `yyyy-MM-dd
-    // HH:mm:ss`-shaped patterns. Anything else fails closed (Null).
-    // TODO(parity): full token table.
-    let digits: Vec<u32> = input
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|p| !p.is_empty())
-        .filter_map(|p| p.parse::<u32>().ok())
-        .collect();
-    if digits.len() < 3 {
-        return None;
-    }
-    let has_time = fmt.contains('H') || fmt.contains('m') || fmt.contains('s');
-    let (y, mo, d) = (digits[0] as i32, digits[1], digits[2]);
-    let (h, mi, s) = if has_time && digits.len() >= 6 {
-        (digits[3], digits[4], digits[5])
-    } else {
-        (0, 0, 0)
-    };
-    chrono::NaiveDate::from_ymd_opt(y, mo, d)
-        .and_then(|date| date.and_hms_opt(h, mi, s))
-        .map(|naive| chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(naive, chrono::Utc))
-}
-
-fn func_format_date(args: &[Value]) -> Value {
-    if args.len() == 2 {
-        let (Some(secs), Some(fmt)) = (
-            args[0].as_i64().or_else(|| {
-                args[0]
-                    .as_f64()
-                    .filter(|f| f.is_finite())
-                    .map(|f| f.trunc() as i64)
-            }),
-            args[1].as_str(),
-        ) else {
-            return Value::Null;
-        };
-        let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0) else {
-            return Value::Null;
-        };
-        struct BoundedString {
-            buf: String,
-            limit: usize,
-        }
-        impl std::fmt::Write for BoundedString {
-            fn write_str(&mut self, s: &str) -> std::fmt::Result {
-                if self.buf.len().saturating_add(s.len()) > self.limit {
-                    return Err(std::fmt::Error);
-                }
-                self.buf.push_str(s);
-                Ok(())
-            }
-        }
-        let mut out = BoundedString {
-            buf: String::new(),
-            limit: MAX_STDLIB_STRING_BYTES,
-        };
-        if std::fmt::write(&mut out, format_args!("{}", dt.format(fmt))).is_err() {
-            return Value::Null;
-        }
-        return Value::String(out.buf);
-    }
-    if args.len() != 3 && args.len() != 4 {
-        return Value::Null;
-    }
-    let (Some(unit_s), Some(offset), Some(fmt)) = (
-        args[0].as_str().map(str::to_string),
-        as_i64(&args[1]),
-        args[2].as_str().map(str::to_string),
-    ) else {
-        return Value::Null;
-    };
-    let Some(unit) = parse_unit(&unit_s) else {
-        return Value::Null;
-    };
-    let epoch_val = if args.len() == 4 {
-        let Some(e) = as_i64(&args[3]) else {
-            return Value::Null;
-        };
-        e
-    } else {
-        let (secs, subsec) = now_parts();
-        unit_from_secs(secs, subsec, unit).unwrap_or(0)
-    };
-    let base_nanos: i128 = match unit {
-        "second" => (epoch_val as i128) * 1_000_000_000,
-        "millisecond" => (epoch_val as i128) * 1_000_000,
-        "microsecond" => (epoch_val as i128) * 1_000,
-        "nanosecond" => epoch_val as i128,
-        _ => return Value::Null,
-    };
-    let nanos = base_nanos + (offset as i128) * 1_000_000_000;
-    let (secs, subsec) = (
-        i64::try_from(nanos.div_euclid(1_000_000_000)).unwrap_or(0),
-        nanos.rem_euclid(1_000_000_000) as u32,
-    );
-    let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, subsec) else {
-        return Value::Null;
-    };
-    capped_string(format_tokens(&fmt, &dt))
-}
-
-fn func_date_to_unix_ts(args: &[Value]) -> Value {
-    if args.len() != 3 && args.len() != 4 {
-        return Value::Null;
-    }
-    let Some(unit_s) = args[0].as_str().map(str::to_string) else {
-        return Value::Null;
-    };
-    let Some(unit) = parse_unit(&unit_s) else {
-        return Value::Null;
-    };
-    // 3-arg form is (unit, fmt, input); 4-arg form is (unit, offset, fmt,
-    // input) where the offset is either a zone string ("Z", "+08:00") or a
-    // plain seconds number.
-    let (fmt, input, offset_secs) = if args.len() == 3 {
-        let (Some(f), Some(i)) = (
-            args[1].as_str().map(str::to_string),
-            args[2].as_str().map(str::to_string),
-        ) else {
-            return Value::Null;
-        };
-        (f, i, 0i64)
-    } else {
-        let (Some(f), Some(i)) = (
-            args[2].as_str().map(str::to_string),
-            args[3].as_str().map(str::to_string),
-        ) else {
-            return Value::Null;
-        };
-        let off = match &args[1] {
-            Value::String(s) => match timezone_offset_secs(s) {
-                Some(off) => off,
-                // Decided (D4): named zones fail closed here; static
-                // literals are refused at rule creation.
-                None => return Value::Null,
-            },
-            other => match as_i64(other) {
-                Some(off) => off,
-                None => return Value::Null,
-            },
-        };
-        (f, i, off)
-    };
-    let Some(dt) = parse_formatted(&fmt, &input) else {
-        return Value::Null;
-    };
-    let base = dt.timestamp();
-    let base_nanos = (base as i128) * 1_000_000_000 + i128::from(dt.timestamp_subsec_nanos());
-    let nanos = base_nanos - (offset_secs as i128) * 1_000_000_000;
-    let value = match unit {
-        "second" => nanos.div_euclid(1_000_000_000),
-        "millisecond" => nanos.div_euclid(1_000_000),
-        "microsecond" => nanos.div_euclid(1_000),
-        "nanosecond" => nanos,
-        _ => return Value::Null,
-    };
-    match i64::try_from(value) {
-        Ok(v) => Value::from(v),
-        Err(_) => Value::Null,
-    }
-}
-
-/// Parse `Z`/`UTC`/`+HH:MM` offsets to seconds. Named zones are unsupported
-/// and yield `None` (fail closed).
-fn timezone_offset_secs(s: &str) -> Option<i64> {
-    let t = s.trim();
-    if t == "Z" || t.eq_ignore_ascii_case("utc") || t == "+00:00" || t == "00:00" {
-        return Some(0);
-    }
-    let (sign, rest) = match t.strip_prefix('+') {
-        Some(r) => (1i64, r),
-        None => (-1i64, t.strip_prefix('-')?),
-    };
-    let parts: Vec<&str> = rest.split(':').collect();
-    if parts.len() != 2 {
-        return None;
-    }
-    match (parts[0].parse::<i64>(), parts[1].parse::<i64>()) {
-        (Ok(h), Ok(m)) if h <= 23 && m <= 59 => Some(sign * (h * 3600 + m * 60)),
-        _ => None,
-    }
-}
-
-fn func_timezone_to_offset(args: &[Value]) -> Value {
-    if args.len() != 1 {
-        return Value::Null;
-    }
-    let Some(tz) = args[0].as_str().map(str::to_string) else {
-        return Value::Null;
-    };
-    // Decided (D4): the named-zone database is unsupported; named zones
-    // fail closed. Static literals are refused at rule creation.
-    match timezone_offset_secs(&tz) {
-        Some(off) => Value::from(off),
-        None => Value::Null,
-    }
-}
-
-/// True when a zone value needs the named-zone database (unsupported here).
-/// `Z`, `UTC` and fixed offsets return false; every other value is named.
-pub(crate) fn is_named_zone(zone: &str) -> bool {
-    timezone_offset_secs(zone).is_none()
-}
+use crate::std_date::{func_date_to_unix_ts, func_format_date, func_timezone_to_offset};
 
 fn func_mongo_date(args: &[Value]) -> Value {
     if args.len() > 2 {
@@ -3400,6 +2549,7 @@ pub fn ensure_stdlib_registered() {
         add("contains_topic_match", func_contains_topic_match);
         add("topic_match", func_topic_match);
         add("null", func_null);
+        add("coalesce", func_coalesce);
         add("coalesce_ne", func_coalesce_ne);
         add("div", func_div);
         add("fmod", func_fmod);
@@ -3445,6 +2595,7 @@ pub fn ensure_stdlib_registered() {
         add("split", func_split);
         add("concat", func_concat);
         add("tokens", func_tokens);
+        add("sprintf", func_sprintf_variadic);
         add("sprintf_s", func_sprintf);
         add("pad", func_pad);
         add("replace", func_replace);
@@ -3544,6 +2695,10 @@ pub fn ensure_stdlib_registered() {
         add("std_base64_decode", func_base64_decode_full);
         add("std_rtrim", func_rtrim_full);
         add("std_replace", func_replace);
+        add("std_upper", func_upper);
+        add("std_lower", func_lower);
+        add("std_coalesce", func_coalesce);
+        add("std_zip", func_zip);
     });
 }
 
