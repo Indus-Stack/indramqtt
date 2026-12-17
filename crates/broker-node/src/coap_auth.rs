@@ -341,6 +341,48 @@ pub fn active_observers(
     active
 }
 
+/// Return active CoAP observers for `topic_str` that remain authorized to
+/// subscribe, evicting any observer whose filter ACL was revoked.
+pub async fn authorized_active_observers(
+    shared: &Shared,
+    topic_str: &str,
+) -> Vec<(String, broker_gateway::coap::CoapObserver, u64)> {
+    let candidates = active_observers(shared, topic_str);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let Ok(topic_filter) = TopicFilter::new(topic_str) else {
+        return Vec::new();
+    };
+    let topic_allowed = crate::authorize_coap_subscribe(shared, &topic_filter).await;
+    let mut filter_authz: HashMap<String, bool> = HashMap::new();
+    filter_authz.insert(topic_str.to_string(), topic_allowed);
+
+    let mut authorized = Vec::with_capacity(candidates.len());
+    for (filter_key, observer, reg_id) in candidates {
+        let filter_allowed = if let Some(&allowed) = filter_authz.get(&filter_key) {
+            allowed
+        } else {
+            let allowed = match TopicFilter::new(&filter_key) {
+                Ok(obs_filter) => crate::authorize_coap_subscribe(shared, &obs_filter).await,
+                Err(_) => false,
+            };
+            filter_authz.insert(filter_key.clone(), allowed);
+            allowed
+        };
+        if !filter_allowed {
+            shared
+                .coap
+                .remove_observer(&filter_key, observer.peer, &observer.token);
+            continue;
+        }
+        if topic_allowed {
+            authorized.push((filter_key, observer, reg_id));
+        }
+    }
+    authorized
+}
+
 /// Register or deregister a CoAP Observe subscription when requested and authorized.
 ///
 /// Returns:
@@ -562,16 +604,18 @@ pub fn notify_coap_observers(shared: &Shared, topic_str: &str, payload: &Bytes) 
     if !shared.coap.has_observers() {
         return;
     }
-    let observers = active_observers(shared, topic_str);
-    if observers.is_empty() {
-        return;
-    }
     let Some(socket) = shared.coap_socket.clone() else {
         return;
     };
-    let handler = shared.coap.clone();
+    let shared = shared.clone();
+    let topic = topic_str.to_string();
     let payload = payload.clone();
     tokio::spawn(async move {
+        let observers = authorized_active_observers(&shared, &topic).await;
+        if observers.is_empty() {
+            return;
+        }
+        let handler = &shared.coap;
         let seq = handler.next_observe_seq();
         for (filter_key, observer, reg_id) in &observers {
             let mid = handler.next_notify_message_id();

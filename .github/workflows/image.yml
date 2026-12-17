@@ -40,7 +40,7 @@ jobs:
           test "$size" -lt 250000000
 
       - name: Start the compose stack
-        run: docker compose up -d --no-build
+        run: INDRA_ADMIN_INITIAL_PASSWORD="$(openssl rand -hex 12)a1" docker compose up -d --no-build
 
       - name: Wait for the health check
         run: |

@@ -997,7 +997,13 @@ pub fn load_layered(config_dir: &Path, cli: &CliOverrides) -> Result<LayeredConf
 /// - `INDRA_API_KEYS` gives the operator API keys to the broker.
 /// - `INDRA_API_KEY` is the key that `indra ctl` sends. An operator can
 ///   export it in the shell that starts the broker.
-pub const CREDENTIAL_ENV_VARS: &[&str] = &["INDRA_API_KEYS", "INDRA_API_KEY"];
+/// - `INDRA_ADMIN_INITIAL_PASSWORD` sets the initial administrator password
+///   on first boot when no administrator accounts are persisted yet.
+pub const CREDENTIAL_ENV_VARS: &[&str] = &[
+    "INDRA_API_KEYS",
+    "INDRA_API_KEY",
+    "INDRA_ADMIN_INITIAL_PASSWORD",
+];
 
 /// Process-level `INDRA_*` control variables that are not schema settings.
 ///
@@ -2215,6 +2221,7 @@ mod tests {
         let _env = EnvGuard::set(&[
             ("INDRA_API_KEYS", "key-one,key-two"),
             ("INDRA_API_KEY", "key-one"),
+            ("INDRA_ADMIN_INITIAL_PASSWORD", "InitPass9"),
         ]);
         let layered = load_layered(&dir, &CliOverrides::default())
             .expect("credential variables are not settings");
@@ -2222,7 +2229,8 @@ mod tests {
         assert!(layered
             .provenance()
             .values()
-            .all(|layer| !format!("{layer:?}").contains("INDRA_API_KEY")));
+            .all(|layer| !format!("{layer:?}").contains("INDRA_API_KEY")
+                && !format!("{layer:?}").contains("INDRA_ADMIN_INITIAL_PASSWORD")));
         scrub(&dir);
     }
 

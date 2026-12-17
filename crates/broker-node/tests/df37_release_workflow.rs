@@ -248,3 +248,45 @@ fn release_yml_binary_path_count_matches_matrix_targets() {
         "exactly 4 release/indramqtt binary_path entries (one per matrix target)"
     );
 }
+
+#[test]
+fn release_yml_stages_image_and_promotes_channel_after_gates() {
+    let yml = release_yml();
+    let stage = job_block(&yml, "stage-image");
+    assert!(
+        stage.contains("needs: verify"),
+        "stage-image must depend on verify"
+    );
+    assert!(
+        stage.contains("indusstack/indramqtt:staging-${{ needs.verify.outputs.version }}"),
+        "stage-image must push only a staging tag"
+    );
+    assert!(
+        !stage.contains("docker_channel"),
+        "stage-image must not push mutable channel tags before gates finish"
+    );
+
+    let smoke = job_block(&yml, "smoke-published-image");
+    assert!(
+        smoke.contains("stage-image"),
+        "smoke-published-image must depend on stage-image"
+    );
+    assert!(
+        smoke.contains("INDRA_ADMIN_INITIAL_PASSWORD"),
+        "smoke-published-image must supply INDRA_ADMIN_INITIAL_PASSWORD"
+    );
+
+    let publish = job_block(&yml, "publish-image");
+    for dep in [
+        "verify",
+        "build-binaries",
+        "stage-image",
+        "smoke-published-image",
+    ] {
+        assert!(publish.contains(dep), "publish-image must depend on {dep}");
+    }
+    assert!(
+        publish.contains("docker buildx imagetools create"),
+        "publish-image must promote the verified digest with imagetools create"
+    );
+}

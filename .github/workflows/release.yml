@@ -180,8 +180,8 @@ jobs:
           path: dist/indramqtt-*.tar.gz
           if-no-files-found: error
 
-  publish-image:
-    name: Publish container image
+  stage-image:
+    name: Stage container image
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -200,7 +200,7 @@ jobs:
           username: indusstack
           password: ${{ secrets.DOCKERHUBKEY }}
 
-      - name: Build and push container image
+      - name: Build and push staged container image
         id: build
         uses: docker/build-push-action@v6
         with:
@@ -209,35 +209,25 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: |
-            indusstack/indramqtt:${{ needs.verify.outputs.version }}
-            indusstack/indramqtt:${{ needs.verify.outputs.docker_channel }}
-
-      - name: Sync Docker Hub description
-        uses: peter-evans/dockerhub-description@v4
-        continue-on-error: true
-        with:
-          username: indusstack
-          password: ${{ secrets.DOCKERHUBKEY }}
-          repository: indusstack/indramqtt
-          readme-filepath: ./deploy/docker/README.md
+            indusstack/indramqtt:staging-${{ needs.verify.outputs.version }}
 
   smoke-published-image:
-    name: Smoke test published container image
-    needs: [verify, publish-image]
+    name: Smoke test staged container image
+    needs: [verify, stage-image]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Pull published image and start compose stack
+      - name: Pull staged image and start compose stack
         env:
           VERSION: ${{ needs.verify.outputs.version }}
-          DIGEST: ${{ needs.publish-image.outputs.digest }}
+          DIGEST: ${{ needs.stage-image.outputs.digest }}
         run: |
           set -euo pipefail
           docker pull "indusstack/indramqtt@${DIGEST}"
           docker tag "indusstack/indramqtt@${DIGEST}" "indusstack/indramqtt:${VERSION}"
-          docker compose up -d --no-build
+          INDRA_ADMIN_INITIAL_PASSWORD="$(openssl rand -hex 12)a1" docker compose up -d --no-build
 
       - name: Wait for health check
         run: |
@@ -256,6 +246,46 @@ jobs:
       - name: Stop compose stack
         if: always()
         run: docker compose down -v
+
+  publish-image:
+    name: Promote container image tags
+    needs: [verify, build-binaries, stage-image, smoke-published-image]
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ needs.stage-image.outputs.digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: indusstack
+          password: ${{ secrets.DOCKERHUBKEY }}
+
+      - name: Promote version and channel tags
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          CHANNEL: ${{ needs.verify.outputs.docker_channel }}
+          DIGEST: ${{ needs.stage-image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            -t "indusstack/indramqtt:${VERSION}" \
+            -t "indusstack/indramqtt:${CHANNEL}" \
+            "indusstack/indramqtt@${DIGEST}"
+
+      - name: Sync Docker Hub description
+        uses: peter-evans/dockerhub-description@v4
+        continue-on-error: true
+        with:
+          username: indusstack
+          password: ${{ secrets.DOCKERHUBKEY }}
+          repository: indusstack/indramqtt
+          readme-filepath: ./deploy/docker/README.md
 
   github-release:
     name: Publish GitHub Release

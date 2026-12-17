@@ -786,3 +786,78 @@ async fn coap_two_tenant_isolation() {
         "CoAP DELETE in default tenant must not clear retained message of tenant-b"
     );
 }
+
+/// Test 5: Revoking a subscribe ACL stops active exact and wildcard CoAP observers.
+#[tokio::test]
+async fn coap_observe_stops_after_acl_revocation() {
+    let kernel = boot_kernel("obs-revoke", "").await;
+    let gateway_addr: SocketAddr = format!("127.0.0.1:{}", kernel.coap_port)
+        .parse()
+        .expect("parse gateway addr");
+
+    let mut mqtt = mqtt_connect_311(kernel.mqtt_port, "revoke-pub").await;
+    let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("client udp bind");
+
+    // Register an exact observer on revoke/exact and a wildcard observer on revoke/+.
+    let req_exact = build_coap_req(CoapCode::GET, 701, b"rev-ex", "revoke/exact", true);
+    let resp_exact = send_and_recv_coap(&client, gateway_addr, &req_exact).await;
+    assert_eq!(resp_exact.code, CoapCode::CONTENT);
+
+    let req_wild = build_coap_req(CoapCode::GET, 702, b"rev-wi", "revoke/+", true);
+    let resp_wild = send_and_recv_coap(&client, gateway_addr, &req_wild).await;
+    assert_eq!(resp_wild.code, CoapCode::CONTENT);
+
+    // Confirm both observers receive notifications before ACL revocation.
+    mqtt_publish(&mut mqtt, "revoke/exact", b"before-exact", false).await;
+    mqtt_publish(&mut mqtt, "revoke/other", b"before-other", false).await;
+    mqtt_ping(&mut mqtt).await;
+
+    let mut buf = [0u8; 1024];
+    let mut got_exact = false;
+    let mut got_wild = false;
+    for _ in 0..3 {
+        let (len, _) = tokio::time::timeout(STEP_TIMEOUT, client.recv_from(&mut buf))
+            .await
+            .expect("pre-revoke notification arrives")
+            .expect("udp recv");
+        let msg = CoapMessage::decode(&buf[..len]).expect("decode notification");
+        if msg.token.as_ref() == b"rev-ex" && msg.payload.as_ref() == b"before-exact" {
+            got_exact = true;
+        } else if msg.token.as_ref() == b"rev-wi" && msg.payload.as_ref() == b"before-other" {
+            got_wild = true;
+        }
+        if got_exact && got_wild {
+            break;
+        }
+    }
+    assert!(got_exact, "exact observer must receive pre-revoke publish");
+    assert!(
+        got_wild,
+        "wildcard observer must receive pre-revoke publish"
+    );
+
+    // Revoke subscribe access for the CoAP gateway on revoke/#.
+    add_acl_rule(
+        kernel.api_port,
+        None,
+        "coap-gateway",
+        "subscribe",
+        "revoke/#",
+        false,
+    )
+    .await;
+
+    // Publish again to both topics: neither observer may receive notifications.
+    mqtt_publish(&mut mqtt, "revoke/exact", b"after-exact", false).await;
+    mqtt_publish(&mut mqtt, "revoke/other", b"after-other", false).await;
+    mqtt_ping(&mut mqtt).await;
+
+    let post_revoke =
+        tokio::time::timeout(Duration::from_millis(500), client.recv_from(&mut buf)).await;
+    assert!(
+        post_revoke.is_err(),
+        "revoked exact and wildcard observers must not receive notifications"
+    );
+}

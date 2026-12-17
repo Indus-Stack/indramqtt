@@ -10,6 +10,7 @@ data_dir = "/var/lib/indramqtt/data"
 
 [listeners.api]
 # This bind makes the API available through a published port.
-# Protect the port with your network controls. The first administrator
-# has a default password. Change the password at the first login.
+# First boot on a non-loopback address requires INDRA_ADMIN_INITIAL_PASSWORD
+# (at least 8 characters with a letter and a digit). Protect the port with
+# your network controls.
 bind = "0.0.0.0:18083"

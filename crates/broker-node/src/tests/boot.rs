@@ -464,3 +464,18 @@ fn datadir_boot_creates_and_loads() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn non_loopback_api_bind_on_first_boot_requires_initial_password() {
+    assert!(check_api_first_boot_bind("127.0.0.1:18083", false, Ok(None)).is_ok());
+    assert!(check_api_first_boot_bind("[::1]:18083", false, Ok(None)).is_ok());
+    assert!(check_api_first_boot_bind("localhost:18083", false, Ok(None)).is_ok());
+
+    let err = check_api_first_boot_bind("0.0.0.0:18083", false, Ok(None)).expect_err("refused");
+    assert!(err.contains("INDRA_ADMIN_INITIAL_PASSWORD"), "{err}");
+    assert!(check_api_first_boot_bind("192.168.1.10:18083", false, Ok(None)).is_err());
+
+    assert!(check_api_first_boot_bind("0.0.0.0:18083", false, Ok(Some("Str0ngPass!"))).is_ok());
+    assert!(check_api_first_boot_bind("0.0.0.0:18083", false, Err("weak")).is_err());
+    assert!(check_api_first_boot_bind("0.0.0.0:18083", true, Ok(None)).is_ok());
+}

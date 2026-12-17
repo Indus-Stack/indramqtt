@@ -21,8 +21,32 @@ use std::time::{Duration, Instant};
 const ITERATIONS: u32 = 4096;
 /// Salt length for newly created credentials.
 const SALT_LEN: usize = 16;
+/// Environment variable that supplies the initial `admin` password on
+/// first boot when no administrator accounts are persisted yet.
+pub const ADMIN_INITIAL_PASSWORD_ENV: &str = "INDRA_ADMIN_INITIAL_PASSWORD";
+
 /// Minimum accepted password length.
 const MIN_PASSWORD_LEN: usize = 8;
+
+/// Read and validate [`ADMIN_INITIAL_PASSWORD_ENV`].
+///
+/// Returns `Ok(None)` when unset or empty, `Ok(Some(password))` when valid,
+/// and `Err(reason)` when the supplied password fails strength validation.
+pub fn initial_admin_password_from_env() -> Result<Option<String>, String> {
+    let raw = match std::env::var(ADMIN_INITIAL_PASSWORD_ENV) {
+        Ok(val) => val,
+        Err(_) => return Ok(None),
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if !is_strong_password(&raw) {
+        return Err(format!(
+            "{ADMIN_INITIAL_PASSWORD_ENV} must be at least {MIN_PASSWORD_LEN} characters and contain both a letter and a digit"
+        ));
+    }
+    Ok(Some(raw))
+}
 
 /// A new dashboard/API password must be at least [`MIN_PASSWORD_LEN`]
 /// characters and carry both a letter and a digit. Reason: short or
@@ -379,10 +403,19 @@ impl AdminUsers {
 
     /// Seed from the registry's current snapshot and persist every later
     /// mutation back through it. This is the kernel boot path: an empty
-    /// snapshot yields the default admin.
+    /// snapshot seeds `admin` from [`ADMIN_INITIAL_PASSWORD_ENV`] when set,
+    /// or the first-boot default admin otherwise.
     pub fn from_registry(registry: &Arc<ConfigRegistry>) -> Self {
         let snapshot = registry.snapshot();
         let mut store = Self::from_snapshot(&snapshot.admin_users);
+        if snapshot.admin_users.users.is_empty() {
+            if let Ok(Some(initial_password)) = initial_admin_password_from_env() {
+                store.users.write().recover("admin users").insert(
+                    "admin".to_string(),
+                    default_admin_user_with_password(&initial_password, false),
+                );
+            }
+        }
         store.registry = Some(Arc::clone(registry));
         store
     }
@@ -1217,9 +1250,13 @@ fn is_valid_username(username: &str) -> bool {
 /// The first-boot default administrator (`admin` / `public`,
 /// Administrator, `must_change_password = true`).
 fn default_admin_user() -> AdminUser {
+    default_admin_user_with_password("public", true)
+}
+
+fn default_admin_user_with_password(password: &str, must_change_password: bool) -> AdminUser {
     let mut salt = [0u8; SALT_LEN];
     rand::rng().fill_bytes(&mut salt);
-    let (stored_key, server_key) = derive_keys(b"public", &salt, ITERATIONS);
+    let (stored_key, server_key) = derive_keys(password.as_bytes(), &salt, ITERATIONS);
     AdminUser {
         username: "admin".to_string(),
         role: AdminRole::Administrator,
@@ -1228,7 +1265,7 @@ fn default_admin_user() -> AdminUser {
         iterations: ITERATIONS,
         stored_key,
         server_key,
-        must_change_password: true,
+        must_change_password,
         mfa_secret: Vec::new(),
         mfa_enabled: false,
         mfa_last_step: None,
@@ -1500,5 +1537,20 @@ mod tests {
     fn verify_password_unknown_user_is_false() {
         let store = AdminUsers::with_default_admin();
         assert!(!store.verify_password("ghost", "public"));
+    }
+
+    #[test]
+    fn initial_admin_password_env_seeds_admin_without_public_fallback() {
+        let user = default_admin_user_with_password("Str0ngPass!", false);
+        assert_eq!(user.username, "admin");
+        assert!(!user.must_change_password);
+        let store = AdminUsers::with_default_admin();
+        store
+            .users
+            .write()
+            .recover("admin users")
+            .insert("admin".to_string(), user);
+        assert!(store.verify_password("admin", "Str0ngPass!"));
+        assert!(!store.verify_password("admin", "public"));
     }
 }

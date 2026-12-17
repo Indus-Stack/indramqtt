@@ -9414,6 +9414,34 @@ fn maybe_notify_coap_observers(shared: &Shared, topic_str: &str, payload: &Bytes
     coap_auth::notify_coap_observers(shared, topic_str, payload);
 }
 
+pub(crate) fn check_api_first_boot_bind(
+    bind: &str,
+    has_persisted_admins: bool,
+    initial_password_env: Result<Option<&str>, &str>,
+) -> Result<(), String> {
+    if has_persisted_admins {
+        return Ok(());
+    }
+    match initial_password_env {
+        Err(reason) => Err(reason.to_string()),
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => {
+            let is_loopback = bind
+                .parse::<std::net::SocketAddr>()
+                .map(|addr| addr.ip().is_loopback())
+                .unwrap_or_else(|_| bind.starts_with("localhost:"));
+            if is_loopback {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Management API bind {bind} is not a loopback address on first boot. Set {}=<password> (at least 8 characters with a letter and a digit) or bind listeners.api.bind to 127.0.0.1 until an administrator password is set.",
+                    broker_api::admin_users::ADMIN_INITIAL_PASSWORD_ENV
+                ))
+            }
+        }
+    }
+}
+
 pub(crate) async fn authorize_coap_publish(shared: &Shared, topic: &Topic) -> bool {
     let tenant = broker_session::tenant::DEFAULT_TENANT_ID;
     if shared
@@ -12565,6 +12593,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // never enables it. No flag sets `enabled`, so a file or variable
     // with `enabled = false` wins over a bind value (fail closed).
     if cfg.listeners.api.enabled && !args.api_bind.is_empty() {
+        let has_persisted_admins = !shared.config.snapshot().admin_users.users.is_empty();
+        let initial_pwd = broker_api::admin_users::initial_admin_password_from_env();
+        if let Err(reason) = check_api_first_boot_bind(
+            &args.api_bind,
+            has_persisted_admins,
+            initial_pwd
+                .as_ref()
+                .map(|opt| opt.as_deref())
+                .map_err(String::as_str),
+        ) {
+            return Err(reason.into());
+        }
         let listener = tokio::net::TcpListener::bind(&args.api_bind).await?;
         let bound_api = listener
             .local_addr()

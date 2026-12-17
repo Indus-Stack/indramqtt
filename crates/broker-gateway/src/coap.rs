@@ -488,6 +488,7 @@ impl CoapMessage {
 pub struct CoapGatewayHandler {
     observers: parking_lot::RwLock<HashMap<String, Vec<CoapObserver>>>,
     wildcard_lock: parking_lot::RwLock<WildcardState>,
+    total_observers: std::sync::atomic::AtomicUsize,
     observe_seq: std::sync::atomic::AtomicU32,
     has_wildcards: std::sync::atomic::AtomicBool,
     notify_mid: std::sync::atomic::AtomicU16,
@@ -813,6 +814,7 @@ impl CoapGatewayHandler {
         Self {
             observers: parking_lot::RwLock::new(HashMap::new()),
             wildcard_lock: parking_lot::RwLock::new(WildcardState::default()),
+            total_observers: std::sync::atomic::AtomicUsize::new(0),
             observe_seq: std::sync::atomic::AtomicU32::new(0),
             has_wildcards: std::sync::atomic::AtomicBool::new(false),
             notify_mid: std::sync::atomic::AtomicU16::new(0),
@@ -936,13 +938,7 @@ impl CoapGatewayHandler {
         } else if table.len() + wl.wildcard_observers.len() >= MAX_OBSERVED_TOPICS {
             return false;
         }
-        let total_exact: usize = table.values().map(Vec::len).sum();
-        let total_wild: usize = wl
-            .wildcard_observers
-            .iter()
-            .map(|(_, _, list)| list.len())
-            .sum();
-        if total_exact + total_wild >= MAX_COAP_OBSERVERS {
+        if self.total_observers.load(Ordering::Relaxed) >= MAX_COAP_OBSERVERS {
             return false;
         }
         self.upsert_reg_id_locked(&mut wl, topic, peer, &token);
@@ -957,6 +953,7 @@ impl CoapGatewayHandler {
         } else {
             table.insert(topic.to_string(), vec![observer]);
         }
+        self.total_observers.fetch_add(1, Ordering::Release);
         true
     }
 
@@ -991,13 +988,7 @@ impl CoapGatewayHandler {
         } else if table.len() + wl.wildcard_observers.len() >= MAX_OBSERVED_TOPICS {
             return false;
         }
-        let total_exact: usize = table.values().map(Vec::len).sum();
-        let total_wild: usize = wl
-            .wildcard_observers
-            .iter()
-            .map(|(_, _, list)| list.len())
-            .sum();
-        if total_exact + total_wild >= MAX_COAP_OBSERVERS {
+        if self.total_observers.load(Ordering::Relaxed) >= MAX_COAP_OBSERVERS {
             return false;
         }
         self.upsert_reg_id_locked(&mut wl, topic, peer, &token);
@@ -1017,6 +1008,7 @@ impl CoapGatewayHandler {
             wl.wildcard_observers
                 .push((topic.to_string(), filter, vec![observer]));
         }
+        self.total_observers.fetch_add(1, Ordering::Release);
         self.has_wildcards.store(true, Ordering::Release);
         true
     }
@@ -1033,15 +1025,17 @@ impl CoapGatewayHandler {
         };
         let before = list.len();
         list.retain(|o| !(o.peer == peer && o.token == *token));
-        let removed = list.len() != before;
+        let removed_count = before - list.len();
         if list.is_empty() {
             table.remove(topic);
         }
-        if removed {
+        if removed_count > 0 {
             let mut wl = self.wildcard_lock.write();
             Self::remove_reg_id_locked(&mut wl, topic, peer, token);
+            self.total_observers
+                .fetch_sub(removed_count, Ordering::Release);
         }
-        removed
+        removed_count > 0
     }
 
     /// Remove one wildcard observer of `topic`.
@@ -1054,14 +1048,16 @@ impl CoapGatewayHandler {
         else {
             return false;
         };
-        let removed = {
+        let removed_count = {
             let (_, _, list) = &mut wl.wildcard_observers[idx];
             let before = list.len();
             list.retain(|o| !(o.peer == peer && o.token == *token));
-            list.len() != before
+            before - list.len()
         };
-        if removed {
+        if removed_count > 0 {
             Self::remove_reg_id_locked(&mut wl, topic, peer, token);
+            self.total_observers
+                .fetch_sub(removed_count, Ordering::Release);
             let (_, _, list) = &wl.wildcard_observers[idx];
             if list.is_empty() {
                 wl.wildcard_observers.remove(idx);
@@ -1070,7 +1066,7 @@ impl CoapGatewayHandler {
                 }
             }
         }
-        removed
+        removed_count > 0
     }
 
     /// Remove every observer that registered with the session
@@ -1113,6 +1109,9 @@ impl CoapGatewayHandler {
         }
         for (fk, peer, tok) in &removed_keys {
             Self::remove_reg_id_locked(&mut wl, fk, *peer, tok);
+        }
+        if removed > 0 {
+            self.total_observers.fetch_sub(removed, Ordering::Release);
         }
         if wl.wildcard_observers.is_empty() {
             self.has_wildcards.store(false, Ordering::Release);
@@ -1189,23 +1188,14 @@ impl CoapGatewayHandler {
         result
     }
 
-    /// Cheap empty check for the publish hot path: one read lock that
-    /// returns after a length check when nobody observes anything.
+    /// Cheap empty check for the publish hot path: atomic load with no lock.
     pub fn has_observers(&self) -> bool {
-        !self.observers.read().is_empty() || self.has_wildcards.load(Ordering::Acquire)
+        self.total_observers.load(Ordering::Acquire) > 0
     }
 
     /// Total observer entries (for tests and observability).
     pub fn observer_count(&self) -> usize {
-        let exact: usize = self.observers.read().values().map(Vec::len).sum();
-        let wild: usize = self
-            .wildcard_lock
-            .read()
-            .wildcard_observers
-            .iter()
-            .map(|(_, _, list)| list.len())
-            .sum();
-        exact + wild
+        self.total_observers.load(Ordering::Acquire)
     }
 
     /// Build the response for an observe registration carrying payload.
@@ -1760,6 +1750,9 @@ mod tests {
                     .collect();
                 table.insert(topic, list);
             }
+            handler
+                .total_observers
+                .store(MAX_COAP_OBSERVERS, Ordering::Release);
         }
         assert_eq!(handler.observer_count(), MAX_COAP_OBSERVERS);
         let next_peer = SocketAddr::from(([127, 0, 0, 1], 9999));
@@ -1833,6 +1826,64 @@ mod tests {
             dec_params.get("password").map(String::as_str),
             Some("public")
         );
+    }
+
+    #[test]
+    fn test_observer_count_stays_exact_across_mutations() {
+        let handler = CoapGatewayHandler::new();
+        assert!(!handler.has_observers());
+        assert_eq!(handler.observer_count(), 0);
+
+        let peer1: SocketAddr = "127.0.0.1:41001".parse().unwrap();
+        let peer2: SocketAddr = "127.0.0.1:41002".parse().unwrap();
+        let sess = Some(("c1".to_string(), "tok1".to_string()));
+
+        // Exact register + duplicate refresh
+        assert!(handler.register_observer(
+            "a/b",
+            peer1,
+            Bytes::from_static(b"t1"),
+            sess.clone(),
+            1
+        ));
+        assert!(handler.has_observers());
+        assert_eq!(handler.observer_count(), 1);
+        assert!(handler.register_observer(
+            "a/b",
+            peer1,
+            Bytes::from_static(b"t1"),
+            sess.clone(),
+            2
+        ));
+        assert_eq!(handler.observer_count(), 1);
+
+        // Wildcard register + duplicate refresh
+        assert!(handler.register_observer("a/+", peer2, Bytes::from_static(b"t2"), None, 1));
+        assert_eq!(handler.observer_count(), 2);
+        assert!(handler.register_observer("a/+", peer2, Bytes::from_static(b"t2"), None, 2));
+        assert_eq!(handler.observer_count(), 2);
+
+        // Reset cancellation decrements count
+        let matched = handler.matched_observers_for("a/b");
+        let wild_reg = matched.iter().find(|(k, _, _)| k == "a/+").unwrap().2;
+        handler.record_notification(
+            peer2,
+            42,
+            "a/+".to_string(),
+            Bytes::from_static(b"t2"),
+            wild_reg,
+        );
+        handler.handle_reset(peer2, 42);
+        assert_eq!(handler.observer_count(), 1);
+
+        // Session removal decrements count
+        assert_eq!(handler.remove_session_observers("c1", "tok1"), 1);
+        assert_eq!(handler.observer_count(), 0);
+        assert!(!handler.has_observers());
+
+        // Direct remove on empty returns false and keeps 0
+        assert!(!handler.remove_observer("a/b", peer1, &Bytes::from_static(b"t1")));
+        assert_eq!(handler.observer_count(), 0);
     }
 }
 
