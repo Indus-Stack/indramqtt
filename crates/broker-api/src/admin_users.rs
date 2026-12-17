@@ -420,6 +420,31 @@ impl AdminUsers {
         store
     }
 
+    /// Persist the environment-supplied initial `admin` verifier into the
+    /// registry when no administrator accounts are persisted yet.
+    ///
+    /// Returns `Ok(true)` if persisted, `Ok(false)` if the registry already
+    /// contained administrator accounts.
+    pub fn persist_initial_admin_password(
+        registry: &Arc<ConfigRegistry>,
+        password: &str,
+    ) -> Result<bool, AdminUserError> {
+        if !registry.snapshot().admin_users.users.is_empty() {
+            return Ok(false);
+        }
+        if !is_strong_password(password) {
+            return Err(AdminUserError::WeakPassword);
+        }
+        let mut store = Self::from_snapshot(&registry.snapshot().admin_users);
+        store.users.write().recover("admin users").insert(
+            "admin".to_string(),
+            default_admin_user_with_password(password, false),
+        );
+        store.registry = Some(Arc::clone(registry));
+        store.persist()?;
+        Ok(true)
+    }
+
     /// Replace users with one validated snapshot root in place (M1-05
     /// runtime apply path for the `admin_users` root).
     ///

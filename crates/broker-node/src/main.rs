@@ -12605,6 +12605,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ) {
             return Err(reason.into());
         }
+        if !has_persisted_admins {
+            if let Ok(Some(pw)) = initial_pwd.as_ref().map(|opt| opt.as_deref()) {
+                if let Err(err) =
+                    broker_api::admin_users::AdminUsers::persist_initial_admin_password(
+                        &shared.config,
+                        pw,
+                    )
+                {
+                    return Err(
+                        format!("failed to persist initial administrator password: {err}").into(),
+                    );
+                }
+            }
+        }
         let listener = tokio::net::TcpListener::bind(&args.api_bind).await?;
         let bound_api = listener
             .local_addr()

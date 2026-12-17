@@ -2553,4 +2553,58 @@ mod tests {
         let dir = harness.state.config.dir().to_path_buf();
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    #[tokio::test]
+    async fn reload_with_empty_admin_snapshot_cannot_restore_default_password_after_initial_seed() {
+        let dir = unique_dir("initial-admin-persist");
+        let registry = Arc::new(ConfigRegistry::load(&dir).expect("load registry"));
+        assert!(registry.snapshot().admin_users.users.is_empty());
+
+        let persisted = crate::admin_users::AdminUsers::persist_initial_admin_password(
+            &registry,
+            "Str0ngPass1",
+        )
+        .expect("persist initial password");
+        assert!(persisted);
+        assert_eq!(registry.snapshot().admin_users.users.len(), 1);
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let state = ApiState::new(
+            Arc::new(RuleEngine::new(16, BackpressurePolicy::DropOldest)),
+            Arc::new(SessionManager::new()),
+            Arc::new(SubscriptionRouter::new()),
+            Arc::new(Metrics::new()),
+            Arc::new(MemoryAuth::new()),
+            Arc::new(ConnTable::default()),
+            Arc::clone(&registry),
+            "test-node".to_string(),
+            tx,
+        );
+        assert!(state.admin_users.verify_password("admin", "Str0ngPass1"));
+        assert!(!state.admin_users.verify_password("admin", "public"));
+
+        // Reloading with an empty admin_users list must be rejected.
+        let mut empty_admin_candidate = (*state.config.snapshot()).clone();
+        empty_admin_candidate.admin_users.users.clear();
+        empty_admin_candidate.retainer.enable = false;
+        assert!(
+            apply_candidate(&state, &empty_admin_candidate, "admin", "reload", true)
+                .await
+                .is_err(),
+            "empty admin_users reload must be rejected"
+        );
+        assert!(state.admin_users.verify_password("admin", "Str0ngPass1"));
+        assert!(!state.admin_users.verify_password("admin", "public"));
+
+        // Reloading an unrelated setting from the persisted snapshot keeps the seeded password.
+        let mut valid_candidate = (*state.config.snapshot()).clone();
+        valid_candidate.retainer.enable = false;
+        apply_candidate(&state, &valid_candidate, "admin", "reload", true)
+            .await
+            .expect("valid reload succeeds");
+        assert!(state.admin_users.verify_password("admin", "Str0ngPass1"));
+        assert!(!state.admin_users.verify_password("admin", "public"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

@@ -38,7 +38,8 @@ services:
       # `crates/broker-config/src/schema.rs`.
       - INDRA_LOGGING__LEVEL=debug
       # Required on first boot when the management API binds 0.0.0.0:18083.
-      - INDRA_ADMIN_INITIAL_PASSWORD=${INDRA_ADMIN_INITIAL_PASSWORD:?Set INDRA_ADMIN_INITIAL_PASSWORD (at least 8 chars with a letter and a digit) before starting}
+      # The broker refuses first-boot startup if this is empty.
+      - INDRA_ADMIN_INITIAL_PASSWORD=${INDRA_ADMIN_INITIAL_PASSWORD:-}
     volumes:
       # The image's one data root: every byte the broker mutates
       # (`node.data_dir`, `state.toml` beside it, the stream journal when
