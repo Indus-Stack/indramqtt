@@ -56,7 +56,7 @@ async fn tr_035_retainer_message_wildcard_returns_not_found() {
     let client = http_client();
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "c/1",
@@ -66,15 +66,15 @@ async fn tr_035_retainer_message_wildcard_returns_not_found() {
         }))
         .send()
         .await
-        .expect("send POST /api/v5/publish");
+        .expect("send POST /api/v1/publish");
     assert_eq!(pub_res.status(), StatusCode::ACCEPTED);
 
     let res = client
-        .get(format!("{base_url}/api/v5/mqtt/retainer/message/c%2F%2B"))
+        .get(format!("{base_url}/api/v1/mqtt/retainer/message/c%2F%2B"))
         .bearer_auth(&token)
         .send()
         .await
-        .expect("send GET /api/v5/mqtt/retainer/message/c%2F%2B");
+        .expect("send GET /api/v1/mqtt/retainer/message/c%2F%2B");
 
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     let body: Value = res.json().await.expect("parse error response");

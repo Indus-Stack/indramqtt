@@ -36,7 +36,7 @@
   ],
   "item": "action-mqtt_bridge",
   "listed_in_action_types": false,
-  "request": "POST /api/v5/actions",
+  "request": "POST /api/v1/actions",
   "returncode": 0,
   "verified": true
 }

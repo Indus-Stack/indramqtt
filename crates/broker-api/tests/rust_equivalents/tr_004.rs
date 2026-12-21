@@ -30,7 +30,7 @@ async fn start_server() -> (String, ApiState) {
 /// Log in with the default administrator, clear the password flag, and return a bearer token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -40,7 +40,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -49,7 +49,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -78,7 +78,7 @@ async fn tr_004_login_no_mfa_setting_no_mfa_token() {
         "role": "viewer"
     });
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&user_payload)
         .send()
@@ -87,7 +87,7 @@ async fn tr_004_login_no_mfa_setting_no_mfa_token() {
     assert_eq!(create_res.status(), StatusCode::OK);
 
     let res_no_token = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({
             "username": "tr004_viewer",
             "password": "Viewer-password-1"
@@ -102,7 +102,7 @@ async fn tr_004_login_no_mfa_setting_no_mfa_token() {
         .is_some_and(|t| !t.is_empty()));
 
     let res_with_token = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({
             "username": "tr004_viewer",
             "password": "Viewer-password-1",
@@ -118,7 +118,7 @@ async fn tr_004_login_no_mfa_setting_no_mfa_token() {
         .is_some_and(|t| !t.is_empty()));
 
     let res_bad_pwd = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({
             "username": "tr004_viewer",
             "password": "wrong-password",

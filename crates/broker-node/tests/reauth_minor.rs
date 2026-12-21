@@ -183,7 +183,7 @@ fn jwks_extra_toml(jwks_url: &str, cert_path: &std::path::Path) -> String {
 async fn get_client_json(api_port: u16, client_id: &str) -> serde_json::Value {
     let base = format!("http://127.0.0.1:{api_port}");
     let resp = reqwest::Client::new()
-        .get(format!("{base}/api/v5/clients/{client_id}"))
+        .get(format!("{base}/api/v1/clients/{client_id}"))
         .bearer_auth(API_KEY)
         .send()
         .await

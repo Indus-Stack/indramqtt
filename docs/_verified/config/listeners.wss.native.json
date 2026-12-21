@@ -1,5 +1,5 @@
 {
-  "action": "Connect one plaintext client and read `GET /api/v5/listeners/wss:default`.",
+  "action": "Connect one plaintext client and read `GET /api/v1/listeners/wss:default`.",
   "config": "[listeners.wss]\nnative = true\n",
   "item": "listeners.wss.native",
   "kind": "setting",

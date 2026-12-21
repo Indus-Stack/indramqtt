@@ -12,7 +12,7 @@ This page shows how to move from another MQTT broker. Use it to plan the switch.
 ```mermaid
 flowchart LR
     Dev["devices"] -- "keep" --> Same["topics + QoS + auth"]
-    Ops["dashboards"] -- "point" --> API["/api/v5 compatible"]
+    Ops["dashboards"] -- "point" --> API["/api/v1 compatible"]
     API -- "verify" --> Conf["conformance report"]
     Conf -- "pass" --> Cut["switch over"]
 ```
@@ -40,13 +40,13 @@ Point devices at the new host and port. Keep client IDs, topics, and credentials
 
 ## Management API compatibility
 
-The `/api/v5` surface follows the reference management API. It covers nodes, clients, rules, and metrics. The native `/api/v1` surface covers users, access rules, tenants, metrics, and the console. See [Reference](./reference/index.md).
+The `/api/v1` surface follows the reference management API. It covers nodes, clients, rules, and metrics. The native `/api/v1` surface covers users, access rules, tenants, metrics, and the console. See [Reference](./reference/index.md).
 
 The conformance checker lives in `tests/api_conformance/`. It validates a running kernel against the published API specification. Its usage:
 
 ```sh no-test
 # Needs a running kernel and the spec file by path. The example test does not run it.
-python -m tests.api_conformance --spec <openapi.json> --base http://127.0.0.1:18083/api/v5 --user admin --password <pw>
+python -m tests.api_conformance --spec <openapi.json> --base http://127.0.0.1:18083/api/v1 --user admin --password <pw>
 ```
 
 The baseline report is `tests/api_conformance/BASELINE.md` with raw rows in `baseline-2026-09-19.json`. It ran against the old two-process stack, so treat its numbers as a starting point and rerun the checker against your build before cutover. The next baseline run uses the kernel listener only.

@@ -166,18 +166,18 @@ config = {"directory": "logs", "filename_prefix": "audit",
           "max_file_size_bytes": 67108864, "max_backup_files": 10,
           "compression": "none", "sync_mode": {"mode": "everybatch"},
           "timeout_ms": 5000}
-status, created = call("POST", "/api/v1/connectors",
+status, created = call("POST", "/api/v1/direct/connectors",
                        {"id": "disk-log-1", "kind": "disk_log",
                         "config": config})
 assert status == 201 and created["kind"] == "disk_log", (status, created)
-status, created = call("POST", "/api/v5/connectors",
+status, created = call("POST", "/api/v1/connectors",
                        {"name": "disk-log-2", "type": "disk_log",
                         "directory": "disk-log-docs",
                         "filename_prefix": "audit2",
                         "max_file_size": "64MB", "max_file_number": 10,
                         "timeout_ms": 5000})
 assert status == 201 and created["type"] == "disk_log", (status, created)
-status, rule = call("POST", "/api/v1/rules",
+status, rule = call("POST", "/api/v1/direct/rules",
                     {"name": "docs-disk-log-rule",
                      "topic_filter": "docs/disk_log/in",
                      "actions": [{"type": "forwardconnector",
@@ -199,7 +199,7 @@ pub.sendall(packet(0x30, field(b"docs/disk_log/in") + b'{"temp": 90}'))
 
 deadline = time.time() + 12
 while time.time() < deadline:
-    status, metrics = call("GET", f"/api/v5/rules/{rule_id}/metrics")
+    status, metrics = call("GET", f"/api/v1/rules/{rule_id}/metrics")
     assert status == 200, (status, metrics)
     if metrics["metrics"]["actions.success"] >= 1:
         break

@@ -641,7 +641,7 @@ async fn ta_034_listener_scoped_chain_without_builtin_db() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
     let res = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -690,7 +690,7 @@ async fn ta_034_authn_backend_failure_setting() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
     let res = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -722,7 +722,7 @@ async fn ta_034_authn_backend_failure_setting() {
 
     // Enable ignore_backend_failures = true via API -> falls through to anonymous policy (allow_anonymous = true).
     let res = http
-        .put(format!("{base}/api/v5/authentication/settings"))
+        .put(format!("{base}/api/v1/authentication/settings"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({ "ignore_backend_failures": true }))
         .send()
@@ -758,7 +758,7 @@ async fn ta_034_authn_not_configured_empty_chain() {
     let kernel_open = spawn_kernel("ta-034-empty-chain-open", None).await;
     let base_open = format!("http://127.0.0.1:{}", kernel_open.api_port);
     let res = http
-        .post(format!("{base_open}/api/v5/authentication"))
+        .post(format!("{base_open}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -790,7 +790,7 @@ async fn ta_034_authn_not_configured_empty_chain() {
     .await;
     let base_strict = format!("http://127.0.0.1:{}", kernel_strict.api_port);
     let res = http
-        .post(format!("{base_strict}/api/v5/authentication"))
+        .post(format!("{base_strict}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -859,7 +859,7 @@ async fn ta_034_http_webhook_templating() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
     let res = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -918,7 +918,7 @@ async fn ta_034_http_backend_failure_policy() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
     let res = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -936,7 +936,7 @@ async fn ta_034_http_backend_failure_policy() {
 
     // Also add built_in_database behind it to prove fallthrough works.
     let res = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -1002,7 +1002,7 @@ async fn ta_034_deny_connack_reason_code() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
     let res = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -1087,7 +1087,7 @@ async fn ta_034_ignore_allow_deny() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
     let res = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -1103,7 +1103,7 @@ async fn ta_034_ignore_allow_deny() {
     assert_eq!(res.status(), reqwest::StatusCode::OK);
 
     let res = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -1170,7 +1170,7 @@ async fn ta_034_is_superuser() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
     let res = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -1187,7 +1187,7 @@ async fn ta_034_is_superuser() {
 
     let res = http
         .post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules/all"
+            "{base}/api/v1/authorization/sources/built_in_database/rules/all"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
@@ -1282,7 +1282,7 @@ async fn ta_034_malformed_response() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
     let res = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -1359,7 +1359,7 @@ async fn ta_034_malformed_response() {
     hook_handle.abort();
 }
 
-/// PUT /api/v5/authorization/settings with ignore_backend_failures=true returns 200 and allows MQTT SUBSCRIBE/PUBLISH to fall through a failing authorizer.
+/// PUT /api/v1/authorization/settings with ignore_backend_failures=true returns 200 and allows MQTT SUBSCRIBE/PUBLISH to fall through a failing authorizer.
 /// On pre-fix trunk, `assert_eq!(sub_code, 1, "SUBSCRIBE must fall through failing authorizer when ignore_backend_failures is true")` fails with 0x87.
 #[tokio::test]
 async fn ta_034_authz_backend_failure_setting() {
@@ -1369,7 +1369,7 @@ async fn ta_034_authz_backend_failure_setting() {
 
     // Disable built_in_database authorizer so no active authorizer can evaluate.
     let res = http
-        .post(format!("{base}/api/v5/authorization/sources"))
+        .post(format!("{base}/api/v1/authorization/sources"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "type": "built_in_database",
@@ -1384,7 +1384,7 @@ async fn ta_034_authz_backend_failure_setting() {
     ) {
         let put_res = http
             .put(format!(
-                "{base}/api/v5/authorization/sources/built_in_database"
+                "{base}/api/v1/authorization/sources/built_in_database"
             ))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
@@ -1409,7 +1409,7 @@ async fn ta_034_authz_backend_failure_setting() {
 
     // Set no_match=allow, ignore_backend_failures=false first -> denied.
     let res = http
-        .put(format!("{base}/api/v5/authorization/settings"))
+        .put(format!("{base}/api/v1/authorization/settings"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "no_match": "allow",
@@ -1436,7 +1436,7 @@ async fn ta_034_authz_backend_failure_setting() {
 
     // Enable ignore_backend_failures=true -> falls through to no_match=allow.
     let res = http
-        .put(format!("{base}/api/v5/authorization/settings"))
+        .put(format!("{base}/api/v1/authorization/settings"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "no_match": "allow",

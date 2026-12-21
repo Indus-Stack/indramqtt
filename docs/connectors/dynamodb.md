@@ -124,7 +124,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -136,7 +136,7 @@ body = json.dumps({"name": "docs-ddb-1", "type": "dynamodb",
                    "aws_access_key_id": "AKID",
                    "aws_secret_access_key": "secret"}).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/connectors", data=body, method="POST",
+    f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 try:
     with urllib.request.urlopen(req, timeout=5) as res:
@@ -288,14 +288,14 @@ config = {"table_name": "telemetry_table", "region": "us-east-1",
           "batch_size": 25, "batch_bytes": 65536, "linger_ms": 10,
           "max_retries": 2, "initial_backoff_ms": 10,
           "max_backoff_ms": 100, "timeout_ms": 5000}
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "dynamodb-1", "kind": "dynamodb", "config": config})
 assert s1 in (201, 400), (s1, b1)
 if s1 == 201:
     assert b1["kind"] == "dynamodb", b1
 else:
     assert "dynamodb" in json.dumps(b1).lower(), b1
-s2, b2 = call("POST", "/api/v5/connectors",
+s2, b2 = call("POST", "/api/v1/connectors",
               {"name": "dynamodb-2", "type": "dynamodb",
                "table_name": "telemetry_table", "region": "us-east-1",
                "access_key_id": "AKID", "secret_access_key": "secret",

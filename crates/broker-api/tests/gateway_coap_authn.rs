@@ -1,4 +1,4 @@
-//! Tests for `/api/v5/gateways/:name/authentication` HTTP API.
+//! Tests for `/api/v1/gateways/:name/authentication` HTTP API.
 
 use std::sync::Arc;
 
@@ -39,7 +39,7 @@ async fn start_server() -> (String, ApiState, String) {
 async fn test_gateway_coap_authn_crud_lifecycle() {
     let (base, _state, token) = start_server().await;
     let client = reqwest::Client::new();
-    let url = format!("{base}/api/v5/gateways/coap/authentication");
+    let url = format!("{base}/api/v1/gateways/coap/authentication");
 
     // Clean any previous test state via DELETE endpoint
     let _ = client.delete(&url).bearer_auth(&token).send().await;

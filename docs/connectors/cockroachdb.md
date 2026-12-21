@@ -93,7 +93,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -114,12 +114,12 @@ def call(method, path, body=None):
     except urllib.error.HTTPError as e:
         assert e.code == 404, e.code
         return {}
-call("DELETE", "/api/v5/actions/crdb-sink-1")
-call("DELETE", "/api/v5/connectors/crdb-conn-1")
-conn = call("POST", "/api/v5/connectors", {"name": "crdb-conn-1", "type": "cockroachdb",
+call("DELETE", "/api/v1/actions/crdb-sink-1")
+call("DELETE", "/api/v1/connectors/crdb-conn-1")
+conn = call("POST", "/api/v1/connectors", {"name": "crdb-conn-1", "type": "cockroachdb",
     "server": "127.0.0.1:26257", "database": "db", "username": "u"})
 assert conn["type"] == "cockroachdb", conn
-act = call("POST", "/api/v5/actions", {"name": "crdb-sink-1", "type": "cockroachdb",
+act = call("POST", "/api/v1/actions", {"name": "crdb-sink-1", "type": "cockroachdb",
     "connector": "crdb-conn-1",
     "parameters": {"sql": "INSERT INTO t(topic) VALUES ($1)"}})
 print(act["status"])
@@ -235,7 +235,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -252,7 +252,7 @@ def call(method, path, body):
             return res.status, json.load(res)
     except urllib.error.HTTPError as err:
         return err.code, json.load(err)
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "cockroach-1", "kind": "cockroachdb",
                "config": {"connection_string":
                           "postgresql://root@10.0.0.1:26257/telemetry?sslmode=disable",
@@ -264,7 +264,7 @@ s1, b1 = call("POST", "/api/v1/connectors",
                           "timeout_ms": 5000}})
 assert s1 == 201, (s1, b1)
 assert b1["kind"] == "cockroachdb", (s1, b1)
-s2, b2 = call("POST", "/api/v5/connectors",
+s2, b2 = call("POST", "/api/v1/connectors",
               {"name": "cockroach-2", "type": "cockroachdb",
                "server": "postgresql://root@127.0.0.1:26257/defaultdb?sslmode=disable",
                "table": "sensor_events", "timeout_ms": 5000})

@@ -15,10 +15,10 @@ use crate::support::{boot_kernel, API_KEY, STEP};
 /// Bounded rule-engine channel capacity for the standalone management API test server.
 const RULE_ENGINE_CHANNEL_CAP: usize = 32;
 
-/// Expected number of JSON keys in `GET /api/v5/status?format=json`.
+/// Expected number of JSON keys in `GET /api/v1/status?format=json`.
 const STATUS_JSON_FIELD_COUNT: usize = 4;
 
-/// Expected number of local node entries in `GET /api/v5/nodes`.
+/// Expected number of local node entries in `GET /api/v1/nodes`.
 const SINGLE_NODE_COUNT: usize = 1;
 
 /// Expected number of lines in the plain-text `GET /status` response body.
@@ -81,11 +81,11 @@ async fn start_standalone_api() -> (String, ApiState, tokio::task::JoinHandle<()
     (format!("http://127.0.0.1:{}", addr.port()), state, handle)
 }
 
-/// Authenticates through `POST /api/v5/login`, rotates the initial password, and returns the admin bearer token.
+/// Authenticates through `POST /api/v1/login`, rotates the initial password, and returns the admin bearer token.
 async fn login_admin_token(http: &Client, base: &str) -> String {
     let Ok(Ok(initial_resp)) = timeout(
         STEP,
-        http.post(format!("{base}/api/v5/login"))
+        http.post(format!("{base}/api/v1/login"))
             .json(&json!({
                 "username": DEFAULT_ADMIN_USER,
                 "password": DEFAULT_ADMIN_PASS,
@@ -94,7 +94,7 @@ async fn login_admin_token(http: &Client, base: &str) -> String {
     )
     .await
     else {
-        panic!("send initial POST /api/v5/login");
+        panic!("send initial POST /api/v1/login");
     };
     assert_eq!(initial_resp.status(), StatusCode::OK);
     let Ok(Ok(initial_body)) = timeout(STEP, initial_resp.json::<Value>()).await else {
@@ -106,7 +106,7 @@ async fn login_admin_token(http: &Client, base: &str) -> String {
 
     let Ok(Ok(change_resp)) = timeout(
         STEP,
-        http.put(format!("{base}/api/v5/users/admin/change_pwd"))
+        http.put(format!("{base}/api/v1/users/admin/change_pwd"))
             .header("Authorization", format!("Bearer {initial_token}"))
             .json(&json!({
                 "old_pwd": DEFAULT_ADMIN_PASS,
@@ -116,13 +116,13 @@ async fn login_admin_token(http: &Client, base: &str) -> String {
     )
     .await
     else {
-        panic!("send PUT /api/v5/users/admin/change_pwd");
+        panic!("send PUT /api/v1/users/admin/change_pwd");
     };
     assert_eq!(change_resp.status(), StatusCode::NO_CONTENT);
 
     let Ok(Ok(resp)) = timeout(
         STEP,
-        http.post(format!("{base}/api/v5/login"))
+        http.post(format!("{base}/api/v1/login"))
             .json(&json!({
                 "username": DEFAULT_ADMIN_USER,
                 "password": ROTATED_ADMIN_PASS,
@@ -131,7 +131,7 @@ async fn login_admin_token(http: &Client, base: &str) -> String {
     )
     .await
     else {
-        panic!("send post-rotation POST /api/v5/login");
+        panic!("send post-rotation POST /api/v1/login");
     };
     assert_eq!(resp.status(), StatusCode::OK);
     let Ok(Ok(body)) = timeout(STEP, resp.json::<Value>()).await else {
@@ -189,7 +189,7 @@ async fn assert_plain_status(
     node_name.to_string()
 }
 
-/// Queries `GET /api/v5/status?format=json` and asserts exact status fields.
+/// Queries `GET /api/v1/status?format=json` and asserts exact status fields.
 async fn assert_json_status(
     http: &Client,
     base: &str,
@@ -200,11 +200,11 @@ async fn assert_json_status(
 ) {
     let Ok(Ok(resp)) = timeout(
         STEP,
-        http.get(format!("{base}/api/v5/status?format=json")).send(),
+        http.get(format!("{base}/api/v1/status?format=json")).send(),
     )
     .await
     else {
-        panic!("send GET /api/v5/status?format=json");
+        panic!("send GET /api/v1/status?format=json");
     };
     assert_eq!(resp.status(), expected_code);
     let Some(content_type) = resp
@@ -219,7 +219,7 @@ async fn assert_json_status(
         "unexpected content type: {content_type}"
     );
     let Ok(Ok(body)) = timeout(STEP, resp.json::<Value>()).await else {
-        panic!("parse GET /api/v5/status?format=json body");
+        panic!("parse GET /api/v1/status?format=json body");
     };
     let Some(obj) = body.as_object() else {
         panic!("status JSON body is not an object: {body}");
@@ -234,7 +234,7 @@ async fn assert_json_status(
     );
 }
 
-/// Queries `GET /api/v5/nodes` and asserts the local node name and `node_status`.
+/// Queries `GET /api/v1/nodes` and asserts the local node name and `node_status`.
 async fn assert_node_list_status(
     http: &Client,
     base: &str,
@@ -244,17 +244,17 @@ async fn assert_node_list_status(
 ) {
     let Ok(Ok(resp)) = timeout(
         STEP,
-        http.get(format!("{base}/api/v5/nodes"))
+        http.get(format!("{base}/api/v1/nodes"))
             .header("Authorization", auth_header)
             .send(),
     )
     .await
     else {
-        panic!("send GET /api/v5/nodes");
+        panic!("send GET /api/v1/nodes");
     };
     assert_eq!(resp.status(), StatusCode::OK);
     let Ok(Ok(body)) = timeout(STEP, resp.json::<Value>()).await else {
-        panic!("parse GET /api/v5/nodes body");
+        panic!("parse GET /api/v1/nodes body");
     };
     let Some(nodes) = body.as_array() else {
         panic!("nodes body is not an array: {body}");
@@ -264,7 +264,7 @@ async fn assert_node_list_status(
     assert_eq!(nodes[0]["node_status"], json!(expected_node_status));
 }
 
-/// Posts a missing archive name to `POST /api/v5/data/import` and asserts the readiness gate outcome.
+/// Posts a missing archive name to `POST /api/v1/data/import` and asserts the readiness gate outcome.
 async fn assert_import_gate(
     http: &Client,
     base: &str,
@@ -274,18 +274,18 @@ async fn assert_import_gate(
 ) {
     let Ok(Ok(resp)) = timeout(
         STEP,
-        http.post(format!("{base}/api/v5/data/import"))
+        http.post(format!("{base}/api/v1/data/import"))
             .header("Authorization", auth_header)
             .json(&json!({ "filename": PROBE_IMPORT_ARCHIVE }))
             .send(),
     )
     .await
     else {
-        panic!("send POST /api/v5/data/import");
+        panic!("send POST /api/v1/data/import");
     };
     assert_eq!(resp.status(), expected_status);
     let Ok(Ok(body)) = timeout(STEP, resp.json::<Value>()).await else {
-        panic!("parse POST /api/v5/data/import body");
+        panic!("parse POST /api/v1/data/import body");
     };
     let Some(obj) = body.as_object() else {
         panic!("import error body is not an object: {body}");

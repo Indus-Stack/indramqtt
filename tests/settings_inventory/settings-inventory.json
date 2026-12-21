@@ -5825,7 +5825,7 @@
       "condition": "default and full builds",
       "restart": "no; persisted in data_dir/state.toml",
       "expectation": "Apply the stored retained-message policy, persistence and bounds.",
-      "current": "PUT /api/v5/mqtt/retainer persists enable in state.toml and enforces enable=false live on retained publish, clear, and subscribe across restarts.",
+      "current": "PUT /api/v1/mqtt/retainer persists enable in state.toml and enforces enable=false live on retained publish, clear, and subscribe across restarts.",
       "evidence": "tests/settings_inventory/entry.py::test_retainer_enable_is_ignored_while_live_caps_reset_at_restart",
       "risk": "data loss",
       "proposal": "apply supported retainer policy and durability; refuse other values before storage",
@@ -6581,7 +6581,7 @@
       "condition": "default and full builds; variant feature conditions require audit",
       "restart": "no for API; old state loads at boot",
       "expectation": "Apply the supported failure fallback chain or refuse it.",
-      "current": "Non-empty or non-array fallback_actions are refused with HTTP 400 BAD_REQUEST at POST /api/v5/actions and PUT /api/v5/actions/{id}; omitted or [] is accepted.",
+      "current": "Non-empty or non-array fallback_actions are refused with HTTP 400 BAD_REQUEST at POST /api/v1/actions and PUT /api/v1/actions/{id}; omitted or [] is accepted.",
       "evidence": "tests/settings_inventory/entry.py::test_action_parameters_build_a_console_sink; empty fallback_actions [] is accepted and non-empty fallback_actions is refused with HTTP 400 BAD_REQUEST (also covered by crates/broker-api/tests/cx09_silent_failures.rs::cx09_fallback_actions_rejected_on_post_and_put).",
       "risk": "wrong behaviour",
       "proposal": "apply a supported operational value or refuse it before storage; keep true labels as metadata",
@@ -23033,7 +23033,7 @@
       "condition": "default and full builds",
       "restart": "no",
       "expectation": "Set default retained message expiry interval.",
-      "current": "Validated by PUT /api/v5/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
+      "current": "Validated by PUT /api/v1/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
       "evidence": "crates/broker-api/src/v5/retainer.rs::retainer_all_fields_persist_to_state_toml_and_reload",
       "risk": "wrong behaviour",
       "proposal": "enforce and persist validated retainer settings",
@@ -23051,7 +23051,7 @@
       "condition": "default and full builds",
       "restart": "no",
       "expectation": "Override publisher message expiry interval.",
-      "current": "Validated by PUT /api/v5/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
+      "current": "Validated by PUT /api/v1/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
       "evidence": "crates/broker-api/src/v5/retainer.rs::retainer_all_fields_persist_to_state_toml_and_reload",
       "risk": "wrong behaviour",
       "proposal": "enforce and persist validated retainer settings",
@@ -23069,7 +23069,7 @@
       "condition": "default and full builds",
       "restart": "no",
       "expectation": "Allow retained messages without expiry.",
-      "current": "Validated by PUT /api/v5/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
+      "current": "Validated by PUT /api/v1/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
       "evidence": "crates/broker-api/src/v5/retainer.rs::retainer_all_fields_persist_to_state_toml_and_reload",
       "risk": "wrong behaviour",
       "proposal": "enforce and persist validated retainer settings",
@@ -23087,7 +23087,7 @@
       "condition": "default and full builds",
       "restart": "no",
       "expectation": "Set periodic retained-expiry sweep interval.",
-      "current": "Validated by PUT /api/v5/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
+      "current": "Validated by PUT /api/v1/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
       "evidence": "crates/broker-api/src/v5/retainer.rs::retainer_all_fields_persist_to_state_toml_and_reload",
       "risk": "wrong behaviour",
       "proposal": "enforce and persist validated retainer settings",
@@ -23105,7 +23105,7 @@
       "condition": "default and full builds",
       "restart": "no",
       "expectation": "Limit retained messages cleared per sweep.",
-      "current": "Validated by PUT /api/v5/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
+      "current": "Validated by PUT /api/v1/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
       "evidence": "crates/broker-api/src/v5/retainer.rs::retainer_all_fields_persist_to_state_toml_and_reload",
       "risk": "wrong behaviour",
       "proposal": "enforce and persist validated retainer settings",
@@ -23123,7 +23123,7 @@
       "condition": "default and full builds",
       "restart": "no",
       "expectation": "Limit retained messages read per batch.",
-      "current": "Validated by PUT /api/v5/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
+      "current": "Validated by PUT /api/v1/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
       "evidence": "crates/broker-api/src/v5/retainer.rs::retainer_all_fields_persist_to_state_toml_and_reload",
       "risk": "wrong behaviour",
       "proposal": "enforce and persist validated retainer settings",
@@ -23141,7 +23141,7 @@
       "condition": "default and full builds",
       "restart": "no",
       "expectation": "Limit retained messages delivered per batch.",
-      "current": "Validated by PUT /api/v5/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
+      "current": "Validated by PUT /api/v1/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
       "evidence": "crates/broker-api/src/v5/retainer.rs::retainer_all_fields_persist_to_state_toml_and_reload",
       "risk": "wrong behaviour",
       "proposal": "enforce and persist validated retainer settings",
@@ -23159,7 +23159,7 @@
       "condition": "default and full builds",
       "restart": "no",
       "expectation": "Rate limit retained batch delivery.",
-      "current": "Validated by PUT /api/v5/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
+      "current": "Validated by PUT /api/v1/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
       "evidence": "crates/broker-api/src/v5/retainer.rs::retainer_all_fields_persist_to_state_toml_and_reload",
       "risk": "wrong behaviour",
       "proposal": "enforce and persist validated retainer settings",
@@ -23195,7 +23195,7 @@
       "condition": "default and full builds",
       "restart": "no",
       "expectation": "Stop storing empty-payload retained clears.",
-      "current": "Validated by PUT /api/v5/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
+      "current": "Validated by PUT /api/v1/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
       "evidence": "crates/broker-api/src/v5/retainer.rs::retainer_all_fields_persist_to_state_toml_and_reload",
       "risk": "wrong behaviour",
       "proposal": "enforce and persist validated retainer settings",
@@ -23213,7 +23213,7 @@
       "condition": "default and full builds",
       "restart": "no",
       "expectation": "Limit retained delivery rate.",
-      "current": "Validated by PUT /api/v5/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
+      "current": "Validated by PUT /api/v1/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
       "evidence": "crates/broker-api/src/v5/retainer.rs::retainer_all_fields_persist_to_state_toml_and_reload",
       "risk": "wrong behaviour",
       "proposal": "enforce and persist validated retainer settings",
@@ -23231,7 +23231,7 @@
       "condition": "default and full builds",
       "restart": "no",
       "expectation": "Limit retained publish rate.",
-      "current": "Validated by PUT /api/v5/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
+      "current": "Validated by PUT /api/v1/mqtt/retainer and persisted in state.toml; not yet enforced on MQTT publish or subscribe.",
       "evidence": "crates/broker-api/src/v5/retainer.rs::retainer_all_fields_persist_to_state_toml_and_reload",
       "risk": "wrong behaviour",
       "proposal": "enforce and persist validated retainer settings",
@@ -23289,7 +23289,7 @@
       "notes": "client_pattern -> username; topic_pattern -> topic"
     },
     {
-      "entry": "/api/v1/rules and /api/v5/rules",
+      "entry": "/api/v1/rules and /api/v1/rules",
       "state": "state.rules.rules[]",
       "notes": "v5 sql -> sql_query; enable -> enabled; action arguments have their own rows"
     },
@@ -23304,42 +23304,42 @@
       "notes": "load validates snapshot; boot replay uses main.rs seed calls; cross-root atomicity has its own row state.reload_import.atomicity"
     },
     {
-      "entry": "/api/v5/users",
+      "entry": "/api/v1/users",
       "state": "state.admin_users.users[]",
       "notes": "username/password/role/description stored; scopes are discarded by v5 and have their own row"
     },
     {
-      "entry": "/api/v5/listeners",
+      "entry": "/api/v1/listeners",
       "state": "api.v5.listeners[]",
       "notes": "kind is wire type; cert/key flattened from ssl_options; only memory rows"
     },
     {
-      "entry": "/api/v5/certs/global/name/{name} and /certs/ns/{namespace}/name/{name}",
+      "entry": "/api/v1/certs/global/name/{name} and /certs/ns/{namespace}/name/{name}",
       "state": "api.v5.certs.bundles[]",
       "notes": "File uploads are artifacts, not an automatic listener-setting update. Both forms use certs.rs::upload_bundle and render_bundle."
     },
     {
-      "entry": "/api/v5/connectors: mqtt / mqtt_bridge / bridge",
+      "entry": "/api/v1/connectors: mqtt / mqtt_bridge / bridge",
       "state": "state.connectors.connectors[type=mqtt_bridge].config.*",
       "notes": "Logical runtime field group. live_sink_kind maps mqtt to mqtt_bridge; the stored document keeps its original type. This maps field readers, not kind readiness."
     },
     {
-      "entry": "/api/v5/connectors: postgres",
+      "entry": "/api/v1/connectors: postgres",
       "state": "state.connectors.connectors[type=pgsql].config.*",
       "notes": "live_sink_kind maps postgres to the pgsql runtime; the stored document keeps connector_type postgres"
     },
     {
-      "entry": "/api/v5/connectors: timescale",
+      "entry": "/api/v1/connectors: timescale",
       "state": "state.connectors.connectors[type=timescaledb].config.*",
       "notes": "timescale is the alias of the timescaledb kind; the v1 build path builds the same config for both names"
     },
     {
-      "entry": "/api/v5/connectors: console and test",
+      "entry": "/api/v1/connectors: console and test",
       "state": "state.connectors.connectors[type=console].config; state.connectors.connectors[type=test].config",
       "notes": "name-only log sinks; no config key has a runtime reader"
     },
     {
-      "entry": "/api/v5/connectors: kafka_producer, kafka_consumer, confluent_producer, gcp_pubsub_producer, gcp_pubsub_consumer, azure_event_hub_producer, azure_blob_storage, aws_timestream, opents, sqlserver, dynamo, s3tables, snowflake_streaming, mqtt, scylla, scylladb, minio, bigquery bq/gbq, kinesis aws_kinesis, dynamodb ddb, opcua, sparkplug, greptime, pubsub, elastic, es, rest",
+      "entry": "/api/v1/connectors: kafka_producer, kafka_consumer, confluent_producer, gcp_pubsub_producer, gcp_pubsub_consumer, azure_event_hub_producer, azure_blob_storage, aws_timestream, opents, sqlserver, dynamo, s3tables, snowflake_streaming, mqtt, scylla, scylladb, minio, bigquery bq/gbq, kinesis aws_kinesis, dynamodb ddb, opcua, sparkplug, greptime, pubsub, elastic, es, rest",
       "state": "the config rows of the base kind each name maps to",
       "notes": "live_sink_kind and the register_live_sink arm patterns map each documented name to its base runtime; stored documents keep the posted type"
     }

@@ -37,7 +37,7 @@ async fn start_server() -> (String, ApiState) {
 /// Change the default password first, then log in with the new password.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -47,7 +47,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -56,7 +56,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -85,7 +85,7 @@ async fn tr_022_summary_lists_enabled_action() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "tr022-summary-action",
@@ -100,7 +100,7 @@ async fn tr_022_summary_lists_enabled_action() {
     assert_eq!(created["enable"], json!(true));
 
     let summary_res = client
-        .get(format!("{base_url}/api/v5/actions_summary"))
+        .get(format!("{base_url}/api/v1/actions_summary"))
         .bearer_auth(&admin_token)
         .send()
         .await

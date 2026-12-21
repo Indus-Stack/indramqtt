@@ -12,15 +12,23 @@ async fn wait_client_detached(api_port: u16, client_id: &str) {
     let deadline = std::time::Instant::now() + STEP;
     loop {
         if let Ok(res) = http
-            .get(format!("{base}/api/v1/clients"))
+            .get(format!("{base}/api/v1/clients_v2"))
             .bearer_auth(API_KEY)
             .send()
             .await
         {
             if let Ok(text) = res.text().await {
-                if let Ok(ids) = serde_json::from_str::<Vec<String>>(&text) {
-                    if !ids.iter().any(|id| id == client_id) {
-                        return;
+                if let Ok(body) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if let Some(data) = body.get("data").and_then(|v| v.as_array()) {
+                        if !data.iter().any(|row| {
+                            row.get("clientid").and_then(|v| v.as_str()) == Some(client_id)
+                                && row
+                                    .get("connected")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(true)
+                        }) {
+                            return;
+                        }
                     }
                 }
             }
@@ -310,7 +318,7 @@ async fn ta_091_clean_up_expired_sessions_twice() {
 
     let res1 = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients/{client_id}"))
+        http.get(format!("{base}/api/v1/clients/{client_id}"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -326,7 +334,7 @@ async fn ta_091_clean_up_expired_sessions_twice() {
 
     let res2 = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients/{client_id}"))
+        http.get(format!("{base}/api/v1/clients/{client_id}"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -374,7 +382,7 @@ async fn ta_091_get_expired_session_after_clean_up() {
 
     let res = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients/{client_id}"))
+        http.get(format!("{base}/api/v1/clients/{client_id}"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -420,7 +428,7 @@ async fn ta_091_reconnect_after_expire_on_disconnect_sets_new_expiry() {
 
     let res = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients/{client_id}"))
+        http.get(format!("{base}/api/v1/clients/{client_id}"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -462,7 +470,7 @@ async fn ta_091_kick_disconnected_client_returns_404() {
 
     let res = tokio::time::timeout(
         STEP,
-        http.delete(format!("{base}/api/v5/clients/{client_id}"))
+        http.delete(format!("{base}/api/v1/clients/{client_id}"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -491,7 +499,7 @@ async fn ta_091_client_connected_marks_session_connected() {
 
     let res = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients/{client_id}"))
+        http.get(format!("{base}/api/v1/clients/{client_id}"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -516,7 +524,7 @@ async fn ta_091_client_connected_marks_session_connected() {
 
     let res2 = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients/{client_id}"))
+        http.get(format!("{base}/api/v1/clients/{client_id}"))
             .bearer_auth(API_KEY)
             .send(),
     )

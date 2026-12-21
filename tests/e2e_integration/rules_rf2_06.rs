@@ -193,7 +193,7 @@ fn rf2_06_rule_coverage_map_covers_strings() {
 }
 
 /// Runs all 17 core RF2-06 string-basic differential cases (normal, Unicode,
-/// empty, and valid boundary inputs) through real MQTT sockets and `/api/v5/rules`.
+/// empty, and valid boundary inputs) through real MQTT sockets and `/api/v1/rules`.
 #[tokio::test]
 async fn rf2_06_rule_strings_through_broker() {
     run_rf2_06_case_list(&RF2_06_CORE_CASES, "rf2-06-core").await;

@@ -20,44 +20,44 @@ async fn an_api_key_authenticates_with_its_scopes() {
 
     // The scoped key can read its group and nothing else, with Basic
     // and with Bearer.
-    let (status, _) = server.get_auth("/api/v5/stats", &scoped).await;
+    let (status, _) = server.get_auth("/api/v1/stats", &scoped).await;
     assert_eq!(status, 200);
-    let (status, _) = server.get_basic("/api/v5/stats", &scoped_id, &scoped).await;
+    let (status, _) = server.get_basic("/api/v1/stats", &scoped_id, &scoped).await;
     assert_eq!(status, 200);
-    let (status, body) = server.get_auth("/api/v5/clients", &scoped).await;
+    let (status, body) = server.get_auth("/api/v1/clients", &scoped).await;
     assert_eq!(status, 403, "another scope: {body}");
     assert_eq!(body["code"], json!("FORBIDDEN"));
     let (status, _) = server
-        .get_basic("/api/v5/clients", &scoped_id, &scoped)
+        .get_basic("/api/v1/clients", &scoped_id, &scoped)
         .await;
     assert_eq!(status, 403);
 
     // The key with no scope list can call each group.
-    let (status, _) = server.get_basic("/api/v5/stats", &full_id, &full).await;
+    let (status, _) = server.get_basic("/api/v1/stats", &full_id, &full).await;
     assert_eq!(status, 200);
-    let (status, _) = server.get_basic("/api/v5/clients", &full_id, &full).await;
+    let (status, _) = server.get_basic("/api/v1/clients", &full_id, &full).await;
     assert_eq!(status, 200);
 
     // Basic needs the identifier and the secret together.
     let (status, _) = server
-        .get_basic("/api/v5/stats", &full_id, "wrong-secret")
+        .get_basic("/api/v1/stats", &full_id, "wrong-secret")
         .await;
     assert_eq!(status, 401);
-    let (status, _) = server.get_basic("/api/v5/stats", &scoped_id, &full).await;
+    let (status, _) = server.get_basic("/api/v1/stats", &scoped_id, &full).await;
     assert_eq!(status, 401, "the secret of another key");
-    let (status, _) = server.get_basic("/api/v5/stats", "full", &full).await;
+    let (status, _) = server.get_basic("/api/v1/stats", "full", &full).await;
     assert_eq!(status, 401, "the name is not the identifier");
-    let (status, _) = server.get_auth("/api/v5/stats", "scoped").await;
+    let (status, _) = server.get_auth("/api/v1/stats", "scoped").await;
     assert_eq!(status, 401, "the name is not a secret");
 
     // The reference lists these operations for a bearer token only:
     // no key can call them, whatever the scheme.
     for (key_id, secret) in [(&scoped_id, &scoped), (&full_id, &full)] {
         for path in [
-            "/api/v5/api_key",
-            "/api/v5/api_key_scopes",
-            "/api/v5/users",
-            "/api/v5/user_scopes",
+            "/api/v1/api_key",
+            "/api/v1/api_key_scopes",
+            "/api/v1/users",
+            "/api/v1/user_scopes",
         ] {
             let (status, body) = server.get_basic(path, key_id, secret).await;
             assert_eq!(status, 403, "GET {path} with Basic: {body}");
@@ -66,20 +66,20 @@ async fn an_api_key_authenticates_with_its_scopes() {
             assert_eq!(status, 403, "GET {path} with Bearer");
         }
         let (status, _) = server
-            .post_basic("/api/v5/api_key", json!({"name": "more"}), key_id, secret)
+            .post_basic("/api/v1/api_key", json!({"name": "more"}), key_id, secret)
             .await;
         assert_eq!(status, 403);
         let (status, _) = server
-            .post_basic("/api/v5/users", json!({}), key_id, secret)
+            .post_basic("/api/v1/users", json!({}), key_id, secret)
             .await;
         assert_eq!(status, 403);
         // Logout documents 401.
         let (status, _) = server
-            .post_basic("/api/v5/logout", json!({}), key_id, secret)
+            .post_basic("/api/v1/logout", json!({}), key_id, secret)
             .await;
         assert_eq!(status, 401);
     }
-    let (status, list) = server.get_auth("/api/v5/api_key", &token).await;
+    let (status, list) = server.get_auth("/api/v1/api_key", &token).await;
     assert_eq!(status, 200);
     assert_eq!(
         list.as_array().map(Vec::len),
@@ -91,62 +91,62 @@ async fn an_api_key_authenticates_with_its_scopes() {
     // without a scope list. The catalogue has no scope for them, thus
     // a key with a scope list cannot call them.
     let (status, body) = server
-        .get_basic("/api/v5/api_key/scoped", &full_id, &full)
+        .get_basic("/api/v1/api_key/scoped", &full_id, &full)
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["name"], json!("scoped"));
     assert!(body.get("api_secret").is_none());
-    let (status, _) = server.get_basic("/api/v5/sso", &full_id, &full).await;
+    let (status, _) = server.get_basic("/api/v1/sso", &full_id, &full).await;
     assert_eq!(status, 200);
-    let (status, _) = server.get_basic("/api/v5/sso", &scoped_id, &scoped).await;
+    let (status, _) = server.get_basic("/api/v1/sso", &scoped_id, &scoped).await;
     assert_eq!(status, 403);
     let (status, _) = server
-        .get_basic("/api/v5/api_key/full", &scoped_id, &scoped)
+        .get_basic("/api/v1/api_key/full", &scoped_id, &scoped)
         .await;
     assert_eq!(status, 403);
 
     // A disabled key does not work, and works again when enabled.
     let (status, body) = server
-        .put_auth("/api/v5/api_key/scoped", json!({"enable": false}), &token)
+        .put_auth("/api/v1/api_key/scoped", json!({"enable": false}), &token)
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["enable"], json!(false));
-    let (status, _) = server.get_auth("/api/v5/stats", &scoped).await;
+    let (status, _) = server.get_auth("/api/v1/stats", &scoped).await;
     assert_eq!(status, 401);
-    let (status, _) = server.get_basic("/api/v5/stats", &scoped_id, &scoped).await;
+    let (status, _) = server.get_basic("/api/v1/stats", &scoped_id, &scoped).await;
     assert_eq!(status, 401);
     let (status, _) = server
-        .put_auth("/api/v5/api_key/scoped", json!({"enable": true}), &token)
+        .put_auth("/api/v1/api_key/scoped", json!({"enable": true}), &token)
         .await;
     assert_eq!(status, 200);
-    let (status, _) = server.get_auth("/api/v5/stats", &scoped).await;
+    let (status, _) = server.get_auth("/api/v1/stats", &scoped).await;
     assert_eq!(status, 200);
 
     // An expired key does not work, and the read shows `expired`.
     let (status, body) = server
         .put_auth(
-            "/api/v5/api_key/scoped",
+            "/api/v1/api_key/scoped",
             json!({"expired_at": "2020-01-01T00:00:00Z"}),
             &token,
         )
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["expired"], json!(true));
-    let (status, _) = server.get_auth("/api/v5/stats", &scoped).await;
+    let (status, _) = server.get_auth("/api/v1/stats", &scoped).await;
     assert_eq!(status, 401);
     let (status, _) = server
         .put_auth(
-            "/api/v5/api_key/scoped",
+            "/api/v1/api_key/scoped",
             json!({"expired_at": "infinity"}),
             &token,
         )
         .await;
     assert_eq!(status, 200);
-    let (status, body) = server.get_auth("/api/v5/api_key/scoped", &token).await;
+    let (status, body) = server.get_auth("/api/v1/api_key/scoped", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["expired"], json!(false));
     assert_eq!(body["expired_at"], json!("infinity"));
-    let (status, _) = server.get_auth("/api/v5/stats", &scoped).await;
+    let (status, _) = server.get_auth("/api/v1/stats", &scoped).await;
     assert_eq!(status, 200);
 
     // A key with the role `viewer` can read and cannot write.
@@ -156,10 +156,10 @@ async fn an_api_key_authenticates_with_its_scopes() {
         json!({"name": "watcher", "role": "viewer"}),
     )
     .await;
-    let (status, _) = server.get_basic("/api/v5/stats", &viewer_id, &viewer).await;
+    let (status, _) = server.get_basic("/api/v1/stats", &viewer_id, &viewer).await;
     assert_eq!(status, 200);
     let (status, body) = server
-        .post_basic("/api/v5/publish", json!({}), &viewer_id, &viewer)
+        .post_basic("/api/v1/publish", json!({}), &viewer_id, &viewer)
         .await;
     assert_eq!(status, 403, "a viewer key cannot write: {body}");
 
@@ -167,18 +167,18 @@ async fn an_api_key_authenticates_with_its_scopes() {
     let (nothing_id, nothing) =
         make_key(&server, &token, json!({"name": "nothing", "scopes": []})).await;
     let (status, _) = server
-        .get_basic("/api/v5/stats", &nothing_id, &nothing)
+        .get_basic("/api/v1/stats", &nothing_id, &nothing)
         .await;
     assert_eq!(status, 403);
 
     // A removed key does not work.
-    let (status, _) = server.delete_auth("/api/v5/api_key/scoped", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/api_key/scoped", &token).await;
     assert_eq!(status, 204);
-    let (status, _) = server.get_auth("/api/v5/stats", &scoped).await;
+    let (status, _) = server.get_auth("/api/v1/stats", &scoped).await;
     assert_eq!(status, 401);
-    let (status, _) = server.get_basic("/api/v5/stats", &scoped_id, &scoped).await;
+    let (status, _) = server.get_basic("/api/v1/stats", &scoped_id, &scoped).await;
     assert_eq!(status, 401);
-    let (status, _) = server.get_auth("/api/v5/stats", &full).await;
+    let (status, _) = server.get_auth("/api/v1/stats", &full).await;
     assert_eq!(status, 200);
 }
 
@@ -198,14 +198,14 @@ async fn api_keys_create_list_revoke_and_miss_404() {
     let token = server.login_as_admin().await;
 
     // Empty store reads as an empty array, never an error.
-    let (status, body) = server.get_auth("/api/v5/api_key", &token).await;
+    let (status, body) = server.get_auth("/api/v1/api_key", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
 
     // Mint one key: the secret is returned exactly once.
     let (status, created) = server
         .post_auth(
-            "/api/v5/api_key",
+            "/api/v1/api_key",
             json!({"name": "w225-broker-key", "scopes": ["monitoring"]}),
             &token,
         )
@@ -238,14 +238,14 @@ async fn api_keys_create_list_revoke_and_miss_404() {
 
     // Malformed bodies are client errors.
     let (status, _) = server
-        .post_auth("/api/v5/api_key", json!({"scopes": ["monitoring"]}), &token)
+        .post_auth("/api/v1/api_key", json!({"scopes": ["monitoring"]}), &token)
         .await;
     assert_eq!(status, 400);
 
     // Duplicate names are rejected cleanly, never silently rotated.
     let (status, duplicate) = server
         .post_auth(
-            "/api/v5/api_key",
+            "/api/v1/api_key",
             json!({"name": "w225-broker-key"}),
             &token,
         )
@@ -257,7 +257,7 @@ async fn api_keys_create_list_revoke_and_miss_404() {
     // digits, `-` and `_`.
     for bad_name in ["1key", "-key", "has space", "has/slash"] {
         let (status, body) = server
-            .post_auth("/api/v5/api_key", json!({"name": bad_name}), &token)
+            .post_auth("/api/v1/api_key", json!({"name": bad_name}), &token)
             .await;
         assert_eq!(status, 400, "name {bad_name}: {body}");
         assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -265,7 +265,7 @@ async fn api_keys_create_list_revoke_and_miss_404() {
     // A namespace is not available on this node.
     let (status, body) = server
         .post_auth(
-            "/api/v5/api_key",
+            "/api/v1/api_key",
             json!({"name": "namespaced", "namespace": "ns1"}),
             &token,
         )
@@ -274,7 +274,7 @@ async fn api_keys_create_list_revoke_and_miss_404() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
 
     // Listing carries metadata without secrets.
-    let (status, listed) = server.get_auth("/api/v5/api_key", &token).await;
+    let (status, listed) = server.get_auth("/api/v1/api_key", &token).await;
     assert_eq!(status, 200);
     let data = listed.as_array().expect("the body is a bare array");
     assert_eq!(data.len(), 1);
@@ -287,17 +287,17 @@ async fn api_keys_create_list_revoke_and_miss_404() {
     // Revoke the key and confirm unknown names 404 with the
     // documented shape.
     let (status, _) = server
-        .delete_auth("/api/v5/api_key/w225-broker-key", &token)
+        .delete_auth("/api/v1/api_key/w225-broker-key", &token)
         .await;
     assert_eq!(status, 204);
     let (status, missing) = server
-        .delete_auth("/api/v5/api_key/w225-broker-key", &token)
+        .delete_auth("/api/v1/api_key/w225-broker-key", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(missing["code"], json!("NOT_FOUND"));
 
     // Empty again after revocation.
-    let (status, body) = server.get_auth("/api/v5/api_key", &token).await;
+    let (status, body) = server.get_auth("/api/v1/api_key", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
 }
@@ -313,7 +313,7 @@ async fn the_console_forms_of_an_api_key_round_trip() {
 
     let (status, created) = server
         .post_auth(
-            "/api/v5/api_key",
+            "/api/v1/api_key",
             json!({
                 "name": "console_key",
                 "desc": "from the console",
@@ -331,13 +331,13 @@ async fn the_console_forms_of_an_api_key_round_trip() {
     assert_eq!(created["desc"], json!("from the console"));
 
     // The list is a bare array. The console sends a listed row back.
-    let (status, listed) = server.get_auth("/api/v5/api_key", &token).await;
+    let (status, listed) = server.get_auth("/api/v1/api_key", &token).await;
     assert_eq!(status, 200);
     let row = listed.as_array().expect("array")[0].clone();
     assert_eq!(row["expired"], json!(false));
     let (status, body) = server
         .put_auth(
-            "/api/v5/api_key/console_key",
+            "/api/v1/api_key/console_key",
             json!({
                 "enable": false,
                 "desc": row["desc"],
@@ -356,7 +356,7 @@ async fn the_console_forms_of_an_api_key_round_trip() {
     // The console omits `expired_at` to say "never expires".
     let (status, body) = server
         .put_auth(
-            "/api/v5/api_key/console_key",
+            "/api/v1/api_key/console_key",
             json!({"enable": true, "desc": "", "role": "administrator", "scopes": ["audit"]}),
             &token,
         )
@@ -385,7 +385,7 @@ async fn api_key_detail_read_update_round_trip_and_miss_404() {
     // Mint one key through the broker.
     let (status, _) = server
         .post_auth(
-            "/api/v5/api_key",
+            "/api/v1/api_key",
             json!({"name": "w226-broker-key", "scopes": ["monitoring"], "desc": "before"}),
             &token,
         )
@@ -394,7 +394,7 @@ async fn api_key_detail_read_update_round_trip_and_miss_404() {
 
     // Read it back: metadata only, never the secret.
     let (status, body) = server
-        .get_auth("/api/v5/api_key/w226-broker-key", &token)
+        .get_auth("/api/v1/api_key/w226-broker-key", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["name"], json!("w226-broker-key"));
@@ -407,13 +407,13 @@ async fn api_key_detail_read_update_round_trip_and_miss_404() {
 
     // Unknown names 404 with the documented shape and create nothing.
     let (status, missing) = server
-        .get_auth("/api/v5/api_key/w226-no-such-key", &token)
+        .get_auth("/api/v1/api_key/w226-no-such-key", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(missing["code"], json!("NOT_FOUND"));
     let (status, missing) = server
         .put_auth(
-            "/api/v5/api_key/w226-no-such-key",
+            "/api/v1/api_key/w226-no-such-key",
             json!({"scopes": ["connections"]}),
             &token,
         )
@@ -421,14 +421,14 @@ async fn api_key_detail_read_update_round_trip_and_miss_404() {
     assert_eq!(status, 404);
     assert_eq!(missing["code"], json!("NOT_FOUND"));
     let (status, _) = server
-        .get_auth("/api/v5/api_key/w226-no-such-key", &token)
+        .get_auth("/api/v1/api_key/w226-no-such-key", &token)
         .await;
     assert_eq!(status, 404);
 
     // Update scopes/description and read back the replace.
     let (status, updated) = server
         .put_auth(
-            "/api/v5/api_key/w226-broker-key",
+            "/api/v1/api_key/w226-broker-key",
             json!({"scopes": ["connections", "publish"], "desc": "after"}),
             &token,
         )
@@ -441,7 +441,7 @@ async fn api_key_detail_read_update_round_trip_and_miss_404() {
     assert!(updated.get("api_secret").is_none());
     assert!(updated.get("key_hash").is_none());
     let (status, reread) = server
-        .get_auth("/api/v5/api_key/w226-broker-key", &token)
+        .get_auth("/api/v1/api_key/w226-broker-key", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(reread["scopes"], json!(["connections", "publish"]));
@@ -450,25 +450,25 @@ async fn api_key_detail_read_update_round_trip_and_miss_404() {
     // Bad values are client errors and apply nothing.
     let (status, _) = server
         .put_auth(
-            "/api/v5/api_key/w226-broker-key",
+            "/api/v1/api_key/w226-broker-key",
             json!({"scopes": [""]}),
             &token,
         )
         .await;
     assert_eq!(status, 400);
     let (status, reread) = server
-        .get_auth("/api/v5/api_key/w226-broker-key", &token)
+        .get_auth("/api/v1/api_key/w226-broker-key", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(reread["scopes"], json!(["connections", "publish"]));
 
     // Revocation still removes the detail row.
     let (status, _) = server
-        .delete_auth("/api/v5/api_key/w226-broker-key", &token)
+        .delete_auth("/api/v1/api_key/w226-broker-key", &token)
         .await;
     assert_eq!(status, 204);
     let (status, missing) = server
-        .get_auth("/api/v5/api_key/w226-broker-key", &token)
+        .get_auth("/api/v1/api_key/w226-broker-key", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(missing["code"], json!("NOT_FOUND"));
@@ -486,7 +486,7 @@ async fn api_key_detail_update_survives_restart() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/api_key",
+            "/api/v1/api_key",
             json!({"name": "w226-persist", "scopes": ["monitoring"]}),
             &token,
         )
@@ -494,7 +494,7 @@ async fn api_key_detail_update_survives_restart() {
     assert_eq!(status, 200);
     let (status, _) = server
         .put_auth(
-            "/api/v5/api_key/w226-persist",
+            "/api/v1/api_key/w226-persist",
             json!({"scopes": ["connections"], "desc": "kept"}),
             &token,
         )
@@ -509,14 +509,14 @@ async fn api_key_detail_update_survives_restart() {
     // servers still on the default password).
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, body) = server
-        .get_auth("/api/v5/api_key/w226-persist", &token)
+        .get_auth("/api/v1/api_key/w226-persist", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["scopes"], json!(["connections"]));
@@ -544,7 +544,7 @@ async fn api_key_scopes_catalogue_is_stable_and_unpaged() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
 
-    let (status, first) = server.get_auth("/api/v5/api_key_scopes", &token).await;
+    let (status, first) = server.get_auth("/api/v1/api_key_scopes", &token).await;
     assert_eq!(status, 200);
     let scopes = first["scopes"].as_array().expect("scopes is a list");
     assert_eq!(scopes.len(), 10);
@@ -575,7 +575,7 @@ async fn api_key_scopes_catalogue_is_stable_and_unpaged() {
     }
 
     // Stable across two reads.
-    let (status, second) = server.get_auth("/api/v5/api_key_scopes", &token).await;
+    let (status, second) = server.get_auth("/api/v1/api_key_scopes", &token).await;
     assert_eq!(status, 200);
     assert_eq!(first, second);
 
@@ -584,7 +584,7 @@ async fn api_key_scopes_catalogue_is_stable_and_unpaged() {
     let (status, tolerated) = server
         .send(
             "GET",
-            "/api/v5/api_key_scopes?unexpected_param=1&page=2&limit=1",
+            "/api/v1/api_key_scopes?unexpected_param=1&page=2&limit=1",
             None,
             Some(&token),
         )
@@ -605,11 +605,11 @@ async fn publisher_key_has_viewer_role_but_can_publish_and_uses_canonical_path()
     )
     .await;
 
-    // Publisher key can still POST /api/v5/publish even though key_identity
+    // Publisher key can still POST /api/v1/publish even though key_identity
     // assigns AdminRole::Viewer.
     let (status, body) = server
         .post_basic(
-            "/api/v5/publish",
+            "/api/v1/publish",
             json!({"topic": "bh04/test", "payload": "hello-bh04", "qos": 0}),
             &pub_id,
             &pub_secret,
@@ -622,25 +622,25 @@ async fn publisher_key_has_viewer_role_but_can_publish_and_uses_canonical_path()
 
     // Publisher key cannot read monitoring endpoints.
     let (status, _) = server
-        .get_basic("/api/v5/stats", &pub_id, &pub_secret)
+        .get_basic("/api/v1/stats", &pub_id, &pub_secret)
         .await;
     assert_eq!(status, 403);
 
     // Canonical path evaluation normalizes `//` for API keys:
-    // - `POST /api/v5//logout` normalizes to `/api/v5/logout`, so `login_only`
+    // - `POST /api/v1//logout` normalizes to `/api/v1/logout`, so `login_only`
     //   returns 401 (not 403).
-    // - `GET /api/v5//current_user` passes `require_api_auth` (404 from router,
+    // - `GET /api/v1//current_user` passes `require_api_auth` (404 from router,
     //   not 403).
     let (status, _) = server
-        .post_basic("/api/v5//logout", json!({}), &pub_id, &pub_secret)
+        .post_basic("/api/v1//logout", json!({}), &pub_id, &pub_secret)
         .await;
     assert_eq!(status, 401);
     let (status, _) = server
-        .get_basic("/api/v5//current_user", &pub_id, &pub_secret)
+        .get_basic("/api/v1//current_user", &pub_id, &pub_secret)
         .await;
     assert_ne!(status, 403);
 
     // Malformed path returns 403 for API keys too.
-    let (status, _) = server.get_basic("/api/v5/%zz", &pub_id, &pub_secret).await;
+    let (status, _) = server.get_basic("/api/v1/%zz", &pub_id, &pub_secret).await;
     assert_eq!(status, 403);
 }

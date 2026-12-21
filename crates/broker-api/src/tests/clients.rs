@@ -7,13 +7,21 @@ async fn test_clients_lists_connected_ids() {
 
     let (status, body) = server.get_auth("/api/v1/clients", &token).await;
     assert_eq!(status, 200);
-    assert_eq!(body, json!([]));
+    assert_eq!(body["data"], json!([]));
+    assert_eq!(body["meta"]["count"], json!(0));
 
     state.sessions.get_or_create("client-b", true);
     state.sessions.get_or_create("client-a", true);
     let (status, body) = server.get_auth("/api/v1/clients", &token).await;
     assert_eq!(status, 200);
-    assert_eq!(body, json!(["client-a", "client-b"]));
+    assert_eq!(body["meta"]["count"], json!(2));
+    let ids: Vec<&str> = body["data"]
+        .as_array()
+        .expect("data array")
+        .iter()
+        .map(|row| row["clientid"].as_str().expect("clientid"))
+        .collect();
+    assert_eq!(ids, vec!["client-a", "client-b"]);
 }
 
 #[tokio::test]
@@ -27,7 +35,7 @@ async fn kick_sends_connclose_frame() {
     *session.conn_id.write() = Some(conn_id);
     *session.connected.write() = true;
 
-    let (status, _) = server.delete_auth("/api/v5/clients/kick-me", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/clients/kick-me", &token).await;
     assert_eq!(status, 204);
 
     // The kernel→edge close for that connection arrives on the
@@ -57,7 +65,7 @@ async fn clients_list_is_paged_with_envelope() {
     state.sessions.get_or_create("w1-03-c", true);
 
     // Full list carries both clients plus paging metadata.
-    let (status, body) = server.get_auth("/api/v5/clients", &token).await;
+    let (status, body) = server.get_auth("/api/v1/clients", &token).await;
     assert_eq!(status, 200);
     let ids: Vec<&str> = body["data"]
         .as_array()
@@ -74,14 +82,14 @@ async fn clients_list_is_paged_with_envelope() {
 
     // Documented paging params are honoured.
     let (status, body) = server
-        .get_auth("/api/v5/clients?page=1&limit=2", &token)
+        .get_auth("/api/v1/clients?page=1&limit=2", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["data"].as_array().expect("data").len(), 2);
     assert_eq!(body["meta"]["count"], json!(3));
     assert_eq!(body["meta"]["hasnext"], json!(true));
     let (status, body) = server
-        .get_auth("/api/v5/clients?page=2&limit=2", &token)
+        .get_auth("/api/v1/clients?page=2&limit=2", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["data"].as_array().expect("data").len(), 1);
@@ -90,14 +98,14 @@ async fn clients_list_is_paged_with_envelope() {
 
     // Unknown params are ignored gracefully, not rejected.
     let (status, body) = server
-        .get_auth("/api/v5/clients?unknown_param=1", &token)
+        .get_auth("/api/v1/clients?unknown_param=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(3));
 
     // Malformed paging falls back to defaults, never 400.
     let (status, body) = server
-        .get_auth("/api/v5/clients?page=abc&limit=xyz", &token)
+        .get_auth("/api/v1/clients?page=abc&limit=xyz", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["page"], json!(1));
@@ -115,7 +123,7 @@ async fn clients_list_filters_before_paginating() {
 
     // The documented id filter narrows the page and the count.
     let (status, body) = server
-        .get_auth("/api/v5/clients?clientid=w1-03-f2", &token)
+        .get_auth("/api/v1/clients?clientid=w1-03-f2", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["data"].as_array().expect("data").len(), 1);
@@ -125,7 +133,7 @@ async fn clients_list_filters_before_paginating() {
     // Filtering applies before the page window: the match on the
     // second row is still found on the first page.
     let (status, body) = server
-        .get_auth("/api/v5/clients?clientid=w1-03-f2&page=1&limit=1", &token)
+        .get_auth("/api/v1/clients?clientid=w1-03-f2&page=1&limit=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["data"].as_array().expect("data").len(), 1);
@@ -134,7 +142,7 @@ async fn clients_list_filters_before_paginating() {
 
     // A filter with no match yields an empty page, not an error.
     let (status, body) = server
-        .get_auth("/api/v5/clients?clientid=no-such-client", &token)
+        .get_auth("/api/v1/clients?clientid=no-such-client", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
@@ -152,14 +160,14 @@ async fn clients_kick_removes_from_list() {
         *session.connected.write() = true;
     }
 
-    let (status, body) = server.get_auth("/api/v5/clients", &token).await;
+    let (status, body) = server.get_auth("/api/v1/clients", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(2));
 
-    let (status, _) = server.delete_auth("/api/v5/clients/w1-03-k1", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/clients/w1-03-k1", &token).await;
     assert_eq!(status, 204);
 
-    let (status, body) = server.get_auth("/api/v5/clients", &token).await;
+    let (status, body) = server.get_auth("/api/v1/clients", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(1));
     assert_eq!(body["data"][0]["clientid"], json!("w1-03-k2"));
@@ -171,7 +179,7 @@ async fn kick_unknown_client_is_not_found() {
     let token = server.login_as_admin().await;
 
     let (status, body) = server
-        .delete_auth("/api/v5/clients/no-such-client", &token)
+        .delete_auth("/api/v1/clients/no-such-client", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("CLIENTID_NOT_FOUND"));
@@ -193,7 +201,7 @@ async fn bulk_kick_mixed_known_unknown_answers_204_and_skips_the_unknown() {
     // no live connection is skipped and does not change the answer.
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/kickout/bulk",
+            "/api/v1/clients/kickout/bulk",
             json!(["w1-04-a", "w1-04-b", "w1-04-missing"]),
             &token,
         )
@@ -201,7 +209,7 @@ async fn bulk_kick_mixed_known_unknown_answers_204_and_skips_the_unknown() {
     assert_eq!(status, 204);
 
     // Both known clients are disconnected and gone from the list.
-    let (status, body) = server.get_auth("/api/v5/clients", &token).await;
+    let (status, body) = server.get_auth("/api/v1/clients", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(0));
     assert_eq!(body["data"], json!([]));
@@ -214,7 +222,7 @@ async fn bulk_kick_malformed_body_is_bad_request() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/clients/kickout/bulk",
+            "/api/v1/clients/kickout/bulk",
             json!({"clientids": ["w1-04-a"]}),
             &token,
         )
@@ -224,7 +232,7 @@ async fn bulk_kick_malformed_body_is_bad_request() {
     assert!(body["message"].is_string());
 
     let (status, body) = server
-        .post_auth("/api/v5/clients/kickout/bulk", json!([123]), &token)
+        .post_auth("/api/v1/clients/kickout/bulk", json!([123]), &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -240,7 +248,7 @@ async fn inflight_lists_staged_delivery_empty_and_unknown() {
 
     // Empty inflight reads as an empty page, not an error.
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-06-a/inflight_messages", &token)
+        .get_auth("/api/v1/clients/w1-06-a/inflight_messages", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
@@ -262,7 +270,7 @@ async fn inflight_lists_staged_delivery_empty_and_unknown() {
     }));
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-06-a/inflight_messages", &token)
+        .get_auth("/api/v1/clients/w1-06-a/inflight_messages", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(1));
@@ -278,7 +286,7 @@ async fn inflight_lists_staged_delivery_empty_and_unknown() {
 
     // Unknown clients give not-found with the documented shape.
     let (status, body) = server
-        .get_auth("/api/v5/clients/no-such-client/inflight_messages", &token)
+        .get_auth("/api/v1/clients/no-such-client/inflight_messages", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("CLIENTID_NOT_FOUND"));
@@ -308,7 +316,7 @@ async fn inflight_is_paged_with_w0_helper() {
 
     let (status, body) = server
         .get_auth(
-            "/api/v5/clients/w1-06-p/inflight_messages?page=1&limit=2",
+            "/api/v1/clients/w1-06-p/inflight_messages?page=1&limit=2",
             &token,
         )
         .await;
@@ -319,7 +327,7 @@ async fn inflight_is_paged_with_w0_helper() {
 
     let (status, body) = server
         .get_auth(
-            "/api/v5/clients/w1-06-p/inflight_messages?page=2&limit=2",
+            "/api/v1/clients/w1-06-p/inflight_messages?page=2&limit=2",
             &token,
         )
         .await;
@@ -337,7 +345,7 @@ async fn mqueue_lists_staged_offline_empty_and_unknown() {
 
     // Empty queue reads as an empty page, not an error.
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-07-a/mqueue_messages", &token)
+        .get_auth("/api/v1/clients/w1-07-a/mqueue_messages", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
@@ -358,7 +366,7 @@ async fn mqueue_lists_staged_offline_empty_and_unknown() {
     });
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-07-a/mqueue_messages", &token)
+        .get_auth("/api/v1/clients/w1-07-a/mqueue_messages", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(1));
@@ -373,7 +381,7 @@ async fn mqueue_lists_staged_offline_empty_and_unknown() {
 
     // Unknown clients give not-found with the documented shape.
     let (status, body) = server
-        .get_auth("/api/v5/clients/no-such-client/mqueue_messages", &token)
+        .get_auth("/api/v1/clients/no-such-client/mqueue_messages", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("CLIENTID_NOT_FOUND"));
@@ -402,7 +410,7 @@ async fn mqueue_is_paged_with_w0_helper() {
 
     let (status, body) = server
         .get_auth(
-            "/api/v5/clients/w1-07-p/mqueue_messages?page=1&limit=2",
+            "/api/v1/clients/w1-07-p/mqueue_messages?page=1&limit=2",
             &token,
         )
         .await;
@@ -413,7 +421,7 @@ async fn mqueue_is_paged_with_w0_helper() {
 
     let (status, body) = server
         .get_auth(
-            "/api/v5/clients/w1-07-p/mqueue_messages?page=2&limit=2",
+            "/api/v1/clients/w1-07-p/mqueue_messages?page=2&limit=2",
             &token,
         )
         .await;
@@ -438,14 +446,10 @@ async fn test_clients_detail_endpoint() {
 
     let (status, body) = server.get_auth("/api/v1/clients/detail-1", &token).await;
     assert_eq!(status, 200);
-    let info: broker_session::ClientInfo =
-        serde_json::from_value(body).expect("detail row decodes");
-    assert_eq!(info.client_id, "detail-1");
-    assert_eq!(info.conn_id, Some(4242));
-    assert_eq!(info.keepalive_secs, 60);
-    assert!(!info.clean_start);
-    assert!(info.connected);
-    assert_eq!(info.subscriptions, vec!["sensors/+".to_string()]);
+    assert_eq!(body["clientid"], json!("detail-1"));
+    assert_eq!(body["keepalive"], json!(60));
+    assert_eq!(body["clean_start"], json!(false));
+    assert_eq!(body["connected"], json!(true));
 
     let (status, _) = server.get_auth("/api/v1/clients/ghost", &token).await;
     assert_eq!(status, 404);
@@ -460,7 +464,7 @@ async fn client_detail_reads_live_session_and_unknown_is_not_found() {
     state.sessions.get_or_create("ap07-detail-1", true);
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/ap07-detail-1", &token)
+        .get_auth("/api/v1/clients/ap07-detail-1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["clientid"], json!("ap07-detail-1"));
@@ -468,7 +472,7 @@ async fn client_detail_reads_live_session_and_unknown_is_not_found() {
     assert_eq!(body["proto_name"], json!("MQTT"));
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/ap07-detail-missing", &token)
+        .get_auth("/api/v1/clients/ap07-detail-missing", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("CLIENTID_NOT_FOUND"));
@@ -493,7 +497,7 @@ async fn client_detail_reads_mqtt_connected_session() {
     );
     state.sessions.bind_session(&bind_session, 9101);
     *bind_session.keepalive_secs.write() = 60;
-    let (status, body) = server.get_auth("/api/v5/clients/ap03-bind-1", &token).await;
+    let (status, body) = server.get_auth("/api/v1/clients/ap03-bind-1", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["clientid"], json!("ap03-bind-1"));
     assert_eq!(body["connected"], json!(true));
@@ -505,12 +509,12 @@ async fn client_detail_reads_mqtt_connected_session() {
     let connack = client.recv_msg().await.expect("connack");
     assert_eq!(mqtt_packet_type(&connack), 2);
     assert_eq!(connack[3], 0);
-    let (status, body) = server.get_auth("/api/v5/clients/ap03-ws-1", &token).await;
+    let (status, body) = server.get_auth("/api/v1/clients/ap03-ws-1", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["clientid"], json!("ap03-ws-1"));
     assert_eq!(body["connected"], json!(true));
     let (status, body) = server
-        .get_auth("/api/v5/clients/ap03-ws-missing", &token)
+        .get_auth("/api/v1/clients/ap03-ws-missing", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("CLIENTID_NOT_FOUND"));
@@ -526,7 +530,7 @@ async fn client_keepalive_write_returns_detail_shape() {
 
     let (status, body) = server
         .put_auth(
-            "/api/v5/clients/ap07-ka-1/keepalive",
+            "/api/v1/clients/ap07-ka-1/keepalive",
             json!({"interval": 90}),
             &token,
         )
@@ -535,14 +539,14 @@ async fn client_keepalive_write_returns_detail_shape() {
     assert_eq!(body["clientid"], json!("ap07-ka-1"));
     assert_eq!(body["keepalive"], json!(90));
 
-    let (status, body) = server.get_auth("/api/v5/clients/ap07-ka-1", &token).await;
+    let (status, body) = server.get_auth("/api/v1/clients/ap07-ka-1", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["keepalive"], json!(90));
 
     // Missing field is 400.
     let (status, body) = server
         .put_auth(
-            "/api/v5/clients/ap07-ka-1/keepalive",
+            "/api/v1/clients/ap07-ka-1/keepalive",
             json!({"keepalive": 90}),
             &token,
         )
@@ -553,7 +557,7 @@ async fn client_keepalive_write_returns_detail_shape() {
     // Out of range is 400: the wire field holds 0..=65535.
     let (status, body) = server
         .put_auth(
-            "/api/v5/clients/ap07-ka-1/keepalive",
+            "/api/v1/clients/ap07-ka-1/keepalive",
             json!({"interval": 70000}),
             &token,
         )
@@ -564,7 +568,7 @@ async fn client_keepalive_write_returns_detail_shape() {
     // Unknown id is 404 with the documented code.
     let (status, body) = server
         .put_auth(
-            "/api/v5/clients/ap07-ka-missing/keepalive",
+            "/api/v1/clients/ap07-ka-missing/keepalive",
             json!({"interval": 60}),
             &token,
         )

@@ -276,13 +276,13 @@ async fn pqc_hybrid_default_negotiates_x25519mlkem768_and_falls_back_to_x25519()
     assert_eq!(kx1.name(), rustls::NamedGroup::X25519MLKEM768);
     mqtt5_connect(&mut tls1, "pqc-hybrid-cli").await;
 
-    let metrics = api_get_text(k.api, "/api/v1/metrics").await;
+    let metrics = api_get_text(k.api, "/api/v1/prometheus/node").await;
     assert!(
         metrics
             .contains("indramqtt_tls_handshakes_total{kx_group=\"X25519MLKEM768\",pqc=\"true\"} 1"),
         "missing PQC handshake metric in:\n{metrics}"
     );
-    let info1 = api_get_json(k.api, "/api/v5/clients/pqc-hybrid-cli").await;
+    let info1 = api_get_json(k.api, "/api/v1/clients/pqc-hybrid-cli").await;
     assert_eq!(info1["tls_kx_group"], "X25519MLKEM768");
     assert_eq!(info1["tls_pqc"], true);
 
@@ -300,12 +300,12 @@ async fn pqc_hybrid_default_negotiates_x25519mlkem768_and_falls_back_to_x25519()
     assert_eq!(kx2.name(), rustls::NamedGroup::X25519);
     mqtt5_connect(&mut tls2, "pqc-classic-cli").await;
 
-    let metrics2 = api_get_text(k.api, "/api/v1/metrics").await;
+    let metrics2 = api_get_text(k.api, "/api/v1/prometheus/node").await;
     assert!(
         metrics2.contains("indramqtt_tls_handshakes_total{kx_group=\"X25519\",pqc=\"false\"} 1"),
         "missing classical handshake metric in:\n{metrics2}"
     );
-    let info2 = api_get_json(k.api, "/api/v5/clients/pqc-classic-cli").await;
+    let info2 = api_get_json(k.api, "/api/v1/clients/pqc-classic-cli").await;
     assert_eq!(info2["tls_kx_group"], "X25519");
     assert_eq!(info2["tls_pqc"], false);
 
@@ -366,7 +366,7 @@ async fn pqc_disabled_negotiates_classical_even_with_pqc_client() {
     assert_eq!(kx.name(), rustls::NamedGroup::X25519);
     mqtt5_connect(&mut tls, "pqc-off-cli").await;
 
-    let info = api_get_json(k.api, "/api/v5/clients/pqc-off-cli").await;
+    let info = api_get_json(k.api, "/api/v1/clients/pqc-off-cli").await;
     assert_eq!(info["tls_kx_group"], "X25519");
     assert_eq!(info["tls_pqc"], false);
 
@@ -391,7 +391,7 @@ async fn pqc_wss_listener_negotiates_x25519mlkem768() {
         .expect("negotiated kx group");
     assert_eq!(kx.name(), rustls::NamedGroup::X25519MLKEM768);
 
-    let metrics = api_get_text(k.api, "/api/v1/metrics").await;
+    let metrics = api_get_text(k.api, "/api/v1/prometheus/node").await;
     assert!(
         metrics
             .contains("indramqtt_tls_handshakes_total{kx_group=\"X25519MLKEM768\",pqc=\"true\"} 1"),

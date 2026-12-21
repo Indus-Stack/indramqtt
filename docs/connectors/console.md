@@ -79,13 +79,13 @@ def call(method, path, body=None):
         raw = res.read().decode()
         return res.status, (json.loads(raw) if raw else None)
 
-status, created = call("POST", "/api/v1/connectors",
+status, created = call("POST", "/api/v1/direct/connectors",
                        {"id": "console-1", "kind": "console", "config": {}})
 assert status == 201 and created["kind"] == "console", (status, created)
-status, created = call("POST", "/api/v5/connectors",
+status, created = call("POST", "/api/v1/connectors",
                        {"name": "console-2", "type": "console"})
 assert status == 201 and created["type"] == "console", (status, created)
-status, rule = call("POST", "/api/v1/rules",
+status, rule = call("POST", "/api/v1/direct/rules",
                     {"name": "docs-console-rule",
                      "topic_filter": "docs/console/in",
                      "actions": [{"type": "forwardconnector",
@@ -106,7 +106,7 @@ pub.sendall(packet(0x30, field(b"docs/console/in") + b'{"temp": 90}'))
 
 deadline = time.time() + 12
 while time.time() < deadline:
-    status, metrics = call("GET", f"/api/v5/rules/{rule_id}/metrics")
+    status, metrics = call("GET", f"/api/v1/rules/{rule_id}/metrics")
     assert status == 200, (status, metrics)
     if metrics["metrics"]["actions.success"] >= 1:
         break

@@ -521,7 +521,7 @@ fn sync_engine(state: &ApiState) {
         .sync_transforms(state.transformations.steps_snapshot());
 }
 
-/// `GET /api/v5/message_transformations`: ordered chain as a bare JSON
+/// `GET /api/v1/message_transformations`: ordered chain as a bare JSON
 /// array in execution order; an empty chain reads as `[]`, never an
 /// error. Unknown query parameters are ignored. The route is not paged.
 /// Management-plane only: one bounded snapshot clone per request; the
@@ -548,7 +548,7 @@ pub async fn list_transformations(
     (StatusCode::OK, Json(rows)).into_response()
 }
 
-/// `POST /api/v5/message_transformations`: append one validated
+/// `POST /api/v1/message_transformations`: append one validated
 /// transformation. A duplicate name fails with `ALREADY_EXISTS` and
 /// overwrites nothing; a malformed body fails with `BAD_REQUEST`.
 /// Unknown query parameters are ignored. On success answers 201 with
@@ -585,7 +585,7 @@ pub async fn create_transformation(State(state): State<ApiState>, body: Bytes) -
     }
 }
 
-/// `PUT /api/v5/message_transformations`: update one transformation.
+/// `PUT /api/v1/message_transformations`: update one transformation.
 ///
 /// The body is one transformation object, as the reference API documents.
 /// The entry with the same `name` is replaced in place, so the chain order
@@ -686,7 +686,7 @@ fn update_one_transformation(state: &ApiState, value: &serde_json::Value) -> Res
     (StatusCode::OK, Json(stored.to_json())).into_response()
 }
 
-/// `POST /api/v5/message_transformations/reorder`: replace the chain
+/// `POST /api/v1/message_transformations/reorder`: replace the chain
 /// order with the supplied name order.
 ///
 /// The body must be a JSON object with an `order` array of names
@@ -750,7 +750,7 @@ pub async fn reorder_transformations(State(state): State<ApiState>, body: Bytes)
     }
 }
 
-/// `GET /api/v5/message_transformations/transformation/:name`: read one
+/// `GET /api/v1/message_transformations/transformation/:name`: read one
 /// transformation.
 ///
 /// A known name returns the stored entry with 200. An unknown name
@@ -783,7 +783,7 @@ pub async fn get_transformation(
     }
 }
 
-/// `DELETE /api/v5/message_transformations/transformation/:name`:
+/// `DELETE /api/v1/message_transformations/transformation/:name`:
 /// drop one transformation.
 ///
 /// A known name removes the entry and answers 204 with no body. An
@@ -824,7 +824,7 @@ pub async fn delete_transformation(
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// `POST /api/v5/message_transformations/transformation/:name/enable/:enable`:
+/// `POST /api/v1/message_transformations/transformation/:name/enable/:enable`:
 /// flip one transformation flag.
 ///
 /// An unknown name returns 404 with the documented `{code, message}`
@@ -878,7 +878,7 @@ pub async fn set_transformation_enabled(
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// `GET /api/v5/message_transformations/transformation/:name/metrics`:
+/// `GET /api/v1/message_transformations/transformation/:name/metrics`:
 /// live per-transformation counters (W3-36, C08-09).
 ///
 /// A known name returns the live counters attributed on the ingress
@@ -935,7 +935,7 @@ pub async fn get_transformation_metrics(
         .into_response()
 }
 
-/// `POST /api/v5/message_transformations/transformation/:name/metrics/reset`:
+/// `POST /api/v1/message_transformations/transformation/:name/metrics/reset`:
 /// zero one transformation counters (W3-36, C08-10).
 ///
 /// Resets the live counters to zero and reports success with 204 and
@@ -1012,7 +1012,7 @@ fn parse_reorder_request(value: &serde_json::Value) -> Result<Vec<String>, Strin
     Ok(names)
 }
 
-/// `POST /api/v5/message_transformations/dryrun`: stateless probe.
+/// `POST /api/v1/message_transformations/dryrun`: stateless probe.
 ///
 /// Runs the supplied chain against one sample message through the
 /// real executor ([`broker_rules::apply_transform_steps`]), the same

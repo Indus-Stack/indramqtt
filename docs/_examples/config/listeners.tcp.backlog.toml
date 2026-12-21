@@ -15,7 +15,7 @@ allow_anonymous = true
 '''
 script = '''
 from config_probe import *
-status, body = http("GET", "/api/v5/listeners/tcp:default")
+status, body = http("GET", "/api/v1/listeners/tcp:default")
 assert status == 200, (status, body)
 assert body.get("backlog") == 2048, body
 print("backlog=2048")

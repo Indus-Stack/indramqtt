@@ -329,7 +329,7 @@ async fn client_connected_event_exposes_connected_at_timestamp() {
 
     // Install rule matching username = 'user2' and republishing `user:${ts}`.
     let create = http
-        .post(format!("{base}/api/v5/rules"))
+        .post(format!("{base}/api/v1/rules"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "id": "rule-connected-at",
@@ -396,7 +396,7 @@ async fn rule_republish_delayed_topic_defers_delivery() {
 
     // Rule republishing plain payload "delayed" to a 1-second delayed target.
     let create_delayed = http
-        .post(format!("{base}/api/v5/rules"))
+        .post(format!("{base}/api/v1/rules"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "id": "rule-repub-delayed",
@@ -419,7 +419,7 @@ async fn rule_republish_delayed_topic_defers_delivery() {
 
     // Rule republishing to `$delayed/0/...` delivers immediately to the inner topic.
     let create_zero = http
-        .post(format!("{base}/api/v5/rules"))
+        .post(format!("{base}/api/v1/rules"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "id": "rule-repub-zero",
@@ -478,7 +478,7 @@ async fn rule_republish_delayed_topic_defers_delivery() {
 
     // Disabling delayed publish via API routes `$delayed/` literally without deferral.
     let disable = http
-        .put(format!("{base}/api/v5/mqtt/delayed"))
+        .put(format!("{base}/api/v1/mqtt/delayed"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({ "enable": false }))
         .send()
@@ -504,7 +504,7 @@ async fn rule_republish_delayed_preserves_tenant_isolation() {
 
     for ns in ["tenant-alpha", "tenant-beta"] {
         let res = http
-            .post(format!("{base}/api/v5/mt/ns/{ns}"))
+            .post(format!("{base}/api/v1/mt/ns/{ns}"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({}))
             .send()
@@ -514,7 +514,7 @@ async fn rule_republish_delayed_preserves_tenant_isolation() {
     }
 
     let create = http
-        .post(format!("{base}/api/v5/rules?ns=tenant-alpha"))
+        .post(format!("{base}/api/v1/rules?ns=tenant-alpha"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "id": "rule-alpha-delayed",

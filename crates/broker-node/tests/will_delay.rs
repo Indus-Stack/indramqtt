@@ -3,7 +3,7 @@
 //! Boots a kernel subprocess and speaks MQTT 5.0 over real TCP sockets and the
 //! HTTP management API to verify property `0x18` decoding, error codes,
 //! delayed will publication, reconnect cancellation, session expiry interaction,
-//! `DISCONNECT 0x04`, and `DELETE /api/v5/clients/{clientid}`.
+//! `DISCONNECT 0x04`, and `DELETE /api/v1/clients/{clientid}`.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -460,13 +460,13 @@ async fn will_delay_armed_by_http_delete_client() {
     let client = reqwest::Client::new();
     let resp = client
         .delete(format!(
-            "http://127.0.0.1:{}/api/v5/clients/pub-kick",
+            "http://127.0.0.1:{}/api/v1/clients/pub-kick",
             k.api_port
         ))
         .bearer_auth(API_KEY)
         .send()
         .await
-        .expect("DELETE /api/v5/clients/pub-kick");
+        .expect("DELETE /api/v1/clients/pub-kick");
     assert_eq!(resp.status().as_u16(), 204);
 
     let early = tokio::time::timeout(Duration::from_millis(1000), read_packet(&mut sub)).await;

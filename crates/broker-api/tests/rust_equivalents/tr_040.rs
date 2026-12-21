@@ -64,7 +64,7 @@ async fn tr_040_trace_create_size_max() {
 
     for i in 0..MAX_TRACES {
         let res = client
-            .post(format!("{base_url}/api/v5/trace"))
+            .post(format!("{base_url}/api/v1/trace"))
             .bearer_auth(&token)
             .json(&json!({
                 "name": format!("tr040-cap-{i}"),
@@ -78,7 +78,7 @@ async fn tr_040_trace_create_size_max() {
     }
 
     let over_res = client
-        .post(format!("{base_url}/api/v5/trace"))
+        .post(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr040-cap-extra",
@@ -93,7 +93,7 @@ async fn tr_040_trace_create_size_max() {
     assert_eq!(over_body["code"], "INVALID_PARAMS");
 
     let del_res = client
-        .delete(format!("{base_url}/api/v5/trace/tr040-cap-0"))
+        .delete(format!("{base_url}/api/v1/trace/tr040-cap-0"))
         .bearer_auth(&token)
         .send()
         .await
@@ -101,7 +101,7 @@ async fn tr_040_trace_create_size_max() {
     assert_eq!(del_res.status(), StatusCode::NO_CONTENT);
 
     let retry_res = client
-        .post(format!("{base_url}/api/v5/trace"))
+        .post(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr040-cap-extra",
@@ -114,7 +114,7 @@ async fn tr_040_trace_create_size_max() {
     assert_eq!(retry_res.status(), StatusCode::OK);
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/trace"))
+        .get(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .send()
         .await
@@ -143,7 +143,7 @@ async fn tr_040_trace_create_failed() {
 
     for body in invalid_bodies {
         let res = client
-            .post(format!("{base_url}/api/v5/trace"))
+            .post(format!("{base_url}/api/v1/trace"))
             .bearer_auth(&token)
             .json(&body)
             .send()
@@ -159,7 +159,7 @@ async fn tr_040_trace_create_failed() {
     }
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/trace"))
+        .get(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .send()
         .await
@@ -177,7 +177,7 @@ async fn tr_040_trace_create_with_extra_fields() {
     let client = http_client();
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/trace"))
+        .post(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr040-extra",
@@ -192,7 +192,7 @@ async fn tr_040_trace_create_with_extra_fields() {
     assert_eq!(create_res.status(), StatusCode::OK);
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/trace"))
+        .get(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .send()
         .await
@@ -216,7 +216,7 @@ async fn tr_040_empty_trace_log_file() {
     let client = http_client();
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/trace"))
+        .post(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr040-empty",
@@ -229,7 +229,7 @@ async fn tr_040_empty_trace_log_file() {
     assert_eq!(create_res.status(), StatusCode::OK);
 
     let detail_before = client
-        .get(format!("{base_url}/api/v5/trace/tr040-empty/log_detail"))
+        .get(format!("{base_url}/api/v1/trace/tr040-empty/log_detail"))
         .bearer_auth(&token)
         .send()
         .await
@@ -240,7 +240,7 @@ async fn tr_040_empty_trace_log_file() {
     assert_eq!(rows_before[0]["size"], 0);
 
     let stop_res = client
-        .put(format!("{base_url}/api/v5/trace/tr040-empty/stop"))
+        .put(format!("{base_url}/api/v1/trace/tr040-empty/stop"))
         .bearer_auth(&token)
         .json(&json!(null))
         .send()
@@ -251,7 +251,7 @@ async fn tr_040_empty_trace_log_file() {
     assert_eq!(stop_body["status"], "stopped");
 
     let detail_after = client
-        .get(format!("{base_url}/api/v5/trace/tr040-empty/log_detail"))
+        .get(format!("{base_url}/api/v1/trace/tr040-empty/log_detail"))
         .bearer_auth(&token)
         .send()
         .await
@@ -262,7 +262,7 @@ async fn tr_040_empty_trace_log_file() {
     assert_eq!(rows_after[0]["size"], 0);
 
     let del_res = client
-        .delete(format!("{base_url}/api/v5/trace/tr040-empty"))
+        .delete(format!("{base_url}/api/v1/trace/tr040-empty"))
         .bearer_auth(&token)
         .send()
         .await
@@ -283,7 +283,7 @@ async fn tr_040_trace_load_state() {
         .as_secs();
 
     let running_res = client
-        .post(format!("{base_url}/api/v5/trace"))
+        .post(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr040-running",
@@ -298,7 +298,7 @@ async fn tr_040_trace_load_state() {
     assert_eq!(running_res.status(), StatusCode::OK);
 
     let waiting_res = client
-        .post(format!("{base_url}/api/v5/trace"))
+        .post(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr040-waiting",
@@ -313,7 +313,7 @@ async fn tr_040_trace_load_state() {
     assert_eq!(waiting_res.status(), StatusCode::OK);
 
     let finished_res = client
-        .post(format!("{base_url}/api/v5/trace"))
+        .post(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr040-finished",
@@ -330,7 +330,7 @@ async fn tr_040_trace_load_state() {
     assert_eq!(finished_err["code"], "INVALID_PARAMS");
 
     let list_before: Value = client
-        .get(format!("{base_url}/api/v5/trace"))
+        .get(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .send()
         .await
@@ -354,7 +354,7 @@ async fn tr_040_trace_load_state() {
     tokio::time::sleep(WINDOW_ADVANCE_WAIT).await;
 
     let list_after: Value = client
-        .get(format!("{base_url}/api/v5/trace"))
+        .get(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .send()
         .await

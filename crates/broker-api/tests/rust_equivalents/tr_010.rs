@@ -50,7 +50,7 @@ fn test_client() -> reqwest::Client {
 /// Change the default password first, then log in with the new password.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -60,7 +60,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -69,7 +69,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -100,7 +100,7 @@ async fn tr_010_user_nonprivilege_only_lists_pass() {
 
     for (username, scopes) in cases {
         let res = client
-            .post(format!("{base_url}/api/v5/users"))
+            .post(format!("{base_url}/api/v1/users"))
             .bearer_auth(&token)
             .json(&json!({
                 "username": username,
@@ -147,7 +147,7 @@ async fn tr_010_user_privilege_only_lists_pass() {
 
     for (username, scopes) in cases {
         let res = client
-            .post(format!("{base_url}/api/v5/users"))
+            .post(format!("{base_url}/api/v1/users"))
             .bearer_auth(&token)
             .json(&json!({
                 "username": username,
@@ -168,7 +168,7 @@ async fn tr_010_user_privilege_only_lists_pass() {
 
 /// Prove that creating a viewer user with `sso_management` fails with 400.
 ///
-/// Send POST /api/v5/users with role `viewer` and scope `sso_management`
+/// Send POST /api/v1/users with role `viewer` and scope `sso_management`
 /// and assert HTTP 400 BAD_REQUEST.
 #[tokio::test]
 async fn tr_010_viewer_cannot_hold_sso_management() {
@@ -177,7 +177,7 @@ async fn tr_010_viewer_cannot_hold_sso_management() {
     let token = login_admin(&client, &base_url).await;
 
     let res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&token)
         .json(&json!({
             "username": "tr010_viewer_sso",
@@ -196,7 +196,7 @@ async fn tr_010_viewer_cannot_hold_sso_management() {
 
 /// Prove that creating a viewer user with `api_key_management` fails with 400.
 ///
-/// Send POST /api/v5/users with role `viewer` and scope `api_key_management`
+/// Send POST /api/v1/users with role `viewer` and scope `api_key_management`
 /// and assert HTTP 400 BAD_REQUEST.
 #[tokio::test]
 async fn tr_010_viewer_still_cannot_hold_api_key_management() {
@@ -205,7 +205,7 @@ async fn tr_010_viewer_still_cannot_hold_api_key_management() {
     let token = login_admin(&client, &base_url).await;
 
     let res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&token)
         .json(&json!({
             "username": "tr010_viewer_apikey",
@@ -233,7 +233,7 @@ async fn tr_010_ee_admin_role_with_publish_scope_allowed() {
     let token = login_admin(&client, &base_url).await;
 
     let res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr010_admin_publish",
@@ -253,7 +253,7 @@ async fn tr_010_ee_admin_role_with_publish_scope_allowed() {
     );
 
     let del_res = client
-        .delete(format!("{base_url}/api/v5/api_key/tr010_admin_publish"))
+        .delete(format!("{base_url}/api/v1/api_key/tr010_admin_publish"))
         .bearer_auth(&token)
         .send()
         .await
@@ -272,7 +272,7 @@ async fn tr_010_ee_api_key_nonprivilege_only_allowed() {
     let token = login_admin(&client, &base_url).await;
 
     let res1 = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr010_apikey_nonpriv",
@@ -291,7 +291,7 @@ async fn tr_010_ee_api_key_nonprivilege_only_allowed() {
     );
 
     let res2 = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr010_apikey_empty",
@@ -317,7 +317,7 @@ async fn tr_010_ee_api_key_privilege_only_allowed() {
     let token = login_admin(&client, &base_url).await;
 
     let res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr010_apikey_priv_only",
@@ -333,7 +333,7 @@ async fn tr_010_ee_api_key_privilege_only_allowed() {
     assert_eq!(body["scopes"], json!(["system"]));
 }
 
-/// Prove that POST /api/v5/api_key rejects login-only scopes with HTTP 400.
+/// Prove that POST /api/v1/api_key rejects login-only scopes with HTTP 400.
 ///
 /// Send a create request containing `mfa_management` and assert HTTP 400
 /// BAD_REQUEST.
@@ -344,7 +344,7 @@ async fn tr_010_ee_api_key_rejects_login_only_via_post() {
     let token = login_admin(&client, &base_url).await;
 
     let res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr010_apikey_login_post",
@@ -359,7 +359,7 @@ async fn tr_010_ee_api_key_rejects_login_only_via_post() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
 }
 
-/// Prove that PUT /api/v5/api_key/{name} rejects login-only scopes with HTTP 400.
+/// Prove that PUT /api/v1/api_key/{name} rejects login-only scopes with HTTP 400.
 ///
 /// Create a valid key, attempt to update its scopes with `user_management`,
 /// and assert HTTP 400 BAD_REQUEST while stored scopes remain unchanged.
@@ -370,7 +370,7 @@ async fn tr_010_ee_api_key_rejects_login_only_via_put() {
     let token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr010_apikey_login_put",
@@ -383,7 +383,7 @@ async fn tr_010_ee_api_key_rejects_login_only_via_put() {
     assert_eq!(create_res.status(), StatusCode::OK);
 
     let put_res = client
-        .put(format!("{base_url}/api/v5/api_key/tr010_apikey_login_put"))
+        .put(format!("{base_url}/api/v1/api_key/tr010_apikey_login_put"))
         .bearer_auth(&token)
         .json(&json!({
             "scopes": ["connections", "user_management"],
@@ -396,7 +396,7 @@ async fn tr_010_ee_api_key_rejects_login_only_via_put() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
 
     let read_res = client
-        .get(format!("{base_url}/api/v5/api_key/tr010_apikey_login_put"))
+        .get(format!("{base_url}/api/v1/api_key/tr010_apikey_login_put"))
         .bearer_auth(&token)
         .send()
         .await
@@ -410,7 +410,7 @@ async fn tr_010_ee_api_key_rejects_login_only_via_put() {
 ///
 /// Create a viewer API key with `connections` scope, create a dashboard user
 /// with the same name as the `api_key` identifier and empty scopes, and
-/// assert HTTP Basic auth for GET /api/v5/clients returns HTTP 200.
+/// assert HTTP Basic auth for GET /api/v1/clients returns HTTP 200.
 #[tokio::test]
 async fn tr_010_ee_api_key_unaffected_by_colliding_username_scopes() {
     let (base_url, _state) = start_server().await;
@@ -418,7 +418,7 @@ async fn tr_010_ee_api_key_unaffected_by_colliding_username_scopes() {
     let token = login_admin(&client, &base_url).await;
 
     let key_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr010_apikey_collide",
@@ -440,7 +440,7 @@ async fn tr_010_ee_api_key_unaffected_by_colliding_username_scopes() {
         .to_string();
 
     let user_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&token)
         .json(&json!({
             "username": api_key,
@@ -455,18 +455,18 @@ async fn tr_010_ee_api_key_unaffected_by_colliding_username_scopes() {
     assert_eq!(user_res.status(), StatusCode::OK);
 
     let clients_res = client
-        .get(format!("{base_url}/api/v5/clients"))
+        .get(format!("{base_url}/api/v1/clients"))
         .basic_auth(&api_key, Some(&api_secret))
         .send()
         .await
-        .expect("call GET /api/v5/clients with Basic auth");
+        .expect("call GET /api/v1/clients with Basic auth");
     assert_eq!(clients_res.status(), StatusCode::OK);
 }
 
-/// Prove that an administrator API key can read and clear /api/v5/banned.
+/// Prove that an administrator API key can read and clear /api/v1/banned.
 ///
 /// Create an administrator API key with default scopes and assert HTTP Basic
-/// requests to GET and DELETE /api/v5/banned succeed.
+/// requests to GET and DELETE /api/v1/banned succeed.
 #[tokio::test]
 async fn tr_010_ee_authorize_admin() {
     let (base_url, _state) = start_server().await;
@@ -474,7 +474,7 @@ async fn tr_010_ee_authorize_admin() {
     let token = login_admin(&client, &base_url).await;
 
     let key_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "tr010_admin_auth",
@@ -489,18 +489,18 @@ async fn tr_010_ee_authorize_admin() {
     let api_secret = key_body["api_secret"].as_str().expect("api_secret string");
 
     let get_res = client
-        .get(format!("{base_url}/api/v5/banned"))
+        .get(format!("{base_url}/api/v1/banned"))
         .basic_auth(api_key, Some(api_secret))
         .send()
         .await
-        .expect("GET /api/v5/banned");
+        .expect("GET /api/v1/banned");
     assert_eq!(get_res.status(), StatusCode::OK);
 
     let del_res = client
-        .delete(format!("{base_url}/api/v5/banned"))
+        .delete(format!("{base_url}/api/v1/banned"))
         .basic_auth(api_key, Some(api_secret))
         .send()
         .await
-        .expect("DELETE /api/v5/banned");
+        .expect("DELETE /api/v1/banned");
     assert_eq!(del_res.status(), StatusCode::NO_CONTENT);
 }

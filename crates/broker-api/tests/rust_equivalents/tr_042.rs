@@ -59,7 +59,7 @@ async fn tr_042_client_detail_reports_subscriptions_cnt_1() {
 
     let sub_res = client
         .post(format!(
-            "{base_url}/api/v5/clients/tr-042-sub-client/subscribe"
+            "{base_url}/api/v1/clients/tr-042-sub-client/subscribe"
         ))
         .bearer_auth(&token)
         .json(&json!({"topic": "tr042/sensors/#", "qos": 1}))
@@ -69,7 +69,7 @@ async fn tr_042_client_detail_reports_subscriptions_cnt_1() {
     assert_eq!(sub_res.status(), StatusCode::OK);
 
     let res = client
-        .get(format!("{base_url}/api/v5/clients/tr-042-sub-client"))
+        .get(format!("{base_url}/api/v1/clients/tr-042-sub-client"))
         .bearer_auth(&token)
         .send()
         .await

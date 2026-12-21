@@ -17,7 +17,7 @@ flowchart LR
     API -- "GET /api/v1/clients" --> S["sessions"]
     API -- "POST /api/v1/rules" --> R["rule engine"]
     API -- "POST /api/v1/auth/users" --> U["users"]
-    API -- "GET /api/v1/metrics" --> M["router"]
+    API -- "GET /api/v1/prometheus/node" --> M["router"]
 ```
 
 ## Before you start
@@ -35,14 +35,14 @@ The served document lists `http://localhost:8081` as its server URL. The kernel 
 
 ## Tags
 
-- [Cluster & Nodes](cluster-nodes.md) (2 operations)
-- [Clients & Sessions](clients-sessions.md) (2 operations)
-- [Observability](observability.md) (1 operation)
-- [Rule Engine](rule-engine.md) (7 operations)
-- [Data Connectors](data-connectors.md) (2 operations)
-- [Authentication & ACL](authentication-acl.md) (7 operations)
-- [Configuration](configuration.md) (7 operations)
-- [Licence](licence.md) (3 operations)
+- [Cluster & Nodes](cluster-nodes.md) (17 operations)
+- [Clients & Sessions](clients-sessions.md) (52 operations)
+- [Observability](observability.md) (37 operations)
+- [Rule Engine](rule-engine.md) (19 operations)
+- [Data Connectors](data-connectors.md) (37 operations)
+- [Authentication & ACL](authentication-acl.md) (119 operations)
+- [Configuration](configuration.md) (105 operations)
+- [Licence](licence.md) (8 operations)
 
 ## Check that it works
 
@@ -98,7 +98,7 @@ req.add_header("Authorization", f"Bearer {key}")
 with urllib.request.urlopen(req, timeout=5) as r:
     body = r.read().decode()
     assert r.status == 200, body
-assert "running" in body or "node_id" in body, body
+assert "running" in body or "node" in body, body
 print("OK")
 PY
 ```

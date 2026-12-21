@@ -143,7 +143,7 @@ Each connector reports `status` from its live sink state. The webhook kind repor
 
 ```sh no-test
 # Illustrative call; requires a running broker and operator API key.
-curl -X POST http://127.0.0.1:18083/api/v5/connectors/hook-1/stop \
+curl -X POST http://127.0.0.1:18083/api/v1/connectors/hook-1/stop \
   -H "Authorization: Bearer $API_KEY" -i
 ```
 
@@ -175,7 +175,7 @@ import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/action_types",
+    f"http://127.0.0.1:{port}/api/v1/action_types",
     headers={"Authorization": f"Bearer {key}"})
 with urllib.request.urlopen(req, timeout=5) as res:
     names = set(json.load(res))

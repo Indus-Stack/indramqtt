@@ -1,8 +1,8 @@
 //! Integration tests for PV-10 per-tenant metrics.
 //!
-//! Exercises `GET /api/v5/prometheus/namespaced_stats` (Prometheus text
+//! Exercises `GET /api/v1/prometheus/namespaced_stats` (Prometheus text
 //! exposition with `namespace` labels, basic-auth enforcement, namespace
-//! isolation) and `GET /api/v5/mt/ns/{ns}/metrics` (JSON per-tenant
+//! isolation) and `GET /api/v1/mt/ns/{ns}/metrics` (JSON per-tenant
 //! counters). Spins the management API in-process with `ApiState::standalone`.
 
 use std::sync::Arc;
@@ -86,7 +86,7 @@ async fn namespaced_stats_no_auth_returns_401() {
     let client = reqwest::Client::new();
 
     let res = client
-        .get(format!("{base}/api/v5/prometheus/namespaced_stats"))
+        .get(format!("{base}/api/v1/prometheus/namespaced_stats"))
         .send()
         .await
         .expect("get namespaced stats");
@@ -100,7 +100,7 @@ async fn namespaced_stats_no_namespaces_returns_200_empty() {
     let client = reqwest::Client::new();
 
     let res = client
-        .get(format!("{base}/api/v5/prometheus/namespaced_stats"))
+        .get(format!("{base}/api/v1/prometheus/namespaced_stats"))
         .header(
             reqwest::header::AUTHORIZATION,
             basic_auth_header(&key, &secret),
@@ -129,7 +129,7 @@ async fn namespaced_stats_global_admin_sees_all_namespaces() {
     seed_namespaces(&state, &["alpha", "beta"]);
 
     let res = client
-        .get(format!("{base}/api/v5/prometheus/namespaced_stats"))
+        .get(format!("{base}/api/v1/prometheus/namespaced_stats"))
         .header(
             reqwest::header::AUTHORIZATION,
             basic_auth_header(&key, &secret),
@@ -157,7 +157,7 @@ async fn namespaced_stats_namespaced_admin_own_ns_only() {
     seed_namespaces(&state, &["alpha", "beta"]);
 
     let res = client
-        .get(format!("{base}/api/v5/prometheus/namespaced_stats"))
+        .get(format!("{base}/api/v1/prometheus/namespaced_stats"))
         .header(
             reqwest::header::AUTHORIZATION,
             basic_auth_header(&key, &secret),
@@ -182,7 +182,7 @@ async fn namespaced_stats_tenant_scope_enforced_when_basic_auth_disabled() {
     seed_namespaces(&state, &["alpha", "beta"]);
 
     let put_res = client
-        .put(format!("{base}/api/v5/prometheus"))
+        .put(format!("{base}/api/v1/prometheus"))
         .header(
             reqwest::header::AUTHORIZATION,
             basic_auth_header(&global_key, &global_secret),
@@ -196,7 +196,7 @@ async fn namespaced_stats_tenant_scope_enforced_when_basic_auth_disabled() {
 
     // Tenant caller with enable_basic_auth == false must still only see own namespace.
     let res = client
-        .get(format!("{base}/api/v5/prometheus/namespaced_stats"))
+        .get(format!("{base}/api/v1/prometheus/namespaced_stats"))
         .header(
             reqwest::header::AUTHORIZATION,
             basic_auth_header(&tenant_key, &tenant_secret),
@@ -211,7 +211,7 @@ async fn namespaced_stats_tenant_scope_enforced_when_basic_auth_disabled() {
 
     // Tenant caller requesting another tenant's ?ns= must be denied with 403.
     let foreign_res = client
-        .get(format!("{base}/api/v5/prometheus/namespaced_stats?ns=beta"))
+        .get(format!("{base}/api/v1/prometheus/namespaced_stats?ns=beta"))
         .header(
             reqwest::header::AUTHORIZATION,
             basic_auth_header(&tenant_key, &tenant_secret),
@@ -231,7 +231,7 @@ async fn namespaced_stats_foreign_ns_returns_403() {
     seed_namespaces(&state, &["alpha", "beta"]);
 
     let res = client
-        .get(format!("{base}/api/v5/prometheus/namespaced_stats?ns=beta"))
+        .get(format!("{base}/api/v1/prometheus/namespaced_stats?ns=beta"))
         .header(
             reqwest::header::AUTHORIZATION,
             basic_auth_header(&key, &secret),
@@ -252,7 +252,7 @@ async fn namespaced_stats_filter_by_ns_query() {
 
     let res = client
         .get(format!(
-            "{base}/api/v5/prometheus/namespaced_stats?ns=alpha"
+            "{base}/api/v1/prometheus/namespaced_stats?ns=alpha"
         ))
         .header(
             reqwest::header::AUTHORIZATION,
@@ -288,7 +288,7 @@ async fn mt_ns_metrics_json_shape() {
     let token = state.tokens.issue("mt-admin", AdminRole::Administrator);
 
     let res = client
-        .get(format!("{base}/api/v5/mt/ns/alpha/metrics"))
+        .get(format!("{base}/api/v1/mt/ns/alpha/metrics"))
         .bearer_auth(&token)
         .send()
         .await
@@ -314,7 +314,7 @@ async fn mt_ns_metrics_unknown_ns_returns_404() {
     let token = state.tokens.issue("mt-admin", AdminRole::Administrator);
 
     let res = client
-        .get(format!("{base}/api/v5/mt/ns/nope/metrics"))
+        .get(format!("{base}/api/v1/mt/ns/nope/metrics"))
         .bearer_auth(&token)
         .send()
         .await

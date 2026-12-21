@@ -48,7 +48,7 @@ fn mint_admin_key(state: &ApiState) -> String {
 /// return a user bearer token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -58,7 +58,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -67,7 +67,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -97,7 +97,7 @@ async fn tr_002_delete_when_dual_has_dependencies() {
     let client = http_client();
 
     let conn_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "dual_conn",
@@ -110,7 +110,7 @@ async fn tr_002_delete_when_dual_has_dependencies() {
     assert_eq!(conn_res.status(), StatusCode::CREATED);
 
     let act_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "same_name",
@@ -124,7 +124,7 @@ async fn tr_002_delete_when_dual_has_dependencies() {
     assert_eq!(act_res.status(), StatusCode::CREATED);
 
     let src_res = client
-        .post(format!("{base_url}/api/v5/sources"))
+        .post(format!("{base_url}/api/v1/sources"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "same_name",
@@ -139,7 +139,7 @@ async fn tr_002_delete_when_dual_has_dependencies() {
 
     // Create a rule referencing the action, then delete the source.
     let rule_act_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "rule_for_action",
@@ -155,7 +155,7 @@ async fn tr_002_delete_when_dual_has_dependencies() {
     let rule_act_id = rule_act["id"].as_str().expect("rule id");
 
     let del_src_res = client
-        .delete(format!("{base_url}/api/v5/sources/same_name"))
+        .delete(format!("{base_url}/api/v1/sources/same_name"))
         .bearer_auth(&token)
         .send()
         .await
@@ -164,7 +164,7 @@ async fn tr_002_delete_when_dual_has_dependencies() {
 
     // Clean up action rule and recreate source to test the reverse case.
     let del_rule_res = client
-        .delete(format!("{base_url}/api/v5/rules/{rule_act_id}"))
+        .delete(format!("{base_url}/api/v1/rules/{rule_act_id}"))
         .bearer_auth(&token)
         .send()
         .await
@@ -172,7 +172,7 @@ async fn tr_002_delete_when_dual_has_dependencies() {
     assert_eq!(del_rule_res.status(), StatusCode::NO_CONTENT);
 
     let src_res2 = client
-        .post(format!("{base_url}/api/v5/sources"))
+        .post(format!("{base_url}/api/v1/sources"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "same_name",
@@ -187,7 +187,7 @@ async fn tr_002_delete_when_dual_has_dependencies() {
 
     // Create a rule referencing the source, then delete the action.
     let rule_src_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "rule_for_source",
@@ -201,7 +201,7 @@ async fn tr_002_delete_when_dual_has_dependencies() {
     assert_eq!(rule_src_res.status(), StatusCode::CREATED);
 
     let del_act_res = client
-        .delete(format!("{base_url}/api/v5/actions/same_name"))
+        .delete(format!("{base_url}/api/v1/actions/same_name"))
         .bearer_auth(&token)
         .send()
         .await
@@ -218,7 +218,7 @@ async fn tr_002_admin_delete_self_failed() {
     let api_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&api_token)
         .json(&json!({
             "username": "username1",
@@ -233,7 +233,7 @@ async fn tr_002_admin_delete_self_failed() {
 
     // Remove the default admin so username1 is the sole administrator.
     let del_default = client
-        .delete(format!("{base_url}/api/v5/users/admin"))
+        .delete(format!("{base_url}/api/v1/users/admin"))
         .bearer_auth(&api_token)
         .send()
         .await
@@ -242,7 +242,7 @@ async fn tr_002_admin_delete_self_failed() {
 
     // Log in as username1 to obtain a user bearer token.
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({
             "username": "username1",
             "password": "P@ssword_1234"
@@ -256,7 +256,7 @@ async fn tr_002_admin_delete_self_failed() {
 
     // Self-delete as sole administrator fails with 400 NOT_ALLOWED.
     let self_del_res = client
-        .delete(format!("{base_url}/api/v5/users/username1"))
+        .delete(format!("{base_url}/api/v1/users/username1"))
         .bearer_auth(user_token)
         .send()
         .await
@@ -267,7 +267,7 @@ async fn tr_002_admin_delete_self_failed() {
 
     // Basic auth with dashboard user credentials is rejected with 401.
     let basic_del_res = client
-        .delete(format!("{base_url}/api/v5/users/username1"))
+        .delete(format!("{base_url}/api/v1/users/username1"))
         .basic_auth("username1", Some("P@ssword_1234"))
         .send()
         .await
@@ -288,7 +288,7 @@ async fn tr_002_admins_add_delete() {
         ("user_beta", "P@ssword_0002"),
     ] {
         let res = client
-            .post(format!("{base_url}/api/v5/users"))
+            .post(format!("{base_url}/api/v1/users"))
             .bearer_auth(&token)
             .json(&json!({
                 "username": uname,
@@ -303,7 +303,7 @@ async fn tr_002_admins_add_delete() {
     }
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/users"))
+        .get(format!("{base_url}/api/v1/users"))
         .bearer_auth(&token)
         .send()
         .await
@@ -313,7 +313,7 @@ async fn tr_002_admins_add_delete() {
     assert_eq!(users.len(), 3);
 
     let del_beta = client
-        .delete(format!("{base_url}/api/v5/users/user_beta"))
+        .delete(format!("{base_url}/api/v1/users/user_beta"))
         .bearer_auth(&token)
         .send()
         .await
@@ -321,7 +321,7 @@ async fn tr_002_admins_add_delete() {
     assert_eq!(del_beta.status(), StatusCode::NO_CONTENT);
 
     let list_after = client
-        .get(format!("{base_url}/api/v5/users"))
+        .get(format!("{base_url}/api/v1/users"))
         .bearer_auth(&token)
         .send()
         .await
@@ -331,7 +331,7 @@ async fn tr_002_admins_add_delete() {
     assert_eq!(users_after.len(), 2);
 
     let chpwd_res = client
-        .post(format!("{base_url}/api/v5/users/user_alpha/change_pwd"))
+        .post(format!("{base_url}/api/v1/users/user_alpha/change_pwd"))
         .bearer_auth(&token)
         .json(&json!({
             "old_pwd": "P@ssword_0001",
@@ -343,7 +343,7 @@ async fn tr_002_admins_add_delete() {
     assert_eq!(chpwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_new = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({
             "username": "user_alpha",
             "password": "N3w_Pwd_12345"
@@ -354,7 +354,7 @@ async fn tr_002_admins_add_delete() {
     assert_eq!(login_new.status(), StatusCode::OK);
 
     let del_alpha = client
-        .delete(format!("{base_url}/api/v5/users/user_alpha"))
+        .delete(format!("{base_url}/api/v1/users/user_alpha"))
         .bearer_auth(&token)
         .send()
         .await

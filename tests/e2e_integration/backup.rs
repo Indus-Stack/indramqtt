@@ -63,7 +63,7 @@ async fn backup_file_download_through_broker_api() {
     let http = reqwest::Client::new();
     let login = tokio::time::timeout(
         TIMEOUT,
-        http.post(format!("{base}/api/v5/login"))
+        http.post(format!("{base}/api/v1/login"))
             .json(&serde_json::json!({"username": "admin", "password": "public"}))
             .send(),
     )
@@ -81,7 +81,7 @@ async fn backup_file_download_through_broker_api() {
         .to_string();
     let changed = tokio::time::timeout(
         TIMEOUT,
-        http.put(format!("{base}/api/v5/users/admin/change_pwd"))
+        http.put(format!("{base}/api/v1/users/admin/change_pwd"))
             .bearer_auth(&fresh)
             .json(&serde_json::json!({"old_pwd": "public", "new_pwd": "Backup-e2e-1!"}))
             .send(),
@@ -92,7 +92,7 @@ async fn backup_file_download_through_broker_api() {
     assert_eq!(changed.status(), 204);
     let login = tokio::time::timeout(
         TIMEOUT,
-        http.post(format!("{base}/api/v5/login"))
+        http.post(format!("{base}/api/v1/login"))
             .json(&serde_json::json!({"username": "admin", "password": "Backup-e2e-1!"}))
             .send(),
     )
@@ -117,7 +117,7 @@ async fn backup_file_download_through_broker_api() {
     let filename = "e2e-dl-hit.tar.gz";
     let upload = tokio::time::timeout(
         TIMEOUT,
-        http.post(format!("{base}/api/v5/data/files"))
+        http.post(format!("{base}/api/v1/data/files"))
             .bearer_auth(&token)
             .json(&serde_json::json!({"filename": filename, "content": content}))
             .send(),
@@ -130,7 +130,7 @@ async fn backup_file_download_through_broker_api() {
     // Fetch the file. Check status, type, name and bytes.
     let download = tokio::time::timeout(
         TIMEOUT,
-        http.get(format!("{base}/api/v5/data/files/{filename}"))
+        http.get(format!("{base}/api/v1/data/files/{filename}"))
             .bearer_auth(&token)
             .send(),
     )
@@ -160,7 +160,7 @@ async fn backup_file_download_through_broker_api() {
     // Fetch an unknown name. Check 404 NOT_FOUND.
     let missing = tokio::time::timeout(
         TIMEOUT,
-        http.get(format!("{base}/api/v5/data/files/e2e-dl-missing.tar.gz"))
+        http.get(format!("{base}/api/v1/data/files/e2e-dl-missing.tar.gz"))
             .bearer_auth(&token)
             .send(),
     )
@@ -174,7 +174,7 @@ async fn backup_file_download_through_broker_api() {
     // Fetch a bad name. Check 400 BAD_REQUEST.
     let bad = tokio::time::timeout(
         TIMEOUT,
-        http.get(format!("{base}/api/v5/data/files/evil..traversal.tar.gz"))
+        http.get(format!("{base}/api/v1/data/files/evil..traversal.tar.gz"))
             .bearer_auth(&token)
             .send(),
     )
@@ -189,7 +189,7 @@ async fn backup_file_download_through_broker_api() {
     let bad_node = tokio::time::timeout(
         TIMEOUT,
         http.get(format!(
-            "{base}/api/v5/data/files/{filename}?node=no-such-node"
+            "{base}/api/v1/data/files/{filename}?node=no-such-node"
         ))
         .bearer_auth(&token)
         .send(),
@@ -204,7 +204,7 @@ async fn backup_file_download_through_broker_api() {
     // Remove the file. Keep the scratch dir clean.
     let delete = tokio::time::timeout(
         TIMEOUT,
-        http.delete(format!("{base}/api/v5/data/files/{filename}"))
+        http.delete(format!("{base}/api/v1/data/files/{filename}"))
             .bearer_auth(&token)
             .send(),
     )

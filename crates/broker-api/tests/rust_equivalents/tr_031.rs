@@ -56,11 +56,11 @@ async fn tr_031_status_bad_format_qs() {
     let client = http_client();
 
     let res = client
-        .get(format!("{base_url}/api/v5/status?format=invalid"))
+        .get(format!("{base_url}/api/v1/status?format=invalid"))
         .bearer_auth(&token)
         .send()
         .await
-        .expect("send GET /api/v5/status?format=invalid");
+        .expect("send GET /api/v1/status?format=invalid");
 
     assert_eq!(res.status(), StatusCode::OK);
     let content_type = res

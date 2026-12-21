@@ -31,7 +31,7 @@ async fn start_server() -> (String, ApiState) {
 /// Log in with the default administrator, change the password, and return a token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -41,7 +41,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -50,7 +50,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -76,7 +76,7 @@ fn tr_018_audit_record_keeps_odd_input_without_crash() {
         from: String::new(),
         source: "s".repeat(10_000),
         source_ip: String::new(),
-        operation_id: "/api/v5/tr018-probe".to_string(),
+        operation_id: "/api/v1/tr018-probe".to_string(),
         operation_type: "probe".to_string(),
         operation_result: "success".to_string(),
         http_method: "post".to_string(),
@@ -87,7 +87,7 @@ fn tr_018_audit_record_keeps_odd_input_without_crash() {
     });
     assert_eq!(log.len(), 1);
     let rows = log.query(&AuditFilter {
-        operation_id: Some("/api/v5/tr018-probe".to_string()),
+        operation_id: Some("/api/v1/tr018-probe".to_string()),
         ..Default::default()
     });
     assert_eq!(rows.len(), 1);
@@ -111,7 +111,7 @@ async fn tr_018_authenticator_users_missing_chain_answers_not_found() {
 
     let get_res = client
         .get(format!(
-            "{base_url}/api/v5/authentication/password_based:nowhere/users"
+            "{base_url}/api/v1/authentication/password_based:nowhere/users"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -123,7 +123,7 @@ async fn tr_018_authenticator_users_missing_chain_answers_not_found() {
 
     let post_res = client
         .post(format!(
-            "{base_url}/api/v5/authentication/password_based:nowhere/users"
+            "{base_url}/api/v1/authentication/password_based:nowhere/users"
         ))
         .bearer_auth(&admin_token)
         .json(&json!({"user_id": "tr018-ghost", "password": "Ghost-pass-1!"}))
@@ -152,7 +152,7 @@ async fn tr_018_authenticator_order_duplicate_rejects_without_apply() {
 
     for backend in ["built_in_database", "mysql"] {
         let create_res = client
-            .post(format!("{base_url}/api/v5/authentication"))
+            .post(format!("{base_url}/api/v1/authentication"))
             .bearer_auth(&admin_token)
             .json(&json!({"mechanism": "password_based", "backend": backend}))
             .send()
@@ -162,7 +162,7 @@ async fn tr_018_authenticator_order_duplicate_rejects_without_apply() {
     }
 
     let put_res = client
-        .put(format!("{base_url}/api/v5/authentication/order"))
+        .put(format!("{base_url}/api/v1/authentication/order"))
         .bearer_auth(&admin_token)
         .json(&json!([
             {"id": "password_based:mysql"},
@@ -177,7 +177,7 @@ async fn tr_018_authenticator_order_duplicate_rejects_without_apply() {
     assert_eq!(put_body["code"], "BAD_REQUEST");
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/authentication"))
+        .get(format!("{base_url}/api/v1/authentication"))
         .bearer_auth(&admin_token)
         .send()
         .await

@@ -112,7 +112,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -148,13 +148,13 @@ identity = {
     "partition_key_template": "${topic}",
 }
 
-s2, b2 = call("POST", "/api/v5/connectors",
+s2, b2 = call("POST", "/api/v1/connectors",
               {"name": "oci-v5", "type": "oci_streaming", **identity})
 assert s2 == 400, (s2, b2)
 assert b2["code"] == "BAD_REQUEST", (s2, b2)
 assert "oci_streaming" in json.dumps(b2), (s2, b2)
 
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "oci-v1", "kind": "oci_streaming",
                "config": {**identity, "batch_size": 1}})
 assert s1 in (201, 400), (s1, b1)

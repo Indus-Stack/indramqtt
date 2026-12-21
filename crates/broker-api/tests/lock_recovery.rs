@@ -298,7 +298,7 @@ async fn audit_log_recovers_after_lock_poisoning() {
     assert!(poison_result.is_err(), "the poison thread must panic");
 
     let resp = client
-        .get(format!("{base}/api/v5/audit"))
+        .get(format!("{base}/api/v1/audit"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -329,9 +329,9 @@ async fn auto_subscribe_recovers_after_lock_poisoning() {
     .await;
     assert!(poison_result.is_err(), "the poison thread must panic");
 
-    // 1. GET /api/v5/mqtt/auto_subscribe recovers lock
+    // 1. GET /api/v1/mqtt/auto_subscribe recovers lock
     let resp = client
-        .get(format!("{base}/api/v5/mqtt/auto_subscribe"))
+        .get(format!("{base}/api/v1/mqtt/auto_subscribe"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -340,12 +340,12 @@ async fn auto_subscribe_recovers_after_lock_poisoning() {
     let list: serde_json::Value = resp.json().await.expect("json auto_subscribe list");
     assert!(list.is_array(), "response must be array");
 
-    // 2. PUT /api/v5/mqtt/auto_subscribe recovers lock
+    // 2. PUT /api/v1/mqtt/auto_subscribe recovers lock
     let update = json!([
         {"topic": "devices/${clientid}/cmd", "qos": 1, "rh": 0, "rap": 0, "nl": 0}
     ]);
     let resp = client
-        .put(format!("{base}/api/v5/mqtt/auto_subscribe"))
+        .put(format!("{base}/api/v1/mqtt/auto_subscribe"))
         .bearer_auth(&admin_secret)
         .json(&update)
         .send()
@@ -377,9 +377,9 @@ async fn monitor_history_recovers_after_lock_poisoning() {
     .await;
     assert!(poison_result.is_err(), "the poison thread must panic");
 
-    // 1. GET /api/v5/monitor recovers lock
+    // 1. GET /api/v1/monitor recovers lock
     let resp = client
-        .get(format!("{base}/api/v5/monitor"))
+        .get(format!("{base}/api/v1/monitor"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -388,19 +388,19 @@ async fn monitor_history_recovers_after_lock_poisoning() {
     let samples: serde_json::Value = resp.json().await.expect("json monitor samples");
     assert!(samples.is_array());
 
-    // 2. DELETE /api/v5/monitor recovers lock and returns 204
+    // 2. DELETE /api/v1/monitor recovers lock and returns 204
     let resp = client
-        .delete(format!("{base}/api/v5/monitor"))
+        .delete(format!("{base}/api/v1/monitor"))
         .bearer_auth(&admin_secret)
         .send()
         .await
         .expect("send delete monitor");
     assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
 
-    // 3. GET /api/v5/monitor/nodes/{node} recovers lock
+    // 3. GET /api/v1/monitor/nodes/{node} recovers lock
     let node = &state.node_id;
     let resp = client
-        .get(format!("{base}/api/v5/monitor/nodes/{node}"))
+        .get(format!("{base}/api/v1/monitor/nodes/{node}"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -445,9 +445,9 @@ async fn retainer_config_recovers_after_lock_poisoning() {
     .await;
     assert!(poison_result.is_err(), "the poison thread must panic");
 
-    // 1. GET /api/v5/mqtt/retainer recovers lock
+    // 1. GET /api/v1/mqtt/retainer recovers lock
     let resp = client
-        .get(format!("{base}/api/v5/mqtt/retainer"))
+        .get(format!("{base}/api/v1/mqtt/retainer"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -456,13 +456,13 @@ async fn retainer_config_recovers_after_lock_poisoning() {
     let config: serde_json::Value = resp.json().await.expect("json retainer config");
     assert_eq!(config["enable"], json!(true));
 
-    // 2. PUT /api/v5/mqtt/retainer recovers lock
+    // 2. PUT /api/v1/mqtt/retainer recovers lock
     let update = json!({
         "max_payload_size": "2MB",
         "backend": {"storage_type": "ram", "max_retained_messages": 10}
     });
     let resp = client
-        .put(format!("{base}/api/v5/mqtt/retainer"))
+        .put(format!("{base}/api/v1/mqtt/retainer"))
         .bearer_auth(&admin_secret)
         .json(&update)
         .send()

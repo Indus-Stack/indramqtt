@@ -1,5 +1,5 @@
 {
-  "action": "Start the broker with a custom push interval and read `GET /api/v5/prometheus`.",
+  "action": "Start the broker with a custom push interval and read `GET /api/v1/prometheus`.",
   "config": "[prometheus.push_gateway]\ninterval = \"30s\"\n",
   "item": "prometheus.push_gateway.interval",
   "kind": "setting",

@@ -4,8 +4,8 @@
 //! entries only: MQTT 3.1.1 over real TCP sockets plus the management
 //! API and `/mcp` over HTTP. No test touches a store directly.
 //!
-//! Covered: the publish operation tool (`post_api_v5_publish`, same
-//! handler and same result shape as `POST /api/v5/publish`);
+//! Covered: the publish operation tool (`post_api_v1_publish`, same
+//! handler and same result shape as `POST /api/v1/publish`);
 //! `subscribe_collect` makes a temporary internal subscription,
 //! returns topic, QoS, retain flag and payload, and removes the
 //! subscription on every exit path; limits are enforced; keys need
@@ -413,7 +413,7 @@ fn spawn_collect(
     })
 }
 
-/// Publishes through `POST /api/v5/publish` with a bearer key.
+/// Publishes through `POST /api/v1/publish` with a bearer key.
 async fn http_publish(
     http: &reqwest::Client,
     base: &str,
@@ -423,7 +423,7 @@ async fn http_publish(
 ) -> (u16, serde_json::Value) {
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/publish"))
+        http.post(format!("{base}/api/v1/publish"))
             .bearer_auth(key)
             .json(&serde_json::json!({"topic": topic, "payload": payload}))
             .send(),
@@ -468,7 +468,7 @@ async fn mc04_socket_publish_arrives_in_collect_and_leaves_no_row() {
         .map(|tool| tool["name"].as_str().expect("tool name"))
         .collect();
     assert!(
-        names.contains(&"post_api_v5_publish"),
+        names.contains(&"post_api_v1_publish"),
         "core set holds publish"
     );
     assert!(names.contains(&"subscribe_collect"));
@@ -482,7 +482,7 @@ async fn mc04_socket_publish_arrives_in_collect_and_leaves_no_row() {
         .iter()
         .map(|tool| tool["name"].as_str().expect("tool name"))
         .collect();
-    assert!(all_names.contains(&"post_api_v5_publish"));
+    assert!(all_names.contains(&"post_api_v1_publish"));
     assert!(all_names.contains(&"subscribe_collect"));
     let (status, none) = mcp_call_query(&http, &base, API_KEY, "?toolsets=nope", &list_body).await;
     assert_eq!(status, 200);
@@ -571,7 +571,7 @@ async fn mc04_socket_publish_arrives_in_collect_and_leaves_no_row() {
     kernel.finish().await;
 }
 
-/// The publish operation tool runs the `POST /api/v5/publish` handler:
+/// The publish operation tool runs the `POST /api/v1/publish` handler:
 /// same result shape, and a socket subscriber receives the message.
 #[tokio::test]
 async fn mc04_publish_tool_matches_http_and_reaches_subscribers() {
@@ -593,7 +593,7 @@ async fn mc04_publish_tool_matches_http_and_reaches_subscribers() {
             "id": 1,
             "method": "tools/call",
             "params": {
-                "name": "post_api_v5_publish",
+                "name": "post_api_v1_publish",
                 "arguments": {"body": {"topic": "mc04/tool/one", "payload": secret}}
             }
         }),
@@ -829,7 +829,7 @@ async fn mint_key(
 ) -> (String, String) {
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/api_key"))
+        http.post(format!("{base}/api/v1/api_key"))
             .bearer_auth(API_KEY)
             .json(body)
             .send(),
@@ -905,7 +905,7 @@ async fn mc04_tool_permissions_and_read_only() {
 
     let names = tool_names(&http, &base, &viewer_secret).await;
     assert!(
-        !names.contains(&"post_api_v5_publish".to_string()),
+        !names.contains(&"post_api_v1_publish".to_string()),
         "viewer hides publish"
     );
     assert!(!names.contains(&"subscribe_collect".to_string()));
@@ -929,7 +929,7 @@ async fn mc04_tool_permissions_and_read_only() {
 
     let names = tool_names(&http, &base, &scoped_secret).await;
     assert!(
-        !names.contains(&"post_api_v5_publish".to_string()),
+        !names.contains(&"post_api_v1_publish".to_string()),
         "scope gates publish"
     );
     assert!(
@@ -939,7 +939,7 @@ async fn mc04_tool_permissions_and_read_only() {
 
     let names = tool_names(&http, &base, &publisher_secret).await;
     assert!(
-        names.contains(&"post_api_v5_publish".to_string()),
+        names.contains(&"post_api_v1_publish".to_string()),
         "publisher keeps publish"
     );
     assert!(names.contains(&"subscribe_collect".to_string()));
@@ -949,7 +949,7 @@ async fn mc04_tool_permissions_and_read_only() {
     let ro_base = format!("http://127.0.0.1:{}", read_only.api_port);
     let names = tool_names(&http, &ro_base, API_KEY).await;
     assert!(
-        !names.contains(&"post_api_v5_publish".to_string()),
+        !names.contains(&"post_api_v1_publish".to_string()),
         "read-only mode hides publish"
     );
     assert!(
@@ -964,7 +964,7 @@ async fn mc04_tool_permissions_and_read_only() {
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
-            "params": {"name": "post_api_v5_publish",
+            "params": {"name": "post_api_v1_publish",
                        "arguments": {"body": {"topic": "mc04/ro/x"}}}
         }),
     )

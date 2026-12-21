@@ -7,7 +7,7 @@ description: "SSRF guard for HTTP and MQTT connector targets: deny_hosts, allow_
 
 The SSRF request-filter guard runs on the management plane before an HTTP or
 MQTT connector target is stored or activated. It is consulted by connector
-`POST /api/v5/connectors` (create) and `PUT /api/v5/connectors/{id}` (update).
+`POST /api/v1/connectors` (create) and `PUT /api/v1/connectors/{id}` (update).
 Publish and deliver never touch this module.
 
 ## Decision flowchart
@@ -43,7 +43,7 @@ Policy rules when `ssrf.enable` is true:
 
 ## Update guard (`target_changed`)
 
-`PUT /api/v5/connectors/{id}` re-runs the SSRF check only when the target
+`PUT /api/v1/connectors/{id}` re-runs the SSRF check only when the target
 host changed (`target_changed` compares the extracted host of the new body
 against the stored document). An update that only toggles `enable` or changes
 other fields on the same target answers as before, even when the stored
@@ -66,7 +66,7 @@ Lists are bounded (`MAX_SSRF_LIST_ENTRIES` entries of at most
 Enable SSRF and deny a named host:
 
 ```http
-PUT /api/v5/rule_engine
+PUT /api/v1/rule_engine
 Content-Type: application/json
 Authorization: Bearer <api_key>
 
@@ -81,7 +81,7 @@ Authorization: Bearer <api_key>
 Create an HTTP connector to a denied host is refused:
 
 ```http
-POST /api/v5/connectors
+POST /api/v1/connectors
 Content-Type: application/json
 Authorization: Bearer <api_key>
 
@@ -104,7 +104,7 @@ Response:
 Create an MQTT connector to a denied host is refused:
 
 ```http
-POST /api/v5/connectors
+POST /api/v1/connectors
 Content-Type: application/json
 Authorization: Bearer <api_key>
 
@@ -119,7 +119,7 @@ Authorization: Bearer <api_key>
 the deny range):
 
 ```http
-PUT /api/v5/rule_engine
+PUT /api/v1/rule_engine
 Content-Type: application/json
 Authorization: Bearer <api_key>
 
@@ -136,7 +136,7 @@ An unchanged-target update skips re-validation even when the stored target is
 now denied:
 
 ```http
-PUT /api/v5/connectors/conn-existing
+PUT /api/v1/connectors/conn-existing
 Content-Type: application/json
 Authorization: Bearer <api_key>
 

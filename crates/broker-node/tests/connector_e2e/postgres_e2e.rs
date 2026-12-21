@@ -227,7 +227,7 @@ async fn assert_v1_rejected(broker: &TestBroker, id: &str, config: Value, expect
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({
                 "id": id,
                 "kind": "postgres",
@@ -643,7 +643,7 @@ async fn postgres_tls_through_api() {
     broker.finish().await;
 }
 
-/// Case 8: rejects duplicate connector creation via `/api/v5/connectors`.
+/// Case 8: rejects duplicate connector creation via `/api/v1/connectors`.
 ///
 /// Needs no server.
 #[tokio::test]
@@ -658,12 +658,12 @@ async fn postgres_duplicate_through_broker() {
         "password": "qualpass1",
     });
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body.clone())
+        .api(reqwest::Method::POST, "/api/v1/connectors", body.clone())
         .await;
     assert_eq!(status, 201, "first create succeeds: {answer}");
 
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", body)
         .await;
     assert_eq!(status, 400, "duplicate create fails: {answer}");
     assert_eq!(
@@ -715,7 +715,7 @@ async fn postgres_unmatched_topic_through_broker() {
     broker.finish().await;
 }
 
-/// Case 10: persists `/api/v5` connector, action, and rule across an orderly restart.
+/// Case 10: persists `/api/v1` connector, action, and rule across an orderly restart.
 #[tokio::test]
 #[ignore = "needs a real server (see POSTGRES_* env)"]
 async fn postgres_persist_across_restart_through_broker() {
@@ -729,7 +729,7 @@ async fn postgres_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-postgres-restart",
                 "type": "postgres",
@@ -745,7 +745,7 @@ async fn postgres_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "ce2-postgres-restart-act",
                 "type": "postgres",
@@ -759,7 +759,7 @@ async fn postgres_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "ce2-postgres-restart-rule",
                 "name": "ce2-postgres-restart-rule",

@@ -44,7 +44,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "elasticsearch", "name": "mv02c-es", "server": endpoint}),
             &token,
         )
@@ -52,7 +52,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "elasticsearch", "name": "mv02c-es-act",
                        "connector": "mv02c-es",
                        "parameters": {"action": "create", "index": "events",
@@ -64,7 +64,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02c-es-rule", "name": "mv02c-es-rule",
                        "sql": "SELECT * FROM \"mv02c/es\"", "actions": ["mv02c-es-act"]}),
             &token,
@@ -88,7 +88,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
 
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02c-es-act",
+            "/api/v1/actions/mv02c-es-act",
             json!({"type": "elasticsearch", "name": "mv02c-es-act",
                        "connector": "mv02c-es",
                        "parameters": {"action": "create", "index": "events2",
@@ -108,7 +108,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
 
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv02c-es-act",
+            "/api/v1/actions/mv02c-es-act",
             json!({"type": "elasticsearch", "name": "mv02c-es-act",
                        "connector": "mv02c-es",
                        "parameters": {"action": "update", "index": "events2"}}),
@@ -131,7 +131,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
     // Reference `overwrite` false writes `create` (fail on conflict).
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02c-es-act",
+            "/api/v1/actions/mv02c-es-act",
             json!({"type": "elasticsearch", "name": "mv02c-es-act",
                        "connector": "mv02c-es",
                        "parameters": {"action": "create", "index": "events2",
@@ -155,7 +155,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
     mv02b_publish(&server, &token, "mv02c/es", "{\"v\":4}").await;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02c-es-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02c-es-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
@@ -164,7 +164,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/mv02c-es-act/metrics", &token)
+        .get_auth("/api/v1/actions/mv02c-es-act/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["failed"], json!(1));
@@ -185,7 +185,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
 async fn mv02c_wait_failed(server: &TestServer, token: &str, action: &str, want: u64) {
     for _ in 0..300 {
         let (status, metrics) = server
-            .get_auth(&format!("/api/v5/actions/{action}/metrics"), token)
+            .get_auth(&format!("/api/v1/actions/{action}/metrics"), token)
             .await;
         assert_eq!(status, 200);
         if metrics["metrics"]["failed"].as_u64().unwrap_or(0) == want {
@@ -211,7 +211,7 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "mongodb", "name": "mv02c-mongo",
                        "server": target, "database": "db", "timeout_ms": 1_000}),
             &token,
@@ -220,7 +220,7 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "mongodb", "name": "mv02c-mongo-act",
                        "connector": "mv02c-mongo",
                        "parameters": {"collection": "events",
@@ -231,7 +231,7 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02c-mongo-rule", "name": "mv02c-mongo-rule",
                        "sql": "SELECT * FROM \"mv02c/mongo\"", "actions": ["mv02c-mongo-act"]}),
             &token,
@@ -257,7 +257,7 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
     // An update moves the collection on the wire.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02c-mongo-act",
+            "/api/v1/actions/mv02c-mongo-act",
             json!({"type": "mongodb", "name": "mv02c-mongo-act",
                        "connector": "mv02c-mongo",
                        "parameters": {"collection": "events2",
@@ -280,7 +280,7 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
     // A refused update keeps the old collection delivering.
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv02c-mongo-act",
+            "/api/v1/actions/mv02c-mongo-act",
             json!({"type": "mongodb", "name": "mv02c-mongo-act",
                        "connector": "mv02c-mongo",
                        "parameters": {"collection": "events3",
@@ -306,7 +306,7 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
     mv02b_publish(&server, &token, "mv02c/mongo", "{\"v\":3}").await;
     mv02c_wait_failed(&server, &token, "mv02c-mongo-act", 1).await;
     let (status, read) = server
-        .get_auth("/api/v5/connectors/mv02c-mongo", &token)
+        .get_auth("/api/v1/connectors/mv02c-mongo", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(read["status"], json!("disconnected"));
@@ -330,7 +330,7 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
     // deliver through the same stored connection.
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "mongodb", "name": "mv02c-mongo-act-b",
                        "connector": "mv02c-mongo",
                        "parameters": {"collection": "events-b",
@@ -341,7 +341,7 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
     assert_eq!(status, 201);
     let (status, body) = server
         .put_auth(
-            "/api/v5/rules/mv02c-mongo-rule",
+            "/api/v1/rules/mv02c-mongo-rule",
             json!({"id": "mv02c-mongo-rule", "name": "mv02c-mongo-rule",
                        "sql": "SELECT * FROM \"mv02c/mongo\"",
                        "actions": ["mv02c-mongo-act", "mv02c-mongo-act-b"]}),
@@ -380,7 +380,7 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "couchbase", "name": "mv02c-cb",
                        "server": target, "username": "u", "password": "p",
                        "timeout_ms": 5_000}),
@@ -390,7 +390,7 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"type": "couchbase", "name": "mv02c-cb-act",
                        "connector": "mv02c-cb",
                        "parameters": {"sql": "UPSERT INTO `b` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})"}}),
@@ -400,7 +400,7 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02c-cb-rule", "name": "mv02c-cb-rule",
                        "sql": "SELECT * FROM \"mv02c/cb\"", "actions": ["mv02c-cb-act"]}),
             &token,
@@ -431,7 +431,7 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     // An update moves the statement on the wire.
     let (status, _) = server
             .put_auth(
-                "/api/v5/actions/mv02c-cb-act",
+                "/api/v1/actions/mv02c-cb-act",
                 json!({"type": "couchbase", "name": "mv02c-cb-act",
                        "connector": "mv02c-cb",
                        "parameters": {"sql": "UPSERT INTO `b2` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})"}}),
@@ -460,7 +460,7 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     // A refused update keeps the old statement delivering.
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv02c-cb-act",
+            "/api/v1/actions/mv02c-cb-act",
             json!({"type": "couchbase", "name": "mv02c-cb-act",
                        "connector": "mv02c-cb", "parameters": {}}),
             &token,
@@ -495,7 +495,7 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     )
     .await;
     mv02c_wait_failed(&server, &token, "mv02c-cb-act", 1).await;
-    let (status, read) = server.get_auth("/api/v5/connectors/mv02c-cb", &token).await;
+    let (status, read) = server.get_auth("/api/v1/connectors/mv02c-cb", &token).await;
     assert_eq!(status, 200);
     assert_eq!(read["status"], json!("disconnected"));
 
@@ -524,7 +524,7 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     // deliver through the same stored connection.
     let (status, _) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"type": "couchbase", "name": "mv02c-cb-act-b",
                        "connector": "mv02c-cb",
                        "parameters": {"sql": "UPSERT INTO `b3` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})"}}),
@@ -534,7 +534,7 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     assert_eq!(status, 201);
     let (status, body) = server
         .put_auth(
-            "/api/v5/rules/mv02c-cb-rule",
+            "/api/v1/rules/mv02c-cb-rule",
             json!({"id": "mv02c-cb-rule", "name": "mv02c-cb-rule",
                        "sql": "SELECT * FROM \"mv02c/cb\"",
                        "actions": ["mv02c-cb-act", "mv02c-cb-act-b"]}),
@@ -588,7 +588,7 @@ async fn mv02a_oracle_delivers_bound_rows_through_broker() {
     // A dead port fails the dial fast. The attempt record stays.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "oracle", "name": "mv02a-ora",
                        "server": "127.0.0.1:1", "username": "u", "password": "pwd",
                        "service_name": "XE"}),
@@ -599,7 +599,7 @@ async fn mv02a_oracle_delivers_bound_rows_through_broker() {
     let sql = "MV02A-ORACLE-SQL INSERT INTO t(topic, qos, payload) VALUES (:1, :2, :3)";
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "oracle", "name": "mv02a-ora-act",
                        "connector": "mv02a-ora",
                        "parameters": {"sql": sql}}),
@@ -609,13 +609,13 @@ async fn mv02a_oracle_delivers_bound_rows_through_broker() {
     assert_eq!(status, 201, "action create: {body}");
     // The stored statement echoes exactly. No value is formatted in.
     let (status, read) = server
-        .get_auth("/api/v5/actions/mv02a-ora-act", &token)
+        .get_auth("/api/v1/actions/mv02a-ora-act", &token)
         .await;
     assert_eq!(status, 200, "{read}");
     assert_eq!(read["parameters"]["sql"], json!(sql), "{read}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02a-ora-rule", "name": "mv02a-ora-rule",
                        "sql": "SELECT * FROM \"mv02a/ora\"", "actions": ["mv02a-ora-act"]}),
             &token,
@@ -631,7 +631,7 @@ async fn mv02a_oracle_delivers_bound_rows_through_broker() {
 
     // The dead dial counts one failed forward, none succeeds.
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/mv02a-ora-act/metrics", &token)
+        .get_auth("/api/v1/actions/mv02a-ora-act/metrics", &token)
         .await;
     assert_eq!(status, 200, "{metrics}");
     assert_eq!(metrics["metrics"]["failed"], json!(1), "{metrics}");
@@ -664,15 +664,15 @@ async fn mv02a_oracle_delivers_bound_rows_through_broker() {
     }
 
     let (status, _) = server
-        .delete_auth("/api/v5/rules/mv02a-ora-rule", &token)
+        .delete_auth("/api/v1/rules/mv02a-ora-rule", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/mv02a-ora-act", &token)
+        .delete_auth("/api/v1/actions/mv02a-ora-act", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/mv02a-ora", &token)
+        .delete_auth("/api/v1/connectors/mv02a-ora", &token)
         .await;
     assert_eq!(status, 204);
     drop(server);
@@ -694,7 +694,7 @@ async fn mv02c_two_actions_on_one_connector_keep_delivering() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "elasticsearch", "name": "mv02c-es2", "server": endpoint}),
             &token,
         )
@@ -703,7 +703,7 @@ async fn mv02c_two_actions_on_one_connector_keep_delivering() {
     for (name, index) in [("mv02c-es2-a", "events-a"), ("mv02c-es2-b", "events-b")] {
         let (status, _) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"type": "elasticsearch", "name": name,
                            "connector": "mv02c-es2",
                            "parameters": {"action": "create", "index": index,
@@ -716,7 +716,7 @@ async fn mv02c_two_actions_on_one_connector_keep_delivering() {
     }
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02c-es2-rule", "name": "mv02c-es2-rule",
                        "sql": "SELECT * FROM \"mv02c/es2\"",
                        "actions": ["mv02c-es2-a", "mv02c-es2-b"]}),
@@ -753,7 +753,7 @@ async fn mv02c_two_actions_on_one_connector_keep_delivering() {
     // A failed update keeps both actions delivering on their targets.
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv02c-es2-a",
+            "/api/v1/actions/mv02c-es2-a",
             json!({"type": "elasticsearch", "name": "mv02c-es2-a",
                        "connector": "mv02c-es2",
                        "parameters": {"action": "update", "index": "events-a"}}),

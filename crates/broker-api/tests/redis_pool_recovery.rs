@@ -52,7 +52,7 @@ async fn redis_pool_recovers_after_lock_poisoning_http_flow() {
         "background task must panic to poison lock"
     );
 
-    // POST /api/v1/connectors with a valid Redis connector payload.
+    // POST /api/v1/direct/connectors with a valid Redis connector payload.
     let payload = json!({
         "id": "redis-test",
         "kind": "redis",
@@ -64,7 +64,7 @@ async fn redis_pool_recovers_after_lock_poisoning_http_flow() {
     });
 
     let resp = client
-        .post(format!("{base}/api/v1/connectors"))
+        .post(format!("{base}/api/v1/direct/connectors"))
         .bearer_auth(&admin_secret)
         .json(&payload)
         .send()

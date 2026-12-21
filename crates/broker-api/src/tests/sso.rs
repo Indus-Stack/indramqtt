@@ -20,7 +20,7 @@ async fn sso_list_empty_then_configured_and_survives_restart() {
     let token = server.login_as_admin().await;
 
     // Empty set reads as an empty collection, never an error.
-    let (status, body) = server.get_auth("/api/v5/sso", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sso", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
 
@@ -29,7 +29,7 @@ async fn sso_list_empty_then_configured_and_survives_restart() {
     let (status, tolerated) = server
         .send(
             "GET",
-            "/api/v5/sso?unexpected_param=1&page=2&limit=1",
+            "/api/v1/sso?unexpected_param=1&page=2&limit=1",
             None,
             Some(&token),
         )
@@ -58,13 +58,13 @@ async fn sso_list_empty_then_configured_and_survives_restart() {
     // servers still on the default password).
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, body) = server.get_auth("/api/v5/sso", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sso", &token).await;
     assert_eq!(status, 200);
     let data = body.as_array().expect("sso list is a collection");
     assert_eq!(data.len(), 1);
@@ -77,7 +77,7 @@ async fn sso_list_empty_then_configured_and_survives_restart() {
 
     // Unknown query parameters stay ignored on the configured read.
     let (status, tolerated) = server
-        .send("GET", "/api/v5/sso?unexpected_param=1", None, Some(&token))
+        .send("GET", "/api/v1/sso?unexpected_param=1", None, Some(&token))
         .await;
     assert_eq!(status, 200);
     assert_eq!(tolerated, body);
@@ -104,11 +104,11 @@ async fn sso_running_empty_then_enabled_only_and_survives_restart() {
     // Empty set reads as an empty collection, never an error. The
     // route is public (login page probes it pre-auth), so both the
     // anonymous and the authenticated reads answer 200 here.
-    let (status, body) = server.get("/api/v5/sso/running").await;
+    let (status, body) = server.get("/api/v1/sso/running").await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     let token = server.login_as_admin().await;
-    let (status, body) = server.get_auth("/api/v5/sso/running", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sso/running", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
 
@@ -117,7 +117,7 @@ async fn sso_running_empty_then_enabled_only_and_survives_restart() {
     let (status, tolerated) = server
         .send(
             "GET",
-            "/api/v5/sso/running?unexpected_param=1&page=2&limit=1",
+            "/api/v1/sso/running?unexpected_param=1&page=2&limit=1",
             None,
             Some(&token),
         )
@@ -152,29 +152,29 @@ async fn sso_running_empty_then_enabled_only_and_survives_restart() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, body) = server.get_auth("/api/v5/sso/running", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sso/running", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!(["w236-oidc"]));
     // Anonymous probe agrees with the authenticated read.
-    let (status, anon) = server.get("/api/v5/sso/running").await;
+    let (status, anon) = server.get("/api/v1/sso/running").await;
     assert_eq!(status, 200);
     assert_eq!(anon, body);
     // The full list still carries both slots; running is the enabled
     // subset of that live state.
-    let (status, full) = server.get_auth("/api/v5/sso", &token).await;
+    let (status, full) = server.get_auth("/api/v1/sso", &token).await;
     assert_eq!(status, 200);
     assert_eq!(full.as_array().expect("sso list is a collection").len(), 2);
     // Unknown query parameters stay ignored on the configured read.
     let (status, tolerated) = server
         .send(
             "GET",
-            "/api/v5/sso/running?unexpected_param=1",
+            "/api/v1/sso/running?unexpected_param=1",
             None,
             Some(&token),
         )
@@ -204,7 +204,7 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
 
     // Unknown backends read as 404 in the documented shape.
     let (status, err) = server
-        .get_auth("/api/v5/sso/w239-no-such-backend", &token)
+        .get_auth("/api/v1/sso/w239-no-such-backend", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(err["code"], json!("BACKEND_NOT_FOUND"));
@@ -213,7 +213,7 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
 
     // Unknown backends delete as 404 and create nothing.
     let (status, err) = server
-        .delete_auth("/api/v5/sso/w239-no-such-backend", &token)
+        .delete_auth("/api/v1/sso/w239-no-such-backend", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(err["code"], json!("BACKEND_NOT_FOUND"));
@@ -222,7 +222,7 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
     // with the stored slot, secrets already redacted.
     let (status, written) = server
         .put_auth(
-            "/api/v5/sso/w239-oidc",
+            "/api/v1/sso/w239-oidc",
             json!({
                 "enable": false,
                 "config": {
@@ -248,7 +248,7 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
     );
 
     // Read it back: the secret stays redacted on every read.
-    let (status, body) = server.get_auth("/api/v5/sso/w239-oidc", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sso/w239-oidc", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, written);
     let text = serde_json::to_string(&body).expect("detail row serialises");
@@ -259,7 +259,7 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
 
     // The list carries the same redacted row: secrets never render
     // on any read.
-    let (status, list) = server.get_auth("/api/v5/sso", &token).await;
+    let (status, list) = server.get_auth("/api/v1/sso", &token).await;
     assert_eq!(status, 200);
     let rows = list.as_array().expect("sso list is a collection");
     assert_eq!(rows.len(), 1);
@@ -268,7 +268,7 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
     // Update and read back: the replacement is stored whole.
     let (status, updated) = server
         .put_auth(
-            "/api/v5/sso/w239-oidc",
+            "/api/v1/sso/w239-oidc",
             json!({
                 "enable": false,
                 "config": {"issuer": "https://other.example.invalid"},
@@ -282,7 +282,7 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
         updated["config"]["issuer"],
         json!("https://other.example.invalid")
     );
-    let (status, body) = server.get_auth("/api/v5/sso/w239-oidc", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sso/w239-oidc", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, updated);
 
@@ -292,19 +292,19 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
         json!({"enable": false, "config": 7}),
         json!({"backend": "w239-other", "enable": false}),
     ] {
-        let (status, err) = server.put_auth("/api/v5/sso/w239-oidc", bad, &token).await;
+        let (status, err) = server.put_auth("/api/v1/sso/w239-oidc", bad, &token).await;
         assert_eq!(status, 400);
         assert_eq!(err["code"], json!("BAD_REQUEST"));
         assert!(err["message"].is_string());
     }
-    let (status, intact) = server.get_auth("/api/v5/sso/w239-oidc", &token).await;
+    let (status, intact) = server.get_auth("/api/v1/sso/w239-oidc", &token).await;
     assert_eq!(status, 200);
     assert_eq!(intact, updated);
 
     // Delete then read expecting 404.
-    let (status, _) = server.delete_auth("/api/v5/sso/w239-oidc", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/sso/w239-oidc", &token).await;
     assert_eq!(status, 204);
-    let (status, err) = server.get_auth("/api/v5/sso/w239-oidc", &token).await;
+    let (status, err) = server.get_auth("/api/v1/sso/w239-oidc", &token).await;
     assert_eq!(status, 404);
     assert_eq!(err["code"], json!("BACKEND_NOT_FOUND"));
 
@@ -312,7 +312,7 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
     // dir, and read the same redacted slot without re-creating it.
     let (status, _) = server
         .put_auth(
-            "/api/v5/sso/w239-oidc",
+            "/api/v1/sso/w239-oidc",
             json!({
                 "enable": false,
                 "config": {
@@ -332,13 +332,13 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
     // with the changed password.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, body) = server.get_auth("/api/v5/sso/w239-oidc", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sso/w239-oidc", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["backend"], json!("w239-oidc"));
     assert_eq!(body["enable"], json!(false));
@@ -352,7 +352,7 @@ async fn sso_backend_detail_write_read_update_delete_through_router() {
     let (status, tolerated) = server
         .send(
             "GET",
-            "/api/v5/sso/w239-oidc?unexpected_param=1",
+            "/api/v1/sso/w239-oidc?unexpected_param=1",
             None,
             Some(&token),
         )
@@ -383,7 +383,7 @@ async fn sso_token_exchange_bad_grant_and_unknown_backend_through_router() {
     // Unknown backends fail with 404 and issue no token.
     let (status, err) = server
         .post(
-            "/api/v5/sso/token_exchange",
+            "/api/v1/sso/token_exchange",
             json!({"backend": "w238-no-such-backend", "grant": "w238-no-such-grant"}),
         )
         .await;
@@ -394,7 +394,7 @@ async fn sso_token_exchange_bad_grant_and_unknown_backend_through_router() {
     assert!(err.get("token").is_none());
 
     // Malformed bodies fail with 400 and issue no token.
-    let (status, err) = server.post("/api/v5/sso/token_exchange", json!({})).await;
+    let (status, err) = server.post("/api/v1/sso/token_exchange", json!({})).await;
     assert_eq!(status, 400);
     assert_eq!(err["code"], json!("BAD_REQUEST"));
     assert!(err["message"].is_string());

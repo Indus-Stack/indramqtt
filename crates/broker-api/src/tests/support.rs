@@ -247,7 +247,7 @@ impl TestServer {
     pub(crate) async fn admin_token(&self) -> String {
         let (status, body) = self
             .post(
-                "/api/v5/login",
+                "/api/v1/login",
                 json!({"username": "admin", "password": "public"}),
             )
             .await;
@@ -263,7 +263,7 @@ impl TestServer {
         let fresh = self.admin_token().await;
         let (status, _) = self
             .put_auth(
-                "/api/v5/users/admin/change_pwd",
+                "/api/v1/users/admin/change_pwd",
                 json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}),
                 &fresh,
             )
@@ -271,7 +271,7 @@ impl TestServer {
         assert_eq!(status, 204);
         let (status, body) = self
             .post(
-                "/api/v5/login",
+                "/api/v1/login",
                 json!({"username": "admin", "password": "Adm1n-test-pass!"}),
             )
             .await;
@@ -1317,7 +1317,7 @@ pub(crate) async fn mv02c_couch_http(
 pub(crate) async fn mv02b_wait_success(server: &TestServer, token: &str, action: &str, want: u64) {
     for _ in 0..300 {
         let (status, metrics) = server
-            .get_auth(&format!("/api/v5/actions/{action}/metrics"), token)
+            .get_auth(&format!("/api/v1/actions/{action}/metrics"), token)
             .await;
         assert_eq!(status, 200);
         if metrics["metrics"]["success"].as_u64().unwrap_or(0) >= want {
@@ -1347,7 +1347,7 @@ pub(crate) async fn mv02b_publish_qos(
 ) {
     let (status, _) = server
         .post_auth(
-            "/api/v5/publish",
+            "/api/v1/publish",
             json!({"topic": topic, "payload": payload, "qos": qos}),
             token,
         )
@@ -1489,7 +1489,7 @@ pub(crate) async fn mv03c_start_mqtt_ingress(
 pub(crate) async fn mv03a_wait_failed(server: &TestServer, token: &str, action: &str, want: u64) {
     for _ in 0..400 {
         let (status, metrics) = server
-            .get_auth(&format!("/api/v5/actions/{action}/metrics"), token)
+            .get_auth(&format!("/api/v1/actions/{action}/metrics"), token)
             .await;
         assert_eq!(status, 200);
         if metrics["metrics"]["failed"].as_u64().unwrap_or(0) == want {
@@ -1512,7 +1512,7 @@ pub(crate) fn basic_authorization(key_id: &str, secret: &str) -> String {
 /// secret.
 #[cfg(test)]
 pub(crate) async fn make_key(server: &TestServer, token: &str, body: Value) -> (String, String) {
-    let (status, created) = server.post_auth("/api/v5/api_key", body, token).await;
+    let (status, created) = server.post_auth("/api/v1/api_key", body, token).await;
     assert_eq!(status, 200, "create: {created}");
     (
         created["api_key"].as_str().expect("identifier").to_string(),
@@ -1898,7 +1898,7 @@ pub(crate) async fn mcp_rpc(
 pub(crate) async fn allow_loopback_ssrf(server: &TestServer, token: &str) {
     let (status, body) = server
         .put_auth(
-            "/api/v5/rule_engine",
+            "/api/v1/rule_engine",
             json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"]}}),
             token,
         )

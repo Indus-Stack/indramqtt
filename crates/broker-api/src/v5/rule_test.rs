@@ -31,7 +31,7 @@
 //! - the projected output derives from the bounded input, so it is bounded
 //!   by the same limit; no separate output cache is built.
 //!
-//! Single-request bound for `POST /api/v5/rule_test`: one synchronous
+//! Single-request bound for `POST /api/v1/rule_test`: one synchronous
 //! evaluation at most, capped by [`RULE_TEST_TIMEOUT`]. Reason: a probe is
 //! an operator-driven management-plane evaluation, never on the
 //! publish/deliver path; 5 s bounds the worst case per request (a bounded
@@ -66,13 +66,13 @@ use std::collections::HashMap;
 
 use crate::ApiState;
 
-/// Single-request body bound for `POST /api/v5/rule_test`: 256 KiB.
+/// Single-request body bound for `POST /api/v1/rule_test`: 256 KiB.
 /// Reason: a rule body plus a sample message comfortably fit, while one
 /// operator-driven management request cannot bloat the kernel; larger
 /// retained blobs are never valid test inputs.
 pub const MAX_RULE_TEST_BODY_BYTES: usize = 256 * 1024;
 
-/// Single-request evaluation bound for `POST /api/v5/rule_test`: 5 s.
+/// Single-request evaluation bound for `POST /api/v1/rule_test`: 5 s.
 /// Reason: an operator-driven management-plane probe, never on the
 /// publish/deliver path; a bounded 256 KiB input evaluates in
 /// milliseconds, so 5 s caps the worst case per request well under

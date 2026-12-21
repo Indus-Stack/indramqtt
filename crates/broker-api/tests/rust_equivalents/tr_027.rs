@@ -55,7 +55,7 @@ async fn create_viewer_and_login(
         .expect("create viewer user");
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": username, "password": "Viewer-pass-1!"}))
         .send()
         .await
@@ -69,7 +69,7 @@ async fn create_viewer_and_login(
 async fn tr_027_viewer_cannot_reset_other_users_mfa() {
     // Behaviour 5: Reference behaviour prevents a viewer user without scope
     // mfa_management from resetting multi-factor authentication for another
-    // user via DELETE /api/v5/users/{username}/mfa.
+    // user via DELETE /api/v1/users/{username}/mfa.
     let (base_url, state) = start_server().await;
     let admin_token = mint_admin_key(&state);
     let client = reqwest::Client::builder()
@@ -83,7 +83,7 @@ async fn tr_027_viewer_cannot_reset_other_users_mfa() {
 
     // Enrol MFA for viewer1 using admin key
     let enrol_res = client
-        .post(format!("{base_url}/api/v5/users/tr027-viewer1/mfa"))
+        .post(format!("{base_url}/api/v1/users/tr027-viewer1/mfa"))
         .bearer_auth(&admin_token)
         .json(&json!({"mechanism": "totp"}))
         .send()
@@ -93,7 +93,7 @@ async fn tr_027_viewer_cannot_reset_other_users_mfa() {
 
     // Viewer1 tries to disable MFA for viewer2 (different user, no mfa_management scope)
     let disable_res = client
-        .delete(format!("{base_url}/api/v5/users/tr027-viewer2/mfa"))
+        .delete(format!("{base_url}/api/v1/users/tr027-viewer2/mfa"))
         .bearer_auth(&viewer1_token)
         .send()
         .await
@@ -106,7 +106,7 @@ async fn tr_027_viewer_cannot_reset_other_users_mfa() {
 #[tokio::test]
 async fn tr_027_delete_delayed_message_unreachable_node() {
     // Behaviour 6: Deleting a delayed message on an unreachable node via
-    // DELETE /api/v5/mqtt/delayed/messages/{node}/{msgid} returns HTTP status
+    // DELETE /api/v1/mqtt/delayed/messages/{node}/{msgid} returns HTTP status
     // 400 with error code INVALID_NODE.
     let (base_url, state) = start_server().await;
     let admin_token = mint_admin_key(&state);
@@ -117,7 +117,7 @@ async fn tr_027_delete_delayed_message_unreachable_node() {
 
     // Enable delayed messages and schedule one
     let config_res = client
-        .put(format!("{base_url}/api/v5/mqtt/delayed"))
+        .put(format!("{base_url}/api/v1/mqtt/delayed"))
         .bearer_auth(&admin_token)
         .json(&json!({"enable": true, "max_delayed_messages": 100}))
         .send()
@@ -150,7 +150,7 @@ async fn tr_027_delete_delayed_message_unreachable_node() {
     // Try to delete with an unknown node name
     let del_res = client
         .delete(format!(
-            "{base_url}/api/v5/mqtt/delayed/messages/unknown-node/{}",
+            "{base_url}/api/v1/mqtt/delayed/messages/unknown-node/{}",
             entry.id
         ))
         .bearer_auth(&admin_token)
@@ -165,7 +165,7 @@ async fn tr_027_delete_delayed_message_unreachable_node() {
 #[tokio::test]
 async fn tr_027_delete_delayed_messages_via_topic() {
     // Behaviour 7: Deleting delayed messages for a topic via
-    // DELETE /api/v5/mqtt/delayed/messages/{topic} clears all matching
+    // DELETE /api/v1/mqtt/delayed/messages/{topic} clears all matching
     // waiting entries and returns HTTP status 204.
     let (base_url, state) = start_server().await;
     let admin_token = mint_admin_key(&state);
@@ -176,7 +176,7 @@ async fn tr_027_delete_delayed_messages_via_topic() {
 
     // Enable delayed messages
     let config_res = client
-        .put(format!("{base_url}/api/v5/mqtt/delayed"))
+        .put(format!("{base_url}/api/v1/mqtt/delayed"))
         .bearer_auth(&admin_token)
         .json(&json!({"enable": true, "max_delayed_messages": 100}))
         .send()
@@ -227,7 +227,7 @@ async fn tr_027_delete_delayed_messages_via_topic() {
     // Delete messages for topic-a (URL-encoded topic segment)
     let del_res = client
         .delete(format!(
-            "{base_url}/api/v5/mqtt/delayed/messages/tr027%2Fdelayed%2Ftopic-a"
+            "{base_url}/api/v1/mqtt/delayed/messages/tr027%2Fdelayed%2Ftopic-a"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -237,7 +237,7 @@ async fn tr_027_delete_delayed_messages_via_topic() {
 
     // Verify only topic-b remains
     let list_res = client
-        .get(format!("{base_url}/api/v5/mqtt/delayed/messages"))
+        .get(format!("{base_url}/api/v1/mqtt/delayed/messages"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -250,7 +250,7 @@ async fn tr_027_delete_delayed_messages_via_topic() {
     // Delete again for same topic returns 404 MESSAGE_NOT_FOUND
     let del_res2 = client
         .delete(format!(
-            "{base_url}/api/v5/mqtt/delayed/messages/tr027%2Fdelayed%2Ftopic-a"
+            "{base_url}/api/v1/mqtt/delayed/messages/tr027%2Fdelayed%2Ftopic-a"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -263,7 +263,7 @@ async fn tr_027_delete_delayed_messages_via_topic() {
 
 #[tokio::test]
 async fn tr_027_large_payload_renders_marker() {
-    // Behaviour 8: Listing delayed messages via GET /api/v5/mqtt/delayed/messages
+    // Behaviour 8: Listing delayed messages via GET /api/v1/mqtt/delayed/messages
     // with payload exceeding 2048 bytes renders payload string sentinel
     // "PAYLOAD_TO_LARGE".
     let (base_url, state) = start_server().await;
@@ -275,7 +275,7 @@ async fn tr_027_large_payload_renders_marker() {
 
     // Enable delayed messages
     let config_res = client
-        .put(format!("{base_url}/api/v5/mqtt/delayed"))
+        .put(format!("{base_url}/api/v1/mqtt/delayed"))
         .bearer_auth(&admin_token)
         .json(&json!({"enable": true, "max_delayed_messages": 100}))
         .send()
@@ -306,7 +306,7 @@ async fn tr_027_large_payload_renders_marker() {
         .expect("schedule entry");
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/mqtt/delayed/messages"))
+        .get(format!("{base_url}/api/v1/mqtt/delayed/messages"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -318,7 +318,7 @@ async fn tr_027_large_payload_renders_marker() {
 
 #[tokio::test]
 async fn tr_027_list_delayed_messages_returns_data_and_meta() {
-    // Behaviour 9: Listing delayed messages via GET /api/v5/mqtt/delayed/messages
+    // Behaviour 9: Listing delayed messages via GET /api/v1/mqtt/delayed/messages
     // returns HTTP status 200 with message array in data and pagination object meta.
     let (base_url, state) = start_server().await;
     let admin_token = mint_admin_key(&state);
@@ -329,7 +329,7 @@ async fn tr_027_list_delayed_messages_returns_data_and_meta() {
 
     // Enable delayed messages
     let config_res = client
-        .put(format!("{base_url}/api/v5/mqtt/delayed"))
+        .put(format!("{base_url}/api/v1/mqtt/delayed"))
         .bearer_auth(&admin_token)
         .json(&json!({"enable": true, "max_delayed_messages": 100}))
         .send()
@@ -360,7 +360,7 @@ async fn tr_027_list_delayed_messages_returns_data_and_meta() {
         .expect("schedule entry");
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/mqtt/delayed/messages"))
+        .get(format!("{base_url}/api/v1/mqtt/delayed/messages"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -378,8 +378,8 @@ async fn tr_027_list_delayed_messages_returns_data_and_meta() {
 
 #[tokio::test]
 async fn tr_027_delayed_config_read_write() {
-    // Behaviour 11: Reading delayed configuration via GET /api/v5/mqtt/delayed
-    // returns HTTP status 200. Updating configuration via PUT /api/v5/mqtt/delayed
+    // Behaviour 11: Reading delayed configuration via GET /api/v1/mqtt/delayed
+    // returns HTTP status 200. Updating configuration via PUT /api/v1/mqtt/delayed
     // modifies settings and returns HTTP status 200.
     let (base_url, state) = start_server().await;
     let admin_token = mint_admin_key(&state);
@@ -390,7 +390,7 @@ async fn tr_027_delayed_config_read_write() {
 
     // Read default config
     let get_res = client
-        .get(format!("{base_url}/api/v5/mqtt/delayed"))
+        .get(format!("{base_url}/api/v1/mqtt/delayed"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -405,7 +405,7 @@ async fn tr_027_delayed_config_read_write() {
 
     // Update config
     let put_res = client
-        .put(format!("{base_url}/api/v5/mqtt/delayed"))
+        .put(format!("{base_url}/api/v1/mqtt/delayed"))
         .bearer_auth(&admin_token)
         .json(&json!({"enable": false, "max_delayed_messages": 42}))
         .send()
@@ -422,7 +422,7 @@ async fn tr_027_delayed_config_read_write() {
 
     // Read back
     let get_res2 = client
-        .get(format!("{base_url}/api/v5/mqtt/delayed"))
+        .get(format!("{base_url}/api/v1/mqtt/delayed"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -434,7 +434,7 @@ async fn tr_027_delayed_config_read_write() {
 
 #[tokio::test]
 async fn tr_027_license_info_returns_open_source_document() {
-    // Behaviour 12: Reading license information via GET /api/v5/license returns
+    // Behaviour 12: Reading license information via GET /api/v1/license returns
     // HTTP status 200 with an open-source license document.
     let (base_url, _state) = start_server().await;
     let admin_token = mint_admin_key(&_state);
@@ -444,7 +444,7 @@ async fn tr_027_license_info_returns_open_source_document() {
         .expect("build client");
 
     let res = client
-        .get(format!("{base_url}/api/v5/license"))
+        .get(format!("{base_url}/api/v1/license"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -465,8 +465,8 @@ async fn tr_027_license_info_returns_open_source_document() {
 
 #[tokio::test]
 async fn tr_027_license_setting_read_write() {
-    // Behaviour 13: Reading license settings via GET /api/v5/license/setting
-    // returns HTTP status 200. Updating settings via PUT /api/v5/license/setting
+    // Behaviour 13: Reading license settings via GET /api/v1/license/setting
+    // returns HTTP status 200. Updating settings via PUT /api/v1/license/setting
     // returns HTTP status 200.
     let (base_url, state) = start_server().await;
     let admin_token = mint_admin_key(&state);
@@ -477,7 +477,7 @@ async fn tr_027_license_setting_read_write() {
 
     // Read default settings
     let get_res = client
-        .get(format!("{base_url}/api/v5/license/setting"))
+        .get(format!("{base_url}/api/v1/license/setting"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -490,7 +490,7 @@ async fn tr_027_license_setting_read_write() {
 
     // Update settings
     let put_res = client
-        .put(format!("{base_url}/api/v5/license/setting"))
+        .put(format!("{base_url}/api/v1/license/setting"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "connection_low_watermark": "50%",
@@ -515,7 +515,7 @@ async fn tr_027_license_setting_read_write() {
 
 #[tokio::test]
 async fn tr_027_license_upload_invalid_json_returns_bad_request() {
-    // Behaviour 17: Uploading license data via POST /api/v5/license without a
+    // Behaviour 17: Uploading license data via POST /api/v1/license without a
     // valid JSON body returns HTTP status 400 with error code BAD_REQUEST.
     let (base_url, _state) = start_server().await;
     let admin_token = mint_admin_key(&_state);
@@ -526,7 +526,7 @@ async fn tr_027_license_upload_invalid_json_returns_bad_request() {
 
     // Send non-JSON body
     let res = client
-        .post(format!("{base_url}/api/v5/license"))
+        .post(format!("{base_url}/api/v1/license"))
         .bearer_auth(&admin_token)
         .header("Content-Type", "application/json")
         .body("not json")
@@ -539,7 +539,7 @@ async fn tr_027_license_upload_invalid_json_returns_bad_request() {
 
     // Send JSON without required key field
     let res2 = client
-        .post(format!("{base_url}/api/v5/license"))
+        .post(format!("{base_url}/api/v1/license"))
         .bearer_auth(&admin_token)
         .json(&json!({"not_key": "value"}))
         .send()
@@ -553,7 +553,7 @@ async fn tr_027_license_upload_invalid_json_returns_bad_request() {
 #[tokio::test]
 async fn tr_027_license_upload_default_key_succeeds() {
     // Behaviour 19: Uploading default license key "default" via
-    // POST /api/v5/license succeeds and returns HTTP status 200 with the
+    // POST /api/v1/license succeeds and returns HTTP status 200 with the
     // active license document.
     let (base_url, _state) = start_server().await;
     let admin_token = mint_admin_key(&_state);
@@ -563,7 +563,7 @@ async fn tr_027_license_upload_default_key_succeeds() {
         .expect("build client");
 
     let res = client
-        .post(format!("{base_url}/api/v5/license"))
+        .post(format!("{base_url}/api/v1/license"))
         .bearer_auth(&admin_token)
         .json(&json!({"key": "default"}))
         .send()

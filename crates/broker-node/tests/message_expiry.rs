@@ -401,7 +401,7 @@ fn read_varint(body: &[u8], pos: &mut usize) -> usize {
 }
 
 async fn get_metrics(api_port: u16) -> serde_json::Value {
-    let url = format!("http://127.0.0.1:{api_port}/api/v5/metrics");
+    let url = format!("http://127.0.0.1:{api_port}/api/v1/metrics");
     let resp = reqwest::Client::new()
         .get(&url)
         .bearer_auth(API_KEY)

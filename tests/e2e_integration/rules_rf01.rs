@@ -263,7 +263,7 @@ fn rf01_rule_inventory_coverage_check() {
 }
 
 /// Runs one recorded expectation case from `tests/e2e/rules/expected.json`
-/// through real MQTT sockets and the `/api/v5/rules` management API.
+/// through real MQTT sockets and the `/api/v1/rules` management API.
 pub(crate) async fn run_expected_case(
     kernel: &Kernel,
     sub: &mut tokio::net::TcpStream,
@@ -286,7 +286,7 @@ pub(crate) async fn run_expected_case(
     let (st, body) = mv00_api(
         kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": rid,
             "name": rid,
@@ -356,7 +356,7 @@ pub(crate) async fn run_expected_case(
     let (del_st, _) = mv00_api(
         kernel,
         reqwest::Method::DELETE,
-        &format!("/api/v5/rules/{rid}"),
+        &format!("/api/v1/rules/{rid}"),
         serde_json::Value::Null,
     )
     .await;
@@ -367,7 +367,7 @@ pub(crate) async fn run_expected_case(
 }
 
 /// Runs every recorded expectation in `tests/e2e/rules/expected.json`
-/// through real MQTT sockets and the `/api/v5/rules` management API
+/// through real MQTT sockets and the `/api/v1/rules` management API
 /// (excluding `arithmetic_ops`, tracked separately for int/int division parity).
 #[tokio::test]
 async fn rf01_rule_expected_differential_cases_through_broker() {
@@ -519,7 +519,7 @@ async fn rf01_rule_clauses_operators_and_actions_through_broker() {
         let (st, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             serde_json::json!({
                 "id": rid,
                 "name": rid,
@@ -597,17 +597,17 @@ async fn rf01_rule_clauses_operators_and_actions_through_broker() {
         let _ = mv00_api(
             &kernel,
             reqwest::Method::DELETE,
-            &format!("/api/v5/rules/{rid}"),
+            &format!("/api/v1/rules/{rid}"),
             serde_json::Value::Null,
         )
         .await;
     }
 
-    // Action: console (/api/v5/rules)
+    // Action: console (/api/v1/rules)
     let (st, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "rf01_act_console",
             "name": "rf01_act_console",
@@ -632,7 +632,7 @@ async fn rf01_rule_clauses_operators_and_actions_through_broker() {
     let (mst, mbody) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/rules/rf01_act_console/metrics",
+        "/api/v1/rules/rf01_act_console/metrics",
         serde_json::Value::Null,
     )
     .await;
@@ -640,13 +640,13 @@ async fn rf01_rule_clauses_operators_and_actions_through_broker() {
     assert!(mbody["metrics"]["matched"].as_u64().unwrap_or(0) >= 1);
     assert!(mbody["metrics"]["passed"].as_u64().unwrap_or(0) >= 1);
 
-    // Action: republish_v1 (/api/v1/rules)
+    // Action: republish_v1 (/api/v1/direct/rules)
     pid += 1;
     sub_and_wait(&mut sub, pid, "rf01/act/v1_out", 0).await;
     let (st, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v1/rules",
+        "/api/v1/direct/rules",
         serde_json::json!({
             "name": "rf01_act_v1_rep",
             "topic_filter": "rf01/act/v1_in",
@@ -674,11 +674,11 @@ async fn rf01_rule_clauses_operators_and_actions_through_broker() {
         .expect("v1 republish delivery");
     assert_eq!(v1_msg.topic, "rf01/act/v1_out");
 
-    // Action: log (/api/v1/rules)
+    // Action: log (/api/v1/direct/rules)
     let (st, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v1/rules",
+        "/api/v1/direct/rules",
         serde_json::json!({
             "name": "rf01_act_v1_log",
             "topic_filter": "rf01/act/v1_log",
@@ -703,7 +703,7 @@ async fn rf01_rule_clauses_operators_and_actions_through_broker() {
     let (mst, mbody) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        &format!("/api/v5/rules/{v1_log_id}/metrics"),
+        &format!("/api/v1/rules/{v1_log_id}/metrics"),
         serde_json::Value::Null,
     )
     .await;
@@ -711,7 +711,7 @@ async fn rf01_rule_clauses_operators_and_actions_through_broker() {
     assert!(mbody["metrics"]["matched"].as_u64().unwrap_or(0) >= 1);
     assert!(mbody["metrics"]["passed"].as_u64().unwrap_or(0) >= 1);
 
-    // Action: forward_connector (HTTP webhook via /api/v5/connectors + /api/v5/actions + /api/v5/rules)
+    // Action: forward_connector (HTTP webhook via /api/v1/connectors + /api/v1/actions + /api/v1/rules)
     let listener = Arc::new(
         tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -723,7 +723,7 @@ async fn rf01_rule_clauses_operators_and_actions_through_broker() {
     let (st, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "rf01_http_conn",
             "type": "http",
@@ -736,7 +736,7 @@ async fn rf01_rule_clauses_operators_and_actions_through_broker() {
     let (st, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "rf01_http_act",
             "type": "http",
@@ -754,7 +754,7 @@ async fn rf01_rule_clauses_operators_and_actions_through_broker() {
     let (st, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "rf01_act_forward",
             "name": "rf01_act_forward",
@@ -799,7 +799,7 @@ async fn rf01_rule_windows_and_grouping_through_broker() {
     let (st, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "rf01_win_count",
             "name": "rf01_win_count",
@@ -845,7 +845,7 @@ async fn rf01_rule_windows_and_grouping_through_broker() {
     let (st, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "rf01_win_tumble",
             "name": "rf01_win_tumble",
@@ -902,7 +902,7 @@ async fn rf01_rule_windows_and_grouping_through_broker() {
         let (st, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             serde_json::json!({
                 "id": rid,
                 "name": rid,
@@ -954,7 +954,7 @@ async fn rf01_rule_events_through_broker() {
         let (st, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             serde_json::json!({
                 "id": rid,
                 "name": rid,
@@ -972,7 +972,7 @@ async fn rf01_rule_events_through_broker() {
     let (st, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/schema_registry",
+        "/api/v1/schema_registry",
         serde_json::json!({
             "name": "rf01_ev_schema",
             "type": "json",
@@ -984,7 +984,7 @@ async fn rf01_rule_events_through_broker() {
     let (st, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/schema_validations",
+        "/api/v1/schema_validations",
         serde_json::json!({
             "name": "rf01_ev_val",
             "topics": ["rf01/ev/sv"],
@@ -1062,7 +1062,7 @@ async fn rf01_rule_events_through_broker() {
         let (mst, mbody) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/rules/{rid}/metrics"),
+            &format!("/api/v1/rules/{rid}/metrics"),
             serde_json::Value::Null,
         )
         .await;
@@ -1083,7 +1083,7 @@ async fn rf01_rule_events_through_broker() {
     let (st, body) = mv00_api(
         &quota_kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "rf01_ev_dropped",
             "name": "rf01_ev_dropped",
@@ -1152,7 +1152,7 @@ async fn rf01_rule_events_through_broker() {
     let (mst, mbody) = mv00_api(
         &quota_kernel,
         reqwest::Method::GET,
-        "/api/v5/rules/rf01_ev_dropped/metrics",
+        "/api/v1/rules/rf01_ev_dropped/metrics",
         serde_json::Value::Null,
     )
     .await;

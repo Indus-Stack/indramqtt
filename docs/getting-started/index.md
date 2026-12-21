@@ -40,4 +40,4 @@ Each step ends with a check. Each check prints its expected output. The example 
 2. [First start](./first-start.md): write the configuration and start the broker.
 3. [First publish](./first-publish.md): subscribe and publish the first message.
 4. [First user](./first-user.md): create a user with a password.
-5. [Console](./console.md): open the dashboard.
+5. [Console](./console.md): check the management API and open the standalone Console.

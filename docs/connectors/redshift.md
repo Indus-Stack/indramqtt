@@ -93,7 +93,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -114,12 +114,12 @@ def call(method, path, body=None):
     except urllib.error.HTTPError as e:
         assert e.code == 404, e.code
         return {}
-call("DELETE", "/api/v5/actions/rs-sink-1")
-call("DELETE", "/api/v5/connectors/rs-conn-1")
-conn = call("POST", "/api/v5/connectors", {"name": "rs-conn-1", "type": "redshift",
+call("DELETE", "/api/v1/actions/rs-sink-1")
+call("DELETE", "/api/v1/connectors/rs-conn-1")
+conn = call("POST", "/api/v1/connectors", {"name": "rs-conn-1", "type": "redshift",
     "server": "127.0.0.1:5439", "database": "db", "username": "u"})
 assert conn["type"] == "redshift", conn
-act = call("POST", "/api/v5/actions", {"name": "rs-sink-1", "type": "redshift",
+act = call("POST", "/api/v1/actions", {"name": "rs-sink-1", "type": "redshift",
     "connector": "rs-conn-1",
     "parameters": {"sql": "INSERT INTO t(topic) VALUES ($1)"}})
 print(act["status"])
@@ -289,7 +289,7 @@ api_port = int(os.environ.get("API_PORT", "18083"))
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{api_port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{api_port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -325,21 +325,21 @@ common = {
     "timeout_ms": 10000,
 }
 
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "redshift-v1", "kind": "redshift",
                "config": {**common, "batch_size": 1}})
 assert s1 == 201 and b1["kind"] == "redshift", (s1, b1)
 
-s2, b2 = call("POST", "/api/v5/connectors",
+s2, b2 = call("POST", "/api/v1/connectors",
               {"name": "redshift-v5", "type": "redshift", **common})
 assert s2 == 201 and b2["type"] == "redshift", (s2, b2)
 
-s3, b3 = call("POST", "/api/v5/connectors",
+s3, b3 = call("POST", "/api/v1/connectors",
               {"name": "redshift-empty", "type": "redshift", "database": "",
                "access_key_id": "AKID", "secret_access_key": "secret"})
 assert s3 == 400, (s3, b3)
 
-s4, b4 = call("POST", "/api/v1/rules",
+s4, b4 = call("POST", "/api/v1/direct/rules",
               {"name": "redshift-rule", "topic_filter": "docs/rs/in",
                "actions": [{"type": "forwardconnector",
                             "connector_id": "redshift-v5"}]})

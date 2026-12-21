@@ -94,7 +94,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -115,12 +115,12 @@ def call(method, path, body=None):
     except urllib.error.HTTPError as e:
         assert e.code == 404, e.code
         return {}
-call("DELETE", "/api/v5/actions/ms-sink-1")
-call("DELETE", "/api/v5/connectors/ms-conn-1")
-conn = call("POST", "/api/v5/connectors", {"name": "ms-conn-1", "type": "mssql",
+call("DELETE", "/api/v1/actions/ms-sink-1")
+call("DELETE", "/api/v1/connectors/ms-conn-1")
+conn = call("POST", "/api/v1/connectors", {"name": "ms-conn-1", "type": "mssql",
     "server": "127.0.0.1:1433", "database": "db"})
 assert conn["type"] == "mssql", conn
-act = call("POST", "/api/v5/actions", {"name": "ms-sink-1", "type": "mssql",
+act = call("POST", "/api/v1/actions", {"name": "ms-sink-1", "type": "mssql",
     "connector": "ms-conn-1",
     "parameters": {"sql": "INSERT INTO t(topic) VALUES ($2)"}})
 print(act["status"])
@@ -263,7 +263,7 @@ body = json.dumps({"id": "mssql-1", "kind": "mssql",
                               "max_backoff_ms": 100,
                               "timeout_ms": 5000}}).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
+    f"http://127.0.0.1:{port}/api/v1/direct/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 with urllib.request.urlopen(req, timeout=5) as res:
     assert res.status == 201

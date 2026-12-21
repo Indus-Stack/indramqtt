@@ -51,9 +51,9 @@ async fn schema_registry_recovers_after_lock_poisoning_http_flow() {
     .await;
     assert!(poison_result.is_err(), "the poison thread must panic");
 
-    // 1. GET /api/v5/schema_registry recovers the poisoned lock.
+    // 1. GET /api/v1/schema_registry recovers the poisoned lock.
     let resp = client
-        .get(format!("{base}/api/v5/schema_registry"))
+        .get(format!("{base}/api/v1/schema_registry"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -62,7 +62,7 @@ async fn schema_registry_recovers_after_lock_poisoning_http_flow() {
     let schemas: serde_json::Value = resp.json().await.expect("json schema list");
     assert!(schemas.is_array(), "response must be schema array");
 
-    // 2. POST /api/v5/schema_registry recovers the lock and persists schema.
+    // 2. POST /api/v1/schema_registry recovers the lock and persists schema.
     let new_schema = json!({
         "name": "test_schema_json",
         "type": "json",
@@ -70,7 +70,7 @@ async fn schema_registry_recovers_after_lock_poisoning_http_flow() {
         "source": "{\"type\": \"object\", \"properties\": {\"temperature\": {\"type\": \"number\"}}}"
     });
     let resp = client
-        .post(format!("{base}/api/v5/schema_registry"))
+        .post(format!("{base}/api/v1/schema_registry"))
         .bearer_auth(&admin_secret)
         .json(&new_schema)
         .send()
@@ -92,9 +92,9 @@ async fn schema_registry_recovers_after_lock_poisoning_http_flow() {
         "created schema must persist to config registry"
     );
 
-    // 3. GET /api/v5/schema_registry/{name} recovers the lock.
+    // 3. GET /api/v1/schema_registry/{name} recovers the lock.
     let resp = client
-        .get(format!("{base}/api/v5/schema_registry/test_schema_json"))
+        .get(format!("{base}/api/v1/schema_registry/test_schema_json"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -103,9 +103,9 @@ async fn schema_registry_recovers_after_lock_poisoning_http_flow() {
     let fetched: serde_json::Value = resp.json().await.expect("json fetched schema");
     assert_eq!(fetched["name"], json!("test_schema_json"));
 
-    // 4. DELETE /api/v5/schema_registry/{name} recovers the lock and deletes schema.
+    // 4. DELETE /api/v1/schema_registry/{name} recovers the lock and deletes schema.
     let resp = client
-        .delete(format!("{base}/api/v5/schema_registry/test_schema_json"))
+        .delete(format!("{base}/api/v1/schema_registry/test_schema_json"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -159,9 +159,9 @@ async fn schema_registry_seeding_recovers_after_lock_poisoning() {
     // Seed schemas via seed_from_registry on the poisoned store.
     state.schema_registry.seed_from_registry(&state.config);
 
-    // Verify GET /api/v5/schema_registry reflects the seeded schema.
+    // Verify GET /api/v1/schema_registry reflects the seeded schema.
     let resp = client
-        .get(format!("{base}/api/v5/schema_registry"))
+        .get(format!("{base}/api/v1/schema_registry"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -204,9 +204,9 @@ async fn slow_subscriptions_store_recovers_after_lock_poisoning() {
     .await;
     assert!(poison_result.is_err(), "the poison thread must panic");
 
-    // 1. GET /api/v5/slow_subscriptions recovers poisoned lock.
+    // 1. GET /api/v1/slow_subscriptions recovers poisoned lock.
     let resp = client
-        .get(format!("{base}/api/v5/slow_subscriptions"))
+        .get(format!("{base}/api/v1/slow_subscriptions"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -221,7 +221,7 @@ async fn slow_subscriptions_store_recovers_after_lock_poisoning() {
         .record("client-slow-1", "topic/alpha", 750, 1_700_000_100_000);
 
     let resp = client
-        .get(format!("{base}/api/v5/slow_subscriptions"))
+        .get(format!("{base}/api/v1/slow_subscriptions"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -248,7 +248,7 @@ async fn slow_subscriptions_store_recovers_after_lock_poisoning() {
     state.slow_subs.remove_expired(1_700_000_200_000, 50_000);
 
     let resp = client
-        .get(format!("{base}/api/v5/slow_subscriptions"))
+        .get(format!("{base}/api/v1/slow_subscriptions"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -282,7 +282,7 @@ async fn slow_subscriptions_store_recovers_after_lock_poisoning() {
     state.slow_subs.truncate_to(2);
 
     let resp = client
-        .get(format!("{base}/api/v5/slow_subscriptions"))
+        .get(format!("{base}/api/v1/slow_subscriptions"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -292,9 +292,9 @@ async fn slow_subscriptions_store_recovers_after_lock_poisoning() {
     let rows = body["data"].as_array().expect("data array");
     assert_eq!(rows.len(), 2, "truncate_to must cap retained entries to 2");
 
-    // 5. DELETE /api/v5/slow_subscriptions recovers the lock and clears entries.
+    // 5. DELETE /api/v1/slow_subscriptions recovers the lock and clears entries.
     let resp = client
-        .delete(format!("{base}/api/v5/slow_subscriptions"))
+        .delete(format!("{base}/api/v1/slow_subscriptions"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -302,7 +302,7 @@ async fn slow_subscriptions_store_recovers_after_lock_poisoning() {
     assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
 
     let resp = client
-        .get(format!("{base}/api/v5/slow_subscriptions"))
+        .get(format!("{base}/api/v1/slow_subscriptions"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -332,9 +332,9 @@ async fn slow_subscriptions_settings_recovers_after_lock_poisoning() {
     .await;
     assert!(poison_result.is_err(), "the poison thread must panic");
 
-    // 1. GET /api/v5/slow_subscriptions/settings recovers poisoned lock.
+    // 1. GET /api/v1/slow_subscriptions/settings recovers poisoned lock.
     let resp = client
-        .get(format!("{base}/api/v5/slow_subscriptions/settings"))
+        .get(format!("{base}/api/v1/slow_subscriptions/settings"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -343,7 +343,7 @@ async fn slow_subscriptions_settings_recovers_after_lock_poisoning() {
     let settings: serde_json::Value = resp.json().await.expect("json settings");
     assert_eq!(settings["enable"], json!(true));
 
-    // 2. PUT /api/v5/slow_subscriptions/settings replaces settings through recovered lock.
+    // 2. PUT /api/v1/slow_subscriptions/settings replaces settings through recovered lock.
     let update = json!({
         "enable": true,
         "threshold": "2s",
@@ -352,7 +352,7 @@ async fn slow_subscriptions_settings_recovers_after_lock_poisoning() {
         "stats_type": "whole"
     });
     let resp = client
-        .put(format!("{base}/api/v5/slow_subscriptions/settings"))
+        .put(format!("{base}/api/v1/slow_subscriptions/settings"))
         .bearer_auth(&admin_secret)
         .json(&update)
         .send()
@@ -374,7 +374,7 @@ async fn slow_subscriptions_settings_recovers_after_lock_poisoning() {
     state.slow_subs_settings.set_enabled(false);
 
     let resp = client
-        .get(format!("{base}/api/v5/slow_subscriptions/settings"))
+        .get(format!("{base}/api/v1/slow_subscriptions/settings"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -394,7 +394,7 @@ async fn slow_subscriptions_settings_recovers_after_lock_poisoning() {
     assert!(state.slow_subs_settings.set_threshold("1500ms"));
 
     let resp = client
-        .get(format!("{base}/api/v5/slow_subscriptions/settings"))
+        .get(format!("{base}/api/v1/slow_subscriptions/settings"))
         .bearer_auth(&admin_secret)
         .send()
         .await

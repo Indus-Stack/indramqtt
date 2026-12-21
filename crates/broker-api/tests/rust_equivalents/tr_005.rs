@@ -46,7 +46,7 @@ fn test_client() -> reqwest::Client {
 
 /// Create a dashboard user with explicit scopes and log in over HTTP.
 ///
-/// Return the bearer token from `POST /api/v5/login`.
+/// Return the bearer token from `POST /api/v1/login`.
 async fn create_and_login(
     client: &reqwest::Client,
     base_url: &str,
@@ -61,7 +61,7 @@ async fn create_and_login(
         .create_with_scopes(username, password, role, "", scopes)
         .expect("create dashboard user");
     let res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": username, "password": password}))
         .send()
         .await
@@ -99,11 +99,11 @@ async fn tr_005_login_user_scopes_connections_denies_other_scopes() {
     )
     .await;
 
-    assert_get_forbidden(&client, &format!("{base_url}/api/v5/alarms"), &token).await;
-    assert_get_forbidden(&client, &format!("{base_url}/api/v5/configs"), &token).await;
+    assert_get_forbidden(&client, &format!("{base_url}/api/v1/alarms"), &token).await;
+    assert_get_forbidden(&client, &format!("{base_url}/api/v1/configs"), &token).await;
 }
 
-/// Prove that `connections` scope grants access to `/api/v5/clients`.
+/// Prove that `connections` scope grants access to `/api/v1/clients`.
 #[tokio::test]
 async fn tr_005_login_user_scopes_connections_grants_clients() {
     let (base_url, state) = start_server().await;
@@ -119,7 +119,7 @@ async fn tr_005_login_user_scopes_connections_grants_clients() {
     .await;
 
     let res = client
-        .get(format!("{base_url}/api/v5/clients"))
+        .get(format!("{base_url}/api/v1/clients"))
         .bearer_auth(&token)
         .send()
         .await
@@ -142,10 +142,10 @@ async fn tr_005_login_user_scopes_explicit_empty_denies() {
     )
     .await;
 
-    assert_get_forbidden(&client, &format!("{base_url}/api/v5/api_key"), &token).await;
+    assert_get_forbidden(&client, &format!("{base_url}/api/v1/api_key"), &token).await;
     assert_get_forbidden(
         &client,
-        &format!("{base_url}/api/v5/unmapped_probe"),
+        &format!("{base_url}/api/v1/unmapped_probe"),
         &token,
     )
     .await;
@@ -166,8 +166,8 @@ async fn tr_005_login_user_scopes_explicit_empty_denies_generic_paths() {
     )
     .await;
 
-    assert_get_forbidden(&client, &format!("{base_url}/api/v5/clients"), &token).await;
-    assert_get_forbidden(&client, &format!("{base_url}/api/v5/alarms"), &token).await;
+    assert_get_forbidden(&client, &format!("{base_url}/api/v1/clients"), &token).await;
+    assert_get_forbidden(&client, &format!("{base_url}/api/v1/alarms"), &token).await;
 }
 
 /// Prove that a generic scope does not grant login-only management paths.
@@ -186,17 +186,17 @@ async fn tr_005_login_user_scopes_generic_does_not_grant_login_only_paths() {
     .await;
 
     let clients_res = client
-        .get(format!("{base_url}/api/v5/clients"))
+        .get(format!("{base_url}/api/v1/clients"))
         .bearer_auth(&token)
         .send()
         .await
         .expect("get clients");
     assert_eq!(clients_res.status(), StatusCode::OK);
 
-    assert_get_forbidden(&client, &format!("{base_url}/api/v5/api_key"), &token).await;
+    assert_get_forbidden(&client, &format!("{base_url}/api/v1/api_key"), &token).await;
 }
 
-/// Prove that `monitoring` scope grants `/api/v5/alarms` and denies `/api/v5/clients`.
+/// Prove that `monitoring` scope grants `/api/v1/alarms` and denies `/api/v1/clients`.
 #[tokio::test]
 async fn tr_005_login_user_scopes_monitoring_grants_alarms() {
     let (base_url, state) = start_server().await;
@@ -212,14 +212,14 @@ async fn tr_005_login_user_scopes_monitoring_grants_alarms() {
     .await;
 
     let alarms_res = client
-        .get(format!("{base_url}/api/v5/alarms"))
+        .get(format!("{base_url}/api/v1/alarms"))
         .bearer_auth(&token)
         .send()
         .await
         .expect("get alarms");
     assert_eq!(alarms_res.status(), StatusCode::OK);
 
-    assert_get_forbidden(&client, &format!("{base_url}/api/v5/clients"), &token).await;
+    assert_get_forbidden(&client, &format!("{base_url}/api/v1/clients"), &token).await;
 }
 
 /// Prove that unset scopes on an administrator allow generic paths.
@@ -238,7 +238,7 @@ async fn tr_005_login_user_scopes_undefined_allows_generic_paths() {
     .await;
 
     let clients_res = client
-        .get(format!("{base_url}/api/v5/clients"))
+        .get(format!("{base_url}/api/v1/clients"))
         .bearer_auth(&token)
         .send()
         .await
@@ -246,7 +246,7 @@ async fn tr_005_login_user_scopes_undefined_allows_generic_paths() {
     assert_eq!(clients_res.status(), StatusCode::OK);
 
     let alarms_res = client
-        .get(format!("{base_url}/api/v5/alarms"))
+        .get(format!("{base_url}/api/v1/alarms"))
         .bearer_auth(&token)
         .send()
         .await
@@ -269,10 +269,10 @@ async fn tr_005_login_user_scopes_undefined_falls_back() {
     )
     .await;
 
-    assert_get_forbidden(&client, &format!("{base_url}/api/v5/api_key"), &token).await;
+    assert_get_forbidden(&client, &format!("{base_url}/api/v1/api_key"), &token).await;
 
     let clients_res = client
-        .get(format!("{base_url}/api/v5/clients"))
+        .get(format!("{base_url}/api/v1/clients"))
         .bearer_auth(&token)
         .send()
         .await

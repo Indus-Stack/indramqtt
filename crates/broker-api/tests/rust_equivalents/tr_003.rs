@@ -30,7 +30,7 @@ async fn start_server() -> (String, ApiState) {
 /// Log in with the default administrator, clear the password flag, and return a bearer token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -40,7 +40,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -49,7 +49,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -78,7 +78,7 @@ async fn tr_003_viewer_denied_on_admin_routes() {
         "role": "viewer"
     });
     let create_viewer = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&viewer_payload)
         .send()
@@ -92,7 +92,7 @@ async fn tr_003_viewer_denied_on_admin_routes() {
         "role": "viewer"
     });
     let create_other = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&other_payload)
         .send()
@@ -101,7 +101,7 @@ async fn tr_003_viewer_denied_on_admin_routes() {
     assert_eq!(create_other.status(), StatusCode::OK);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({
             "username": "tr003_viewer",
             "password": "Viewer-password-1"
@@ -115,7 +115,7 @@ async fn tr_003_viewer_denied_on_admin_routes() {
 
     for target in ["tr003_other", "tr003_viewer"] {
         let post_mfa = client
-            .post(format!("{base_url}/api/v5/users/{target}/mfa"))
+            .post(format!("{base_url}/api/v1/users/{target}/mfa"))
             .bearer_auth(viewer_token)
             .json(&json!({"mechanism": "totp"}))
             .send()
@@ -126,7 +126,7 @@ async fn tr_003_viewer_denied_on_admin_routes() {
         assert_eq!(err["code"], "FORBIDDEN");
 
         let delete_mfa = client
-            .delete(format!("{base_url}/api/v5/users/{target}/mfa"))
+            .delete(format!("{base_url}/api/v1/users/{target}/mfa"))
             .bearer_auth(viewer_token)
             .send()
             .await
@@ -136,7 +136,7 @@ async fn tr_003_viewer_denied_on_admin_routes() {
         assert_eq!(err["code"], "FORBIDDEN");
 
         let put_user = client
-            .put(format!("{base_url}/api/v5/users/{target}"))
+            .put(format!("{base_url}/api/v1/users/{target}"))
             .bearer_auth(viewer_token)
             .json(&json!({"description": "updated description"}))
             .send()
@@ -147,7 +147,7 @@ async fn tr_003_viewer_denied_on_admin_routes() {
         assert_eq!(err["code"], "FORBIDDEN");
 
         let del_user = client
-            .delete(format!("{base_url}/api/v5/users/{target}"))
+            .delete(format!("{base_url}/api/v1/users/{target}"))
             .bearer_auth(viewer_token)
             .send()
             .await
@@ -169,7 +169,7 @@ async fn tr_003_cancel_lock_with_successful_login() {
 
     for _ in 0..4 {
         let res = client
-            .post(format!("{base_url}/api/v5/login"))
+            .post(format!("{base_url}/api/v1/login"))
             .json(&json!({"username": "admin", "password": "wrong-password"}))
             .send()
             .await
@@ -180,7 +180,7 @@ async fn tr_003_cancel_lock_with_successful_login() {
     }
 
     let success_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -193,7 +193,7 @@ async fn tr_003_cancel_lock_with_successful_login() {
 
     for _ in 0..4 {
         let res = client
-            .post(format!("{base_url}/api/v5/login"))
+            .post(format!("{base_url}/api/v1/login"))
             .json(&json!({"username": "admin", "password": "wrong-password"}))
             .send()
             .await
@@ -215,7 +215,7 @@ async fn tr_003_no_record_for_invalid_username() {
 
     for _ in 0..7 {
         let res = client
-            .post(format!("{base_url}/api/v5/login"))
+            .post(format!("{base_url}/api/v1/login"))
             .json(&json!({"username": "no-such-user", "password": "wrong-password"}))
             .send()
             .await

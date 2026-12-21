@@ -5,7 +5,7 @@ kind = "setting"
 expect = "native-ignored"
 expected = "The broker boots with the deprecated value, and the plaintext listener still serves clients."
 source = "`crates/broker-config/src/schema.rs` marks the setting deprecated and ignored, and `crates/broker-node/src/main.rs` never reads it."
-action = "Connect one plaintext client and read `GET /api/v5/listeners/ssl:default`."
+action = "Connect one plaintext client and read `GET /api/v1/listeners/ssl:default`."
 config = '''
 [listeners.tls]
 native = true
@@ -32,7 +32,7 @@ sock.sendall(connect_bytes("tls-native-1", "docs-tls", "docs-pw-0001"))
 head, ack = packet(sock)
 assert head == 0x20 and ack == b"\x00\x00", (head, ack.hex())
 sock.close()
-status, row = http("GET", "/api/v5/listeners/ssl:default")
+status, row = http("GET", "/api/v1/listeners/ssl:default")
 assert status == 200, (status, row)
 assert row["enable"] is False, row
 print("native-ignored")

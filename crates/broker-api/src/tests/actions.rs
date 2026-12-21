@@ -8,7 +8,7 @@ async fn action_reads_mask_secrets_and_marker_put_keeps_them() {
     let token = server.login_as_admin().await;
     let (status, created) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "mask-action", "type": "console",
                        "parameters": {"password": SECRET, "headers": {"token": SECRET}}}),
             &token,
@@ -16,18 +16,18 @@ async fn action_reads_mask_secrets_and_marker_put_keeps_them() {
         .await;
     assert_eq!(status, 201);
     assert!(!created.to_string().contains(SECRET));
-    let (status, shown) = server.get_auth("/api/v5/actions/mask-action", &token).await;
+    let (status, shown) = server.get_auth("/api/v1/actions/mask-action", &token).await;
     assert_eq!(status, 200);
     assert!(!shown.to_string().contains(SECRET));
     assert_eq!(shown["parameters"]["password"], json!("******"));
-    let (_, listed) = server.get_auth("/api/v5/actions", &token).await;
+    let (_, listed) = server.get_auth("/api/v1/actions", &token).await;
     assert!(!listed.to_string().contains(SECRET));
     let mut put = shown.clone();
     for key in ["status", "node_status", "status_reason"] {
         put.as_object_mut().unwrap().remove(key);
     }
     let (status, answer) = server
-        .put_auth("/api/v5/actions/mask-action", put, &token)
+        .put_auth("/api/v1/actions/mask-action", put, &token)
         .await;
     assert_eq!(status, 200, "{answer}");
     assert!(!answer.to_string().contains(SECRET));
@@ -40,22 +40,22 @@ async fn action_reads_mask_secrets_and_marker_put_keeps_them() {
 async fn removed_action_routes_return_404() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    // W3-02 restores `GET /api/v5/actions`, `POST /api/v5/actions`
-    // and `DELETE /api/v5/actions/:id` on the real action directory,
-    // W3-03 adds `GET`/`PUT /api/v5/actions/:id`, W3-04 adds
-    // `PUT /api/v5/actions/:id/enable/:enable`, W3-05 adds
-    // `GET /api/v5/actions/:id/metrics` plus `PUT .../metrics/reset`,
-    // W3-06 adds `POST /api/v5/actions/:id/:operation`, and W3-08
-    // adds `GET /api/v5/actions_summary`, so no removed action path
+    // W3-02 restores `GET /api/v1/actions`, `POST /api/v1/actions`
+    // and `DELETE /api/v1/actions/:id` on the real action directory,
+    // W3-03 adds `GET`/`PUT /api/v1/actions/:id`, W3-04 adds
+    // `PUT /api/v1/actions/:id/enable/:enable`, W3-05 adds
+    // `GET /api/v1/actions/:id/metrics` plus `PUT .../metrics/reset`,
+    // W3-06 adds `POST /api/v1/actions/:id/:operation`, and W3-08
+    // adds `GET /api/v1/actions_summary`, so no removed action path
     // stays 404 here: the summary reads live on the shared store.
-    // `/api/v5/actions/:id` now exists for GET, PUT and DELETE and
-    // `/api/v5/actions/:id/metrics` for GET, so neither is a removed
-    // route (mirrors the `/api/v5/sources` handling in
+    // `/api/v1/actions/:id` now exists for GET, PUT and DELETE and
+    // `/api/v1/actions/:id/metrics` for GET, so neither is a removed
+    // route (mirrors the `/api/v1/sources` handling in
     // `removed_sources_rulenotest_routes_return_404`).
-    let (status, _) = server.get_auth("/api/v5/actions_summary", &token).await;
+    let (status, _) = server.get_auth("/api/v1/actions_summary", &token).await;
     assert_eq!(
         status, 200,
-        "restored route /api/v5/actions_summary must be live"
+        "restored route /api/v1/actions_summary must be live"
     );
 }
 
@@ -71,19 +71,19 @@ async fn actions_list_create_delete_round_trip() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
     // Empty store returns an empty page, not an error.
-    let (status, body) = server.get_auth("/api/v5/actions", &token).await;
+    let (status, body) = server.get_auth("/api/v1/actions", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     assert_eq!(body.as_array().map(Vec::len), Some(0));
     // Unknown query parameters are ignored.
     let (status, _) = server
-        .get_auth("/api/v5/actions?unknown=param", &token)
+        .get_auth("/api/v1/actions?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
     // Unknown action kind is rejected with the documented shape.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "bad-kind-action", "type": "no_such_kind_xyz"}),
             &token,
         )
@@ -93,7 +93,7 @@ async fn actions_list_create_delete_round_trip() {
     // Create one action.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w3-02-action", "type": "console", "server": "127.0.0.1:1883"}),
             &token,
         )
@@ -102,7 +102,7 @@ async fn actions_list_create_delete_round_trip() {
     assert_eq!(body["id"], json!("w3-02-action"));
     assert_eq!(body["type"], json!("console"));
     // List shows it with paging metadata.
-    let (status, body) = server.get_auth("/api/v5/actions", &token).await;
+    let (status, body) = server.get_auth("/api/v1/actions", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
     let ids: Vec<String> = body
@@ -115,7 +115,7 @@ async fn actions_list_create_delete_round_trip() {
     // Duplicate create is rejected cleanly, never overwritten.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w3-02-action", "type": "console"}),
             &token,
         )
@@ -124,16 +124,16 @@ async fn actions_list_create_delete_round_trip() {
     assert_eq!(body["code"], json!("ALREADY_EXISTS"));
     // Delete hit, then miss.
     let (status, _) = server
-        .delete_auth("/api/v5/actions/w3-02-action", &token)
+        .delete_auth("/api/v1/actions/w3-02-action", &token)
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .delete_auth("/api/v5/actions/w3-02-action", &token)
+        .delete_auth("/api/v1/actions/w3-02-action", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     // Store is empty again.
-    let (status, body) = server.get_auth("/api/v5/actions", &token).await;
+    let (status, body) = server.get_auth("/api/v1/actions", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(0));
 }
@@ -151,7 +151,7 @@ async fn actions_delete_refused_while_rule_references() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "linked-action", "type": "console"}),
             &token,
         )
@@ -159,7 +159,7 @@ async fn actions_delete_refused_while_rule_references() {
     assert_eq!(status, 201);
     let (status, rule_body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "linked-rule",
                 "sql": "SELECT * FROM \"w3/02/linked\"",
@@ -173,16 +173,16 @@ async fn actions_delete_refused_while_rule_references() {
     // delete the created rule id so the reference is really gone.
     let rule_id = rule_body["id"].as_str().expect("rule id").to_string();
     let (status, body) = server
-        .delete_auth("/api/v5/actions/linked-action", &token)
+        .delete_auth("/api/v1/actions/linked-action", &token)
         .await;
     assert_eq!(status, 400, "referenced action delete must be refused");
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/linked-action", &token)
+        .delete_auth("/api/v1/actions/linked-action", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -231,13 +231,13 @@ async fn sb16_action_limit_create_file_and_boot() {
         Arc::new(ConfigRegistry::load_for_boot(&dir).expect("boot loads a list above the cap"));
     let (mut server, _state) = TestServer::start_with_registry(Arc::clone(&boot)).await;
     let token = server.login_as_admin().await;
-    let (status, actions) = server.get_auth("/api/v5/actions", &token).await;
+    let (status, actions) = server.get_auth("/api/v1/actions", &token).await;
     assert_eq!(status, 200);
     assert_eq!(
         actions.as_array().expect("action list").len(),
         broker_config::MAX_ACTIONS + 1
     );
-    let (status, alarms) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, alarms) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     let names: Vec<&str> = alarms["data"]
         .as_array()
@@ -248,24 +248,24 @@ async fn sb16_action_limit_create_file_and_boot() {
     assert!(names.contains(&"action_limit_exceeded"), "{names:?}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "limit-one-more", "type": "console"}),
             &token,
         )
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
-    let (status, actions) = server.get_auth("/api/v5/actions", &token).await;
+    let (status, actions) = server.get_auth("/api/v1/actions", &token).await;
     assert_eq!(status, 200);
     assert_eq!(
         actions.as_array().expect("action list").len(),
         broker_config::MAX_ACTIONS + 1
     );
     let (status, _) = server
-        .delete_auth("/api/v5/actions/limit-action-0000", &token)
+        .delete_auth("/api/v1/actions/limit-action-0000", &token)
         .await;
     assert_eq!(status, 204);
-    let (status, alarms) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, alarms) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     let names: Vec<&str> = alarms["data"]
         .as_array()
@@ -288,7 +288,7 @@ async fn sb16_action_delete_reports_rules_and_summary_lists_links() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "sb16-linked", "type": "console"}),
             &token,
         )
@@ -296,7 +296,7 @@ async fn sb16_action_delete_reports_rules_and_summary_lists_links() {
     assert_eq!(status, 201);
     let (status, first) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "sb16-rule-one",
                 "sql": "SELECT * FROM \"sb16/linked\"",
@@ -309,7 +309,7 @@ async fn sb16_action_delete_reports_rules_and_summary_lists_links() {
     let first_id = first["id"].as_str().expect("rule id").to_string();
     let (status, second) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "sb16-rule-two",
                 "sql": "SELECT * FROM \"sb16/linked\"",
@@ -321,7 +321,7 @@ async fn sb16_action_delete_reports_rules_and_summary_lists_links() {
     assert_eq!(status, 201);
     let second_id = second["id"].as_str().expect("rule id").to_string();
     let (status, body) = server
-        .delete_auth("/api/v5/actions/sb16-linked", &token)
+        .delete_auth("/api/v1/actions/sb16-linked", &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -330,7 +330,7 @@ async fn sb16_action_delete_reports_rules_and_summary_lists_links() {
     let ids: Vec<&str> = rules.iter().filter_map(|row| row.as_str()).collect();
     assert!(ids.contains(&first_id.as_str()), "{ids:?}");
     assert!(ids.contains(&second_id.as_str()), "{ids:?}");
-    let (status, summary) = server.get_auth("/api/v5/actions_summary", &token).await;
+    let (status, summary) = server.get_auth("/api/v1/actions_summary", &token).await;
     assert_eq!(status, 200);
     let row = summary
         .as_array()
@@ -346,15 +346,15 @@ async fn sb16_action_delete_reports_rules_and_summary_lists_links() {
     let linked = row["rules"].as_array().expect("summary rules");
     assert_eq!(linked.len(), 2);
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{first_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{first_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{second_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{second_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/sb16-linked", &token)
+        .delete_auth("/api/v1/actions/sb16-linked", &token)
         .await;
     assert_eq!(status, 204);
     server.task.abort();
@@ -404,7 +404,7 @@ async fn sb16_action_metrics_report_n_publishes_and_reset() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "sb16-metrics", "type": "console"}),
             &token,
         )
@@ -416,7 +416,7 @@ async fn sb16_action_metrics_report_n_publishes_and_reset() {
     );
     let (status, rule_body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "sb16-metrics-rule",
                 "sql": "SELECT * FROM \"sb16/metrics\"",
@@ -442,7 +442,7 @@ async fn sb16_action_metrics_report_n_publishes_and_reset() {
             .await;
     }
     let (status, body) = server
-        .get_auth("/api/v5/actions/sb16-metrics/metrics", &token)
+        .get_auth("/api/v1/actions/sb16-metrics/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["total"], json!(3));
@@ -452,24 +452,24 @@ async fn sb16_action_metrics_report_n_publishes_and_reset() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/actions/sb16-metrics/metrics/reset",
+            "/api/v1/actions/sb16-metrics/metrics/reset",
             Some(json!({})),
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/actions/sb16-metrics/metrics", &token)
+        .get_auth("/api/v1/actions/sb16-metrics/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["total"], json!(0));
     assert_eq!(body["metrics"]["matched"], json!(0));
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/sb16-metrics", &token)
+        .delete_auth("/api/v1/actions/sb16-metrics", &token)
         .await;
     assert_eq!(status, 204);
     server.task.abort();
@@ -489,14 +489,14 @@ async fn actions_single_read_and_replace_round_trip() {
     let token = server.login_as_admin().await;
     // Unknown read is 404 with the documented shape, not empty.
     let (status, body) = server
-        .get_auth("/api/v5/actions/no-such-action", &token)
+        .get_auth("/api/v1/actions/no-such-action", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     // Create one action via the W3-02 route.
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w3-03-action", "type": "console", "server": "127.0.0.1:1883"}),
             &token,
         )
@@ -504,7 +504,7 @@ async fn actions_single_read_and_replace_round_trip() {
     assert_eq!(status, 201);
     // Read hit carries the documented fields.
     let (status, body) = server
-        .get_auth("/api/v5/actions/w3-03-action", &token)
+        .get_auth("/api/v1/actions/w3-03-action", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["id"], json!("w3-03-action"));
@@ -512,13 +512,13 @@ async fn actions_single_read_and_replace_round_trip() {
     assert_eq!(body["server"], json!("127.0.0.1:1883"));
     // Unknown query parameters are ignored on the single read.
     let (status, _) = server
-        .get_auth("/api/v5/actions/w3-03-action?unknown=param", &token)
+        .get_auth("/api/v1/actions/w3-03-action?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
     // Replace the stored config with the same validation as create.
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/w3-03-action",
+            "/api/v1/actions/w3-03-action",
             json!({"type": "console", "topic": "events-updated", "enable": false}),
             &token,
         )
@@ -529,7 +529,7 @@ async fn actions_single_read_and_replace_round_trip() {
     assert_eq!(body["enable"], json!(false));
     // Read again sees the new values.
     let (status, body) = server
-        .get_auth("/api/v5/actions/w3-03-action", &token)
+        .get_auth("/api/v1/actions/w3-03-action", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["type"], json!("console"));
@@ -537,7 +537,7 @@ async fn actions_single_read_and_replace_round_trip() {
     // Update of an unknown id is 404 and creates nothing.
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/no-such-action",
+            "/api/v1/actions/no-such-action",
             json!({"type": "console"}),
             &token,
         )
@@ -545,14 +545,14 @@ async fn actions_single_read_and_replace_round_trip() {
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     let (status, _) = server
-        .get_auth("/api/v5/actions/no-such-action", &token)
+        .get_auth("/api/v1/actions/no-such-action", &token)
         .await;
     assert_eq!(status, 404);
     // Unknown kind and malformed bodies are rejected, leaving the
     // stored entry untouched.
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/w3-03-action",
+            "/api/v1/actions/w3-03-action",
             json!({"type": "no_such_kind_xyz"}),
             &token,
         )
@@ -561,7 +561,7 @@ async fn actions_single_read_and_replace_round_trip() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/w3-03-action",
+            "/api/v1/actions/w3-03-action",
             json!({"server": "127.0.0.1:1883"}),
             &token,
         )
@@ -569,14 +569,14 @@ async fn actions_single_read_and_replace_round_trip() {
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, body) = server
-        .get_auth("/api/v5/actions/w3-03-action", &token)
+        .get_auth("/api/v1/actions/w3-03-action", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["type"], json!("console"));
     // Mismatched body id is rejected instead of renaming.
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/w3-03-action",
+            "/api/v1/actions/w3-03-action",
             json!({"id": "other-action", "type": "console"}),
             &token,
         )
@@ -643,7 +643,7 @@ async fn actions_enable_flag_round_trip_and_dispatch_skip() {
     let (status, body) = server
         .send(
             "PUT",
-            "/api/v5/actions/no-such-action/enable/false",
+            "/api/v1/actions/no-such-action/enable/false",
             None,
             Some(&token),
         )
@@ -653,7 +653,7 @@ async fn actions_enable_flag_round_trip_and_dispatch_skip() {
     // Create one action via the W3-02 route (defaults to enabled).
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w3-04-action", "type": "console", "server": "127.0.0.1:1883"}),
             &token,
         )
@@ -666,7 +666,7 @@ async fn actions_enable_flag_round_trip_and_dispatch_skip() {
         let (status, body) = server
             .send(
                 "PUT",
-                &format!("/api/v5/actions/w3-04-action/enable/{bad}"),
+                &format!("/api/v1/actions/w3-04-action/enable/{bad}"),
                 None,
                 Some(&token),
             )
@@ -678,14 +678,14 @@ async fn actions_enable_flag_round_trip_and_dispatch_skip() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/actions/w3-04-action/enable/false",
+            "/api/v1/actions/w3-04-action/enable/false",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/actions/w3-04-action", &token)
+        .get_auth("/api/v1/actions/w3-04-action", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(false));
@@ -693,14 +693,14 @@ async fn actions_enable_flag_round_trip_and_dispatch_skip() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/actions/w3-04-action/enable/true",
+            "/api/v1/actions/w3-04-action/enable/true",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/actions/w3-04-action", &token)
+        .get_auth("/api/v1/actions/w3-04-action", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
@@ -719,7 +719,7 @@ async fn actions_enable_flag_round_trip_and_dispatch_skip() {
     );
     let (status, rule_body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "w3-04-rule",
                 "sql": "SELECT * FROM \"w3/04/enable\"",
@@ -752,7 +752,7 @@ async fn actions_enable_flag_round_trip_and_dispatch_skip() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/actions/w3-04-action/enable/false",
+            "/api/v1/actions/w3-04-action/enable/false",
             None,
             Some(&token),
         )
@@ -776,7 +776,7 @@ async fn actions_enable_flag_round_trip_and_dispatch_skip() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/actions/w3-04-action/enable/true",
+            "/api/v1/actions/w3-04-action/enable/true",
             None,
             Some(&token),
         )
@@ -798,11 +798,11 @@ async fn actions_enable_flag_round_trip_and_dispatch_skip() {
     );
     // Cleanup: rule then action (the rule holds the reference).
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/w3-04-action", &token)
+        .delete_auth("/api/v1/actions/w3-04-action", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -867,7 +867,7 @@ async fn action_operation_start_stop_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            "/api/v5/actions/no-such-action/start",
+            "/api/v1/actions/no-such-action/start",
             None,
             Some(&token),
         )
@@ -877,7 +877,7 @@ async fn action_operation_start_stop_round_trip() {
     // Create one action via the W3-02 route (defaults to enabled).
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w3-06-action", "type": "console", "server": "127.0.0.1:1883"}),
             &token,
         )
@@ -888,7 +888,7 @@ async fn action_operation_start_stop_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            "/api/v5/actions/w3-06-action/frobnicate",
+            "/api/v1/actions/w3-06-action/frobnicate",
             None,
             Some(&token),
         )
@@ -896,7 +896,7 @@ async fn action_operation_start_stop_round_trip() {
     assert_eq!(status, 400, "unknown operation must be rejected");
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, body) = server
-        .get_auth("/api/v5/actions/w3-06-action", &token)
+        .get_auth("/api/v1/actions/w3-06-action", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
@@ -904,14 +904,14 @@ async fn action_operation_start_stop_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/actions/w3-06-action/stop",
+            "/api/v1/actions/w3-06-action/stop",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/actions/w3-06-action", &token)
+        .get_auth("/api/v1/actions/w3-06-action", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(false));
@@ -919,14 +919,14 @@ async fn action_operation_start_stop_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/actions/w3-06-action/start",
+            "/api/v1/actions/w3-06-action/start",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/actions/w3-06-action", &token)
+        .get_auth("/api/v1/actions/w3-06-action", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
@@ -945,7 +945,7 @@ async fn action_operation_start_stop_round_trip() {
     );
     let (status, rule_body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "w3-06-rule",
                 "sql": "SELECT * FROM \"w3/06/operation\"",
@@ -978,7 +978,7 @@ async fn action_operation_start_stop_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/actions/w3-06-action/stop",
+            "/api/v1/actions/w3-06-action/stop",
             None,
             Some(&token),
         )
@@ -1002,7 +1002,7 @@ async fn action_operation_start_stop_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/actions/w3-06-action/start",
+            "/api/v1/actions/w3-06-action/start",
             None,
             Some(&token),
         )
@@ -1024,11 +1024,11 @@ async fn action_operation_start_stop_round_trip() {
     );
     // Cleanup: rule then action (the rule holds the reference).
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/w3-06-action", &token)
+        .delete_auth("/api/v1/actions/w3-06-action", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1069,7 +1069,7 @@ async fn action_start_keeps_the_connector_stop() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "sr01-conn", "type": "webhook",
                        "url": "http://1.2.3.4:9"}),
             &token,
@@ -1078,7 +1078,7 @@ async fn action_start_keeps_the_connector_stop() {
     assert_eq!(status, 201, "connector create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "sr01-act", "type": "console", "server": "1.2.3.4:1883",
                        "connector": "sr01-conn"}),
             &token,
@@ -1094,7 +1094,7 @@ async fn action_start_keeps_the_connector_stop() {
     );
     let (status, rule_body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "sr01-act-rule",
                 "sql": "SELECT * FROM \"sr01/action\"",
@@ -1107,7 +1107,7 @@ async fn action_start_keeps_the_connector_stop() {
     let rule_id = rule_body["id"].as_str().expect("rule id").to_string();
     let publish = |payload: &'static str| json!({"topic": "sr01/action", "payload": payload, "qos": 0, "retain": false});
     let (status, body) = server
-        .post_auth("/api/v5/publish", publish("first"), &token)
+        .post_auth("/api/v1/publish", publish("first"), &token)
         .await;
     assert_eq!(status, 202, "first publish: {body}");
     assert_eq!(
@@ -1121,18 +1121,18 @@ async fn action_start_keeps_the_connector_stop() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/connectors/sr01-conn/stop",
+            "/api/v1/connectors/sr01-conn/stop",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .send("POST", "/api/v5/actions/sr01-act/start", None, Some(&token))
+        .send("POST", "/api/v1/actions/sr01-act/start", None, Some(&token))
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .post_auth("/api/v5/publish", publish("stopped"), &token)
+        .post_auth("/api/v1/publish", publish("stopped"), &token)
         .await;
     assert_eq!(status, 202, "publish while stopped: {body}");
     assert_eq!(
@@ -1145,14 +1145,14 @@ async fn action_start_keeps_the_connector_stop() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/connectors/sr01-conn/start",
+            "/api/v1/connectors/sr01-conn/start",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .post_auth("/api/v5/publish", publish("resumed"), &token)
+        .post_auth("/api/v1/publish", publish("resumed"), &token)
         .await;
     assert_eq!(status, 202, "publish after connector start: {body}");
     assert_eq!(
@@ -1162,13 +1162,13 @@ async fn action_start_keeps_the_connector_stop() {
     );
 
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
-    let (status, _) = server.delete_auth("/api/v5/actions/sr01-act", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/actions/sr01-act", &token).await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/sr01-conn", &token)
+        .delete_auth("/api/v1/connectors/sr01-conn", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1236,7 +1236,7 @@ async fn node_action_operation_round_trip() {
     // even when the id and operation are also unknown (node scope is
     // checked first, fail closed).
     for unknown in ["no-such-node-xyz", ""] {
-        let path = format!("/api/v5/nodes/{unknown}/actions/no-such-action/start");
+        let path = format!("/api/v1/nodes/{unknown}/actions/no-such-action/start");
         let (status, body) = server.send("POST", &path, None, Some(&token)).await;
         assert_eq!(status, 404, "unknown node {unknown:?} must be 404");
         assert_eq!(body["code"], serde_json::json!("NOT_FOUND"));
@@ -1250,7 +1250,7 @@ async fn node_action_operation_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{local}/actions/no-such-action/start"),
+            &format!("/api/v1/nodes/{local}/actions/no-such-action/start"),
             None,
             Some(&token),
         )
@@ -1261,7 +1261,7 @@ async fn node_action_operation_round_trip() {
     // Create one action via the W3-02 route (defaults to enabled).
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w3-09-action", "type": "console", "server": "127.0.0.1:1883"}),
             &token,
         )
@@ -1272,7 +1272,7 @@ async fn node_action_operation_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{local}/actions/w3-09-action/frobnicate"),
+            &format!("/api/v1/nodes/{local}/actions/w3-09-action/frobnicate"),
             None,
             Some(&token),
         )
@@ -1281,7 +1281,7 @@ async fn node_action_operation_round_trip() {
     assert_eq!(body["code"], serde_json::json!("BAD_REQUEST"));
     assert!(!body.to_string().is_empty());
     let (status, body) = server
-        .get_auth("/api/v5/actions/w3-09-action", &token)
+        .get_auth("/api/v1/actions/w3-09-action", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
@@ -1291,7 +1291,7 @@ async fn node_action_operation_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{local}/actions/w3-09-action/stop"),
+            &format!("/api/v1/nodes/{local}/actions/w3-09-action/stop"),
             None,
             Some(&token),
         )
@@ -1300,7 +1300,7 @@ async fn node_action_operation_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{legacy}/actions/w3-09-action/start"),
+            &format!("/api/v1/nodes/{legacy}/actions/w3-09-action/start"),
             None,
             Some(&token),
         )
@@ -1321,7 +1321,7 @@ async fn node_action_operation_round_trip() {
     );
     let (status, rule_body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "w3-09-rule",
                 "sql": "SELECT * FROM \"w3/09/operation\"",
@@ -1354,7 +1354,7 @@ async fn node_action_operation_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{local}/actions/w3-09-action/stop"),
+            &format!("/api/v1/nodes/{local}/actions/w3-09-action/stop"),
             None,
             Some(&token),
         )
@@ -1378,7 +1378,7 @@ async fn node_action_operation_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{local}/actions/w3-09-action/start"),
+            &format!("/api/v1/nodes/{local}/actions/w3-09-action/start"),
             None,
             Some(&token),
         )
@@ -1400,11 +1400,11 @@ async fn node_action_operation_round_trip() {
     );
     // Cleanup: rule then action (the rule holds the reference).
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/w3-09-action", &token)
+        .delete_auth("/api/v1/actions/w3-09-action", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1423,13 +1423,13 @@ async fn actions_summary_tracks_create_delete() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
     // Empty store returns zeroes, not an error.
-    let (status, body) = server.get_auth("/api/v5/actions_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/actions_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     // Two actions of different states: one enabled, one disabled.
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "sum-act-a", "type": "console", "server": "127.0.0.1:1883"}),
             &token,
         )
@@ -1437,7 +1437,7 @@ async fn actions_summary_tracks_create_delete() {
     assert_eq!(status, 201);
     let (status, _) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"name": "sum-act-b", "type": "console", "server": "127.0.0.1:1883", "enable": false}),
                 &token,
             )
@@ -1446,7 +1446,7 @@ async fn actions_summary_tracks_create_delete() {
     // Counts match the live snapshot; unknown query parameters are
     // ignored.
     let (status, body) = server
-        .get_auth("/api/v5/actions_summary?unknown=param", &token)
+        .get_auth("/api/v1/actions_summary?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
     let rows = body.as_array().expect("summary is a list");
@@ -1464,14 +1464,14 @@ async fn actions_summary_tracks_create_delete() {
         .all(|r| r["name"].is_string() && r["type"].is_string()));
     // Delete both; the summary returns to zeroes.
     let (status, _) = server
-        .delete_auth("/api/v5/actions/sum-act-a", &token)
+        .delete_auth("/api/v1/actions/sum-act-a", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/sum-act-b", &token)
+        .delete_auth("/api/v1/actions/sum-act-b", &token)
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/actions_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/actions_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
 }
@@ -1526,14 +1526,14 @@ async fn action_metrics_move_on_real_fire_and_reset_zeroes() {
     let token = server.login_as_admin().await;
     // Unknown ids miss with the documented shape, not an empty body.
     let (status, body) = server
-        .get_auth("/api/v5/actions/no-such-action/metrics", &token)
+        .get_auth("/api/v1/actions/no-such-action/metrics", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     let (status, body) = server
         .send(
             "PUT",
-            "/api/v5/actions/no-such-action/metrics/reset",
+            "/api/v1/actions/no-such-action/metrics/reset",
             Some(json!({})),
             Some(&token),
         )
@@ -1543,14 +1543,14 @@ async fn action_metrics_move_on_real_fire_and_reset_zeroes() {
     // Create one action via the W3-02 route; metrics start at zero.
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w3-05-action", "type": "console", "server": "127.0.0.1:1883"}),
             &token,
         )
         .await;
     assert_eq!(status, 201);
     let (status, body) = server
-        .get_auth("/api/v5/actions/w3-05-action/metrics", &token)
+        .get_auth("/api/v1/actions/w3-05-action/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["id"], json!("w3-05-action"));
@@ -1559,7 +1559,7 @@ async fn action_metrics_move_on_real_fire_and_reset_zeroes() {
     assert_eq!(body["metrics"]["failed"], json!(0));
     // Unknown query parameters are ignored on both routes.
     let (status, _) = server
-        .get_auth("/api/v5/actions/w3-05-action/metrics?unknown=param", &token)
+        .get_auth("/api/v1/actions/w3-05-action/metrics?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
     // Bind a rule to the action id and fire it through a real publish.
@@ -1574,7 +1574,7 @@ async fn action_metrics_move_on_real_fire_and_reset_zeroes() {
     );
     let (status, rule_body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "w3-05-rule",
                 "sql": "SELECT * FROM \"w3/05/fire\"",
@@ -1600,7 +1600,7 @@ async fn action_metrics_move_on_real_fire_and_reset_zeroes() {
         .await;
     // Counters moved only through the real fire, never constants.
     let (status, body) = server
-        .get_auth("/api/v5/actions/w3-05-action/metrics", &token)
+        .get_auth("/api/v1/actions/w3-05-action/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["total"], json!(1));
@@ -1610,14 +1610,14 @@ async fn action_metrics_move_on_real_fire_and_reset_zeroes() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/actions/w3-05-action/metrics/reset",
+            "/api/v1/actions/w3-05-action/metrics/reset",
             Some(json!({})),
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/actions/w3-05-action/metrics", &token)
+        .get_auth("/api/v1/actions/w3-05-action/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["total"], json!(0));
@@ -1625,11 +1625,11 @@ async fn action_metrics_move_on_real_fire_and_reset_zeroes() {
     assert_eq!(body["metrics"]["failed"], json!(0));
     // Cleanup: rule then action (the rule holds the reference).
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/w3-05-action", &token)
+        .delete_auth("/api/v1/actions/w3-05-action", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1642,7 +1642,7 @@ async fn action_types_lists_documented_names() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
 
-    let (status, body) = server.get_auth("/api/v5/action_types", &token).await;
+    let (status, body) = server.get_auth("/api/v1/action_types", &token).await;
     assert_eq!(status, 200);
     let names = body.as_array().expect("type list is an array");
     assert!(!names.is_empty(), "type list must not be empty");
@@ -1695,7 +1695,7 @@ async fn action_types_lists_documented_names() {
     }
 
     let (status, again) = server
-        .get_auth("/api/v5/action_types?unknown=param", &token)
+        .get_auth("/api/v1/action_types?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(again, body);
@@ -1713,7 +1713,7 @@ async fn ap05_http_action_typed_round_trip() {
     // Its dead HTTP port keeps the action health disconnected.
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "ap05-up", "type": "webhook", "url": "http://1.2.3.4:9"}),
             &token,
         )
@@ -1728,7 +1728,7 @@ async fn ap05_http_action_typed_round_trip() {
         "resource_opts": {},
     });
     let (status, created) = server
-        .post_auth("/api/v5/actions", body.clone(), &token)
+        .post_auth("/api/v1/actions", body.clone(), &token)
         .await;
     assert_eq!(status, 201);
     assert_eq!(created["type"], json!("webhook"));
@@ -1739,18 +1739,18 @@ async fn ap05_http_action_typed_round_trip() {
     assert_eq!(created["status"], json!("disconnected"));
     assert!(created["node_status"].is_array());
     for path in [
-        "/api/v5/actions/ap05-web",
-        "/api/v5/actions/webhook:ap05-web",
+        "/api/v1/actions/ap05-web",
+        "/api/v1/actions/webhook:ap05-web",
     ] {
         let (status, read) = server.get_auth(path, &token).await;
         assert_eq!(status, 200, "read through {path}");
         assert_eq!(read, created, "same shape through {path}");
     }
-    let (status, _) = server.post_auth("/api/v5/actions", body, &token).await;
+    let (status, _) = server.post_auth("/api/v1/actions", body, &token).await;
     assert_eq!(status, 400);
     let (status, bad) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "no_such_kind_xyz", "name": "ap05-bad"}),
             &token,
         )
@@ -1758,13 +1758,13 @@ async fn ap05_http_action_typed_round_trip() {
     assert_eq!(status, 400);
     assert_eq!(bad["code"], json!("ALREADY_EXISTS"));
     let (status, missing) = server
-        .get_auth("/api/v5/actions/webhook:no-such", &token)
+        .get_auth("/api/v1/actions/webhook:no-such", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(missing["code"], json!("NOT_FOUND"));
     let (status, updated) = server
         .put_auth(
-            "/api/v5/actions/webhook:ap05-web",
+            "/api/v1/actions/webhook:ap05-web",
             json!({
                 "type": "webhook",
                 "name": "ap05-web",
@@ -1779,7 +1779,7 @@ async fn ap05_http_action_typed_round_trip() {
     assert_eq!(updated["enable"], json!(false));
     assert_eq!(updated["parameters"]["path"], json!("/hook2"));
     assert_eq!(updated["status"], json!("disconnected"));
-    let (status, _) = server.delete_auth("/api/v5/actions/ap05-web", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/actions/ap05-web", &token).await;
     assert_eq!(status, 204);
 }
 
@@ -1799,7 +1799,7 @@ async fn ap05_mqtt_kafka_actions_typed_round_trip() {
     ] {
         let (status, body) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"name": name, "type": kind, "parameters": {"topic": "out/ap05"}}),
                 &token,
             )
@@ -1814,13 +1814,13 @@ async fn ap05_mqtt_kafka_actions_typed_round_trip() {
             "{kind} refusal names the kind: {body}"
         );
         let (status, _) = server
-            .get_auth(&format!("/api/v5/actions/{name}"), &token)
+            .get_auth(&format!("/api/v1/actions/{name}"), &token)
             .await;
         assert_eq!(status, 404, "{kind} action stores nothing");
     }
     let (status, created) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "console", "name": "ap05-console",
                        "parameters": {"topic": "out/ap05"}}),
             &token,
@@ -1829,7 +1829,7 @@ async fn ap05_mqtt_kafka_actions_typed_round_trip() {
     assert_eq!(status, 201);
     assert_eq!(created["parameters"]["topic"], json!("out/ap05"));
     let (status, _) = server
-        .delete_auth("/api/v5/actions/ap05-console", &token)
+        .delete_auth("/api/v1/actions/ap05-console", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1884,7 +1884,7 @@ async fn ap05_typed_action_fires_through_the_rule_path() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "type": "webhook",
                 "name": "ap05-fire",
@@ -1904,7 +1904,7 @@ async fn ap05_typed_action_fires_through_the_rule_path() {
     );
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "ap05-rule",
                 "name": "ap05-rule",
@@ -1923,10 +1923,10 @@ async fn ap05_typed_action_fires_through_the_rule_path() {
         .dispatch_ingress(&topic, &payload, broker_protocol::QoS::AtMostOnce, &broker)
         .await;
     assert_eq!(counter.hits.load(AtomicOrdering::Relaxed), 1);
-    let (status, _) = server.delete_auth("/api/v5/rules/ap05-rule", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/rules/ap05-rule", &token).await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/ap05-fire", &token)
+        .delete_auth("/api/v1/actions/ap05-fire", &token)
         .await;
     assert_eq!(status, 204);
 }

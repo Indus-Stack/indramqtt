@@ -123,4 +123,4 @@ denied
 
 ## Next steps
 
-Open the dashboard in [Console](./console.md). It shows the broker in a browser.
+Check the management API and open the standalone Console in [Console](./console.md).

@@ -57,22 +57,22 @@ async fn tr_034_list_pagination_first_cursor() {
 
     for ns in ["tr-034-ns-a", "tr-034-ns-b", "tr-034-ns-c"] {
         let res = client
-            .post(format!("{base_url}/api/v5/mt/ns/{ns}"))
+            .post(format!("{base_url}/api/v1/mt/ns/{ns}"))
             .bearer_auth(&token)
             .send()
             .await
-            .expect("send POST /api/v5/mt/ns");
+            .expect("send POST /api/v1/mt/ns");
         assert_eq!(res.status(), StatusCode::NO_CONTENT);
     }
 
     let res = client
         .get(format!(
-            "{base_url}/api/v5/mt/managed_ns_list?first_ns=tr-034-ns-b"
+            "{base_url}/api/v1/mt/managed_ns_list?first_ns=tr-034-ns-b"
         ))
         .bearer_auth(&token)
         .send()
         .await
-        .expect("send GET /api/v5/mt/managed_ns_list");
+        .expect("send GET /api/v1/mt/managed_ns_list");
 
     assert_eq!(res.status(), StatusCode::OK);
     let body: Value = res.json().await.expect("parse managed_ns_list response");
@@ -88,20 +88,20 @@ async fn tr_034_list_pagination_link_header() {
 
     for ns in ["tr-034-page-a", "tr-034-page-b"] {
         let res = client
-            .post(format!("{base_url}/api/v5/mt/ns/{ns}"))
+            .post(format!("{base_url}/api/v1/mt/ns/{ns}"))
             .bearer_auth(&token)
             .send()
             .await
-            .expect("send POST /api/v5/mt/ns");
+            .expect("send POST /api/v1/mt/ns");
         assert_eq!(res.status(), StatusCode::NO_CONTENT);
     }
 
     let res = client
-        .get(format!("{base_url}/api/v5/mt/managed_ns_list?limit=1"))
+        .get(format!("{base_url}/api/v1/mt/managed_ns_list?limit=1"))
         .bearer_auth(&token)
         .send()
         .await
-        .expect("send GET /api/v5/mt/managed_ns_list");
+        .expect("send GET /api/v1/mt/managed_ns_list");
 
     assert_eq!(res.status(), StatusCode::OK);
     let link = res
@@ -112,7 +112,7 @@ async fn tr_034_list_pagination_link_header() {
         .expect("Link header must be valid ASCII");
     assert_eq!(
         link,
-        "</api/v5/mt/managed_ns_list?last_ns=tr-034-page-a&limit=1>; rel=\"next\""
+        "</api/v1/mt/managed_ns_list?last_ns=tr-034-page-a&limit=1>; rel=\"next\""
     );
     let body: Value = res.json().await.expect("parse managed_ns_list response");
     assert_eq!(body, json!(["tr-034-page-a"]));
@@ -126,11 +126,11 @@ async fn tr_034_managed_ns_list_details_includes_config() {
     let client = http_client();
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/mt/ns/tr-034-details-ns"))
+        .post(format!("{base_url}/api/v1/mt/ns/tr-034-details-ns"))
         .bearer_auth(&token)
         .send()
         .await
-        .expect("send POST /api/v5/mt/ns");
+        .expect("send POST /api/v1/mt/ns");
     assert_eq!(create_res.status(), StatusCode::NO_CONTENT);
 
     let stored_config = json!({
@@ -139,20 +139,20 @@ async fn tr_034_managed_ns_list_details_includes_config() {
         }
     });
     let put_res = client
-        .put(format!("{base_url}/api/v5/mt/ns/tr-034-details-ns/config"))
+        .put(format!("{base_url}/api/v1/mt/ns/tr-034-details-ns/config"))
         .bearer_auth(&token)
         .json(&stored_config)
         .send()
         .await
-        .expect("send PUT /api/v5/mt/ns/tr-034-details-ns/config");
+        .expect("send PUT /api/v1/mt/ns/tr-034-details-ns/config");
     assert_eq!(put_res.status(), StatusCode::OK);
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/mt/managed_ns_list_details"))
+        .get(format!("{base_url}/api/v1/mt/managed_ns_list_details"))
         .bearer_auth(&token)
         .send()
         .await
-        .expect("send GET /api/v5/mt/managed_ns_list_details");
+        .expect("send GET /api/v1/mt/managed_ns_list_details");
     assert_eq!(list_res.status(), StatusCode::OK);
 
     let items: Vec<Value> = list_res
@@ -175,11 +175,11 @@ async fn tr_034_managed_ns_name_validation() {
     let client = http_client();
 
     let res = client
-        .post(format!("{base_url}/api/v5/mt/ns/bad%0Ans"))
+        .post(format!("{base_url}/api/v1/mt/ns/bad%0Ans"))
         .bearer_auth(&token)
         .send()
         .await
-        .expect("send POST /api/v5/mt/ns with control char");
+        .expect("send POST /api/v1/mt/ns with control char");
 
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     let body: Value = res.json().await.expect("parse error response");
@@ -195,11 +195,11 @@ async fn tr_034_reserved_namespaces() {
 
     for reserved in ["global", "undefined", "null", "none"] {
         let res = client
-            .post(format!("{base_url}/api/v5/mt/ns/{reserved}"))
+            .post(format!("{base_url}/api/v1/mt/ns/{reserved}"))
             .bearer_auth(&token)
             .send()
             .await
-            .expect("send POST /api/v5/mt/ns with reserved name");
+            .expect("send POST /api/v1/mt/ns with reserved name");
 
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         let body: Value = res.json().await.expect("parse error response");

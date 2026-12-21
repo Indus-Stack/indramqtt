@@ -227,7 +227,7 @@ async fn assert_create_err(broker: &TestBroker, id: &str, cfg: Value, expect: &s
     let (s, b) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": id, "kind": "mssql", "config": cfg}),
         )
         .await;
@@ -784,10 +784,10 @@ async fn mssql_duplicate_through_broker() {
         "name": "ce2-mssql-dup", "type": "mssql", "server": "127.0.0.1:1433",
         "database": "qual", "username": "sa"
     });
-    post_v5_201(&broker, "/api/v5/connectors", body.clone()).await;
+    post_v5_201(&broker, "/api/v1/connectors", body.clone()).await;
 
     let (s2, a2) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", body)
         .await;
     assert_eq!(s2, 400, "duplicate connector create answers 400: {a2}");
     assert_eq!(
@@ -838,16 +838,16 @@ async fn mssql_persist_across_restart_through_broker() {
         "name": "ce2-mssql-restart", "type": "mssql", "server": server,
         "database": env.database, "username": env.user, "password": env.password
     });
-    post_v5_201(&broker, "/api/v5/connectors", conn).await;
+    post_v5_201(&broker, "/api/v1/connectors", conn).await;
 
     let sql = format!(
         "INSERT INTO {table} ([event_time],[topic],[client_id],[qos],[payload]) VALUES ($1, $2, $3, $4, $5)"
     );
     let act = json!({"name": "ce2-mssql-restart-act", "type": "mssql", "connector": "ce2-mssql-restart", "parameters": {"sql": sql}});
-    post_v5_201(&broker, "/api/v5/actions", act).await;
+    post_v5_201(&broker, "/api/v1/actions", act).await;
 
     let rule = json!({"id": "ce2-mssql-restart-rule", "name": "ce2-mssql-restart-rule", "sql": "SELECT * FROM \"ce2/mssql/restart\"", "actions": ["ce2-mssql-restart-act"]});
-    post_v5_201(&broker, "/api/v5/rules", rule).await;
+    post_v5_201(&broker, "/api/v1/rules", rule).await;
 
     let pl1 = json!({"client_id": "rst-1", "seq": 1}).to_string();
     broker

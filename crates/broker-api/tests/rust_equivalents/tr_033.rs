@@ -66,23 +66,23 @@ async fn tr_033_bulk_import_configs_max_configs() {
         .collect();
 
     let res = client
-        .post(format!("{base_url}/api/v5/mt/bulk_import_configs"))
+        .post(format!("{base_url}/api/v1/mt/bulk_import_configs"))
         .bearer_auth(&token)
         .json(&entries)
         .send()
         .await
-        .expect("send POST /api/v5/mt/bulk_import_configs");
+        .expect("send POST /api/v1/mt/bulk_import_configs");
 
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     let body: Value = res.json().await.expect("parse error response");
     assert_eq!(body["code"], json!("BAD_REQUEST"));
 
     let check_res = client
-        .get(format!("{base_url}/api/v5/mt/ns/tr-033-max-0/config"))
+        .get(format!("{base_url}/api/v1/mt/ns/tr-033-max-0/config"))
         .bearer_auth(&token)
         .send()
         .await
-        .expect("send GET /api/v5/mt/ns/tr-033-max-0/config");
+        .expect("send GET /api/v1/mt/ns/tr-033-max-0/config");
 
     assert_eq!(check_res.status(), StatusCode::NOT_FOUND);
 }
@@ -108,12 +108,12 @@ async fn tr_033_bulk_import_configs_ns_name_validation() {
         ]);
 
         let res = client
-            .post(format!("{base_url}/api/v5/mt/bulk_import_configs"))
+            .post(format!("{base_url}/api/v1/mt/bulk_import_configs"))
             .bearer_auth(&token)
             .json(&entries)
             .send()
             .await
-            .expect("send POST /api/v5/mt/bulk_import_configs");
+            .expect("send POST /api/v1/mt/bulk_import_configs");
 
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         let body: Value = res.json().await.expect("parse error response");
@@ -121,11 +121,11 @@ async fn tr_033_bulk_import_configs_ns_name_validation() {
     }
 
     let check_res = client
-        .get(format!("{base_url}/api/v5/mt/ns/tr-033-valid-ns/config"))
+        .get(format!("{base_url}/api/v1/mt/ns/tr-033-valid-ns/config"))
         .bearer_auth(&token)
         .send()
         .await
-        .expect("send GET /api/v5/mt/ns/tr-033-valid-ns/config");
+        .expect("send GET /api/v1/mt/ns/tr-033-valid-ns/config");
 
     assert_eq!(check_res.status(), StatusCode::NOT_FOUND);
 }

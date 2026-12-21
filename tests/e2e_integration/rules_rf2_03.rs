@@ -28,7 +28,7 @@ async fn eval_bit_maybe(
     let (st, body) = mv00_api(
         kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": rid,
             "name": rid,
@@ -64,7 +64,7 @@ async fn eval_bit_maybe(
     let (del_st, _) = mv00_api(
         kernel,
         reqwest::Method::DELETE,
-        &format!("/api/v5/rules/{rid}"),
+        &format!("/api/v1/rules/{rid}"),
         serde_json::Value::Null,
     )
     .await;
@@ -90,7 +90,7 @@ async fn eval_bit_once(
 }
 
 /// Runs all RF2-03 recorded expectations (`rf2_03_*`) in `tests/e2e/rules/expected.json`
-/// through real MQTT sockets and `/api/v5/rules`.
+/// through real MQTT sockets and `/api/v1/rules`.
 #[tokio::test]
 async fn rf2_03_expected_differential_cases_through_broker() {
     let root = rf01_workspace_root();

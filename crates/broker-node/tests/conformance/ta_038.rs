@@ -346,7 +346,7 @@ async fn ta_038_deliver_when_banned() {
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = http
-        .post(format!("{base}/api/v5/banned"))
+        .post(format!("{base}/api/v1/banned"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "as": "clientid",
@@ -409,7 +409,7 @@ async fn ta_038_max_payload_size() {
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = http
-        .put(format!("{base}/api/v5/mqtt/retainer"))
+        .put(format!("{base}/api/v1/mqtt/retainer"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "max_payload_size": "10B"
@@ -548,7 +548,7 @@ async fn ta_038_table_full() {
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = http
-        .put(format!("{base}/api/v5/mqtt/retainer"))
+        .put(format!("{base}/api/v1/mqtt/retainer"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "backend": {

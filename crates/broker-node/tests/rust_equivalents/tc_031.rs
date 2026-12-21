@@ -289,7 +289,7 @@ async fn tc_031_idle_client_shows_zero_counts() {
     let mut sock = dial(kernel.mqtt_port).await;
     connect_client(&mut sock, client_id).await;
 
-    let (status, body) = api_get(kernel.api_port, &format!("/api/v5/clients/{client_id}")).await;
+    let (status, body) = api_get(kernel.api_port, &format!("/api/v1/clients/{client_id}")).await;
     assert_eq!(status, 200, "client show succeeds: {body}");
     let value: serde_json::Value =
         serde_json::from_str(&body).expect("client show body parses as JSON");
@@ -335,7 +335,7 @@ async fn tc_031_subscription_list_keeps_shared_subscription() {
     let (head, _) = recv(&mut sock).await;
     assert_eq!(head, 0x90, "SUBACK grants the shared subscription");
 
-    let (status, body) = api_get(kernel.api_port, "/api/v5/subscriptions").await;
+    let (status, body) = api_get(kernel.api_port, "/api/v1/subscriptions").await;
     assert_eq!(status, 200, "subscription list succeeds: {body}");
     let rows: serde_json::Value =
         serde_json::from_str(&body).expect("subscription list parses as JSON");

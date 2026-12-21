@@ -13,7 +13,7 @@ async fn mv02b_tenant_gate_keeps_connector_forwards_in_default_tenant() {
 
     // A second namespace owns the tenant-B rules below.
     let (status, _) = server
-        .post_auth("/api/v5/mt/ns/mv02b-tenant", json!({}), &token)
+        .post_auth("/api/v1/mt/ns/mv02b-tenant", json!({}), &token)
         .await;
     assert_eq!(status, 204);
 
@@ -82,12 +82,12 @@ async fn mv02b_tenant_gate_keeps_connector_forwards_in_default_tenant() {
         connector["name"] = json!(conn);
         connector["type"] = json!(kind);
         let (status, created) = server
-            .post_auth("/api/v5/connectors", connector, &token)
+            .post_auth("/api/v1/connectors", connector, &token)
             .await;
         assert_eq!(status, 201, "{kind} connector creates: {created}");
         let (status, created) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"type": kind, "name": act, "connector": conn, "parameters": {}}),
                 &token,
             )
@@ -97,7 +97,7 @@ async fn mv02b_tenant_gate_keeps_connector_forwards_in_default_tenant() {
         // the connector action: the path carries no tenant label.
         let (status, body) = server
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({"id": rule, "name": rule, "sql": "SELECT * FROM \"mv02b/ten\"",
                            "tenant": "mv02b-tenant", "actions": [act]}),
                 &token,
@@ -110,7 +110,7 @@ async fn mv02b_tenant_gate_keeps_connector_forwards_in_default_tenant() {
         );
         // Nothing is stored for the refused rule.
         let (status, _) = server
-            .get_auth(&format!("/api/v5/rules/{rule}"), &token)
+            .get_auth(&format!("/api/v1/rules/{rule}"), &token)
             .await;
         assert_eq!(status, 404, "{kind} refused rule stores nothing");
     }
@@ -119,7 +119,7 @@ async fn mv02b_tenant_gate_keeps_connector_forwards_in_default_tenant() {
     // publish delivers through the broker to the fake.
     let (status, _) = server
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({"id": "mv02b-ten-rule", "name": "mv02b-ten-rule",
                        "sql": "SELECT * FROM \"mv02b/ten\"", "actions": ["mv02b-ten-influxdb-act"]}),
                 &token,
@@ -138,7 +138,7 @@ async fn mv02b_tenant_gate_keeps_connector_forwards_in_default_tenant() {
     // A move outside the default tenant refuses and keeps the old rule.
     let (status, body) = server
         .put_auth(
-            "/api/v5/rules/mv02b-ten-rule",
+            "/api/v1/rules/mv02b-ten-rule",
             json!({"id": "mv02b-ten-rule", "name": "mv02b-ten-rule",
                        "sql": "SELECT * FROM \"mv02b/ten\"", "tenant": "mv02b-tenant",
                        "actions": ["mv02b-ten-influxdb-act"]}),
@@ -147,7 +147,7 @@ async fn mv02b_tenant_gate_keeps_connector_forwards_in_default_tenant() {
         .await;
     assert_eq!(status, 400, "move outside default refuses: {body}");
     let (status, fetched) = server
-        .get_auth("/api/v5/rules/mv02b-ten-rule", &token)
+        .get_auth("/api/v1/rules/mv02b-ten-rule", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(fetched["tenant"], json!("default"));
@@ -189,14 +189,14 @@ async fn mv02b_tenant_gate_covers_sql_into_connector_and_update() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
     let (status, _) = server
-        .post_auth("/api/v5/mt/ns/mv02b-tenant", json!({}), &token)
+        .post_auth("/api/v1/mt/ns/mv02b-tenant", json!({}), &token)
         .await;
     assert_eq!(status, 204);
 
     let sql = "SELECT * FROM \"mv02b/sql\" INTO connector(\"mv02b-shared\")";
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-sql-nondefault", "name": "mv02b-sql-nondefault",
                        "sql": sql, "tenant": "mv02b-tenant", "actions": []}),
             &token,
@@ -208,14 +208,14 @@ async fn mv02b_tenant_gate_covers_sql_into_connector_and_update() {
         "{body}"
     );
     let (status, _) = server
-        .get_auth("/api/v5/rules/mv02b-sql-nondefault", &token)
+        .get_auth("/api/v1/rules/mv02b-sql-nondefault", &token)
         .await;
     assert_eq!(status, 404, "the refused SQL rule stores nothing");
 
     // The default tenant keeps the path: create, then move it.
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-sql-default", "name": "mv02b-sql-default",
                        "sql": "SELECT * FROM \"mv02b/sql\"", "actions": []}),
             &token,
@@ -224,7 +224,7 @@ async fn mv02b_tenant_gate_covers_sql_into_connector_and_update() {
     assert_eq!(status, 201);
     let (status, body) = server
         .put_auth(
-            "/api/v5/rules/mv02b-sql-default",
+            "/api/v1/rules/mv02b-sql-default",
             json!({"id": "mv02b-sql-default", "name": "mv02b-sql-default",
                        "sql": sql, "tenant": "mv02b-tenant", "actions": []}),
             &token,
@@ -232,7 +232,7 @@ async fn mv02b_tenant_gate_covers_sql_into_connector_and_update() {
         .await;
     assert_eq!(status, 400, "SQL move outside default refuses: {body}");
     let (status, fetched) = server
-        .get_auth("/api/v5/rules/mv02b-sql-default", &token)
+        .get_auth("/api/v1/rules/mv02b-sql-default", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(fetched["tenant"], json!("default"));
@@ -244,7 +244,7 @@ async fn mv02b_tenant_gate_covers_v1_create() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
     let (status, _) = server
-        .post_auth("/api/v5/mt/ns/mv02b-tenant", json!({}), &token)
+        .post_auth("/api/v1/mt/ns/mv02b-tenant", json!({}), &token)
         .await;
     assert_eq!(status, 204);
 
@@ -254,14 +254,14 @@ async fn mv02b_tenant_gate_covers_v1_create() {
             "actions": [{"type": "forwardconnector", "connector_id": "mv02b-shared"}],
             "tenant": "mv02b-tenant"});
     let (status, body) = server
-        .post_auth("/api/v1/rules", forward.clone(), &token)
+        .post_auth("/api/v1/direct/rules", forward.clone(), &token)
         .await;
     assert_eq!(status, 400, "v1 forward outside default refuses: {body}");
     assert!(
         body["error"].as_str().unwrap_or("").contains("tenant"),
         "{body}"
     );
-    let (status, list) = server.get_auth("/api/v5/rules", &token).await;
+    let (status, list) = server.get_auth("/api/v1/rules", &token).await;
     assert_eq!(status, 200);
     assert!(
         !list["data"]
@@ -274,11 +274,13 @@ async fn mv02b_tenant_gate_covers_v1_create() {
 
     let mut allowed = forward;
     allowed["tenant"] = json!("default");
-    let (status, created) = server.post_auth("/api/v1/rules", allowed, &token).await;
+    let (status, created) = server
+        .post_auth("/api/v1/direct/rules", allowed, &token)
+        .await;
     assert_eq!(status, 201, "the default tenant keeps the v1 path");
     let id = created["id"].as_str().expect("v1 rule id");
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{id}"), &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -290,12 +292,12 @@ async fn mv02b_tenant_gate_covers_config_reload() {
     let (server, state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
     let (status, _) = server
-        .post_auth("/api/v5/mt/ns/mv02b-tenant", json!({}), &token)
+        .post_auth("/api/v1/mt/ns/mv02b-tenant", json!({}), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-reload-keep", "name": "mv02b-reload-keep",
                        "sql": "SELECT * FROM \"mv02b/reload\"", "actions": []}),
             &token,
@@ -332,11 +334,11 @@ async fn mv02b_tenant_gate_covers_config_reload() {
 
     // The refused reload keeps the live rule and stores no bad one.
     let (status, _) = server
-        .get_auth("/api/v5/rules/mv02b-reload-keep", &token)
+        .get_auth("/api/v1/rules/mv02b-reload-keep", &token)
         .await;
     assert_eq!(status, 200, "the refused reload keeps the live rules");
     let (status, _) = server
-        .get_auth("/api/v5/rules/mv02b-reload-bad", &token)
+        .get_auth("/api/v1/rules/mv02b-reload-bad", &token)
         .await;
     assert_eq!(status, 404, "the refused reload stores nothing");
     drop(server);
@@ -352,12 +354,12 @@ async fn mv02b_tenant_gate_covers_backup_restore() {
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
     let (status, _) = server
-        .post_auth("/api/v5/mt/ns/mv02b-tenant", json!({}), &token)
+        .post_auth("/api/v1/mt/ns/mv02b-tenant", json!({}), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-restore-keep", "name": "mv02b-restore-keep",
                        "sql": "SELECT * FROM \"mv02b/restore\"", "actions": []}),
             &token,
@@ -384,7 +386,7 @@ async fn mv02b_tenant_gate_covers_backup_restore() {
     let content = base64::engine::general_purpose::STANDARD.encode(&file);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({"filename": "mv02b-tenant-restore.tar.gz", "content": content}),
             &token,
         )
@@ -392,7 +394,7 @@ async fn mv02b_tenant_gate_covers_backup_restore() {
     assert_eq!(status, 204);
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "mv02b-tenant-restore.tar.gz"}),
             &token,
         )
@@ -405,11 +407,11 @@ async fn mv02b_tenant_gate_covers_backup_restore() {
 
     // The refused restore keeps the live rule and stores no bad one.
     let (status, _) = server
-        .get_auth("/api/v5/rules/mv02b-restore-keep", &token)
+        .get_auth("/api/v1/rules/mv02b-restore-keep", &token)
         .await;
     assert_eq!(status, 200, "the refused restore keeps the live rules");
     let (status, _) = server
-        .get_auth("/api/v5/rules/mv02b-restore-bad", &token)
+        .get_auth("/api/v1/rules/mv02b-restore-bad", &token)
         .await;
     assert_eq!(status, 404, "the refused restore stores nothing");
     drop(server);
@@ -484,7 +486,7 @@ async fn every_connector_kind_masks_secrets_on_read_and_keeps_them_on_marker_put
         let mut last_message = String::new();
         for _ in 0..24 {
             let (status, answer) = server
-                .post_auth("/api/v5/connectors", body.clone(), &token)
+                .post_auth("/api/v1/connectors", body.clone(), &token)
                 .await;
             if status == 201 {
                 ok = true;
@@ -531,7 +533,7 @@ async fn every_connector_kind_masks_secrets_on_read_and_keeps_them_on_marker_put
         "too few kinds could be created: {} (not created: {unreachable_kinds:?})",
         created.len()
     );
-    let (status, listed) = server.get_auth("/api/v5/connectors", &token).await;
+    let (status, listed) = server.get_auth("/api/v1/connectors", &token).await;
     assert_eq!(status, 200);
     assert!(
         !listed.to_string().contains(SECRET),
@@ -539,7 +541,7 @@ async fn every_connector_kind_masks_secrets_on_read_and_keeps_them_on_marker_put
     );
     let mut with_secret = 0;
     for (name, body) in &created {
-        let path = format!("/api/v5/connectors/{name}");
+        let path = format!("/api/v1/connectors/{name}");
         let (status, shown) = server.get_auth(&path, &token).await;
         assert_eq!(status, 200, "{name}");
         assert!(!shown.to_string().contains(SECRET), "{name} shows a secret");
@@ -594,7 +596,7 @@ async fn every_connector_kind_masks_secrets_on_read_and_keeps_them_on_marker_put
             "{kind} could not be created: {message}"
         );
     }
-    let (_, snapshot) = server.get_auth("/api/v5/configs", &token).await;
+    let (_, snapshot) = server.get_auth("/api/v1/configs", &token).await;
     assert!(
         !snapshot.to_string().contains(SECRET),
         "configs show a secret"
@@ -615,7 +617,7 @@ async fn raw_secrets_in_config_history_need_the_full_administrator_scope() {
     let token = server.login_as_admin().await;
     let (status, answer) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "mqtt", "name": "hist-secret", "server": "1.2.3.4:1",
                        "password": SECRET}),
             &token,
@@ -680,7 +682,7 @@ async fn kafka_consumer_connector_keeps_the_type_that_was_sent() {
     ] {
         let (status, created) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"name": name, "type": kind, "bootstrap_hosts": "1.2.3.4:9092"}),
                 &token,
             )
@@ -688,12 +690,12 @@ async fn kafka_consumer_connector_keeps_the_type_that_was_sent() {
         assert_eq!(status, 201, "{kind}: {created}");
         assert_eq!(created["type"], json!(expected), "{kind} create");
         let (status, shown) = server
-            .get_auth(&format!("/api/v5/connectors/{name}"), &token)
+            .get_auth(&format!("/api/v1/connectors/{name}"), &token)
             .await;
         assert_eq!(status, 200);
         assert_eq!(shown["type"], json!(expected), "{kind} read");
     }
-    let (_, listed) = server.get_auth("/api/v5/connectors", &token).await;
+    let (_, listed) = server.get_auth("/api/v1/connectors", &token).await;
     let types: Vec<&str> = listed
         .as_array()
         .unwrap()
@@ -715,7 +717,7 @@ async fn connectors_survive_restart() {
     // and the create path registers a live `pgsql` sink.
     let (status, created) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "w023-http-conn", "type": "pgsql"}),
             &token,
         )
@@ -736,7 +738,7 @@ async fn connectors_survive_restart() {
     // servers still on the default password).
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
@@ -745,7 +747,7 @@ async fn connectors_survive_restart() {
 
     // The identical stored entry is back ...
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w023-http-conn", &token)
+        .get_auth("/api/v1/connectors/w023-http-conn", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -758,7 +760,7 @@ async fn connectors_survive_restart() {
         state.engine.connectors().get("w023-http-conn").is_some(),
         "restored connector must re-register its live sink"
     );
-    let (status, body) = server.get_auth("/api/v1/connectors", &token).await;
+    let (status, body) = server.get_auth("/api/v1/direct/connectors", &token).await;
     assert_eq!(status, 200);
     assert!(
         body.as_array()
@@ -782,7 +784,7 @@ async fn connector_delete_survives_restart() {
     for name in ["w023-del-conn", "w023-kept-conn"] {
         let (status, _) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"name": name, "type": "pgsql"}),
                 &token,
             )
@@ -790,11 +792,11 @@ async fn connector_delete_survives_restart() {
         assert_eq!(status, 201);
     }
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/w023-del-conn", &token)
+        .delete_auth("/api/v1/connectors/w023-del-conn", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .get_auth("/api/v5/connectors/w023-del-conn", &token)
+        .get_auth("/api/v1/connectors/w023-del-conn", &token)
         .await;
     assert_eq!(status, 404);
     // The delete must reach the snapshot on disk: the kept connector
@@ -826,7 +828,7 @@ async fn connector_delete_survives_restart() {
     // with the changed password.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
@@ -836,7 +838,7 @@ async fn connector_delete_survives_restart() {
     // The deleted connector stays deleted, and no sink comes back,
     // while the kept connector is back with its live sink.
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w023-del-conn", &token)
+        .get_auth("/api/v1/connectors/w023-del-conn", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
@@ -845,7 +847,7 @@ async fn connector_delete_survives_restart() {
         "deleted connector must not re-register any sink"
     );
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w023-kept-conn", &token)
+        .get_auth("/api/v1/connectors/w023-kept-conn", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["id"], json!("w023-kept-conn"));
@@ -871,7 +873,7 @@ async fn connector_duplicate_create_rejected_without_poisoning() {
     // No `server`/`url` target: no probe runs, status is `connected`.
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "tk03-dup-conn", "type": "pgsql"}),
             &token,
         )
@@ -881,7 +883,7 @@ async fn connector_duplicate_create_rejected_without_poisoning() {
     // Duplicate by `name`: the documented 400, not a 500.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "tk03-dup-conn", "type": "pgsql"}),
             &token,
         )
@@ -895,7 +897,7 @@ async fn connector_duplicate_create_rejected_without_poisoning() {
     // Duplicate by `id`: the same connector under the other key.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"id": "tk03-dup-conn", "type": "pgsql"}),
             &token,
         )
@@ -909,7 +911,7 @@ async fn connector_duplicate_create_rejected_without_poisoning() {
     // The store is not poisoned: later POST/PUT/DELETE work normally.
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "tk03-other-conn", "type": "pgsql"}),
             &token,
         )
@@ -920,21 +922,21 @@ async fn connector_duplicate_create_rejected_without_poisoning() {
     );
     let (status, _) = server
         .put_auth(
-            "/api/v5/connectors/tk03-dup-conn",
+            "/api/v1/connectors/tk03-dup-conn",
             json!({"type": "pgsql", "enable": true}),
             &token,
         )
         .await;
     assert_eq!(status, 200, "update of the existing id must keep working");
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/tk03-other-conn", &token)
+        .delete_auth("/api/v1/connectors/tk03-other-conn", &token)
         .await;
     assert_eq!(
         status, 204,
         "delete after a rejected duplicate must succeed"
     );
     let (status, body) = server
-        .get_auth("/api/v5/connectors/tk03-dup-conn", &token)
+        .get_auth("/api/v1/connectors/tk03-dup-conn", &token)
         .await;
     assert_eq!(
         status, 200,
@@ -968,7 +970,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     // goes first: a connector still referenced by a rule cannot be
     // deleted.
     let _ = server
-        .delete_auth("/api/v5/rules/w317-fire-rule", &token)
+        .delete_auth("/api/v1/rules/w317-fire-rule", &token)
         .await;
     for stale in [
         "w317-list-conn",
@@ -979,20 +981,20 @@ async fn w317_connectors_list_create_delete_round_trip() {
         "w317-fire-rule",
     ] {
         let _ = server
-            .delete_auth(&format!("/api/v5/rules/{stale}"), &token)
+            .delete_auth(&format!("/api/v1/rules/{stale}"), &token)
             .await;
         let _ = server
-            .delete_auth(&format!("/api/v5/actions/{stale}"), &token)
+            .delete_auth(&format!("/api/v1/actions/{stale}"), &token)
             .await;
         let _ = server
-            .delete_auth(&format!("/api/v5/connectors/{stale}"), &token)
+            .delete_auth(&format!("/api/v1/connectors/{stale}"), &token)
             .await;
     }
 
     // Create: validated write with live fields, not a raw dump.
     let (status, created) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "w317-list-conn", "type": "pgsql"}),
             &token,
         )
@@ -1014,7 +1016,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     );
 
     // List: paged collection with live health, not a raw dump.
-    let (status, body) = server.get_auth("/api/v5/connectors", &token).await;
+    let (status, body) = server.get_auth("/api/v1/connectors", &token).await;
     assert_eq!(status, 200);
     let data = body.as_array().expect("data is a list");
     assert!(
@@ -1030,14 +1032,14 @@ async fn w317_connectors_list_create_delete_round_trip() {
 
     // Unknown query parameters are ignored, never an error.
     let (status, _) = server
-        .get_auth("/api/v5/connectors?unknown=param", &token)
+        .get_auth("/api/v1/connectors?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
 
     // Duplicate create is rejected cleanly, never overwritten.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "w317-list-conn", "type": "pgsql"}),
             &token,
         )
@@ -1046,7 +1048,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     assert_eq!(body["code"], json!("ALREADY_EXISTS"));
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"id": "w317-list-conn", "type": "pgsql"}),
             &token,
         )
@@ -1058,7 +1060,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     // documented error shape.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "w317-bad-kind", "type": "no_such_kind_xyz"}),
             &token,
         )
@@ -1067,14 +1069,14 @@ async fn w317_connectors_list_create_delete_round_trip() {
     assert_eq!(body["code"], json!("ALREADY_EXISTS"));
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "w317-no-type"}),
             &token,
         )
         .await;
     assert_eq!(status, 400);
     let (status, _) = server
-        .post_auth("/api/v5/connectors", json!({"type": "pgsql"}), &token)
+        .post_auth("/api/v1/connectors", json!({"type": "pgsql"}), &token)
         .await;
     assert_eq!(status, 400);
 
@@ -1082,29 +1084,29 @@ async fn w317_connectors_list_create_delete_round_trip() {
     // matches. Before, `x:w317-exact` deleted `w317-exact`.
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "w317-exact", "type": "pgsql"}),
             &token,
         )
         .await;
     assert_eq!(status, 201);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/x:w317-exact", &token)
+        .delete_auth("/api/v1/connectors/x:w317-exact", &token)
         .await;
     assert_eq!(status, 404, "fuzzy delete must miss");
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/w317-exact", &token)
+        .delete_auth("/api/v1/connectors/w317-exact", &token)
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .delete_auth("/api/v5/connectors/w317-exact", &token)
+        .delete_auth("/api/v1/connectors/w317-exact", &token)
         .await;
     assert_eq!(status, 404, "second delete must miss, got: {body}");
     assert_eq!(body["code"], json!("NOT_FOUND"));
 
     // Delete of an unknown id is 404 with the documented code.
     let (status, body) = server
-        .delete_auth("/api/v5/connectors/w317-no-such", &token)
+        .delete_auth("/api/v1/connectors/w317-no-such", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
@@ -1112,7 +1114,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     // Delete of a connector still referenced by an action is rejected.
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "w317-guarded", "type": "pgsql"}),
             &token,
         )
@@ -1120,7 +1122,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w317-guard-action", "type": "console",
                        "server": "1.2.3.4:1883", "connector": "w317-guarded"}),
             &token,
@@ -1128,18 +1130,18 @@ async fn w317_connectors_list_create_delete_round_trip() {
         .await;
     assert_eq!(status, 201);
     let (status, body) = server
-        .delete_auth("/api/v5/connectors/w317-guarded", &token)
+        .delete_auth("/api/v1/connectors/w317-guarded", &token)
         .await;
     assert_eq!(
         status, 400,
         "referenced delete must be rejected, got: {body}"
     );
     let (status, _) = server
-        .delete_auth("/api/v5/actions/w317-guard-action", &token)
+        .delete_auth("/api/v1/actions/w317-guard-action", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/w317-guarded", &token)
+        .delete_auth("/api/v1/connectors/w317-guarded", &token)
         .await;
     assert_eq!(status, 204);
 
@@ -1163,7 +1165,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     }
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "w317-fire-conn", "type": "pgsql"}),
             &token,
         )
@@ -1171,7 +1173,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w317-fire-conn", "type": "console",
                        "server": "1.2.3.4:1883"}),
             &token,
@@ -1180,7 +1182,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "w317-fire-rule", "name": "w317-fire-rule",
                        "sql": "SELECT * FROM \"w317/fire\"",
                        "actions": ["w317-fire-conn"]}),
@@ -1215,7 +1217,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     // first: a connector still referenced by a rule cannot be
     // deleted.
     let _ = server
-        .delete_auth("/api/v5/rules/w317-fire-rule", &token)
+        .delete_auth("/api/v1/rules/w317-fire-rule", &token)
         .await;
     for stale in [
         "w317-list-conn",
@@ -1224,10 +1226,10 @@ async fn w317_connectors_list_create_delete_round_trip() {
         "w317-fire-conn",
     ] {
         let _ = server
-            .delete_auth(&format!("/api/v5/actions/{stale}"), &token)
+            .delete_auth(&format!("/api/v1/actions/{stale}"), &token)
             .await;
         let _ = server
-            .delete_auth(&format!("/api/v5/connectors/{stale}"), &token)
+            .delete_auth(&format!("/api/v1/connectors/{stale}"), &token)
             .await;
     }
 }
@@ -1254,14 +1256,14 @@ async fn w318_connector_detail_read_update_round_trip() {
     // store so exact-match assertions stay deterministic.
     for stale in ["w318-detail-conn"] {
         let _ = server
-            .delete_auth(&format!("/api/v5/connectors/{stale}"), &token)
+            .delete_auth(&format!("/api/v1/connectors/{stale}"), &token)
             .await;
     }
 
     // Create: validated write with documented fields and live health.
     let (status, created) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "w318-detail-conn", "type": "webhook",
                        "url": "http://1.2.3.4:9"}),
             &token,
@@ -1286,7 +1288,7 @@ async fn w318_connector_detail_read_update_round_trip() {
 
     // Read hit: documented fields with live health.
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w318-detail-conn", &token)
+        .get_auth("/api/v1/connectors/w318-detail-conn", &token)
         .await;
     assert_eq!(status, 200, "read hit must succeed, got: {body}");
     assert_eq!(body["id"], json!("w318-detail-conn"));
@@ -1297,7 +1299,7 @@ async fn w318_connector_detail_read_update_round_trip() {
 
     // Unknown query parameters are ignored, never an error.
     let (status, _) = server
-        .get_auth("/api/v5/connectors/w318-detail-conn?unknown=param", &token)
+        .get_auth("/api/v1/connectors/w318-detail-conn?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
 
@@ -1313,7 +1315,7 @@ async fn w318_connector_detail_read_update_round_trip() {
         "w318-detail-conn%20",
     ] {
         let (status, body) = server
-            .get_auth(&format!("/api/v5/connectors/{near_miss}"), &token)
+            .get_auth(&format!("/api/v1/connectors/{near_miss}"), &token)
             .await;
         assert_eq!(
             status, 404,
@@ -1324,7 +1326,7 @@ async fn w318_connector_detail_read_update_round_trip() {
 
     // Unknown id is 404 with the documented error code.
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w318-no-such", &token)
+        .get_auth("/api/v1/connectors/w318-no-such", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
@@ -1332,7 +1334,7 @@ async fn w318_connector_detail_read_update_round_trip() {
     // Update round trip: validated replace, new values read back.
     let (status, updated) = server
         .put_auth(
-            "/api/v5/connectors/w318-detail-conn",
+            "/api/v1/connectors/w318-detail-conn",
             json!({"name": "w318-detail-conn", "type": "webhook",
                        "url": "http://1.2.3.4:10",
                        "description": "updated by w318"}),
@@ -1343,7 +1345,7 @@ async fn w318_connector_detail_read_update_round_trip() {
     assert_eq!(updated["id"], json!("w318-detail-conn"));
     assert_eq!(updated["url"], json!("http://1.2.3.4:10"));
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w318-detail-conn", &token)
+        .get_auth("/api/v1/connectors/w318-detail-conn", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["url"], json!("http://1.2.3.4:10"));
@@ -1352,7 +1354,7 @@ async fn w318_connector_detail_read_update_round_trip() {
     // Update of an unknown id is 404 and creates nothing.
     let (status, body) = server
         .put_auth(
-            "/api/v5/connectors/w318-no-such",
+            "/api/v1/connectors/w318-no-such",
             json!({"name": "w318-no-such", "type": "webhook",
                        "url": "http://1.2.3.4:9"}),
             &token,
@@ -1361,7 +1363,7 @@ async fn w318_connector_detail_read_update_round_trip() {
     assert_eq!(status, 404, "unknown update must miss, got: {body}");
     assert_eq!(body["code"], json!("NOT_FOUND"));
     let (status, _) = server
-        .get_auth("/api/v5/connectors/w318-no-such", &token)
+        .get_auth("/api/v1/connectors/w318-no-such", &token)
         .await;
     assert_eq!(status, 404, "failed update must create nothing");
 
@@ -1379,7 +1381,7 @@ async fn w318_connector_detail_read_update_round_trip() {
         ),
     ] {
         let (status, body) = server
-            .put_auth("/api/v5/connectors/w318-detail-conn", bad, &token)
+            .put_auth("/api/v1/connectors/w318-detail-conn", bad, &token)
             .await;
         assert_eq!(
             status, 400,
@@ -1388,7 +1390,7 @@ async fn w318_connector_detail_read_update_round_trip() {
         assert_eq!(body["code"], json!("BAD_REQUEST"));
     }
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w318-detail-conn", &token)
+        .get_auth("/api/v1/connectors/w318-detail-conn", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -1399,7 +1401,7 @@ async fn w318_connector_detail_read_update_round_trip() {
 
     // Cleanup so the shared global store stays tidy.
     let _ = server
-        .delete_auth("/api/v5/connectors/w318-detail-conn", &token)
+        .delete_auth("/api/v1/connectors/w318-detail-conn", &token)
         .await;
 }
 
@@ -1430,7 +1432,7 @@ async fn test_connectors_endpoint_lists_registered() {
 
     let (server, state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    let (status, body) = server.get_auth("/api/v1/connectors", &token).await;
+    let (status, body) = server.get_auth("/api/v1/direct/connectors", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
 
@@ -1438,7 +1440,7 @@ async fn test_connectors_endpoint_lists_registered() {
         .engine
         .connectors()
         .register("webhook-1", Arc::new(NullSink));
-    let (status, body) = server.get_auth("/api/v1/connectors", &token).await;
+    let (status, body) = server.get_auth("/api/v1/direct/connectors", &token).await;
     assert_eq!(status, 200);
     assert_eq!(
         body,
@@ -1456,7 +1458,7 @@ async fn connector_unknown_is_404() {
     let token = server.login_as_admin().await;
 
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w0-13-no-such-connector", &token)
+        .get_auth("/api/v1/connectors/w0-13-no-such-connector", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
@@ -1484,14 +1486,14 @@ async fn ap05_connectors_typed_round_trip() {
         ),
     ];
     for (bare, body, key) in cases {
-        let (status, created) = server.post_auth("/api/v5/connectors", body, &token).await;
+        let (status, created) = server.post_auth("/api/v1/connectors", body, &token).await;
         assert_eq!(status, 201, "create for {bare}");
         assert_eq!(created["name"], json!(bare));
         assert!(created["status"].is_string());
         assert!(created["node_status"].is_array());
         for path in [
-            format!("/api/v5/connectors/{bare}"),
-            format!("/api/v5/connectors/{key}"),
+            format!("/api/v1/connectors/{bare}"),
+            format!("/api/v1/connectors/{key}"),
         ] {
             let (status, read) = server.get_auth(&path, &token).await;
             assert_eq!(status, 200, "read through {path}");
@@ -1499,14 +1501,14 @@ async fn ap05_connectors_typed_round_trip() {
         }
         let (status, _) = server
                 .put_auth(
-                    &format!("/api/v5/connectors/{key}"),
+                    &format!("/api/v1/connectors/{key}"),
                     json!({"type": created["type"].clone(), "name": bare, "description": "ap05", "url": "http://1.2.3.4:9"}),
                     &token,
                 )
                 .await;
         assert_eq!(status, 200, "replace through {key}");
         let (status, _) = server
-            .delete_auth(&format!("/api/v5/connectors/{bare}"), &token)
+            .delete_auth(&format!("/api/v1/connectors/{bare}"), &token)
             .await;
         assert_eq!(status, 204);
     }
@@ -1516,7 +1518,7 @@ async fn ap05_connectors_typed_round_trip() {
     ] {
         let (status, refused) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"type": kind, "name": name, "servers": "127.0.0.1:9876"}),
                 &token,
             )
@@ -1527,13 +1529,13 @@ async fn ap05_connectors_typed_round_trip() {
             "the refusal names the kind: {refused}"
         );
         let (status, _) = server
-            .get_auth(&format!("/api/v5/connectors/{name}"), &token)
+            .get_auth(&format!("/api/v1/connectors/{name}"), &token)
             .await;
         assert_eq!(status, 404, "{kind} connector stores nothing");
     }
     let (status, bad) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "no_such_kind_xyz", "name": "ap05-bad"}),
             &token,
         )

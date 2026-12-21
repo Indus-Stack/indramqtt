@@ -15,7 +15,7 @@ async fn mv02b_clickhouse_delivers_updates_and_recovers_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "clickhouse", "name": "mv02b-ch",
                        "url": endpoint, "database": "db", "table": "events"}),
             &token,
@@ -24,7 +24,7 @@ async fn mv02b_clickhouse_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "clickhouse", "name": "mv02b-ch-act",
                        "connector": "mv02b-ch", "parameters": {}}),
             &token,
@@ -33,7 +33,7 @@ async fn mv02b_clickhouse_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-ch-rule", "name": "mv02b-ch-rule",
                        "sql": "SELECT * FROM \"mv02b/ch\"", "actions": ["mv02b-ch-act"]}),
             &token,
@@ -64,7 +64,7 @@ async fn mv02b_clickhouse_delivers_updates_and_recovers_through_the_broker() {
     // The action override moves the target table.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02b-ch-act",
+            "/api/v1/actions/mv02b-ch-act",
             json!({"type": "clickhouse", "name": "mv02b-ch-act",
                        "connector": "mv02b-ch", "parameters": {"table": "events2"}}),
             &token,
@@ -79,7 +79,7 @@ async fn mv02b_clickhouse_delivers_updates_and_recovers_through_the_broker() {
     // A refused connector update keeps the old delivery.
     let (status, body) = server
         .put_auth(
-            "/api/v5/connectors/mv02b-ch",
+            "/api/v1/connectors/mv02b-ch",
             json!({"type": "clickhouse", "name": "mv02b-ch",
                        "url": endpoint, "database": "db"}),
             &token,
@@ -99,13 +99,13 @@ async fn mv02b_clickhouse_delivers_updates_and_recovers_through_the_broker() {
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/ch", "{\"v\":4}").await;
     let (status, _) = server
-        .get_auth("/api/v5/actions/mv02b-ch-act/metrics", &token)
+        .get_auth("/api/v1/actions/mv02b-ch-act/metrics", &token)
         .await;
     assert_eq!(status, 200);
     // The failure may still be in flight; poll for it.
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02b-ch-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02b-ch-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
@@ -114,7 +114,7 @@ async fn mv02b_clickhouse_delivers_updates_and_recovers_through_the_broker() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/mv02b-ch-act/metrics", &token)
+        .get_auth("/api/v1/actions/mv02b-ch-act/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["failed"], json!(1));
@@ -126,13 +126,13 @@ async fn mv02b_clickhouse_delivers_updates_and_recovers_through_the_broker() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, read) = server.get_auth("/api/v5/connectors/mv02b-ch", &token).await;
+    let (status, read) = server.get_auth("/api/v1/connectors/mv02b-ch", &token).await;
     assert_eq!(status, 200, "stored entry survives the restart");
     assert_eq!(read["status"], json!("disconnected"));
 
@@ -160,7 +160,7 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "influxdb", "name": "mv02b-influx",
                        "server": endpoint, "bucket": "b", "org": "o",
                        "token": "t", "measurement": "m"}),
@@ -170,7 +170,7 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "influxdb", "name": "mv02b-influx-act",
                        "connector": "mv02b-influx", "parameters": {}}),
             &token,
@@ -179,7 +179,7 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-influx-rule", "name": "mv02b-influx-rule",
                        "sql": "SELECT * FROM \"mv02b/influx\"", "actions": ["mv02b-influx-act"]}),
             &token,
@@ -206,7 +206,7 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
     // The action override moves the measurement and the precision.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02b-influx-act",
+            "/api/v1/actions/mv02b-influx-act",
             json!({"type": "influxdb", "name": "mv02b-influx-act",
                        "connector": "mv02b-influx",
                        "parameters": {"measurement": "m2", "precision": "s"}}),
@@ -231,7 +231,7 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
     // A refused connector update keeps the old delivery.
     let (status, body) = server
         .put_auth(
-            "/api/v5/connectors/mv02b-influx",
+            "/api/v1/connectors/mv02b-influx",
             json!({"type": "influxdb", "name": "mv02b-influx",
                        "server": endpoint, "org": "o", "token": "t", "measurement": "m"}),
             &token,
@@ -256,7 +256,7 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
     mv02b_publish(&server, &token, "mv02b/influx", "{\"temp\": 24.5}").await;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02b-influx-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02b-influx-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
@@ -265,7 +265,7 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/mv02b-influx-act/metrics", &token)
+        .get_auth("/api/v1/actions/mv02b-influx-act/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["failed"], json!(1));
@@ -277,14 +277,14 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, read) = server
-        .get_auth("/api/v5/connectors/mv02b-influx", &token)
+        .get_auth("/api/v1/connectors/mv02b-influx", &token)
         .await;
     assert_eq!(status, 200, "stored entry survives the restart");
     assert_eq!(read["status"], json!("disconnected"));
@@ -316,7 +316,7 @@ async fn mv02b_influxdb_escapes_specials_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "influxdb", "name": "mv02b-esc",
                        "server": endpoint, "bucket": "b", "org": "o",
                        "token": "t", "measurement": "m"}),
@@ -331,7 +331,7 @@ async fn mv02b_influxdb_escapes_specials_through_the_broker() {
     ] {
         let (status, _) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"type": "influxdb", "name": action,
                            "connector": "mv02b-esc", "parameters": {}}),
                 &token,
@@ -340,7 +340,7 @@ async fn mv02b_influxdb_escapes_specials_through_the_broker() {
         assert_eq!(status, 201);
         let (status, _) = server
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({"id": action, "name": action,
                            "sql": format!("SELECT * FROM \"{topic}\""),
                            "actions": [action]}),
@@ -434,7 +434,7 @@ async fn mv02b_greptimedb_delivers_updates_and_recovers_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "greptimedb", "name": "mv02b-greptime",
                        "server": endpoint, "database": "public", "table": "events",
                        "format": "influx", "precision": "us"}),
@@ -444,7 +444,7 @@ async fn mv02b_greptimedb_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "greptime", "name": "mv02b-greptime-act",
                        "connector": "mv02b-greptime", "parameters": {}}),
             &token,
@@ -453,7 +453,7 @@ async fn mv02b_greptimedb_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201, "the greptime alias creates");
     let (status, _) = server
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({"id": "mv02b-greptime-rule", "name": "mv02b-greptime-rule",
                        "sql": "SELECT * FROM \"mv02b/greptime\"", "actions": ["mv02b-greptime-act"]}),
                 &token,
@@ -480,7 +480,7 @@ async fn mv02b_greptimedb_delivers_updates_and_recovers_through_the_broker() {
     // nanosecond precision.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02b-greptime-act",
+            "/api/v1/actions/mv02b-greptime-act",
             json!({"type": "greptime", "name": "mv02b-greptime-act",
                        "connector": "mv02b-greptime",
                        "parameters": {"format": "sql", "precision": "ns"}}),
@@ -501,7 +501,7 @@ async fn mv02b_greptimedb_delivers_updates_and_recovers_through_the_broker() {
     // A refused connector update keeps the old delivery.
     let (status, body) = server
         .put_auth(
-            "/api/v5/connectors/mv02b-greptime",
+            "/api/v1/connectors/mv02b-greptime",
             json!({"type": "greptimedb", "name": "mv02b-greptime",
                        "server": endpoint, "database": "public"}),
             &token,
@@ -527,7 +527,7 @@ async fn mv02b_greptimedb_delivers_updates_and_recovers_through_the_broker() {
     mv02b_publish(&server, &token, "mv02b/greptime", "{\"temp\": 24.5}").await;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02b-greptime-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02b-greptime-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
@@ -536,7 +536,7 @@ async fn mv02b_greptimedb_delivers_updates_and_recovers_through_the_broker() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/mv02b-greptime-act/metrics", &token)
+        .get_auth("/api/v1/actions/mv02b-greptime-act/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["failed"], json!(1));
@@ -548,14 +548,14 @@ async fn mv02b_greptimedb_delivers_updates_and_recovers_through_the_broker() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, read) = server
-        .get_auth("/api/v5/connectors/mv02b-greptime", &token)
+        .get_auth("/api/v1/connectors/mv02b-greptime", &token)
         .await;
     assert_eq!(status, 200, "stored entry survives the restart");
     assert_eq!(read["status"], json!("disconnected"));
@@ -589,7 +589,7 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "opentsdb", "name": "mv02b-opents",
                        "server": endpoint, "metric": "m", "value": "${payload.temp}"}),
             &token,
@@ -598,7 +598,7 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "opents", "name": "mv02b-opents-act",
                        "connector": "mv02b-opents", "parameters": {}}),
             &token,
@@ -607,7 +607,7 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201, "the opents alias creates");
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-opents-rule", "name": "mv02b-opents-rule",
                        "sql": "SELECT * FROM \"mv02b/opents\"", "actions": ["mv02b-opents-act"]}),
             &token,
@@ -634,7 +634,7 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
     // The action override moves the metric.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02b-opents-act",
+            "/api/v1/actions/mv02b-opents-act",
             json!({"type": "opents", "name": "mv02b-opents-act",
                        "connector": "mv02b-opents", "parameters": {"metric": "m2"}}),
             &token,
@@ -653,7 +653,7 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
     // A refused connector update keeps the old delivery.
     let (status, body) = server
         .put_auth(
-            "/api/v5/connectors/mv02b-opents",
+            "/api/v1/connectors/mv02b-opents",
             json!({"type": "opentsdb", "name": "mv02b-opents",
                        "server": endpoint, "value": "${payload.temp}"}),
             &token,
@@ -676,7 +676,7 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
     // A connector-level `summary: false` drops the `?summary` query.
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "opentsdb", "name": "mv02b-opents-nosum",
                        "server": endpoint, "metric": "m", "value": "v", "summary": false}),
             &token,
@@ -685,7 +685,7 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "opents", "name": "mv02b-opents-nosum-act",
                        "connector": "mv02b-opents-nosum", "parameters": {}}),
             &token,
@@ -694,7 +694,7 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201, "the opents alias creates");
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-opents-nosum-rule", "name": "mv02b-opents-nosum-rule",
                        "sql": "SELECT * FROM \"mv02b/opents-nosum\"",
                        "actions": ["mv02b-opents-nosum-act"]}),
@@ -713,7 +713,7 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
     mv02b_publish(&server, &token, "mv02b/opents", "{\"temp\": 24.5}").await;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02b-opents-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02b-opents-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
@@ -722,7 +722,7 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/mv02b-opents-act/metrics", &token)
+        .get_auth("/api/v1/actions/mv02b-opents-act/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["failed"], json!(1));
@@ -734,14 +734,14 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, read) = server
-        .get_auth("/api/v5/connectors/mv02b-opents", &token)
+        .get_auth("/api/v1/connectors/mv02b-opents", &token)
         .await;
     assert_eq!(status, 200, "stored entry survives the restart");
     assert_eq!(read["status"], json!("disconnected"));
@@ -774,7 +774,7 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "tdengine", "name": "mv02b-td",
                        "server": endpoint, "database": "power", "stable": "meters",
                        "subtable": "d_one",
@@ -786,7 +786,7 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "tdengine", "name": "mv02b-td-act",
                        "connector": "mv02b-td", "parameters": {}}),
             &token,
@@ -795,7 +795,7 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-td-rule", "name": "mv02b-td-rule",
                        "sql": "SELECT * FROM \"mv02b/td\"", "actions": ["mv02b-td-act"]}),
             &token,
@@ -824,7 +824,7 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
     // The action override moves the sub-table.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02b-td-act",
+            "/api/v1/actions/mv02b-td-act",
             json!({"type": "tdengine", "name": "mv02b-td-act",
                        "connector": "mv02b-td", "parameters": {"subtable": "d_two"}}),
             &token,
@@ -843,7 +843,7 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
     // A refused connector update keeps the old delivery.
     let (status, body) = server
         .put_auth(
-            "/api/v5/connectors/mv02b-td",
+            "/api/v1/connectors/mv02b-td",
             json!({"type": "tdengine", "name": "mv02b-td",
                        "server": endpoint, "database": "power", "stable": "meters",
                        "metrics": {"temp": "${payload.temperature}"},
@@ -869,7 +869,7 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
     // shape posts to `/{database}` instead of `/rest/sql/{database}`.
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "tdengine", "name": "mv02b-td-token",
                        "server": endpoint, "database": "power", "stable": "meters",
                        "subtable": "d_token", "metrics": {"temp": "${payload.temperature}"},
@@ -880,7 +880,7 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "tdengine", "name": "mv02b-td-token-act",
                        "connector": "mv02b-td-token", "parameters": {}}),
             &token,
@@ -889,7 +889,7 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-td-token-rule", "name": "mv02b-td-token-rule",
                        "sql": "SELECT * FROM \"mv02b/td-token\"",
                        "actions": ["mv02b-td-token-act"]}),
@@ -910,7 +910,7 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
     mv02b_publish(&server, &token, "mv02b/td", "{\"temperature\": 24.5}").await;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02b-td-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02b-td-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
@@ -919,7 +919,7 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/mv02b-td-act/metrics", &token)
+        .get_auth("/api/v1/actions/mv02b-td-act/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["failed"], json!(1));
@@ -931,13 +931,13 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, read) = server.get_auth("/api/v5/connectors/mv02b-td", &token).await;
+    let (status, read) = server.get_auth("/api/v1/connectors/mv02b-td", &token).await;
     assert_eq!(status, 200, "stored entry survives the restart");
     assert_eq!(read["status"], json!("disconnected"));
 
@@ -969,7 +969,7 @@ async fn mv02b_iotdb_delivers_updates_and_recovers_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "iotdb", "name": "mv02b-iot",
                        "endpoint": endpoint, "username": "root", "password": "root",
                        "device": "root.factory.d1",
@@ -980,7 +980,7 @@ async fn mv02b_iotdb_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "iotdb", "name": "mv02b-iot-act",
                        "connector": "mv02b-iot", "parameters": {}}),
             &token,
@@ -989,7 +989,7 @@ async fn mv02b_iotdb_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-iot-rule", "name": "mv02b-iot-rule",
                        "sql": "SELECT * FROM \"mv02b/iot\"", "actions": ["mv02b-iot-act"]}),
             &token,
@@ -1021,7 +1021,7 @@ async fn mv02b_iotdb_delivers_updates_and_recovers_through_the_broker() {
     // The action override moves the device path.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02b-iot-act",
+            "/api/v1/actions/mv02b-iot-act",
             json!({"type": "iotdb", "name": "mv02b-iot-act",
                        "connector": "mv02b-iot", "parameters": {"device": "root.factory.d2"}}),
             &token,
@@ -1040,7 +1040,7 @@ async fn mv02b_iotdb_delivers_updates_and_recovers_through_the_broker() {
     // A refused connector update keeps the old delivery.
     let (status, body) = server
         .put_auth(
-            "/api/v5/connectors/mv02b-iot",
+            "/api/v1/connectors/mv02b-iot",
             json!({"type": "iotdb", "name": "mv02b-iot",
                        "endpoint": endpoint, "username": "root", "password": "root",
                        "measurements": ["temperature"], "types": ["float"]}),
@@ -1066,7 +1066,7 @@ async fn mv02b_iotdb_delivers_updates_and_recovers_through_the_broker() {
     mv02b_publish(&server, &token, "mv02b/iot", "{\"temperature\": 24.5}").await;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02b-iot-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02b-iot-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
@@ -1075,7 +1075,7 @@ async fn mv02b_iotdb_delivers_updates_and_recovers_through_the_broker() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/mv02b-iot-act/metrics", &token)
+        .get_auth("/api/v1/actions/mv02b-iot-act/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["failed"], json!(1));
@@ -1087,14 +1087,14 @@ async fn mv02b_iotdb_delivers_updates_and_recovers_through_the_broker() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, read) = server
-        .get_auth("/api/v5/connectors/mv02b-iot", &token)
+        .get_auth("/api/v1/connectors/mv02b-iot", &token)
         .await;
     assert_eq!(status, 200, "stored entry survives the restart");
     assert_eq!(read["status"], json!("disconnected"));
@@ -1127,7 +1127,7 @@ async fn mv02b_doris_delivers_updates_and_recovers_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "doris", "name": "mv02b-doris",
                        "server": endpoint, "database": "db", "table": "events"}),
             &token,
@@ -1136,7 +1136,7 @@ async fn mv02b_doris_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "doris", "name": "mv02b-doris-act",
                        "connector": "mv02b-doris", "parameters": {}}),
             &token,
@@ -1145,7 +1145,7 @@ async fn mv02b_doris_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-doris-rule", "name": "mv02b-doris-rule",
                        "sql": "SELECT * FROM \"mv02b/doris\"", "actions": ["mv02b-doris-act"]}),
             &token,
@@ -1162,7 +1162,7 @@ async fn mv02b_doris_delivers_updates_and_recovers_through_the_broker() {
     // The action override moves the table.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02b-doris-act",
+            "/api/v1/actions/mv02b-doris-act",
             json!({"type": "doris", "name": "mv02b-doris-act",
                        "connector": "mv02b-doris", "parameters": {"table": "events2"}}),
             &token,
@@ -1177,7 +1177,7 @@ async fn mv02b_doris_delivers_updates_and_recovers_through_the_broker() {
     // A refused action update keeps the old delivery.
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv02b-doris-act",
+            "/api/v1/actions/mv02b-doris-act",
             json!({"type": "doris", "name": "mv02b-doris-act",
                        "connector": "mv02b-doris",
                        "parameters": {"table": "events2", "format": "csv"}}),
@@ -1199,7 +1199,7 @@ async fn mv02b_doris_delivers_updates_and_recovers_through_the_broker() {
     mv02b_publish(&server, &token, "mv02b/doris", "{\"temp\": 24.5}").await;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02b-doris-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02b-doris-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
@@ -1208,7 +1208,7 @@ async fn mv02b_doris_delivers_updates_and_recovers_through_the_broker() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/mv02b-doris-act/metrics", &token)
+        .get_auth("/api/v1/actions/mv02b-doris-act/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["failed"], json!(1));
@@ -1220,14 +1220,14 @@ async fn mv02b_doris_delivers_updates_and_recovers_through_the_broker() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, read) = server
-        .get_auth("/api/v5/connectors/mv02b-doris", &token)
+        .get_auth("/api/v1/connectors/mv02b-doris", &token)
         .await;
     assert_eq!(status, 200, "stored entry survives the restart");
     assert_eq!(read["status"], json!("disconnected"));
@@ -1257,7 +1257,7 @@ async fn mv02b_datalayers_delivers_updates_and_recovers_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "datalayers", "name": "mv02b-dl",
                        "server": endpoint, "database": "db", "table": "events"}),
             &token,
@@ -1266,7 +1266,7 @@ async fn mv02b_datalayers_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "datalayers", "name": "mv02b-dl-act",
                        "connector": "mv02b-dl", "parameters": {}}),
             &token,
@@ -1275,7 +1275,7 @@ async fn mv02b_datalayers_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-dl-rule", "name": "mv02b-dl-rule",
                        "sql": "SELECT * FROM \"mv02b/dl\"", "actions": ["mv02b-dl-act"]}),
             &token,
@@ -1302,7 +1302,7 @@ async fn mv02b_datalayers_delivers_updates_and_recovers_through_the_broker() {
     // The action override moves the table.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02b-dl-act",
+            "/api/v1/actions/mv02b-dl-act",
             json!({"type": "datalayers", "name": "mv02b-dl-act",
                        "connector": "mv02b-dl", "parameters": {"table": "events2"}}),
             &token,
@@ -1321,7 +1321,7 @@ async fn mv02b_datalayers_delivers_updates_and_recovers_through_the_broker() {
     // A refused connector update keeps the old delivery.
     let (status, body) = server
         .put_auth(
-            "/api/v5/connectors/mv02b-dl",
+            "/api/v1/connectors/mv02b-dl",
             json!({"type": "datalayers", "name": "mv02b-dl",
                        "server": endpoint, "table": "events2"}),
             &token,
@@ -1346,7 +1346,7 @@ async fn mv02b_datalayers_delivers_updates_and_recovers_through_the_broker() {
     mv02b_publish(&server, &token, "mv02b/dl", "{\"temp\": 24.5}").await;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02b-dl-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02b-dl-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
@@ -1355,7 +1355,7 @@ async fn mv02b_datalayers_delivers_updates_and_recovers_through_the_broker() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/mv02b-dl-act/metrics", &token)
+        .get_auth("/api/v1/actions/mv02b-dl-act/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["failed"], json!(1));
@@ -1367,13 +1367,13 @@ async fn mv02b_datalayers_delivers_updates_and_recovers_through_the_broker() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, read) = server.get_auth("/api/v5/connectors/mv02b-dl", &token).await;
+    let (status, read) = server.get_auth("/api/v1/connectors/mv02b-dl", &token).await;
     assert_eq!(status, 200, "stored entry survives the restart");
     assert_eq!(read["status"], json!("disconnected"));
 
@@ -1405,7 +1405,7 @@ async fn mv02b_timestream_delivers_updates_and_recovers_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "timestream", "name": "mv02b-ts",
                        "database": "db", "table": "metrics", "region": "us-east-1",
                        "endpoint": endpoint, "precision": "us",
@@ -1417,7 +1417,7 @@ async fn mv02b_timestream_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "aws_timestream", "name": "mv02b-ts-act",
                        "connector": "mv02b-ts", "parameters": {}}),
             &token,
@@ -1426,7 +1426,7 @@ async fn mv02b_timestream_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201, "the aws_timestream alias creates");
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02b-ts-rule", "name": "mv02b-ts-rule",
                        "sql": "SELECT * FROM \"mv02b/ts\"", "actions": ["mv02b-ts-act"]}),
             &token,
@@ -1480,7 +1480,7 @@ async fn mv02b_timestream_delivers_updates_and_recovers_through_the_broker() {
     // The action override moves the table.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02b-ts-act",
+            "/api/v1/actions/mv02b-ts-act",
             json!({"type": "aws_timestream", "name": "mv02b-ts-act",
                        "connector": "mv02b-ts",
                        "parameters": {"table": "metrics2", "precision": "ns"}}),
@@ -1499,7 +1499,7 @@ async fn mv02b_timestream_delivers_updates_and_recovers_through_the_broker() {
     // A refused connector update keeps the old delivery.
     let (status, body) = server
         .put_auth(
-            "/api/v5/connectors/mv02b-ts",
+            "/api/v1/connectors/mv02b-ts",
             json!({"type": "timestream", "name": "mv02b-ts",
                        "table": "metrics2", "region": "us-east-1",
                        "endpoint": endpoint,
@@ -1526,7 +1526,7 @@ async fn mv02b_timestream_delivers_updates_and_recovers_through_the_broker() {
     mv02b_publish(&server, &token, "mv02b/ts", "{\"temperature\": 24.5}").await;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02b-ts-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02b-ts-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
@@ -1535,7 +1535,7 @@ async fn mv02b_timestream_delivers_updates_and_recovers_through_the_broker() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/mv02b-ts-act/metrics", &token)
+        .get_auth("/api/v1/actions/mv02b-ts-act/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["failed"], json!(1));
@@ -1547,13 +1547,13 @@ async fn mv02b_timestream_delivers_updates_and_recovers_through_the_broker() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, read) = server.get_auth("/api/v5/connectors/mv02b-ts", &token).await;
+    let (status, read) = server.get_auth("/api/v1/connectors/mv02b-ts", &token).await;
     assert_eq!(status, 200, "stored entry survives the restart");
     assert_eq!(read["status"], json!("disconnected"));
 
@@ -1599,7 +1599,7 @@ async fn mv02b_cassandra_counts_failures_and_keeps_state_through_the_broker() {
     for kind in ["cassandra", "scylla"] {
         let (status, body) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({
                     "type": kind,
                     "name": format!("mv02b-{kind}"),
@@ -1615,7 +1615,7 @@ async fn mv02b_cassandra_counts_failures_and_keeps_state_through_the_broker() {
         assert_eq!(body["message"], json!(expected_msg), "{body}");
     }
 
-    let (status, alarms) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, alarms) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200, "alarms endpoint responds: {alarms}");
     let alarm_names: Vec<&str> = alarms["data"]
         .as_array()
@@ -1634,7 +1634,7 @@ async fn mv02b_cassandra_counts_failures_and_keeps_state_through_the_broker() {
 
     let (status, v1_body) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({
                 "id": "mv02b-cass-v1",
                 "kind": "cassandra",
@@ -1663,13 +1663,13 @@ async fn mv02b_cassandra_counts_failures_and_keeps_state_through_the_broker() {
     let (server, state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, connectors) = server.get_auth("/api/v5/connectors", &token).await;
+    let (status, connectors) = server.get_auth("/api/v1/connectors", &token).await;
     assert_eq!(status, 200);
     assert!(
         connectors.as_array().expect("connector list").is_empty(),
@@ -1736,7 +1736,7 @@ async fn mv02b_cassandra_counts_failures_and_keeps_state_through_the_broker() {
         0
     );
 
-    let (status, health) = server.get_auth("/api/v5/status?format=json", &token).await;
+    let (status, health) = server.get_auth("/api/v1/status?format=json", &token).await;
     assert_eq!(status, 200, "broker remains healthy: {health}");
 
     drop(server);
@@ -1744,13 +1744,13 @@ async fn mv02b_cassandra_counts_failures_and_keeps_state_through_the_broker() {
     let (server, _state) = TestServer::start_with_registry(restarted).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, rules_list) = server.get_auth("/api/v5/rules", &token).await;
+    let (status, rules_list) = server.get_auth("/api/v1/rules", &token).await;
     assert_eq!(status, 200);
     let saved = rules_list["data"]
         .as_array()
@@ -1849,7 +1849,7 @@ async fn df39_reconcile_and_seed_use_ssrf_allowlist_for_healthy_influxdb() {
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
     let (status, fetched) = server
-        .get_auth("/api/v5/connectors/influxdb:df39-reconcile-influx", &token)
+        .get_auth("/api/v1/connectors/influxdb:df39-reconcile-influx", &token)
         .await;
     assert_eq!(status, 200, "fetched: {fetched}");
     assert_eq!(fetched["status"], json!("connected"));

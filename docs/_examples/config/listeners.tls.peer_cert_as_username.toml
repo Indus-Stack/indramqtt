@@ -46,7 +46,7 @@ tls.settimeout(10)
 tls.sendall(connect_bytes("tls-cn-user", "intruder", "docs-pw-0001"))
 head, ack = packet(tls)
 assert head == 0x20 and ack == b"\x00\x00", (head, ack.hex())
-status, detail = http("GET", "/api/v5/clients/tls-cn-user")
+status, detail = http("GET", "/api/v1/clients/tls-cn-user")
 assert status == 200, (status, detail)
 assert detail["username"] == "k1-05-a", detail
 tls.close()

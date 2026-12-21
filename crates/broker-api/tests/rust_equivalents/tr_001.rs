@@ -56,7 +56,7 @@ async fn tr_001_create_remove() {
     });
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&action_payload)
         .send()
@@ -69,7 +69,7 @@ async fn tr_001_create_remove() {
     assert_eq!(created["type"], "console");
 
     let del_res = client
-        .delete(format!("{base_url}/api/v5/actions/tr-001-action"))
+        .delete(format!("{base_url}/api/v1/actions/tr-001-action"))
         .bearer_auth(&token)
         .send()
         .await
@@ -78,7 +78,7 @@ async fn tr_001_create_remove() {
     assert_eq!(del_res.status(), StatusCode::NO_CONTENT);
 
     let second_del = client
-        .delete(format!("{base_url}/api/v5/actions/tr-001-action"))
+        .delete(format!("{base_url}/api/v1/actions/tr-001-action"))
         .bearer_auth(&token)
         .send()
         .await
@@ -177,7 +177,7 @@ async fn tr_001_remove_single_connector_being_referenced_with_active_channels() 
     });
 
     let conn_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&connector_payload)
         .send()
@@ -194,7 +194,7 @@ async fn tr_001_remove_single_connector_being_referenced_with_active_channels() 
     });
 
     let act_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&action_payload)
         .send()
@@ -204,7 +204,7 @@ async fn tr_001_remove_single_connector_being_referenced_with_active_channels() 
     assert_eq!(act_res.status(), StatusCode::CREATED);
 
     let del_res = client
-        .delete(format!("{base_url}/api/v5/connectors/tr-001-conn"))
+        .delete(format!("{base_url}/api/v1/connectors/tr-001-conn"))
         .bearer_auth(&token)
         .send()
         .await
@@ -217,7 +217,7 @@ async fn tr_001_remove_single_connector_being_referenced_with_active_channels() 
     assert!(msg.contains("referenced by action"));
 
     let del_act = client
-        .delete(format!("{base_url}/api/v5/actions/tr-001-act"))
+        .delete(format!("{base_url}/api/v1/actions/tr-001-act"))
         .bearer_auth(&token)
         .send()
         .await
@@ -225,7 +225,7 @@ async fn tr_001_remove_single_connector_being_referenced_with_active_channels() 
     assert_eq!(del_act.status(), StatusCode::NO_CONTENT);
 
     let del_conn_after = client
-        .delete(format!("{base_url}/api/v5/connectors/tr-001-conn"))
+        .delete(format!("{base_url}/api/v1/connectors/tr-001-conn"))
         .bearer_auth(&token)
         .send()
         .await

@@ -592,7 +592,7 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "pulsar", "name": "mv03a-pu", "servers": servers}),
             &token,
         )
@@ -600,7 +600,7 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
     assert_eq!(status, 201);
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "pulsar", "name": "mv03a-pu-token",
                        "servers": servers, "authentication": "token"}),
             &token,
@@ -619,7 +619,7 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
     );
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "pulsar", "name": "mv03a-pu-act",
                        "connector": "mv03a-pu",
                        "parameters": {"pulsar_topic": "events",
@@ -631,7 +631,7 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03a-pu-rule", "name": "mv03a-pu-rule",
                        "sql": "SELECT * FROM \"mv03a/pulsar\"", "actions": ["mv03a-pu-act"]}),
             &token,
@@ -662,7 +662,7 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
 
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03a-pu-act",
+            "/api/v1/actions/mv03a-pu-act",
             json!({"type": "pulsar", "name": "mv03a-pu-act",
                        "connector": "mv03a-pu",
                        "parameters": {"pulsar_topic": "events2",
@@ -685,7 +685,7 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
 
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv03a-pu-act",
+            "/api/v1/actions/mv03a-pu-act",
             json!({"type": "pulsar", "name": "mv03a-pu-act",
                        "connector": "mv03a-pu",
                        "parameters": {"pulsar_topic": "events2", "strategy": "bogus"}}),
@@ -745,7 +745,7 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
     // A connector update through the production entry keeps delivery.
     let (status, _) = server
         .put_auth(
-            "/api/v5/connectors/mv03a-pu",
+            "/api/v1/connectors/mv03a-pu",
             json!({"type": "pulsar", "name": "mv03a-pu",
                        "servers": format!("pulsar://127.0.0.1:{}", fake.port)}),
             &token,
@@ -762,14 +762,14 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
     // The restart keeps the changed password. Use it.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["must_change_password"], json!(false));
     let token = body["token"].as_str().expect("login token").to_string();
-    let (status, _) = server.get_auth("/api/v5/connectors/mv03a-pu", &token).await;
+    let (status, _) = server.get_auth("/api/v1/connectors/mv03a-pu", &token).await;
     assert_eq!(status, 200, "stored connector survives the restart");
     let fake = Mv03aPulsarFake::start_on(restart_port).await;
     mv02b_publish(
@@ -787,8 +787,8 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Verify Pulsar token auth through the v5 HTTP API (`/api/v5/connectors` and
-/// `/api/v5/actions`) and confirm wire token delivery through rules.
+/// Verify Pulsar token auth through the v5 HTTP API (`/api/v1/connectors` and
+/// `/api/v1/actions`) and confirm wire token delivery through rules.
 #[tokio::test]
 async fn cx07_pulsar_token_auth_http_api() {
     let _connector_guard = CONNECTOR_TEST_SERIAL.lock().await;
@@ -803,7 +803,7 @@ async fn cx07_pulsar_token_auth_http_api() {
     let plain_servers = format!("pulsar://127.0.0.1:{}", fake_plain.port);
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "pulsar",
                 "name": "cx07-pu-plain",
@@ -816,7 +816,7 @@ async fn cx07_pulsar_token_auth_http_api() {
     assert_eq!(status, 201, "plain token connector must create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "type": "pulsar",
                 "name": "cx07-act-plain",
@@ -829,7 +829,7 @@ async fn cx07_pulsar_token_auth_http_api() {
     assert_eq!(status, 201, "plain token action must create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "cx07-rule-plain",
                 "name": "cx07-rule-plain",
@@ -860,7 +860,7 @@ async fn cx07_pulsar_token_auth_http_api() {
     let file_servers = format!("pulsar://127.0.0.1:{}", fake_file.port);
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "pulsar",
                 "name": "cx07-pu-file",
@@ -873,7 +873,7 @@ async fn cx07_pulsar_token_auth_http_api() {
     assert_eq!(status, 201, "file: token connector must create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "type": "pulsar",
                 "name": "cx07-act-file",
@@ -886,7 +886,7 @@ async fn cx07_pulsar_token_auth_http_api() {
     assert_eq!(status, 201, "file: token action must create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "cx07-rule-file",
                 "name": "cx07-rule-file",
@@ -914,7 +914,7 @@ async fn cx07_pulsar_token_auth_http_api() {
     let env_servers = format!("pulsar://127.0.0.1:{}", fake_env.port);
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "pulsar",
                 "name": "cx07-pu-env",
@@ -927,7 +927,7 @@ async fn cx07_pulsar_token_auth_http_api() {
     assert_eq!(status, 201, "env: token connector must create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "type": "pulsar",
                 "name": "cx07-act-env",
@@ -940,7 +940,7 @@ async fn cx07_pulsar_token_auth_http_api() {
     assert_eq!(status, 201, "env: token action must create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "cx07-rule-env",
                 "name": "cx07-rule-env",
@@ -960,10 +960,10 @@ async fn cx07_pulsar_token_auth_http_api() {
     assert_eq!(auths[0].data.as_deref(), Some(b"cx07-env-jwt\n".as_slice()));
     std::env::remove_var("CX07_HTTP_PULSAR_ENV_TOK");
 
-    // 4. {"type":"none"} creates and PUT /api/v5/connectors/:id validates updates.
+    // 4. {"type":"none"} creates and PUT /api/v1/connectors/:id validates updates.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "pulsar",
                 "name": "cx07-pu-none",
@@ -976,7 +976,7 @@ async fn cx07_pulsar_token_auth_http_api() {
     assert_eq!(status, 201, "none auth object must create: {body}");
     let (status, body) = server
         .put_auth(
-            "/api/v5/connectors/cx07-pu-none",
+            "/api/v1/connectors/cx07-pu-none",
             json!({
                 "type": "pulsar",
                 "name": "cx07-pu-none",
@@ -994,7 +994,7 @@ async fn cx07_pulsar_token_auth_http_api() {
     ] {
         let (status, body) = server
             .put_auth(
-                "/api/v5/connectors/cx07-pu-none",
+                "/api/v1/connectors/cx07-pu-none",
                 json!({
                     "type": "pulsar",
                     "name": "cx07-pu-none",
@@ -1008,7 +1008,7 @@ async fn cx07_pulsar_token_auth_http_api() {
         assert_eq!(body["code"], json!("BAD_REQUEST"), "{body}");
     }
 
-    // 5. Invalid and unresolvable auth forms return HTTP 400 BAD_REQUEST on POST /api/v5/connectors.
+    // 5. Invalid and unresolvable auth forms return HTTP 400 BAD_REQUEST on POST /api/v1/connectors.
     let bad_utf8_file = secret_dir.join("bad-utf8.bin");
     std::fs::write(&bad_utf8_file, [0xFF, 0xFE, 0xFD]).unwrap();
     let empty_file = secret_dir.join("empty.tok");
@@ -1048,7 +1048,7 @@ async fn cx07_pulsar_token_auth_http_api() {
     for (suffix, bad_auth) in bad_connector_auths {
         let (status, body) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({
                     "type": "pulsar",
                     "name": format!("cx07-bad-{suffix}"),
@@ -1067,13 +1067,13 @@ async fn cx07_pulsar_token_auth_http_api() {
     }
     std::env::remove_var("CX07_HTTP_EMPTY_ENV");
 
-    // 6. POST /api/v5/actions returns HTTP 400 BAD_REQUEST (not ALREADY_EXISTS) when
+    // 6. POST /api/v1/actions returns HTTP 400 BAD_REQUEST (not ALREADY_EXISTS) when
     // the referenced connector secret becomes empty, non-UTF-8, missing, or unreadable.
     let mut_file = secret_dir.join("rotatable.tok");
     std::fs::write(&mut_file, "initial-valid-token\n").unwrap();
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "pulsar",
                 "name": "cx07-pu-mut-file",
@@ -1099,7 +1099,7 @@ async fn cx07_pulsar_token_auth_http_api() {
         }
         let (status, body) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({
                     "type": "pulsar",
                     "name": name,
@@ -1116,7 +1116,7 @@ async fn cx07_pulsar_token_auth_http_api() {
     std::env::set_var("CX07_ACTION_MUT_ENV", "initial-env-token");
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "pulsar",
                 "name": "cx07-pu-mut-env",
@@ -1138,7 +1138,7 @@ async fn cx07_pulsar_token_auth_http_api() {
         }
         let (status, body) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({
                     "type": "pulsar",
                     "name": name,
@@ -1166,10 +1166,10 @@ async fn mn31_pulsar_post_schema_exposes_token_authentication_http() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
 
-    let (status, raw_body) = server.get_auth("/api/v5/schemas/pulsar.post", &token).await;
+    let (status, raw_body) = server.get_auth("/api/v1/schemas/pulsar.post", &token).await;
     assert_eq!(
         status, 200,
-        "GET /api/v5/schemas/pulsar.post must return 200: {raw_body}"
+        "GET /api/v1/schemas/pulsar.post must return 200: {raw_body}"
     );
     let schema_text = raw_body
         .as_str()

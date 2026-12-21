@@ -444,7 +444,7 @@ fn parse_schema_request(value: &serde_json::Value) -> Result<SchemaRecord, Strin
     })
 }
 
-/// `GET /api/v5/schema_registry`: every schema as a bare JSON array, as
+/// `GET /api/v1/schema_registry`: every schema as a bare JSON array, as
 /// the reference API and the management console expect. An empty registry
 /// reads as `[]`. The reference API documents no paging, so the route
 /// takes none. Unknown query keys are ignored.
@@ -463,7 +463,7 @@ pub async fn list_schemas_registry(State(state): State<ApiState>) -> Response {
     (StatusCode::OK, Json(rows)).into_response()
 }
 
-/// `POST /api/v5/schema_registry`: checked create.
+/// `POST /api/v1/schema_registry`: checked create.
 /// Parses the schema before it stores it. Duplicates fail cleanly.
 /// Unknown query keys are ignored. Answers 201 with the stored row.
 /// Management plane only. Publish and deliver never touch this store.
@@ -495,7 +495,7 @@ pub async fn create_schema_registry(State(state): State<ApiState>, body: Bytes) 
     }
 }
 
-/// `GET /api/v5/schema_registry/:name`: read one schema.
+/// `GET /api/v1/schema_registry/:name`: read one schema.
 /// A known name returns the stored row (`name`, `type`,
 /// `description`, `source` text plus the historic `schema` value).
 /// An unknown name returns 404 with the documented shape.
@@ -516,7 +516,7 @@ pub async fn get_schema_registry(
     }
 }
 
-/// `PUT /api/v5/schema_registry/:name`: checked update.
+/// `PUT /api/v1/schema_registry/:name`: checked update.
 /// Parses the schema before it updates it. Unknown schemas return 404.
 pub async fn update_schema_registry(
     State(state): State<ApiState>,
@@ -811,7 +811,7 @@ fn unpack_and_validate_bundle(
     Ok(bundle_schema)
 }
 
-/// `POST /api/v5/schema_registry_protobuf/bundle`: upload a protobuf bundle.
+/// `POST /api/v1/schema_registry_protobuf/bundle`: upload a protobuf bundle.
 pub async fn create_protobuf_bundle(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -883,7 +883,7 @@ pub async fn create_protobuf_bundle(
     }
 }
 
-/// `PUT /api/v5/schema_registry_protobuf/bundle`: update a protobuf bundle.
+/// `PUT /api/v1/schema_registry_protobuf/bundle`: update a protobuf bundle.
 pub async fn update_protobuf_bundle(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -971,7 +971,7 @@ pub async fn update_protobuf_bundle(
     }
 }
 
-/// `DELETE /api/v5/schema_registry/:name`: drop one schema.
+/// `DELETE /api/v1/schema_registry/:name`: drop one schema.
 /// Unknown names return 404 with the documented shape.
 /// Delete removes the entry without a use check. Answers 204 on success.
 /// Management plane only. Publish and deliver never touch this store.

@@ -573,7 +573,7 @@ async fn df29_oversized_qos0_retained_publish_clears_previous_retained_message()
     let kernel = boot_kernel("oversize-qos0-retain").await;
     let resp = reqwest::Client::new()
         .put(format!(
-            "http://127.0.0.1:{}/api/v5/mqtt/retainer",
+            "http://127.0.0.1:{}/api/v1/mqtt/retainer",
             kernel.api_port
         ))
         .bearer_auth(API_KEY)

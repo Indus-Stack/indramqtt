@@ -14,7 +14,7 @@ async fn mv02d_s3_action_delivers_updates_and_counts_a_dead_server_through_the_b
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "s3", "name": "mv02d-s3",
                        "endpoint": endpoint, "region": "us-east-1",
                        "access_key_id": "AKID", "secret_access_key": "secret"}),
@@ -24,7 +24,7 @@ async fn mv02d_s3_action_delivers_updates_and_counts_a_dead_server_through_the_b
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "s3", "name": "mv02d-s3-act",
                        "connector": "mv02d-s3",
                        "parameters": {"bucket": "telemetry",
@@ -35,7 +35,7 @@ async fn mv02d_s3_action_delivers_updates_and_counts_a_dead_server_through_the_b
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02d-s3-rule", "name": "mv02d-s3-rule",
                        "sql": "SELECT * FROM \"mv02d/ch\"", "actions": ["mv02d-s3-act"]}),
             &token,
@@ -61,7 +61,7 @@ async fn mv02d_s3_action_delivers_updates_and_counts_a_dead_server_through_the_b
 
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02d-s3-act",
+            "/api/v1/actions/mv02d-s3-act",
             json!({"type": "s3", "name": "mv02d-s3-act",
                        "connector": "mv02d-s3",
                        "parameters": {"bucket": "telemetry",
@@ -83,7 +83,7 @@ async fn mv02d_s3_action_delivers_updates_and_counts_a_dead_server_through_the_b
     let mut failed = 0;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02d-s3-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02d-s3-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
@@ -108,7 +108,7 @@ async fn mv02d_azure_blob_delivers_updates_and_recovers_through_the_broker() {
     let endpoint = format!("http://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "azure_blob", "name": "mv02d-azure",
                        "account_name": "mydeviceblobs", "account_key": "YUtJRA==",
                        "endpoint": endpoint}),
@@ -118,7 +118,7 @@ async fn mv02d_azure_blob_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "azure_blob", "name": "mv02d-azure-act",
                        "connector": "mv02d-azure",
                        "parameters": {"container": "telemetry",
@@ -129,7 +129,7 @@ async fn mv02d_azure_blob_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02d-azure-rule", "name": "mv02d-azure-rule",
                        "sql": "SELECT * FROM \"mv02d/azure\"", "actions": ["mv02d-azure-act"]}),
             &token,
@@ -156,7 +156,7 @@ async fn mv02d_azure_blob_delivers_updates_and_recovers_through_the_broker() {
     // A forbidden override is refused.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "azure_blob", "name": "mv02d-azure-bad",
                        "connector": "mv02d-azure",
                        "parameters": {"container": "telemetry",
@@ -169,7 +169,7 @@ async fn mv02d_azure_blob_delivers_updates_and_recovers_through_the_broker() {
     // An update moves the blob path.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02d-azure-act",
+            "/api/v1/actions/mv02d-azure-act",
             json!({"type": "azure_blob", "name": "mv02d-azure-act",
                        "connector": "mv02d-azure",
                        "parameters": {"container": "telemetry",
@@ -189,7 +189,7 @@ async fn mv02d_azure_blob_delivers_updates_and_recovers_through_the_broker() {
     // A refused update keeps the old delivery.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02d-azure-act",
+            "/api/v1/actions/mv02d-azure-act",
             json!({"type": "azure_blob", "name": "mv02d-azure-act",
                        "connector": "mv02d-azure",
                        "parameters": {"container": "telemetry"}}),
@@ -211,7 +211,7 @@ async fn mv02d_azure_blob_delivers_updates_and_recovers_through_the_broker() {
     let mut failed = 0;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02d-azure-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02d-azure-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
@@ -250,7 +250,7 @@ async fn mv02d_dynamodb_delivers_updates_and_recovers_through_the_broker() {
     let endpoint = format!("http://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "dynamodb", "name": "mv02d-ddb",
                        "url": endpoint, "region": "us-east-1",
                        "aws_access_key_id": "AKID", "aws_secret_access_key": "secret"}),
@@ -260,7 +260,7 @@ async fn mv02d_dynamodb_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"type": "dynamodb", "name": "mv02d-ddb-act",
                        "connector": "mv02d-ddb",
                        "parameters": {"table": "events", "hash_key": "id",
@@ -272,7 +272,7 @@ async fn mv02d_dynamodb_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02d-ddb-rule", "name": "mv02d-ddb-rule",
                        "sql": "SELECT * FROM \"mv02d/ddb\"", "actions": ["mv02d-ddb-act"]}),
             &token,
@@ -315,7 +315,7 @@ async fn mv02d_dynamodb_delivers_updates_and_recovers_through_the_broker() {
     // An update moves the table.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02d-ddb-act",
+            "/api/v1/actions/mv02d-ddb-act",
             json!({"type": "dynamodb", "name": "mv02d-ddb-act",
                        "connector": "mv02d-ddb",
                        "parameters": {"table": "events2", "hash_key": "id",
@@ -333,7 +333,7 @@ async fn mv02d_dynamodb_delivers_updates_and_recovers_through_the_broker() {
     // A refused update keeps the old delivery.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02d-ddb-act",
+            "/api/v1/actions/mv02d-ddb-act",
             json!({"type": "dynamodb", "name": "mv02d-ddb-act",
                        "connector": "mv02d-ddb",
                        "parameters": {"hash_key": "id"}}),
@@ -353,7 +353,7 @@ async fn mv02d_dynamodb_delivers_updates_and_recovers_through_the_broker() {
     let mut failed = 0;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02d-ddb-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02d-ddb-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
@@ -391,7 +391,7 @@ async fn mv02d_bigquery_delivers_updates_and_recovers_through_the_broker() {
     let endpoint = format!("http://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "bigquery", "name": "mv02d-bq",
                        "authentication": {"type": "attached_service_account", "gcp_project_id": "p",
                                           "access_token": "test-attached-token"},
@@ -402,7 +402,7 @@ async fn mv02d_bigquery_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "bigquery", "name": "mv02d-bq-act",
                        "connector": "mv02d-bq",
                        "parameters": {"dataset": "d", "table": "events"}}),
@@ -412,7 +412,7 @@ async fn mv02d_bigquery_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02d-bq-rule", "name": "mv02d-bq-rule",
                        "sql": "SELECT * FROM \"mv02d/bq\"", "actions": ["mv02d-bq-act"]}),
             &token,
@@ -453,7 +453,7 @@ async fn mv02d_bigquery_delivers_updates_and_recovers_through_the_broker() {
     mv02b_wait_success(&server, &token, "mv02d-bq-act", 1).await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02d-bq-act",
+            "/api/v1/actions/mv02d-bq-act",
             json!({"type": "bigquery", "name": "mv02d-bq-act",
                        "connector": "mv02d-bq",
                        "parameters": {"dataset": "d", "table": "events2"}}),
@@ -470,7 +470,7 @@ async fn mv02d_bigquery_delivers_updates_and_recovers_through_the_broker() {
     );
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02d-bq-act",
+            "/api/v1/actions/mv02d-bq-act",
             json!({"type": "bigquery", "name": "mv02d-bq-act",
                        "connector": "mv02d-bq",
                        "parameters": {"dataset": "d"}}),
@@ -489,7 +489,7 @@ async fn mv02d_bigquery_delivers_updates_and_recovers_through_the_broker() {
     let mut failed = 0;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02d-bq-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02d-bq-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
@@ -528,7 +528,7 @@ async fn mv02d_snowflake_delivers_updates_and_recovers_through_the_broker() {
     const SNOWFLAKE_TEST_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCwQ2w63oB3FtHg\n7xysQK8MuX9S0WkbAVlxWpLHDNIdRVxA9Ra2gFFpKy8jX45UMSow6Yny7IvYWFzZ\nL4y9yoFiqu+LxhlJHIO6JO8+ZmeBoNwuDiIzgesbZwjyQiQ2M7p/4c18a2ffGPWF\nBETT7uVwVKJ3hTp97RN7Mc1/eFMimuT/TC11I+sFCZUHgrbhEG3L5Gg3RJ2MKbcX\nGEIxjFDJdLJ9RK0BopD6lxR1a4zeYr+iF/m3+JeJPAaS15yMD+sB1g5C7XZ1OIsB\nNBBnHWHpNhYO2IrCc9lZeSSzSkbRC6k1oqvTurFRzHWZqBKQGYnH8BftubIPSTBg\nU/BM4rR3AgMBAAECggEAHSRwmwUZoVb1CWcPSw2Aw65RtkwoQA5Hjv3GIcHlZXCH\n0beT80Wg8C3zI7qTSik8zAx4weDJOFJXu5LohqKaJMmVRHtSx+s+fkLICX2d5GlH\nrhepIPH8gLHW4VL9MLb5wVYAhu8tI845Ha54gL/RUHK1z+QHqTVO0MIJs2cd+6zx\nKsAtnqEQJMFpl1D0y0uutuboK4soHJMyRyrHBNWdgfzmTrCsngzu2zVM4aZh/gQY\nHcQgJ1rK6Wnen/GGPrNluwWU+bfLdlWO2qiXXwGLfhyx2H6cuROGdoU607BFJNpM\nkAudvEuLa0fOi1ym6lJ5pcJ6pSLkbeveW6+thkO2fQKBgQDXc2GiKx15vQHmdDmZ\nUJEiPJ+hSry5fjaowzrfgqJHyeNfUjnM/E9WlNn2AuxKDWGc3UNEr6jB9V7leKev\nQaPB2LAgXt0YVHmyim51/gTDguE9TOTGWqL4npZG9Nqh8xMxWt08ULvknkOQQOso\nzCoZQYlG4BHegAG7n0/5IN7HdQKBgQDRb/VbJ9iE0wtY/A3e3eWPbGfTF7AZREUu\n/mt94tFEWDDvedX1EPi4DJgPMqQ4eHnBZb3+G7jPcRdm6/KQzR5QiRMHSylfIQRH\nLqqfHBzZDDSZINLW1FMReC9xGfkRoG0Tlt2iQzXOy90+uE/9k5BGSbQNakfVDXJs\n3JAHDMy6uwKBgQCaazxC+xv5MRq3jf3qgPBE1aaj9+kkGe4bLzJ3GC4vveeVXl3H\nKd/DcpR12sp4mPapc3zPMgeGXNNTLRMiba1tNl2mFdfppEJFUSqyrwnDB39gbEhc\nUoIUJ7YVzVEWWh4bdcCzhjnlNfm+3oitiQdzaqF1hwvHqX+Udi7fpEuIMQKBgQC5\nu0bkQu7Rw/MRQ93tIe19ho6AdkZV8eREq52Z8vbQXEFxbiOfBCD93zVObQOTjMu1\nBcw6uEzpsgol3OKtJSpYE2eLlU0oLriDg9AN8DlpBljy31f66iqMmH/CFl16E0II\nGEeOqXnjXYlkIMHXR/CvVJdXOkRfnWA3SFZ12hUJFwKBgD8JlGTyrVfNsNMOaTDV\nNopoYnUQ6ljFmJi6TGmnkliCRXPuqBl+2hVxiKeWI2MprJ5Ya8qLbL6M56uCwAD2\nqEhvjEuatma5rJyE5NULOjAXA5tLw9qM1M9j1FNOaXnFC9/Yii2a49R8zu05wRB2\nH+dMMSDXQ4EHHYcKIFJjDbxn\n-----END PRIVATE KEY-----\n";
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "snowflake", "name": "mv02d-sf",
                        "account": "acct", "pipe_user": "user",
                        "private_key": SNOWFLAKE_TEST_KEY,
@@ -539,7 +539,7 @@ async fn mv02d_snowflake_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "snowflake", "name": "mv02d-sf-act",
                        "connector": "mv02d-sf",
                        "parameters": {"database": "db", "schema": "PUBLIC", "pipe": "events"}}),
@@ -549,7 +549,7 @@ async fn mv02d_snowflake_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02d-sf-rule", "name": "mv02d-sf-rule",
                        "sql": "SELECT * FROM \"mv02d/sf\"", "actions": ["mv02d-sf-act"]}),
             &token,
@@ -600,7 +600,7 @@ async fn mv02d_snowflake_delivers_updates_and_recovers_through_the_broker() {
     mv02b_wait_success(&server, &token, "mv02d-sf-act", 1).await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02d-sf-act",
+            "/api/v1/actions/mv02d-sf-act",
             json!({"type": "snowflake", "name": "mv02d-sf-act",
                        "connector": "mv02d-sf",
                        "parameters": {"database": "db", "schema": "PUBLIC", "pipe": "events2"}}),
@@ -632,7 +632,7 @@ async fn mv02d_snowflake_delivers_updates_and_recovers_through_the_broker() {
     );
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02d-sf-act",
+            "/api/v1/actions/mv02d-sf-act",
             json!({"type": "snowflake", "name": "mv02d-sf-act",
                        "connector": "mv02d-sf",
                        "parameters": {"database": "db", "schema": "PUBLIC"}}),
@@ -652,7 +652,7 @@ async fn mv02d_snowflake_delivers_updates_and_recovers_through_the_broker() {
     let mut failed = 0;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02d-sf-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02d-sf-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
@@ -689,7 +689,7 @@ async fn mv02d_tablestore_delivers_updates_and_recovers_through_the_broker() {
     let endpoint = format!("http://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "tablestore", "name": "mv02d-ots",
                        "endpoint": endpoint, "instance_name": "i",
                        "access_key_id": "ak", "access_key_secret": "sk"}),
@@ -699,7 +699,7 @@ async fn mv02d_tablestore_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "tablestore", "name": "mv02d-ots-act",
                        "connector": "mv02d-ots",
                        "parameters": {"table_name": "events", "measurement": "telemetry",
@@ -711,7 +711,7 @@ async fn mv02d_tablestore_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02d-ots-rule", "name": "mv02d-ots-rule",
                        "sql": "SELECT * FROM \"mv02d/ots\"", "actions": ["mv02d-ots-act"]}),
             &token,
@@ -743,7 +743,7 @@ async fn mv02d_tablestore_delivers_updates_and_recovers_through_the_broker() {
     mv02b_wait_success(&server, &token, "mv02d-ots-act", 1).await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02d-ots-act",
+            "/api/v1/actions/mv02d-ots-act",
             json!({"type": "tablestore", "name": "mv02d-ots-act",
                        "connector": "mv02d-ots",
                        "parameters": {"table_name": "events2", "measurement": "telemetry",
@@ -759,7 +759,7 @@ async fn mv02d_tablestore_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(req2.table_name, "events2", "the updated table must travel");
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv02d-ots-act",
+            "/api/v1/actions/mv02d-ots-act",
             json!({"type": "tablestore", "name": "mv02d-ots-act",
                        "connector": "mv02d-ots",
                        "parameters": {"table_name": "events2"}}),
@@ -779,7 +779,7 @@ async fn mv02d_tablestore_delivers_updates_and_recovers_through_the_broker() {
     let mut failed = 0;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv02d-ots-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv02d-ots-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
@@ -821,7 +821,7 @@ async fn mv02d_tablestore_timestamp_pk_delivers_through_the_broker() {
     let endpoint = format!("http://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "tablestore", "name": "mv02d-ots-ts",
                        "endpoint": endpoint, "instance_name": "i",
                        "access_key_id": "ak", "access_key_secret": "sk"}),
@@ -831,7 +831,7 @@ async fn mv02d_tablestore_timestamp_pk_delivers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "tablestore", "name": "mv02d-ots-ts-act",
                        "connector": "mv02d-ots-ts",
                        "parameters": {"table_name": "events", "measurement": "telemetry",
@@ -843,7 +843,7 @@ async fn mv02d_tablestore_timestamp_pk_delivers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02d-ots-ts-rule", "name": "mv02d-ots-ts-rule",
                        "sql": "SELECT * FROM \"mv02d/ots-ts\"", "actions": ["mv02d-ots-ts-act"]}),
             &token,
@@ -880,7 +880,7 @@ async fn cx02_tablestore_rejects_invalid_storage_model_and_meta_update_model() {
     allow_loopback_ssrf(&server, &token).await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "tablestore", "name": "cx02-ots",
                        "endpoint": "http://127.0.0.1:9", "instance_name": "i",
                        "access_key_id": "ak", "access_key_secret": "sk"}),
@@ -891,7 +891,7 @@ async fn cx02_tablestore_rejects_invalid_storage_model_and_meta_update_model() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "tablestore", "name": "cx02-bad-model",
                        "connector": "cx02-ots",
                        "parameters": {"table_name": "events",
@@ -908,7 +908,7 @@ async fn cx02_tablestore_rejects_invalid_storage_model_and_meta_update_model() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "tablestore", "name": "cx02-bad-mum",
                        "connector": "cx02-ots",
                        "parameters": {"table_name": "events",
@@ -935,7 +935,7 @@ async fn cx02_tablestore_wide_column_and_missing_model_http() {
     allow_loopback_ssrf(&server, &token).await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "tablestore", "name": "cx02-wc-ots",
                        "endpoint": "http://127.0.0.1:9", "instance_name": "i",
                        "access_key_id": "ak", "access_key_secret": "sk"}),
@@ -946,7 +946,7 @@ async fn cx02_tablestore_wide_column_and_missing_model_http() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "tablestore", "name": "cx02-wc-explicit",
                        "connector": "cx02-wc-ots",
                        "parameters": {
@@ -964,7 +964,7 @@ async fn cx02_tablestore_wide_column_and_missing_model_http() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "tablestore", "name": "cx02-wc-defaulted",
                        "connector": "cx02-wc-ots",
                        "parameters": {
@@ -981,7 +981,7 @@ async fn cx02_tablestore_wide_column_and_missing_model_http() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "tablestore", "name": "cx02-no-model",
                        "connector": "cx02-wc-ots",
                        "parameters": {"table_name": "devices"}}),
@@ -995,7 +995,7 @@ async fn cx02_tablestore_wide_column_and_missing_model_http() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "tablestore", "name": "cx02-wc-empty-pks",
             "connector": "cx02-wc-ots",
             "parameters": {
@@ -1013,7 +1013,7 @@ async fn cx02_tablestore_wide_column_and_missing_model_http() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "tablestore", "name": "cx02-wc-bad-mum",
                        "connector": "cx02-wc-ots",
                        "parameters": {
@@ -1067,7 +1067,7 @@ async fn mv02d_disk_log_retention_arms(
         let topic = format!("mv02d/disk-{suffix}");
         let (status, _) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"type": "disk_log", "name": conn.clone(),
                            "filepath": retpath.clone(),
                            "max_file_size": "40B",
@@ -1079,7 +1079,7 @@ async fn mv02d_disk_log_retention_arms(
         assert_eq!(status, 201, "retention arm {suffix} creates");
         let (status, _) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"type": "disk_log", "name": act.clone(),
                            "connector": conn.clone(), "parameters": {}}),
                 token,
@@ -1088,7 +1088,7 @@ async fn mv02d_disk_log_retention_arms(
         assert_eq!(status, 201);
         let (status, _) = server
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({"id": rule.clone(), "name": rule.clone(),
                            "sql": format!("SELECT * FROM \"{topic}\""),
                            "actions": [act.clone()]}),
@@ -1158,7 +1158,7 @@ async fn mv02d_disk_log_writes_reads_and_rotates_through_the_broker() {
     let filepath = format!("target/{unique}.log");
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "disk_log", "name": "mv02d-disk",
                        "filepath": filepath,
                        "max_file_size": "40B",
@@ -1169,7 +1169,7 @@ async fn mv02d_disk_log_writes_reads_and_rotates_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "disk_log", "name": "mv02d-disk-act",
                        "connector": "mv02d-disk", "parameters": {}}),
             &token,
@@ -1178,7 +1178,7 @@ async fn mv02d_disk_log_writes_reads_and_rotates_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv02d-disk-rule", "name": "mv02d-disk-rule",
                        "sql": "SELECT * FROM \"mv02d/disk\"", "actions": ["mv02d-disk-act"]}),
             &token,
@@ -1239,7 +1239,7 @@ async fn mv02d_disk_log_writes_reads_and_rotates_through_the_broker() {
         std::os::unix::fs::symlink(&active, &link_abs).expect("symlink");
         let (status, _) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"type": "disk_log", "name": "mv02d-disk-link",
                            "filepath": linkpath,
                            "max_file_size": "1MB",
@@ -1254,7 +1254,7 @@ async fn mv02d_disk_log_writes_reads_and_rotates_through_the_broker() {
     let filepath2 = format!("target/{unique}-2.log");
     let (status, _) = server
         .put_auth(
-            "/api/v5/connectors/mv02d-disk",
+            "/api/v1/connectors/mv02d-disk",
             json!({"type": "disk_log", "name": "mv02d-disk",
                        "filepath": filepath2,
                        "max_file_size": "100B",
@@ -1269,7 +1269,7 @@ async fn mv02d_disk_log_writes_reads_and_rotates_through_the_broker() {
     // A refused update keeps the old delivery.
     let (status, _) = server
         .put_auth(
-            "/api/v5/connectors/mv02d-disk",
+            "/api/v1/connectors/mv02d-disk",
             json!({"type": "disk_log", "name": "mv02d-disk",
                        "filepath": "../escape.log",
                        "max_file_size": "1MB",

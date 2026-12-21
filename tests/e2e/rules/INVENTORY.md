@@ -68,9 +68,9 @@ Generated from `crates/broker-rules` by `tools/rule_inventory.py`. Do not edit b
 |---|---|---|---|
 | `republish_v1` | `Republish` | `/api/v1/rules` | Native republish action |
 | `log` | `Log` | `/api/v1/rules` | Structured log line action |
-| `forward_connector` | `ForwardConnector` | `/api/v1/rules,/api/v5/rules` | Forward to stored action or connector |
-| `republish` | `RepublishFn` | `/api/v5/rules` | Built-in republish function action |
-| `console` | `Console` | `/api/v5/rules` | Built-in console function action |
+| `forward_connector` | `ForwardConnector` | `/api/v1/rules,/api/v1/rules` | Forward to stored action or connector |
+| `republish` | `RepublishFn` | `/api/v1/rules` | Built-in republish function action |
+| `console` | `Console` | `/api/v1/rules` | Built-in console function action |
 
 ## Events
 

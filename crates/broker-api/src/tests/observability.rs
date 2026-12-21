@@ -39,22 +39,22 @@ async fn test_console_empty_states_are_honest() {
     let token = server.login_as_admin().await;
 
     // AI lists read empty; the Flow Designer loads both together.
-    let (status, body) = server.get_auth("/api/v5/ai/providers", &token).await;
+    let (status, body) = server.get_auth("/api/v1/ai/providers", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     let (status, body) = server
-        .get_auth("/api/v5/ai/completion_profiles", &token)
+        .get_auth("/api/v1/ai/completion_profiles", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     let (status, body) = server
-        .get_auth("/api/v5/ai/providers/no-such-provider/models", &token)
+        .get_auth("/api/v1/ai/providers/no-such-provider/models", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     let (status, body) = server
         .post_auth(
-            "/api/v5/ai/providers",
+            "/api/v1/ai/providers",
             json!({"name": "x", "type": "openai", "api_key": "k"}),
             &token,
         )
@@ -63,7 +63,7 @@ async fn test_console_empty_states_are_honest() {
     assert_eq!(body["code"], json!("INVALID_CREDENTIAL"));
     let (status, body) = server
         .post_auth(
-            "/api/v5/ai/completion_profiles",
+            "/api/v1/ai/completion_profiles",
             json!({"name": "x", "provider_name": "y", "type": "openai"}),
             &token,
         )
@@ -72,7 +72,7 @@ async fn test_console_empty_states_are_honest() {
     assert_eq!(body["code"], json!("INVALID_COMPLETION_PROFILE"));
     let (status, body) = server
         .post_auth(
-            "/api/v5/ai/models",
+            "/api/v1/ai/models",
             json!({"type": "openai", "api_key": "k"}),
             &token,
         )
@@ -80,77 +80,77 @@ async fn test_console_empty_states_are_honest() {
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("INVALID_CREDENTIAL"));
     let (status, body) = server
-        .get_auth("/api/v5/ai/providers/no-such-provider", &token)
+        .get_auth("/api/v1/ai/providers/no-such-provider", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
 
     // Queue and stream configs read disabled; lists read empty.
-    let (status, body) = server.get_auth("/api/v5/queues/config", &token).await;
+    let (status, body) = server.get_auth("/api/v1/queues/config", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(false));
     assert!(body["auto_create"]["lastvalue"].get("limits").is_some());
     assert!(body["auto_create"]["regular"].get("limits").is_some());
-    let (status, body) = server.get_auth("/api/v5/streams/config", &token).await;
+    let (status, body) = server.get_auth("/api/v1/streams/config", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(false));
     assert!(body["auto_create"]["lastvalue"].get("limits").is_some());
     assert!(body["auto_create"]["regular"].get("limits").is_some());
-    let (status, body) = server.get_auth("/api/v5/queues", &token).await;
+    let (status, body) = server.get_auth("/api/v1/queues", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
-    let (status, body) = server.get_auth("/api/v5/streams", &token).await;
+    let (status, body) = server.get_auth("/api/v1/streams", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     let (status, body) = server
-        .put_auth("/api/v5/queues/config", json!({"enable": true}), &token)
+        .put_auth("/api/v1/queues/config", json!({"enable": true}), &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, body) = server
-        .post_auth("/api/v5/queues", json!({"name": "q1"}), &token)
+        .post_auth("/api/v1/queues", json!({"name": "q1"}), &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("ALREADY_EXISTS"));
     let (status, body) = server
-        .post_auth("/api/v5/streams", json!({"name": "s1"}), &token)
+        .post_auth("/api/v1/streams", json!({"name": "s1"}), &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("ALREADY_EXISTS"));
 
     // Telemetry reads disabled; data misses while disabled.
-    let (status, body) = server.get_auth("/api/v5/telemetry/status", &token).await;
+    let (status, body) = server.get_auth("/api/v1/telemetry/status", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!({"enable": false}));
-    let (status, body) = server.get_auth("/api/v5/telemetry/data", &token).await;
+    let (status, body) = server.get_auth("/api/v1/telemetry/data", &token).await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
 
     // Rebalance and eviction read idle; writes refuse.
     let (status, body) = server
-        .get_auth("/api/v5/load_rebalance/status", &token)
+        .get_auth("/api/v1/load_rebalance/status", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, json!({"status": "disabled"}));
     let (status, body) = server
-        .get_auth("/api/v5/load_rebalance/global_status", &token)
+        .get_auth("/api/v1/load_rebalance/global_status", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["rebalances"], json!([]));
     let (status, body) = server
-        .get("/api/v5/load_rebalance/availability_check")
+        .get("/api/v1/load_rebalance/availability_check")
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, json!({}));
     let (status, body) = server
-        .get_auth("/api/v5/node_eviction/status", &token)
+        .get_auth("/api/v1/node_eviction/status", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, json!({"status": "disabled"}));
     let (status, body) = server
         .send(
             "POST",
-            "/api/v5/load_rebalance/no-such-node/start",
+            "/api/v1/load_rebalance/no-such-node/start",
             None,
             Some(&token),
         )
@@ -170,14 +170,14 @@ async fn test_deferred_features_are_honest() {
     let token = server.login_as_admin().await;
 
     // Gateways read empty; the console gateway page loads this list.
-    let (status, body) = server.get_auth("/api/v5/gateways", &token).await;
+    let (status, body) = server.get_auth("/api/v1/gateways", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
-    let (status, body) = server.get_auth("/api/v5/gateways/stomp", &token).await;
+    let (status, body) = server.get_auth("/api/v1/gateways/stomp", &token).await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     let (status, body) = server
-        .put_auth("/api/v5/gateways/stomp", json!({"enable": true}), &token)
+        .put_auth("/api/v1/gateways/stomp", json!({"enable": true}), &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -185,18 +185,18 @@ async fn test_deferred_features_are_honest() {
         .as_str()
         .is_some_and(|m| m.contains("not available")));
     let (status, body) = server
-        .put_auth("/api/v5/gateways/stomp/enable/true", json!({}), &token)
+        .put_auth("/api/v1/gateways/stomp/enable/true", json!({}), &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     // A refused write stores nothing: the list still reads empty.
-    let (status, body) = server.get_auth("/api/v5/gateways", &token).await;
+    let (status, body) = server.get_auth("/api/v1/gateways", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
 
     // OpenTelemetry reads disabled; the write refuses and stores
     // nothing.
-    let (status, body) = server.get_auth("/api/v5/opentelemetry", &token).await;
+    let (status, body) = server.get_auth("/api/v1/opentelemetry", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["type"], json!("generic"));
     assert_eq!(body["logs"]["enable"], json!(false));
@@ -204,7 +204,7 @@ async fn test_deferred_features_are_honest() {
     assert_eq!(body["traces"]["enable"], json!(false));
     let (status, refused) = server
         .put_auth(
-            "/api/v5/opentelemetry",
+            "/api/v1/opentelemetry",
             json!({"metrics": {"enable": true}}),
             &token,
         )
@@ -212,24 +212,24 @@ async fn test_deferred_features_are_honest() {
     assert_eq!(status, 400);
     assert_eq!(refused["code"], json!("BAD_REQUEST"));
     // A refused write stores nothing: the read still shows disabled.
-    let (status, reread) = server.get_auth("/api/v5/opentelemetry", &token).await;
+    let (status, reread) = server.get_auth("/api/v1/opentelemetry", &token).await;
     assert_eq!(status, 200);
     assert_eq!(reread, body);
 
     // Cluster links read empty; the write refuses and stores nothing.
-    let (status, body) = server.get_auth("/api/v5/cluster/links", &token).await;
+    let (status, body) = server.get_auth("/api/v1/cluster/links", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     let (status, body) = server
         .post_auth(
-            "/api/v5/cluster/links",
+            "/api/v1/cluster/links",
             json!({"name": "mv15-link", "server": "127.0.0.1:1883"}),
             &token,
         )
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
-    let (status, body) = server.get_auth("/api/v5/cluster/links", &token).await;
+    let (status, body) = server.get_auth("/api/v1/cluster/links", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
 }
@@ -242,10 +242,12 @@ async fn test_nodes_reports_status_version_connections() {
 
     let (status, body) = server.get_auth("/api/v1/nodes", &token).await;
     assert_eq!(status, 200);
-    assert_eq!(body["status"], json!("running"));
-    assert_eq!(body["version"], json!(env!("CARGO_PKG_VERSION")));
-    assert_eq!(body["connections"], json!(3));
-    assert!(body["node_id"].is_string());
+    let rows = body.as_array().expect("nodes array");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["node_status"], json!("running"));
+    assert_eq!(rows[0]["version"], json!(env!("CARGO_PKG_VERSION")));
+    assert_eq!(rows[0]["connections"], json!(3));
+    assert!(rows[0]["node"].is_string());
 }
 
 #[tokio::test]
@@ -254,7 +256,7 @@ async fn sessions_count_counts_sessions_as_a_json_string() {
     let token = server.login_as_admin().await;
 
     // Zero sessions read as the string "0", not an error.
-    let (status, body) = server.get_auth("/api/v5/sessions_count", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sessions_count", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!("0"));
 
@@ -263,32 +265,32 @@ async fn sessions_count_counts_sessions_as_a_json_string() {
         let (session, _) = state.sessions.get_or_create(id, true);
         state.sessions.bind_session(&session, conn);
     }
-    let (status, body) = server.get_auth("/api/v5/sessions_count", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sessions_count", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!("2"));
 
     // A detached session has not expired, so it stays in the count.
     state.sessions.unbind_connection("w1-13-a", 13_101);
-    let (status, body) = server.get_auth("/api/v5/sessions_count", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sessions_count", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!(state.sessions.session_count().to_string()));
 
     // `since` is a number of seconds. The broker keeps no expired
     // sessions, so the count does not change.
     let (status, body) = server
-        .get_auth("/api/v5/sessions_count?since=1705391625", &token)
+        .get_auth("/api/v1/sessions_count?since=1705391625", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, json!(state.sessions.session_count().to_string()));
     let (status, body) = server
-        .get_auth("/api/v5/sessions_count?since=yesterday", &token)
+        .get_auth("/api/v1/sessions_count?since=yesterday", &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
 
     // Unknown parameters are ignored, not rejected.
     let (status, body) = server
-        .get_auth("/api/v5/sessions_count?unknown_param=1", &token)
+        .get_auth("/api/v1/sessions_count?unknown_param=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, json!(state.sessions.session_count().to_string()));
@@ -333,7 +335,7 @@ async fn metrics_snapshot_is_flat_numeric_and_monotonic() {
     ];
 
     // First read on a quiet node: flat object, no paging envelope.
-    let (status, first) = server.get_auth("/api/v5/metrics", &token).await;
+    let (status, first) = server.get_auth("/api/v1/metrics", &token).await;
     assert_eq!(status, 200);
     let first_map = first.as_object().expect("metrics is a flat object");
     assert!(
@@ -369,7 +371,7 @@ async fn metrics_snapshot_is_flat_numeric_and_monotonic() {
     state.metrics.inc_pingresp_sent();
 
     // Second read: every documented counter is non-decreasing.
-    let (status, second) = server.get_auth("/api/v5/metrics", &token).await;
+    let (status, second) = server.get_auth("/api/v1/metrics", &token).await;
     assert_eq!(status, 200);
     let second_map = second.as_object().expect("metrics stays a flat object");
     for name in expected {
@@ -387,7 +389,7 @@ async fn metrics_snapshot_is_flat_numeric_and_monotonic() {
 
     // Unknown parameters are ignored, not rejected.
     let (status, third) = server
-        .get_auth("/api/v5/metrics?unknown_param=1", &token)
+        .get_auth("/api/v1/metrics?unknown_param=1", &token)
         .await;
     assert_eq!(status, 200);
     let third_map = third.as_object().expect("metrics with query stays flat");
@@ -402,7 +404,7 @@ async fn topics_list_and_detail_round_trip() {
     let token = server.login_as_admin().await;
 
     // Empty index reads as an empty page, not an error.
-    let (status, body) = server.get_auth("/api/v5/topics", &token).await;
+    let (status, body) = server.get_auth("/api/v1/topics", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
     assert_eq!(body["meta"]["count"], json!(0));
@@ -413,13 +415,13 @@ async fn topics_list_and_detail_round_trip() {
     state.sessions.get_or_create("w1-15-sub", true);
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/w1-15-sub/subscribe",
+            "/api/v1/clients/w1-15-sub/subscribe",
             json!({"topic": "w1-15/filter", "qos": 0}),
             &token,
         )
         .await;
     assert_eq!(status, 200);
-    let (status, body) = server.get_auth("/api/v5/topics", &token).await;
+    let (status, body) = server.get_auth("/api/v1/topics", &token).await;
     assert_eq!(status, 200);
     assert_eq!(
         body["data"],
@@ -431,7 +433,7 @@ async fn topics_list_and_detail_round_trip() {
     for topic in ["w1-15/alpha", "w1-15/beta"] {
         let (status, _) = server
             .post_auth(
-                "/api/v5/publish",
+                "/api/v1/publish",
                 json!({"topic": topic, "payload": "hi", "qos": 0}),
                 &token,
             )
@@ -440,7 +442,7 @@ async fn topics_list_and_detail_round_trip() {
     }
 
     // List shows both entries with the documented per-entry fields.
-    let (status, body) = server.get_auth("/api/v5/topics", &token).await;
+    let (status, body) = server.get_auth("/api/v1/topics", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(2));
     assert_eq!(body["meta"]["hasnext"], json!(false));
@@ -456,7 +458,7 @@ async fn topics_list_and_detail_round_trip() {
 
     // W0 paging is honoured: one row per page.
     let (status, first) = server
-        .get_auth("/api/v5/topics?page=1&limit=1", &token)
+        .get_auth("/api/v1/topics?page=1&limit=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(first["meta"]["count"], json!(2));
@@ -465,7 +467,7 @@ async fn topics_list_and_detail_round_trip() {
     assert_eq!(first["data"][0]["topic"], json!("w1-15/alpha"));
 
     let (status, second) = server
-        .get_auth("/api/v5/topics?page=2&limit=1", &token)
+        .get_auth("/api/v1/topics?page=2&limit=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(second["data"].as_array().unwrap().len(), 1);
@@ -473,7 +475,7 @@ async fn topics_list_and_detail_round_trip() {
 
     // Unknown query keys do not break the list call.
     let (status, body) = server
-        .get_auth("/api/v5/topics?unknown_param=1", &token)
+        .get_auth("/api/v1/topics?unknown_param=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(2));
@@ -481,7 +483,7 @@ async fn topics_list_and_detail_round_trip() {
     // Detail hit returns the documented record (slashed names arrive
     // percent-encoded and match exactly after decoding).
     let (status, body) = server
-        .get_auth("/api/v5/topics/w1-15%2Falpha", &token)
+        .get_auth("/api/v1/topics/w1-15%2Falpha", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
@@ -492,7 +494,7 @@ async fn topics_list_and_detail_round_trip() {
     // filter forms never match.
     for missing in ["w1-15%2Fmissing", "w1-15%2Falp", "w1-15%2Falpha%2Fx"] {
         let (status, body) = server
-            .get_auth(&format!("/api/v5/topics/{missing}"), &token)
+            .get_auth(&format!("/api/v1/topics/{missing}"), &token)
             .await;
         assert_eq!(status, 404, "unknown topic must 404: {missing}");
         assert_eq!(body["code"], json!("TOPIC_NOT_FOUND"));
@@ -506,7 +508,7 @@ async fn alarms_raise_list_clear_round_trip() {
     let token = server.login_as_admin().await;
 
     // Empty store reads as an empty page, not an error.
-    let (status, body) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, body) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
     assert_eq!(body["meta"]["count"], json!(0));
@@ -515,7 +517,7 @@ async fn alarms_raise_list_clear_round_trip() {
 
     // No deactivated history yet either.
     let (status, body) = server
-        .get_auth("/api/v5/alarms?activated=false", &token)
+        .get_auth("/api/v1/alarms?activated=false", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
@@ -533,7 +535,7 @@ async fn alarms_raise_list_clear_round_trip() {
     );
 
     // Listing carries both entries with the documented per-alarm fields.
-    let (status, body) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, body) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(2));
     assert_eq!(body["meta"]["hasnext"], json!(false));
@@ -559,7 +561,7 @@ async fn alarms_raise_list_clear_round_trip() {
 
     // W0 paging is honoured: one row per page.
     let (status, first) = server
-        .get_auth("/api/v5/alarms?page=1&limit=1", &token)
+        .get_auth("/api/v1/alarms?page=1&limit=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(first["meta"]["count"], json!(2));
@@ -568,7 +570,7 @@ async fn alarms_raise_list_clear_round_trip() {
     assert_eq!(first["data"][0]["name"], json!("w1-16-a-alarm"));
 
     let (status, second) = server
-        .get_auth("/api/v5/alarms?page=2&limit=1", &token)
+        .get_auth("/api/v1/alarms?page=2&limit=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(second["data"].as_array().unwrap().len(), 1);
@@ -576,7 +578,7 @@ async fn alarms_raise_list_clear_round_trip() {
 
     // Unknown query keys do not break the list call.
     let (status, body) = server
-        .get_auth("/api/v5/alarms?unknown_param=1", &token)
+        .get_auth("/api/v1/alarms?unknown_param=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(2));
@@ -584,15 +586,15 @@ async fn alarms_raise_list_clear_round_trip() {
     // Clearing deactivates everything; the next list is empty again
     // while the deactivated history keeps what was cleared.
     let (status, _) = server
-        .delete_auth("/api/v5/alarms?unknown_param=1", &token)
+        .delete_auth("/api/v1/alarms?unknown_param=1", &token)
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, body) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
     assert_eq!(body["meta"]["count"], json!(0));
     let (status, body) = server
-        .get_auth("/api/v5/alarms?activated=false", &token)
+        .get_auth("/api/v1/alarms?activated=false", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(2));
@@ -602,7 +604,7 @@ async fn alarms_raise_list_clear_round_trip() {
     assert_ne!(history[0]["deactivate_at"], json!("infinity"));
 
     // Clearing an empty store still reports success.
-    let (status, _) = server.delete_auth("/api/v5/alarms", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 204);
 }
 
@@ -618,26 +620,26 @@ async fn alarms_force_deactivate_round_trip() {
         "force me",
         serde_json::json!({"high_watermark": 70}),
     );
-    let (status, body) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, body) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(1));
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/alarms/force_deactivate",
+            "/api/v1/alarms/force_deactivate",
             json!({"name": "w1-17-alarm"}),
             &token,
         )
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, body) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
     assert_eq!(body["meta"]["count"], json!(0));
 
     // An empty body fails with bad request.
     let (status, body) = server
-        .post_auth("/api/v5/alarms/force_deactivate", json!({}), &token)
+        .post_auth("/api/v1/alarms/force_deactivate", json!({}), &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -651,13 +653,13 @@ async fn alarms_force_deactivate_round_trip() {
         .activate("w1-17-b-alarm", "second alarm", serde_json::json!({}));
     let (status, _) = server
         .post_auth(
-            "/api/v5/alarms/force_deactivate",
+            "/api/v1/alarms/force_deactivate",
             json!({"name": "w1-17-a-alarm"}),
             &token,
         )
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, body) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(1));
     assert_eq!(body["data"][0]["name"], json!("w1-17-b-alarm"));
@@ -665,25 +667,25 @@ async fn alarms_force_deactivate_round_trip() {
     // Deactivating an unknown name fails and changes nothing.
     let (status, body) = server
         .post_auth(
-            "/api/v5/alarms/force_deactivate",
+            "/api/v1/alarms/force_deactivate",
             json!({"name": "w1-17-missing"}),
             &token,
         )
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
-    let (status, body) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, body) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(1));
     let (status, _) = server
         .post_auth(
-            "/api/v5/alarms/force_deactivate",
+            "/api/v1/alarms/force_deactivate",
             json!({"name": "w1-17-b-alarm"}),
             &token,
         )
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, body) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
 }
@@ -699,7 +701,7 @@ async fn test_metrics_exposes_prometheus_counters() {
 
     let (status, text) = server
             .request_raw(&format!(
-                "GET /api/v1/metrics HTTP/1.0\r\nHost: test\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                "GET /api/v1/prometheus/node HTTP/1.0\r\nHost: test\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
             ))
             .await;
     assert_eq!(status, 200);
@@ -711,117 +713,27 @@ async fn test_metrics_exposes_prometheus_counters() {
 
 #[tokio::test]
 async fn test_dashboard_routes() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (server, _state) = TestServer::start().await;
 
-    // GET / redirects to the console.
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", server.port))
-        .await
-        .expect("connect");
-    stream
-        .write_all(b"GET / HTTP/1.0\r\nHost: test\r\nConnection: close\r\n\r\n")
-        .await
-        .expect("write");
-    let mut buf = Vec::new();
-    stream.read_to_end(&mut buf).await.expect("read");
-    let text = String::from_utf8(buf).expect("UTF-8");
-    // Hyper echoes the HTTP/1.0 request version in the status line.
-    assert!(text.contains(" 303 "), "root must redirect, got: {text}");
-    assert!(
-        text.to_ascii_lowercase().contains("location: /dashboard"),
-        "redirect must target /dashboard, got: {text}"
-    );
-
-    // GET /dashboard serves the SPA shell.
-    let (status, html) = server
-        .request_raw("GET /dashboard HTTP/1.0\r\nHost: test\r\nConnection: close\r\n\r\n")
-        .await;
-    assert_eq!(status, 200);
-    for marker in [
-        "<title>IndraMQTT Console</title>",
-        "Community Edition (MIT)",
-        "id=\"metrics\"",
-        "id=\"clients\"",
-        "id=\"sql-studio\"",
-        "id=\"connectors\"",
-        "id=\"auth\"",
-        "id=\"console\"",
-        "rule-tpl-math",
-        "rule-tpl-tumbling",
-        "value=\"mysql\"",
-        "value=\"clickhouse\"",
-        "value=\"influxdb\"",
-        "value=\"s3\"",
-        "value=\"elasticsearch\"",
-        "value=\"timescaledb\"",
-        "conn-mysql-url",
-        "conn-ch-endpoint",
-        "conn-influx-endpoint",
-        "conn-s3-bucket",
-        "conn-es-index",
-        "conn-ts-hypertable",
-        "value=\"webhook\"",
-        "value=\"mqtt_bridge\"",
-        "value=\"disk_log\"",
-        "value=\"sparkplug_b",
-        "value=\"kinesis\"",
-        "value=\"gcp_pubsub\"",
-        "value=\"azure_eventhubs\"",
-        "value=\"pulsar\"",
-        "value=\"mongodb\"",
-        "value=\"mssql\"",
-        "value=\"cassandra\"",
-        "value=\"couchbase\"",
-        "value=\"tdengine\"",
-        "value=\"iotdb\"",
-        "value=\"timestream\"",
-        "value=\"dynamodb\"",
-        "value=\"snowflake\"",
-        "value=\"databricks\"",
-        "value=\"doris\"",
-        "value=\"bigquery\"",
-        "value=\"redshift\"",
-        "value=\"azure_blob\"",
-        "value=\"tablestore\"",
-        "value=\"confluent\"",
-        "value=\"rocketmq\"",
-        "value=\"oracle\"",
-        "value=\"cockroachdb\"",
-        "value=\"alloydb\"",
-        "value=\"opentsdb\"",
-        "value=\"greptimedb\"",
-        "value=\"datalayers\"",
-        "conn-azblob-account",
-        "conn-ots-endpoint",
-        "conn-cfl-servers",
-        "conn-rmq-endpoints",
-        "conn-ora-url",
-        "conn-crdb-url",
-        "conn-alloy-host",
-        "conn-otsdb-endpoint",
-        "conn-grep-endpoint",
-        "conn-dl-endpoint",
-        "conn-hook-url",
-        "conn-bridge-address",
-        "conn-disk-dir",
-        "conn-spb-prefix",
-        "conn-kinesis-stream",
-        "conn-gcp-project",
-        "conn-azure-ns",
-        "conn-pulsar-url",
-        "conn-mongo-url",
-        "conn-mssql-host",
-        "conn-cass-contact",
-        "conn-couch-url",
-        "conn-td-endpoint",
-        "conn-iotdb-device",
-        "conn-ts-database",
-        "conn-ddb-table",
-        ".badge.community",
-        ".badge.enterprise",
-        "/ws/mqtt",
+    // Embedded dashboard and static asset routes are removed and return 404.
+    for path in [
+        "/",
+        "/dashboard",
+        "/assets/app.js",
+        "/static/app.js",
+        "/favicon.ico",
+        "/version",
     ] {
-        assert!(html.contains(marker), "dashboard missing {marker}");
+        let req = format!("GET {path} HTTP/1.0\r\nHost: test\r\nConnection: close\r\n\r\n");
+        let (status, _) = server.request_raw(&req).await;
+        assert_eq!(status, 404, "{path} must return 404");
+    }
+
+    // Preserved public health and status endpoints remain 200.
+    for path in ["/healthz", "/status"] {
+        let req = format!("GET {path} HTTP/1.0\r\nHost: test\r\nConnection: close\r\n\r\n");
+        let (status, _) = server.request_raw(&req).await;
+        assert_eq!(status, 200, "{path} must return 200");
     }
 }
 
@@ -840,7 +752,7 @@ async fn test_swagger_and_openapi_routes() {
     // Test /api-docs/openapi.json serves valid OpenAPI 3.0 specification
     let (status, spec) = server.get("/api-docs/openapi.json").await;
     assert_eq!(status, 200);
-    assert_eq!(spec["openapi"], "3.0.3");
+    assert_eq!(spec["openapi"], "3.1.0");
     assert_eq!(spec["info"]["title"], "IndraMQTT Management API");
     assert!(spec["paths"]["/api/v1/nodes"]["get"].is_object());
     assert!(spec["paths"]["/api/v1/clients"]["get"].is_object());
@@ -903,16 +815,20 @@ async fn mn2_02_openapi_and_api_error_contract() {
         );
     }
 
-    // Item 6: every /api/v1 operation lists 401 and 403; /healthz does not.
+    // Item 6: every protected /api/v1 operation lists 401 and 403; non-/api/v1 routes (/healthz) do not.
     let paths = spec["paths"].as_object().expect("paths object");
     for (path, methods) in paths {
         let methods_obj = methods.as_object().expect("methods object");
         for (method, op) in methods_obj {
             let resps = &op["responses"];
-            if path.starts_with("/api/v1/") {
+            let is_public = op
+                .get("security")
+                .and_then(|s| s.as_array())
+                .is_some_and(|s| s.is_empty());
+            if path.starts_with("/api/v1/") && !is_public {
                 assert!(resps["401"].is_object(), "missing 401 on {method} {path}");
                 assert!(resps["403"].is_object(), "missing 403 on {method} {path}");
-            } else {
+            } else if !path.starts_with("/api/v1/") {
                 assert!(!resps["401"].is_object());
                 assert!(!resps["403"].is_object());
             }
@@ -964,12 +880,11 @@ async fn mn2_02_openapi_and_api_error_contract() {
 async fn test_modern_ui_routes() {
     let (server, _state) = TestServer::start().await;
 
-    // Test /ui serves the modern React SPA (or fallback)
-    let (status, html) = server
+    // Removed legacy /ui route returns 404.
+    let (status, _) = server
         .request_raw("GET /ui HTTP/1.0\r\nHost: test\r\nConnection: close\r\n\r\n")
         .await;
-    assert_eq!(status, 200);
-    assert!(html.len() > 100);
+    assert_eq!(status, 404);
 }
 
 #[tokio::test]
@@ -980,10 +895,10 @@ async fn removed_gateway_routes_return_404() {
     // refuse. The deeper per-gateway sub-resources stay removed.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    let (status, body) = server.get_auth("/api/v5/gateways", &token).await;
+    let (status, body) = server.get_auth("/api/v1/gateways", &token).await;
     assert_eq!(status, 200, "honest route GET /gateways must be 200");
     assert_eq!(body, json!([]));
-    for path in ["/api/v5/gateways/stomp/clients/c1", "/api/v5/gateway"] {
+    for path in ["/api/v1/gateways/stomp/clients/c1", "/api/v1/gateway"] {
         let (status, _) = server
                 .request_raw(&format!(
                     "GET {path} HTTP/1.0\r\nHost: test\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
@@ -1000,25 +915,25 @@ async fn listeners_routes_answer_documented_shapes() {
     // tests in `v5::listeners`.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    let (status, body) = server.get_auth("/api/v5/listeners", &token).await;
-    assert_eq!(status, 200, "kept route GET /api/v5/listeners must be 200");
+    let (status, body) = server.get_auth("/api/v1/listeners", &token).await;
+    assert_eq!(status, 200, "kept route GET /api/v1/listeners must be 200");
     assert!(body.is_array(), "listeners list is an array: {body}");
     let (status, body) = server
-        .get_auth("/api/v5/listeners/tcp:default", &token)
+        .get_auth("/api/v1/listeners/tcp:default", &token)
         .await;
-    assert_eq!(status, 200, "GET /api/v5/listeners/tcp:default must be 200");
+    assert_eq!(status, 200, "GET /api/v1/listeners/tcp:default must be 200");
     assert_eq!(body["id"], serde_json::json!("tcp:default"));
-    let (status, body) = server.get_auth("/api/v5/listeners_status", &token).await;
-    assert_eq!(status, 200, "GET /api/v5/listeners_status must be 200");
+    let (status, body) = server.get_auth("/api/v1/listeners_status", &token).await;
+    assert_eq!(status, 200, "GET /api/v1/listeners_status must be 200");
     assert!(body.is_array(), "listeners status is an array: {body}");
     let (status, body) = server
-        .get_auth("/api/v5/listeners/tcp:missing", &token)
+        .get_auth("/api/v1/listeners/tcp:missing", &token)
         .await;
     assert_eq!(status, 404, "unknown listener must be 404");
     assert_eq!(body["code"], serde_json::json!("BAD_LISTENER_ID"));
     let (status, body) = server
         .post_auth(
-            "/api/v5/listeners/tcp:missing/stop",
+            "/api/v1/listeners/tcp:missing/stop",
             serde_json::json!({}),
             &token,
         )
@@ -1029,52 +944,52 @@ async fn listeners_routes_answer_documented_shapes() {
 
 #[tokio::test]
 async fn removed_trace_slowsub_topicmetrics_routes_return_404() {
-    // W1-30 restores `GET`/`DELETE /api/v5/slow_subscriptions` on the
+    // W1-30 restores `GET`/`DELETE /api/v1/slow_subscriptions` on the
     // real recorder, W1-31 restores `GET`/`PUT
-    // /api/v5/slow_subscriptions/settings` on the real thresholds and
-    // W1-33 restores `GET`/`POST`/`DELETE /api/v5/trace` on the real
+    // /api/v1/slow_subscriptions/settings` on the real thresholds and
+    // W1-33 restores `GET`/`POST`/`DELETE /api/v1/trace` on the real
     // registry, so only the per-session trace reads and topic-metrics
     // routes stay removed here; trace create-list-clear coverage lives
     // with the registry tests.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    for path in ["/api/v5/trace/x/log", "/api/v5/mqtt/topic_metrics"] {
+    for path in ["/api/v1/trace/x/log", "/api/v1/mqtt/topic_metrics"] {
         let (status, _) = server.get_auth(path, &token).await;
         assert_eq!(status, 404, "removed route {path} must be 404");
     }
-    let (status, _) = server.get_auth("/api/v5/trace", &token).await;
-    assert_eq!(status, 200, "kept route GET /api/v5/trace must be 200");
-    let (status, _) = server.delete_auth("/api/v5/trace", &token).await;
-    assert_eq!(status, 204, "kept route DELETE /api/v5/trace must be 204");
-    let (status, _) = server.get_auth("/api/v5/slow_subscriptions", &token).await;
+    let (status, _) = server.get_auth("/api/v1/trace", &token).await;
+    assert_eq!(status, 200, "kept route GET /api/v1/trace must be 200");
+    let (status, _) = server.delete_auth("/api/v1/trace", &token).await;
+    assert_eq!(status, 204, "kept route DELETE /api/v1/trace must be 204");
+    let (status, _) = server.get_auth("/api/v1/slow_subscriptions", &token).await;
     assert_eq!(
         status, 200,
-        "kept route GET /api/v5/slow_subscriptions must be 200"
+        "kept route GET /api/v1/slow_subscriptions must be 200"
     );
     let (status, _) = server
-        .delete_auth("/api/v5/slow_subscriptions", &token)
+        .delete_auth("/api/v1/slow_subscriptions", &token)
         .await;
     assert_eq!(
         status, 204,
-        "kept route DELETE /api/v5/slow_subscriptions must be 204"
+        "kept route DELETE /api/v1/slow_subscriptions must be 204"
     );
     let (status, _) = server
-        .get_auth("/api/v5/slow_subscriptions/settings", &token)
+        .get_auth("/api/v1/slow_subscriptions/settings", &token)
         .await;
     assert_eq!(
         status, 200,
-        "kept route GET /api/v5/slow_subscriptions/settings must be 200"
+        "kept route GET /api/v1/slow_subscriptions/settings must be 200"
     );
     let (status, _) = server
         .put_auth(
-            "/api/v5/slow_subscriptions/settings",
+            "/api/v1/slow_subscriptions/settings",
             json!({"threshold": "1s"}),
             &token,
         )
         .await;
     assert_eq!(
         status, 200,
-        "kept route PUT /api/v5/slow_subscriptions/settings must be 200"
+        "kept route PUT /api/v1/slow_subscriptions/settings must be 200"
     );
 }
 
@@ -1085,11 +1000,11 @@ async fn trace_stop_and_log_detail_round_trip_through_api() {
     // again. A missing session reads as 404 on both routes.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    let (status, _) = server.delete_auth("/api/v5/trace", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/trace", &token).await;
     assert_eq!(status, 204);
     let (status, created) = server
         .post_auth(
-            "/api/v5/trace",
+            "/api/v1/trace",
             json!({"name": "http-trace-1", "type": "topic", "topic": "http/trace/#"}),
             &token,
         )
@@ -1097,7 +1012,7 @@ async fn trace_stop_and_log_detail_round_trip_through_api() {
     assert_eq!(status, 200);
     assert!(created["log_size"].is_array());
     let (status, detail) = server
-        .get_auth("/api/v5/trace/http-trace-1/log_detail", &token)
+        .get_auth("/api/v1/trace/http-trace-1/log_detail", &token)
         .await;
     assert_eq!(status, 200);
     assert!(detail.as_array().is_some_and(|rows| rows.len() == 1));
@@ -1105,63 +1020,63 @@ async fn trace_stop_and_log_detail_round_trip_through_api() {
     assert!(detail[0]["size"].as_u64().is_some());
     assert!(detail[0]["mtime"].as_u64().is_some());
     let (status, stopped) = server
-        .put_auth("/api/v5/trace/http-trace-1/stop", json!(null), &token)
+        .put_auth("/api/v1/trace/http-trace-1/stop", json!(null), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(stopped["status"], json!("stopped"));
     assert!(stopped["log_size"].is_array());
     let (status, _) = server
-        .get_auth("/api/v5/trace/http-trace-1/log_detail", &token)
+        .get_auth("/api/v1/trace/http-trace-1/log_detail", &token)
         .await;
     assert_eq!(status, 200);
     let (status, _) = server
-        .get_auth("/api/v5/trace/no-such-trace/log_detail", &token)
+        .get_auth("/api/v1/trace/no-such-trace/log_detail", &token)
         .await;
     assert_eq!(status, 404);
     let (status, _) = server
-        .put_auth("/api/v5/trace/no-such-trace/stop", json!(null), &token)
+        .put_auth("/api/v1/trace/no-such-trace/stop", json!(null), &token)
         .await;
     assert_eq!(status, 404);
-    let (status, _) = server.delete_auth("/api/v5/trace", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/trace", &token).await;
     assert_eq!(status, 204);
 }
 
 #[tokio::test]
 async fn removed_unsupported_retained_routes_return_404() {
-    // AP-04 restores `GET /api/v5/mqtt/delayed/messages` on the real
+    // AP-04 restores `GET /api/v1/mqtt/delayed/messages` on the real
     // scheduler, so it leaves the removed list here: it answers 200
     // with the documented page. The remaining paths stay removed.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
     for path in [
-        "/api/v5/mqtt/retained",
-        "/api/v5/configs/a2a_registry",
-        "/api/v5/indra/extra_features",
+        "/api/v1/mqtt/retained",
+        "/api/v1/configs/a2a_registry",
+        "/api/v1/indra/extra_features",
     ] {
         let (status, _) = server.get_auth(path, &token).await;
         assert_eq!(status, 404, "removed route {path} must be 404");
     }
     let (status, body) = server
-        .get_auth("/api/v5/mqtt/delayed/messages", &token)
+        .get_auth("/api/v1/mqtt/delayed/messages", &token)
         .await;
     assert_eq!(status, 200, "restored delayed list must be 200");
     assert!(body.get("data").and_then(|v| v.as_array()).is_some());
     assert_eq!(body["meta"]["count"], serde_json::json!(0));
-    let (status, _) = server.delete_auth("/api/v5/mqtt/retained", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/mqtt/retained", &token).await;
     assert_eq!(
         status, 404,
-        "removed route DELETE /api/v5/mqtt/retained must be 404"
+        "removed route DELETE /api/v1/mqtt/retained must be 404"
     );
 }
 
 #[tokio::test]
 async fn removed_system_fake_routes_return_404() {
-    // AP-03 restores `GET /api/v5/configs` on the real registry.
+    // AP-03 restores `GET /api/v1/configs` on the real registry.
     // It answers 200 with each routed root. Management-plane only.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    let (status, body) = server.get_auth("/api/v5/configs", &token).await;
-    assert_eq!(status, 200, "restored route /api/v5/configs must be 200");
+    let (status, body) = server.get_auth("/api/v1/configs", &token).await;
+    assert_eq!(status, 200, "restored route /api/v1/configs must be 200");
     for root in [
         "broker",
         "log",
@@ -1184,7 +1099,7 @@ async fn configs_dashboard_reports_default_password() {
     // password, never a stand-in.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    let (status, body) = server.get_auth("/api/v5/configs/dashboard", &token).await;
+    let (status, body) = server.get_auth("/api/v1/configs/dashboard", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["default_password"], json!("public"));
 }
@@ -1201,13 +1116,13 @@ async fn mqtt_group_delayed_rewrite_topicmetrics_over_http() {
     let token = server.login_as_admin().await;
 
     // Delayed switch plus cap: read defaults, write, read back.
-    let (status, before) = server.get_auth("/api/v5/mqtt/delayed", &token).await;
+    let (status, before) = server.get_auth("/api/v1/mqtt/delayed", &token).await;
     assert_eq!(status, 200);
     assert_eq!(before["enable"], json!(true));
     assert!(before["max_delayed_messages"].as_u64().is_some());
     let (status, after) = server
         .put_auth(
-            "/api/v5/mqtt/delayed",
+            "/api/v1/mqtt/delayed",
             json!({"enable": false, "max_delayed_messages": 7}),
             &token,
         )
@@ -1215,7 +1130,7 @@ async fn mqtt_group_delayed_rewrite_topicmetrics_over_http() {
     assert_eq!(status, 200, "delayed update: {after}");
     assert_eq!(after["enable"], json!(false));
     assert_eq!(after["max_delayed_messages"], json!(7));
-    let (status, reread) = server.get_auth("/api/v5/mqtt/delayed", &token).await;
+    let (status, reread) = server.get_auth("/api/v1/mqtt/delayed", &token).await;
     assert_eq!(status, 200);
     assert_eq!(reread, after);
     // Bad switch and cap values fail without applying.
@@ -1225,17 +1140,17 @@ async fn mqtt_group_delayed_rewrite_topicmetrics_over_http() {
         json!({"max_delayed_messages": 1_000_001}),
         json!("enable"),
     ] {
-        let (status, err) = server.put_auth("/api/v5/mqtt/delayed", bad, &token).await;
+        let (status, err) = server.put_auth("/api/v1/mqtt/delayed", bad, &token).await;
         assert_eq!(status, 400, "bad delayed write must fail: {err}");
         assert_eq!(err["code"], json!("BAD_REQUEST"));
     }
-    let (status, kept) = server.get_auth("/api/v5/mqtt/delayed", &token).await;
+    let (status, kept) = server.get_auth("/api/v1/mqtt/delayed", &token).await;
     assert_eq!(status, 200);
     assert_eq!(kept, after, "failed writes must not apply");
 
     // Empty delayed list reads as an empty page with the meta.
     let (status, empty) = server
-        .get_auth("/api/v5/mqtt/delayed/messages", &token)
+        .get_auth("/api/v1/mqtt/delayed/messages", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(empty["data"], json!([]));
@@ -1245,23 +1160,23 @@ async fn mqtt_group_delayed_rewrite_topicmetrics_over_http() {
 
     // Detail and removal misses carry the documented codes.
     let (status, err) = server
-        .get_auth("/api/v5/mqtt/delayed/messages/no-such-node/1", &token)
+        .get_auth("/api/v1/mqtt/delayed/messages/no-such-node/1", &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(err["code"], json!("INVALID_NODE"));
     let (status, err) = server
-        .delete_auth("/api/v5/mqtt/delayed/messages/no-such-node/1", &token)
+        .delete_auth("/api/v1/mqtt/delayed/messages/no-such-node/1", &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(err["code"], json!("INVALID_NODE"));
 
     // Rewrite list starts empty, replaces, and rejects bad rules.
-    let (status, before) = server.get_auth("/api/v5/mqtt/topic_rewrite", &token).await;
+    let (status, before) = server.get_auth("/api/v1/mqtt/topic_rewrite", &token).await;
     assert_eq!(status, 200);
     assert_eq!(before, json!([]));
     let (status, after) = server
         .put_auth(
-            "/api/v5/mqtt/topic_rewrite",
+            "/api/v1/mqtt/topic_rewrite",
             json!([{
                 "action": "publish",
                 "source_topic": "conf/http-rw/#",
@@ -1276,7 +1191,7 @@ async fn mqtt_group_delayed_rewrite_topicmetrics_over_http() {
     assert_eq!(after[0]["source_topic"], json!("conf/http-rw/#"));
     let (status, err) = server
         .put_auth(
-            "/api/v5/mqtt/topic_rewrite",
+            "/api/v1/mqtt/topic_rewrite",
             json!([{"action": "bogus"}]),
             &token,
         )
@@ -1294,7 +1209,7 @@ async fn mqtt_group_delayed_rewrite_topicmetrics_over_http() {
         })
         .collect();
     let (status, err) = server
-        .put_auth("/api/v5/mqtt/topic_rewrite", json!(many), &token)
+        .put_auth("/api/v1/mqtt/topic_rewrite", json!(many), &token)
         .await;
     assert_eq!(status, 413);
     assert_eq!(err["code"], json!("EXCEED_LIMIT"));
@@ -1302,12 +1217,12 @@ async fn mqtt_group_delayed_rewrite_topicmetrics_over_http() {
     // Topic-metric collections stay honestly empty: the list reads
     // empty, single reads miss, creates and resets fail, and the
     // bulk delete reports success.
-    let (status, body) = server.get_auth("/api/v5/mqtt/topic_metrics2", &token).await;
+    let (status, body) = server.get_auth("/api/v1/mqtt/topic_metrics2", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     let (status, err) = server
         .post_auth(
-            "/api/v5/mqtt/topic_metrics2",
+            "/api/v1/mqtt/topic_metrics2",
             json!({"name": "alpha", "topic_filter": "alpha/#"}),
             &token,
         )
@@ -1315,18 +1230,18 @@ async fn mqtt_group_delayed_rewrite_topicmetrics_over_http() {
     assert_eq!(status, 400);
     assert_eq!(err["code"], json!("BAD_NAME"));
     let (status, err) = server
-        .get_auth("/api/v5/mqtt/topic_metrics2/alpha", &token)
+        .get_auth("/api/v1/mqtt/topic_metrics2/alpha", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(err["code"], json!("NAME_NOT_FOUND"));
     let (status, err) = server
-        .delete_auth("/api/v5/mqtt/topic_metrics2/alpha", &token)
+        .delete_auth("/api/v1/mqtt/topic_metrics2/alpha", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(err["code"], json!("NAME_NOT_FOUND"));
     let (status, err) = server
         .put_auth(
-            "/api/v5/mqtt/topic_metrics2/alpha/reset",
+            "/api/v1/mqtt/topic_metrics2/alpha/reset",
             json!(null),
             &token,
         )
@@ -1334,68 +1249,68 @@ async fn mqtt_group_delayed_rewrite_topicmetrics_over_http() {
     assert_eq!(status, 404);
     assert_eq!(err["code"], json!("NAME_NOT_FOUND"));
     let (status, _) = server
-        .delete_auth("/api/v5/mqtt/topic_metrics2", &token)
+        .delete_auth("/api/v1/mqtt/topic_metrics2", &token)
         .await;
     assert_eq!(status, 204);
 
     // The legacy v1 paths carry no operation in the specification,
     // so they keep no route and answer 404.
-    let (status, _) = server.get_auth("/api/v5/mqtt/topic_metrics", &token).await;
+    let (status, _) = server.get_auth("/api/v1/mqtt/topic_metrics", &token).await;
     assert_eq!(status, 404, "legacy v1 topic_metrics must stay 404");
 }
 
 #[tokio::test]
 async fn removed_cluster_inflight_routes_return_404() {
-    // AP-03 restores `GET /api/v5/cluster` on the real registry.
+    // AP-03 restores `GET /api/v1/cluster` on the real registry.
     // It answers 200 with the local view. Management-plane only.
     let (server, state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    let (status, body) = server.get_auth("/api/v5/cluster", &token).await;
+    let (status, body) = server.get_auth("/api/v1/cluster", &token).await;
     assert_eq!(
         status, 200,
-        "restored route GET /api/v5/cluster must be 200"
+        "restored route GET /api/v1/cluster must be 200"
     );
     assert!(body["name"].is_string(), "cluster view carries a name");
     assert!(body["nodes"].is_array(), "cluster view carries nodes");
     assert!(body["self"].is_string(), "cluster view carries self");
     assert!(body["description"].is_string(), "cluster view carries text");
-    for path in ["/api/v5/clients/any/inflight_messages"] {
+    for path in ["/api/v1/clients/any/inflight_messages"] {
         let (status, _) = server.get_auth(path, &token).await;
         assert_eq!(status, 404, "removed route GET {path} must be 404");
     }
-    let (status, _) = server.get_auth("/api/v5/nodes", &token).await;
-    assert_eq!(status, 200, "kept route GET /api/v5/nodes must be 200");
+    let (status, _) = server.get_auth("/api/v1/nodes", &token).await;
+    assert_eq!(status, 200, "kept route GET /api/v1/nodes must be 200");
     state.sessions.get_or_create("mqueue-kept-1", true);
     let (status, _) = server
-        .get_auth("/api/v5/clients/mqueue-kept-1/mqueue_messages", &token)
+        .get_auth("/api/v1/clients/mqueue-kept-1/mqueue_messages", &token)
         .await;
     assert_eq!(
         status, 200,
-        "kept route GET /api/v5/clients/:clientid/mqueue_messages must be 200"
+        "kept route GET /api/v1/clients/:clientid/mqueue_messages must be 200"
     );
 }
 
 #[tokio::test]
 async fn removed_monitoring_fake_routes_return_404() {
-    // W1-16 restores `/api/v5/alarms` on the real store, W1-17
-    // restores `POST /api/v5/alarms/force_deactivate`, W1-18
-    // restores `GET /api/v5/metrics` on the real counters and W1-19
-    // restores `GET`/`DELETE /api/v5/monitor` on the history store,
+    // W1-16 restores `/api/v1/alarms` on the real store, W1-17
+    // restores `POST /api/v1/alarms/force_deactivate`, W1-18
+    // restores `GET /api/v1/metrics` on the real counters and W1-19
+    // restores `GET`/`DELETE /api/v1/monitor` on the history store,
     // so no monitoring route stays removed here; metrics, alarms and
     // monitor coverage lives with their store tests below.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
     for path in [
-        "/api/v5/metrics",
-        "/api/v5/monitor",
-        "/api/v5/monitor_current",
-        "/api/v5/stats",
+        "/api/v1/metrics",
+        "/api/v1/monitor",
+        "/api/v1/monitor_current",
+        "/api/v1/stats",
     ] {
         let (status, _) = server.get_auth(path, &token).await;
         assert_eq!(status, 200, "kept route GET {path} must be 200");
     }
-    let (status, _) = server.delete_auth("/api/v5/monitor", &token).await;
-    assert_eq!(status, 204, "kept route DELETE /api/v5/monitor must be 204");
+    let (status, _) = server.delete_auth("/api/v1/monitor", &token).await;
+    assert_eq!(status, 204, "kept route DELETE /api/v1/monitor must be 204");
 }
 
 #[tokio::test]
@@ -1406,13 +1321,13 @@ async fn ui_schema_unknown_is_404() {
     // API server (authenticated request), not only the store.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    let (status, body) = server.get_auth("/api/v5/schemas/sources", &token).await;
+    let (status, body) = server.get_auth("/api/v1/schemas/sources", &token).await;
     assert_eq!(status, 404, "sources alias must be 404");
     assert_eq!(body["code"], json!("NOT_FOUND"));
     assert!(body["message"].is_string());
     for name in ["actions", "connectors", "hotconf"] {
         let (status, body) = server
-            .get_auth(&format!("/api/v5/schemas/{name}"), &token)
+            .get_auth(&format!("/api/v1/schemas/{name}"), &token)
             .await;
         assert_eq!(status, 200, "served schema {name} must be 200");
         assert!(
@@ -1425,12 +1340,12 @@ async fn ui_schema_unknown_is_404() {
         assert!(schema.is_object(), "schema value for {name} is an object");
     }
     // Hot-config alias resolves to the same canonical value.
-    let (status, alias) = server.get_auth("/api/v5/schemas/hot-config", &token).await;
+    let (status, alias) = server.get_auth("/api/v1/schemas/hot-config", &token).await;
     assert_eq!(status, 200);
-    let (status, canonical) = server.get_auth("/api/v5/schemas/hotconf", &token).await;
+    let (status, canonical) = server.get_auth("/api/v1/schemas/hotconf", &token).await;
     assert_eq!(status, 200);
     assert_eq!(alias, canonical, "alias must serve the canonical schema");
-    let (status, body) = server.get_auth("/api/v5/schemas", &token).await;
+    let (status, body) = server.get_auth("/api/v1/schemas", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!(["hotconf", "actions", "connectors"]));
 }
@@ -1439,7 +1354,7 @@ async fn ui_schema_unknown_is_404() {
 async fn node_loads_serialise_as_numbers() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    let (status, body) = server.get_auth("/api/v5/nodes", &token).await;
+    let (status, body) = server.get_auth("/api/v1/nodes", &token).await;
     assert_eq!(status, 200);
     let first = &body[0];
     for field in ["load1", "load5", "load15"] {
@@ -1451,7 +1366,7 @@ async fn node_loads_serialise_as_numbers() {
     }
     let node = first["node"].as_str().expect("node name").to_string();
     let (status, single) = server
-        .get_auth(&format!("/api/v5/nodes/{node}"), &token)
+        .get_auth(&format!("/api/v1/nodes/{node}"), &token)
         .await;
     assert_eq!(status, 200);
     for field in ["load1", "load5", "load15"] {
@@ -1482,7 +1397,7 @@ async fn audit_log_lists_management_operations_with_paging_and_time_filter() {
     // Two management operations through the broker.
     let (status, _) = server
         .post_auth(
-            "/api/v5/api_key",
+            "/api/v1/api_key",
             json!({"name": "w228-audit-a", "scopes": ["monitoring"]}),
             &token,
         )
@@ -1490,7 +1405,7 @@ async fn audit_log_lists_management_operations_with_paging_and_time_filter() {
     assert_eq!(status, 200);
     let (status, _) = server
         .post_auth(
-            "/api/v5/api_key",
+            "/api/v1/api_key",
             json!({"name": "w228-audit-b", "scopes": ["monitoring"]}),
             &token,
         )
@@ -1498,7 +1413,7 @@ async fn audit_log_lists_management_operations_with_paging_and_time_filter() {
     assert_eq!(status, 200);
 
     // Query the log: both entries read back with paging metadata.
-    let (status, body) = server.get_auth("/api/v5/audit", &token).await;
+    let (status, body) = server.get_auth("/api/v1/audit", &token).await;
     assert_eq!(status, 200);
     let data = body[0]["data"].as_array().expect("data is a list");
     assert!(
@@ -1533,7 +1448,7 @@ async fn audit_log_lists_management_operations_with_paging_and_time_filter() {
 
     // Paged read keeps the envelope.
     let (status, paged) = server
-        .get_auth("/api/v5/audit?page=1&limit=1", &token)
+        .get_auth("/api/v1/audit?page=1&limit=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(paged[0]["meta"]["page"], json!(1));
@@ -1542,14 +1457,14 @@ async fn audit_log_lists_management_operations_with_paging_and_time_filter() {
 
     // Unknown query parameters are ignored, not errors.
     let (status, _) = server
-        .get_auth("/api/v5/audit?unknown_param=1", &token)
+        .get_auth("/api/v1/audit?unknown_param=1", &token)
         .await;
     assert_eq!(status, 200);
 
     // A time window excluding both entries reads as an empty page,
     // not an error.
     let (status, empty) = server
-        .get_auth("/api/v5/audit?gte_created_at=4102444800000000", &token)
+        .get_auth("/api/v1/audit?gte_created_at=4102444800000000", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(empty[0]["data"], json!([]));
@@ -1557,7 +1472,7 @@ async fn audit_log_lists_management_operations_with_paging_and_time_filter() {
 
     // The outcome filter honours success.
     let (status, filtered) = server
-        .get_auth("/api/v5/audit?operation_result=success", &token)
+        .get_auth("/api/v1/audit?operation_result=success", &token)
         .await;
     assert_eq!(status, 200);
     assert!(
@@ -1566,11 +1481,11 @@ async fn audit_log_lists_management_operations_with_paging_and_time_filter() {
     );
 
     let (status, _) = server
-        .delete_auth("/api/v5/api_key/w228-audit-a", &token)
+        .delete_auth("/api/v1/api_key/w228-audit-a", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/api_key/w228-audit-b", &token)
+        .delete_auth("/api/v1/api_key/w228-audit-b", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1586,14 +1501,14 @@ async fn audit_log_ignores_reads() {
     // (`crates/broker-api/src/api_auth.rs`, `require_api_auth`).
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    let (status, _) = server.get_auth("/api/v5/clients", &token).await;
+    let (status, _) = server.get_auth("/api/v1/clients", &token).await;
     assert_eq!(status, 200);
-    let (status, body) = server.get_auth("/api/v5/audit", &token).await;
+    let (status, body) = server.get_auth("/api/v1/audit", &token).await;
     assert_eq!(status, 200);
     let data = body[0]["data"].as_array().expect("data is a list");
     assert!(
         data.iter()
-            .all(|entry| entry["operation_id"] != json!("/api/v5/clients")),
+            .all(|entry| entry["operation_id"] != json!("/api/v1/clients")),
         "reads leave no audit record: {body:?}"
     );
     assert!(

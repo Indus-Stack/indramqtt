@@ -44,22 +44,7 @@ pub const EXCLUSIONS: &[Exclusion] = &[
         path: "/mcp",
         reason: "the MCP transport itself; tools call operations, not the transport",
     },
-    // Console, docs and probes: not management operations.
-    Exclusion {
-        method: "GET",
-        path: "/",
-        reason: "dashboard redirect; not a management operation",
-    },
-    Exclusion {
-        method: "GET",
-        path: "/dashboard",
-        reason: "console page; not a management operation",
-    },
-    Exclusion {
-        method: "GET",
-        path: "/ui",
-        reason: "console page; not a management operation",
-    },
+    // Docs and probes: not management operations.
     Exclusion {
         method: "GET",
         path: "/swagger",
@@ -69,26 +54,6 @@ pub const EXCLUSIONS: &[Exclusion] = &[
         method: "GET",
         path: "/api-docs/openapi.json",
         reason: "API document; not a management operation",
-    },
-    Exclusion {
-        method: "GET",
-        path: "/assets/*path",
-        reason: "console asset; not a management operation",
-    },
-    Exclusion {
-        method: "GET",
-        path: "/static/*path",
-        reason: "console asset; not a management operation",
-    },
-    Exclusion {
-        method: "GET",
-        path: "/favicon.ico",
-        reason: "console asset; not a management operation",
-    },
-    Exclusion {
-        method: "GET",
-        path: "/version",
-        reason: "dashboard version file; not a management operation",
     },
     Exclusion {
         method: "GET",
@@ -102,36 +67,6 @@ pub const EXCLUSIONS: &[Exclusion] = &[
     },
     // API keys: agents authenticate with a key, so key management
     // stays operator-only.
-    Exclusion {
-        method: "GET",
-        path: "/api/v5/api_key",
-        reason: "API key management stays operator-only; agents authenticate with a key",
-    },
-    Exclusion {
-        method: "POST",
-        path: "/api/v5/api_key",
-        reason: "API key management stays operator-only; agents authenticate with a key",
-    },
-    Exclusion {
-        method: "GET",
-        path: "/api/v5/api_key/:name",
-        reason: "API key management stays operator-only; agents authenticate with a key",
-    },
-    Exclusion {
-        method: "PUT",
-        path: "/api/v5/api_key/:name",
-        reason: "API key management stays operator-only; agents authenticate with a key",
-    },
-    Exclusion {
-        method: "DELETE",
-        path: "/api/v5/api_key/:name",
-        reason: "API key management stays operator-only; agents authenticate with a key",
-    },
-    Exclusion {
-        method: "GET",
-        path: "/api/v5/api_key_scopes",
-        reason: "API key management stays operator-only; agents authenticate with a key",
-    },
     // Installation licence: agents authenticate with a key, so
     // licence installation stays operator-only.
     Exclusion {
@@ -150,80 +85,142 @@ pub const EXCLUSIONS: &[Exclusion] = &[
         reason: "licence installation stays operator-only; agents authenticate with a key",
     },
     // Interactive sign-in: agents authenticate with a key.
+    // Non-tool /api/v1 API key management and interactive sign-in flows.
+    Exclusion {
+        method: "GET",
+        path: "/api/v1/api_key",
+        reason: "API key management stays operator-only; agents authenticate with a key",
+    },
     Exclusion {
         method: "POST",
-        path: "/api/v5/login",
+        path: "/api/v1/api_key",
+        reason: "API key management stays operator-only; agents authenticate with a key",
+    },
+    Exclusion {
+        method: "GET",
+        path: "/api/v1/api_key/:name",
+        reason: "API key management stays operator-only; agents authenticate with a key",
+    },
+    Exclusion {
+        method: "PUT",
+        path: "/api/v1/api_key/:name",
+        reason: "API key management stays operator-only; agents authenticate with a key",
+    },
+    Exclusion {
+        method: "DELETE",
+        path: "/api/v1/api_key/:name",
+        reason: "API key management stays operator-only; agents authenticate with a key",
+    },
+    Exclusion {
+        method: "GET",
+        path: "/api/v1/api_key_scopes",
+        reason: "API key management stays operator-only; agents authenticate with a key",
+    },
+    Exclusion {
+        method: "POST",
+        path: "/api/v1/login",
         reason: "interactive sign-in; agents authenticate with an API key",
     },
     Exclusion {
         method: "POST",
-        path: "/api/v5/login/challenge",
+        path: "/api/v1/login/challenge",
         reason: "interactive sign-in; agents authenticate with an API key",
     },
     Exclusion {
         method: "POST",
-        path: "/api/v5/login/verify",
+        path: "/api/v1/login/verify",
         reason: "interactive sign-in; agents authenticate with an API key",
     },
     Exclusion {
         method: "POST",
-        path: "/api/v5/logout",
+        path: "/api/v1/logout",
         reason: "interactive sign-in; agents authenticate with an API key",
     },
     Exclusion {
         method: "POST",
-        path: "/api/v5/sso/login/:backend",
+        path: "/api/v1/sso/login/:backend",
         reason: "interactive sign-in flow; agents authenticate with an API key",
     },
     Exclusion {
         method: "GET",
-        path: "/api/v5/sso/oidc/callback",
+        path: "/api/v1/sso/oidc/callback",
         reason: "interactive sign-in flow; agents authenticate with an API key",
     },
     Exclusion {
         method: "GET",
-        path: "/api/v5/sso/running",
+        path: "/api/v1/sso/running",
         reason: "interactive sign-in flow; agents authenticate with an API key",
     },
     Exclusion {
         method: "POST",
-        path: "/api/v5/sso/saml/acs",
+        path: "/api/v1/sso/saml/acs",
         reason: "interactive sign-in flow; agents authenticate with an API key",
     },
     Exclusion {
         method: "GET",
-        path: "/api/v5/sso/saml/metadata",
+        path: "/api/v1/sso/saml/metadata",
         reason: "interactive sign-in flow; agents authenticate with an API key",
     },
     Exclusion {
         method: "POST",
-        path: "/api/v5/sso/token_exchange",
+        path: "/api/v1/sso/token_exchange",
         reason: "interactive sign-in flow; agents authenticate with an API key",
     },
     Exclusion {
         method: "POST",
-        path: "/api/v5/sso/mfa/setup",
+        path: "/api/v1/sso/mfa/setup",
         reason: "interactive MFA setup; agents authenticate with an API key",
     },
     Exclusion {
         method: "POST",
-        path: "/api/v5/sso/mfa/setup_info",
+        path: "/api/v1/sso/mfa/setup_info",
         reason: "interactive MFA setup; agents authenticate with an API key",
     },
     Exclusion {
         method: "POST",
-        path: "/api/v5/sso/mfa/verify",
+        path: "/api/v1/sso/mfa/verify",
         reason: "interactive MFA setup; agents authenticate with an API key",
     },
     Exclusion {
         method: "POST",
-        path: "/api/v5/users/:username/mfa",
+        path: "/api/v1/users/:username/mfa",
         reason: "interactive MFA setup; agents authenticate with an API key",
     },
     Exclusion {
         method: "DELETE",
-        path: "/api/v5/users/:username/mfa",
+        path: "/api/v1/users/:username/mfa",
         reason: "interactive MFA setup; agents authenticate with an API key",
+    },
+    // Direct-sink routes stay operator-only; agents use action tools.
+    Exclusion {
+        method: "GET",
+        path: "/api/v1/direct/connectors",
+        reason: "direct-sink management stays operator-only; agents use action tools",
+    },
+    Exclusion {
+        method: "POST",
+        path: "/api/v1/direct/connectors",
+        reason: "direct-sink management stays operator-only; agents use action tools",
+    },
+    Exclusion {
+        method: "GET",
+        path: "/api/v1/direct/rules",
+        reason: "direct-sink management stays operator-only; agents use action tools",
+    },
+    Exclusion {
+        method: "POST",
+        path: "/api/v1/direct/rules",
+        reason: "direct-sink management stays operator-only; agents use action tools",
+    },
+    Exclusion {
+        method: "GET",
+        path: "/api/v1/direct/rules/:id",
+        reason: "direct-sink management stays operator-only; agents use action tools",
+    },
+    Exclusion {
+        method: "DELETE",
+        path: "/api/v1/direct/rules/:id",
+        reason: "direct-sink management stays operator-only; agents use action tools",
     },
 ];
 
@@ -275,10 +272,10 @@ pub fn is_destructive(method: &str, path: &str) -> bool {
 /// `configuration`, so a new operation stays callable under
 /// `toolsets=all` while the mapping waits for its own group.
 pub fn toolset_for(path: &str) -> &'static str {
-    if path == "/api/v5/status" || path == "/status" {
+    if path == "/api/v1/status" || path == "/status" {
         return "status";
     }
-    if let Some(rest) = path.strip_prefix("/api/v5/") {
+    if let Some(rest) = path.strip_prefix("/api/v1/") {
         let head = rest.split('/').next().unwrap_or_default();
         return match head {
             "clients" | "clients_v2" | "sessions_count" | "banned" => "clients",
@@ -305,29 +302,18 @@ pub fn toolset_for(path: &str) -> &'static str {
             | "message_transformations"
             | "ai" => "rules",
             "connectors" | "connectors_probe" => "connectors",
-            "authentication" | "users" | "user_scopes" | "sso" | "current_user" => "authentication",
+            "authentication" | "auth" | "users" | "user_scopes" | "sso" | "current_user" => {
+                "authentication"
+            }
             "authorization" => "authorization",
             "mt" => "tenants",
             "listeners" | "listeners_status" => "listeners",
-            "configs" | "configs_reset" | "mqtt" | "data" | "certs" | "queues" | "queue"
-            | "streams" | "stream" | "features" | "error_codes" => "configuration",
+            "configs" | "configs_reset" | "config" | "mqtt" | "data" | "certs" | "queues"
+            | "queue" | "streams" | "stream" | "features" | "error_codes" => "configuration",
             "nodes" | "cluster" | "load_rebalance" | "node_eviction" => "cluster",
             "gateways" => "gateways",
-            "license" => "license",
+            "license" | "licence" => "license",
             "audit" => "audit",
-            _ => "configuration",
-        };
-    }
-    if let Some(rest) = path.strip_prefix("/api/v1/") {
-        let head = rest.split('/').next().unwrap_or_default();
-        return match head {
-            "nodes" => "cluster",
-            "clients" => "clients",
-            "metrics" => "metrics",
-            "connectors" | "rules" => "rules",
-            "auth" => "authentication",
-            "config" => "configuration",
-            "licence" => "license",
             _ => "configuration",
         };
     }
@@ -442,8 +428,8 @@ pub fn build_catalog() -> Vec<ToolDef> {
     tools.push(ToolDef {
         name: BROKER_STATUS_TOOL.to_string(),
         method: "GET",
-        path: "/api/v5/status",
-        summary: "Read the version, uptime and node name of this node. (GET /api/v5/status)",
+        path: "/api/v1/status",
+        summary: "Read the version, uptime and node name of this node. (GET /api/v1/status)",
         read_only: true,
         destructive: false,
         toolset: "status",

@@ -133,7 +133,7 @@ async fn rf2_10_hash_and_encoding_through_broker() {
         let (st, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             serde_json::json!({
                 "id": rid,
                 "name": rid,

@@ -104,7 +104,7 @@ fn rf2_08_map_coverage_check() {
 }
 
 /// Runs the 11 passing differential cases for `8. Maps` functions from
-/// `tests/e2e/rules/expected.json` through real MQTT sockets and `/api/v5/rules`.
+/// `tests/e2e/rules/expected.json` through real MQTT sockets and `/api/v1/rules`.
 #[tokio::test]
 async fn rf2_08_map_functions_differential_through_broker() {
     let root = rf01_workspace_root();
@@ -177,7 +177,7 @@ async fn rf2_08_map_edges_defect_through_broker() {
             let (st, body) = mv00_api(
                 &kernel,
                 reqwest::Method::POST,
-                "/api/v5/rules",
+                "/api/v1/rules",
                 serde_json::json!({
                     "id": rid,
                     "name": rid,
@@ -211,7 +211,7 @@ async fn rf2_08_map_edges_defect_through_broker() {
             let _ = mv00_api(
                 &kernel,
                 reqwest::Method::DELETE,
-                &format!("/api/v5/rules/{rid}"),
+                &format!("/api/v1/rules/{rid}"),
                 serde_json::Value::Null,
             )
             .await;

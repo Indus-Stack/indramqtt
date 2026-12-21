@@ -96,7 +96,7 @@ async fn setup_iotdb_pipeline(
     let rule_id = format!("{}-rule", spec.prefix);
 
     let conn_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(token)
         .json(&json!({
             "type": "iotdb",
@@ -114,7 +114,7 @@ async fn setup_iotdb_pipeline(
     assert_eq!(conn_res.status(), StatusCode::CREATED);
 
     let act_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(token)
         .json(&json!({
             "type": "iotdb",
@@ -128,7 +128,7 @@ async fn setup_iotdb_pipeline(
     assert_eq!(act_res.status(), StatusCode::CREATED);
 
     let rule_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(token)
         .json(&json!({
             "id": rule_id,
@@ -155,7 +155,7 @@ async fn wait_for_action_metric(
 ) -> serde_json::Value {
     for _ in 0..100 {
         let res = client
-            .get(format!("{base_url}/api/v5/actions/{action_id}/metrics"))
+            .get(format!("{base_url}/api/v1/actions/{action_id}/metrics"))
             .bearer_auth(token)
             .send()
             .await
@@ -209,7 +209,7 @@ async fn assert_iotdb_publish_fails(prefix: &str, data_type: &str, payload: &str
     .await;
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": topic,
@@ -249,7 +249,7 @@ async fn tr_082_extract_device_id_from_rule_engine_message() {
     .await;
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr082/extract",
@@ -284,7 +284,7 @@ async fn tr_082_probe_connector_api() {
     });
 
     let ok_res = client
-        .post(format!("{base_url}/api/v5/connectors_probe"))
+        .post(format!("{base_url}/api/v1/connectors_probe"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "iotdb",
@@ -305,7 +305,7 @@ async fn tr_082_probe_connector_api() {
     drop(closed_listener);
 
     let fail_res = client
-        .post(format!("{base_url}/api/v5/connectors_probe"))
+        .post(format!("{base_url}/api/v1/connectors_probe"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "iotdb",
@@ -346,7 +346,7 @@ async fn tr_082_start_stop() {
     .await;
 
     let pub1 = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr082/ss",
@@ -361,7 +361,7 @@ async fn tr_082_start_stop() {
     assert_eq!(wait_for_tablets(&bodies, 1).await.len(), 1);
 
     let stop_res = client
-        .post(format!("{base_url}/api/v5/connectors/{conn_name}/stop"))
+        .post(format!("{base_url}/api/v1/connectors/{conn_name}/stop"))
         .bearer_auth(&token)
         .send()
         .await
@@ -369,7 +369,7 @@ async fn tr_082_start_stop() {
     assert_eq!(stop_res.status(), StatusCode::NO_CONTENT);
 
     let get_stopped = client
-        .get(format!("{base_url}/api/v5/connectors/{conn_name}"))
+        .get(format!("{base_url}/api/v1/connectors/{conn_name}"))
         .bearer_auth(&token)
         .send()
         .await
@@ -379,7 +379,7 @@ async fn tr_082_start_stop() {
     assert_eq!(stopped_body["enable"], json!(false));
 
     let pub_stopped = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr082/ss",
@@ -394,7 +394,7 @@ async fn tr_082_start_stop() {
     assert_eq!(bodies.lock().len(), 1);
 
     let start_res = client
-        .post(format!("{base_url}/api/v5/connectors/{conn_name}/start"))
+        .post(format!("{base_url}/api/v1/connectors/{conn_name}/start"))
         .bearer_auth(&token)
         .send()
         .await
@@ -402,7 +402,7 @@ async fn tr_082_start_stop() {
     assert_eq!(start_res.status(), StatusCode::NO_CONTENT);
 
     let get_started = client
-        .get(format!("{base_url}/api/v5/connectors/{conn_name}"))
+        .get(format!("{base_url}/api/v1/connectors/{conn_name}"))
         .bearer_auth(&token)
         .send()
         .await
@@ -412,7 +412,7 @@ async fn tr_082_start_stop() {
     assert_eq!(started_body["enable"], json!(true));
 
     let pub2 = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr082/ss",
@@ -449,7 +449,7 @@ async fn tr_082_sync_device_id_missing() {
     .await;
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr082/missing-dev",
@@ -509,7 +509,7 @@ async fn tr_082_sync_query_with_lowercase() {
     .await;
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr082/lower",

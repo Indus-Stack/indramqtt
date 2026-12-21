@@ -912,7 +912,7 @@ fn is_known_source_type(kind: &str) -> bool {
     broker_connectors::is_known_source_type(kind)
 }
 
-/// `GET /api/v5/source_types` (C07-11): names of supported source kinds.
+/// `GET /api/v1/source_types` (C07-11): names of supported source kinds.
 ///
 /// Returns the bare list of documented names (not paged): an empty
 /// build reads as `[]`, never an error. Unknown query parameters are
@@ -962,7 +962,7 @@ fn source_persist_error(error: broker_config::ConfigError) -> Response {
         .into_response()
 }
 
-/// `GET /api/v5/sources`: every source as a bare JSON array, as the
+/// `GET /api/v1/sources`: every source as a bare JSON array, as the
 /// reference API and the management console expect. An empty store reads
 /// as `[]`, never an error. The reference API documents no paging, so the
 /// route takes none. Unknown query parameters are ignored.
@@ -994,7 +994,7 @@ pub async fn list_sources(State(state): State<ApiState>) -> Response {
     (StatusCode::OK, Json(rows)).into_response()
 }
 
-/// `POST /api/v5/sources`: register one source after validating the
+/// `POST /api/v1/sources`: register one source after validating the
 /// body against the named kind. A duplicate id is rejected cleanly,
 /// never overwritten. Management-plane only; publish and deliver never
 /// touch this store.
@@ -1071,7 +1071,7 @@ pub async fn create_source(
     }
 }
 
-/// `DELETE /api/v5/sources/:id`: drop one source. An unknown id
+/// `DELETE /api/v1/sources/:id`: drop one source. An unknown id
 /// returns 404 with the documented error code, not an empty body.
 /// Management-plane only; publish and deliver never touch this store.
 pub async fn delete_source(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
@@ -1095,7 +1095,7 @@ pub async fn delete_source(State(state): State<ApiState>, Path(id): Path<String>
     }
 }
 
-/// `GET /api/v5/sources/:id`: read one source (C07-15).
+/// `GET /api/v1/sources/:id`: read one source (C07-15).
 ///
 /// A known id returns the documented source fields (`id`, `type`,
 /// `enable`); an unknown id returns 404 with the documented
@@ -1138,7 +1138,7 @@ pub async fn get_source(
     }
 }
 
-/// `PUT /api/v5/sources/:id`: validated replace of one source (C07-16).
+/// `PUT /api/v1/sources/:id`: validated replace of one source (C07-16).
 ///
 /// The body gets the same validation as create: it must be a JSON
 /// object carrying a known `type` (unknown kind or a missing `type` is
@@ -1231,7 +1231,7 @@ pub async fn update_source(
         .into_response()
 }
 
-/// `POST /api/v5/sources/:id/:operation`: run one named lifecycle
+/// `POST /api/v1/sources/:id/:operation`: run one named lifecycle
 /// operation against one source (W3-23, C07-20).
 ///
 /// Only the operations the runtime supports are served: `start`
@@ -1300,7 +1300,7 @@ fn apply_source_operation(state: &ApiState, id: &str, operation: &str) -> Respon
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// `POST /api/v5/nodes/:node/sources/:id/:operation`: run one named
+/// `POST /api/v1/nodes/:node/sources/:id/:operation`: run one named
 /// lifecycle operation against one source on one named node (W3-24,
 /// C07-10).
 ///
@@ -1352,7 +1352,7 @@ pub async fn run_node_source_operation(
     apply_source_operation(&state, &id, &operation)
 }
 
-/// `PUT /api/v5/sources/:id/enable/:enable`: flip one source's enable
+/// `PUT /api/v1/sources/:id/enable/:enable`: flip one source's enable
 /// flag (W3-28, C07-17).
 ///
 /// An unknown id returns 404 with the documented `{code, message}` shape
@@ -1422,7 +1422,7 @@ pub async fn set_source_enabled(
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// `GET /api/v5/sources/:id/metrics`: live per-source counters (W3-29,
+/// `GET /api/v1/sources/:id/metrics`: live per-source counters (W3-29,
 /// C07-18).
 ///
 /// A known id returns the live counters attributed on the ingress path
@@ -1480,7 +1480,7 @@ pub async fn get_source_metrics(
         .into_response()
 }
 
-/// `PUT /api/v5/sources/:id/metrics/reset`: zero one source's counters
+/// `PUT /api/v1/sources/:id/metrics/reset`: zero one source's counters
 /// (W3-29, C07-19).
 ///
 /// Resets the live counters to zero and reports success with 204 and no
@@ -1514,7 +1514,7 @@ pub async fn reset_source_metrics(
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// `GET /api/v5/sources_summary` (C07-22): a bare JSON array with one
+/// `GET /api/v1/sources_summary` (C07-22): a bare JSON array with one
 /// summary row per source, as the reference API documents.
 ///
 /// Each row carries `name`, `type`, `enable` and `status`, read from the

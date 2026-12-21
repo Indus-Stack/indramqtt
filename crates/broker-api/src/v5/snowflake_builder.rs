@@ -77,7 +77,7 @@ fn normalize_http_endpoint(raw: &str) -> String {
     }
 }
 
-/// Connector-level field validation used by `/api/v5/connectors` create/update.
+/// Connector-level field validation used by `/api/v1/connectors` create/update.
 pub(crate) fn validate_snowflake_connector_doc(body: &serde_json::Value) -> Option<&'static str> {
     let params = body.get("parameters");
     let mode_agg = non_empty_str(body.get("mode"))

@@ -31,7 +31,7 @@ async fn start_server() -> (String, ApiState) {
 /// Log in with the default administrator, change the password, and return a token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -41,7 +41,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -50,7 +50,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -81,7 +81,7 @@ async fn tr_017_client_connected_true() {
     state.sessions.get_or_create("tr017-live-client", true);
 
     let res = client
-        .get(format!("{base_url}/api/v5/clients/tr017-live-client"))
+        .get(format!("{base_url}/api/v1/clients/tr017-live-client"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -111,7 +111,7 @@ async fn tr_017_client_session_detail_reports_expiry() {
     session.set_session_expiry(123546);
 
     let res = client
-        .get(format!("{base_url}/api/v5/clients/tr017-session-client"))
+        .get(format!("{base_url}/api/v1/clients/tr017-session-client"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -143,7 +143,7 @@ async fn tr_017_publish_with_payload_qos_retain() {
     state.sessions.get_or_create("tr017-pub-client", false);
     let sub_res = client
         .post(format!(
-            "{base_url}/api/v5/clients/tr017-pub-client/subscribe"
+            "{base_url}/api/v1/clients/tr017-pub-client/subscribe"
         ))
         .bearer_auth(&admin_token)
         .json(&json!({"topic": "tr017-pub", "qos": 1}))
@@ -153,7 +153,7 @@ async fn tr_017_publish_with_payload_qos_retain() {
     assert_eq!(sub_res.status(), StatusCode::OK);
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "topic": "tr017-pub",
@@ -167,7 +167,7 @@ async fn tr_017_publish_with_payload_qos_retain() {
     assert_eq!(pub_res.status(), StatusCode::OK);
 
     let get_res = client
-        .get(format!("{base_url}/api/v5/mqtt/retainer/message/tr017-pub"))
+        .get(format!("{base_url}/api/v1/mqtt/retainer/message/tr017-pub"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -199,7 +199,7 @@ async fn tr_017_retained_add_or_replace_updates_row() {
 
     for payload in ["tr017-first", "tr017-second"] {
         let pub_res = client
-            .post(format!("{base_url}/api/v5/publish"))
+            .post(format!("{base_url}/api/v1/publish"))
             .bearer_auth(&admin_token)
             .json(&json!({
                 "topic": "tr017-replace",
@@ -215,7 +215,7 @@ async fn tr_017_retained_add_or_replace_updates_row() {
 
     let get_res = client
         .get(format!(
-            "{base_url}/api/v5/mqtt/retainer/message/tr017-replace"
+            "{base_url}/api/v1/mqtt/retainer/message/tr017-replace"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -247,7 +247,7 @@ async fn tr_017_retained_clear_removes_all_rows() {
 
     for topic in ["tr017-clear-a", "tr017-clear-b"] {
         let pub_res = client
-            .post(format!("{base_url}/api/v5/publish"))
+            .post(format!("{base_url}/api/v1/publish"))
             .bearer_auth(&admin_token)
             .json(&json!({
                 "topic": topic,
@@ -262,7 +262,7 @@ async fn tr_017_retained_clear_removes_all_rows() {
     }
 
     let clear_res = client
-        .delete(format!("{base_url}/api/v5/mqtt/retainer/messages"))
+        .delete(format!("{base_url}/api/v1/mqtt/retainer/messages"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -271,7 +271,7 @@ async fn tr_017_retained_clear_removes_all_rows() {
 
     for topic in ["tr017-clear-a", "tr017-clear-b"] {
         let get_res = client
-            .get(format!("{base_url}/api/v5/mqtt/retainer/message/{topic}"))
+            .get(format!("{base_url}/api/v1/mqtt/retainer/message/{topic}"))
             .bearer_auth(&admin_token)
             .send()
             .await
@@ -280,7 +280,7 @@ async fn tr_017_retained_clear_removes_all_rows() {
     }
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/mqtt/retainer/messages"))
+        .get(format!("{base_url}/api/v1/mqtt/retainer/messages"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -306,7 +306,7 @@ async fn tr_017_retained_get_returns_stored_fields() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "topic": "tr017-fields",
@@ -321,7 +321,7 @@ async fn tr_017_retained_get_returns_stored_fields() {
 
     let get_res = client
         .get(format!(
-            "{base_url}/api/v5/mqtt/retainer/message/tr017-fields"
+            "{base_url}/api/v1/mqtt/retainer/message/tr017-fields"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -336,7 +336,7 @@ async fn tr_017_retained_get_returns_stored_fields() {
 
     let again_res = client
         .get(format!(
-            "{base_url}/api/v5/mqtt/retainer/message/tr017-fields"
+            "{base_url}/api/v1/mqtt/retainer/message/tr017-fields"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -371,7 +371,7 @@ async fn tr_017_retained_remove_deletes_single_row() {
 
     for topic in ["tr017-drop", "tr017-keep"] {
         let pub_res = client
-            .post(format!("{base_url}/api/v5/publish"))
+            .post(format!("{base_url}/api/v1/publish"))
             .bearer_auth(&admin_token)
             .json(&json!({
                 "topic": topic,
@@ -387,7 +387,7 @@ async fn tr_017_retained_remove_deletes_single_row() {
 
     let del_res = client
         .delete(format!(
-            "{base_url}/api/v5/mqtt/retainer/message/tr017-drop"
+            "{base_url}/api/v1/mqtt/retainer/message/tr017-drop"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -397,7 +397,7 @@ async fn tr_017_retained_remove_deletes_single_row() {
 
     let gone_res = client
         .get(format!(
-            "{base_url}/api/v5/mqtt/retainer/message/tr017-drop"
+            "{base_url}/api/v1/mqtt/retainer/message/tr017-drop"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -407,7 +407,7 @@ async fn tr_017_retained_remove_deletes_single_row() {
 
     let kept_res = client
         .get(format!(
-            "{base_url}/api/v5/mqtt/retainer/message/tr017-keep"
+            "{base_url}/api/v1/mqtt/retainer/message/tr017-keep"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -437,7 +437,7 @@ async fn tr_017_bulk_subscribe_installs_two_rows() {
 
     let bulk_res = client
         .post(format!(
-            "{base_url}/api/v5/clients/tr017-bulk-client/subscribe/bulk"
+            "{base_url}/api/v1/clients/tr017-bulk-client/subscribe/bulk"
         ))
         .bearer_auth(&admin_token)
         .json(&json!([
@@ -454,7 +454,7 @@ async fn tr_017_bulk_subscribe_installs_two_rows() {
 
     let list_res = client
         .get(format!(
-            "{base_url}/api/v5/clients/tr017-bulk-client/subscriptions"
+            "{base_url}/api/v1/clients/tr017-bulk-client/subscriptions"
         ))
         .bearer_auth(&admin_token)
         .send()

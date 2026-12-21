@@ -29,7 +29,7 @@ flowchart TD
 
 ## Configuration
 
-Configure validations with `POST /api/v5/schema_validations`. Each validation specifies:
+Configure validations with `POST /api/v1/schema_validations`. Each validation specifies:
 
 - `name`: Unique validation name.
 - `topics`: List of topic filters to match.
@@ -59,10 +59,10 @@ Every validation failure increments `messages.validation_failed` and fires the r
 
 ## Metrics
 
-Read validation counters with `GET /api/v5/schema_validations/validation/{name}/metrics`:
+Read validation counters with `GET /api/v1/schema_validations/validation/{name}/metrics`:
 
 - `matched`: Number of incoming publishes matching validation topic filters.
 - `succeeded`: Number of messages passing validation checks.
 - `failed`: Number of messages failing validation checks.
 
-Reset counters to zero with `POST /api/v5/schema_validations/validation/{name}/metrics/reset`.
+Reset counters to zero with `POST /api/v1/schema_validations/validation/{name}/metrics/reset`.

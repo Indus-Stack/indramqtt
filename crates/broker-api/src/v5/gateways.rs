@@ -146,7 +146,7 @@ impl GatewayAuthStore {
     }
 }
 
-/// `GET /api/v5/gateways/:name/authentication`
+/// `GET /api/v1/gateways/:name/authentication`
 pub async fn get_gateway_authn(Path(name): Path<String>) -> Response {
     if let Some(config) = GatewayAuthStore::global().get_authn(&name) {
         (StatusCode::OK, Json(config)).into_response()
@@ -160,7 +160,7 @@ fn validate_authn_config(body: &serde_json::Value) -> bool {
         && body.get("backend").and_then(|v| v.as_str()) == Some("built_in_database")
 }
 
-/// `POST /api/v5/gateways/:name/authentication`
+/// `POST /api/v1/gateways/:name/authentication`
 pub async fn create_gateway_authn(
     Path(name): Path<String>,
     Json(body): Json<serde_json::Value>,
@@ -180,7 +180,7 @@ pub async fn create_gateway_authn(
     (StatusCode::CREATED, Json(body)).into_response()
 }
 
-/// `PUT /api/v5/gateways/:name/authentication`
+/// `PUT /api/v1/gateways/:name/authentication`
 pub async fn update_gateway_authn(
     Path(name): Path<String>,
     Json(body): Json<serde_json::Value>,
@@ -200,7 +200,7 @@ pub async fn update_gateway_authn(
     (StatusCode::OK, Json(body)).into_response()
 }
 
-/// `DELETE /api/v5/gateways/:name/authentication`
+/// `DELETE /api/v1/gateways/:name/authentication`
 pub async fn delete_gateway_authn(Path(name): Path<String>) -> Response {
     let store = GatewayAuthStore::global();
     match store.delete_authn(&name) {

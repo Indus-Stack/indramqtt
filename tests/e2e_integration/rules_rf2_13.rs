@@ -53,7 +53,7 @@ async fn eval_rule_once(
     let (st, body) = mv00_api(
         kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": rule_id,
             "name": rule_id,
@@ -96,7 +96,7 @@ async fn eval_rule_once(
     let (del_st, _) = mv00_api(
         kernel,
         reqwest::Method::DELETE,
-        &format!("/api/v5/rules/{rule_id}"),
+        &format!("/api/v1/rules/{rule_id}"),
         serde_json::json!({}),
     )
     .await;
@@ -317,7 +317,7 @@ async fn rf2_13_date_time_edge_and_wrong_type_through_broker() {
         let (st, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             serde_json::json!({
                 "id": rid,
                 "name": rid,
@@ -341,7 +341,7 @@ async fn rf2_13_date_time_edge_and_wrong_type_through_broker() {
     let (st, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "rf2_13_edge_all",
             "name": "rf2_13_edge_all",

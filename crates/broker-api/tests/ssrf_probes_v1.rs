@@ -62,7 +62,7 @@ async fn probes_reject_link_local_metadata_even_when_ssrf_disabled() {
 
     // Explicitly disable SSRF so the test exercises the link-local floor with ssrf.enable == false.
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(&token)
         .json(&json!({ "ssrf": { "enable": false } }))
         .send()
@@ -72,23 +72,23 @@ async fn probes_reject_link_local_metadata_even_when_ssrf_disabled() {
 
     for (path, body) in [
         (
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({ "type": "http", "url": "http://169.254.169.254:80/latest/meta-data" }),
         ),
         (
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({ "type": "http", "url": "http://[fe80::1]:80/" }),
         ),
         (
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({ "type": "http", "url": "http://[::ffff:169.254.169.254]:80/" }),
         ),
         (
-            "/api/v5/actions_probe",
+            "/api/v1/actions_probe",
             json!({ "type": "webhook", "url": "http://169.254.169.254:80/hook" }),
         ),
         (
-            "/api/v5/sources_probe",
+            "/api/v1/sources_probe",
             json!({ "type": "mqtt", "server": "169.254.169.254:80" }),
         ),
     ] {
@@ -118,7 +118,7 @@ async fn probes_reject_denied_cidrs_without_dialing_and_honor_allow_cidrs() {
 
     // Enable SSRF filtering (default deny_cidrs blocks 127.0.0.0/8).
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(&token)
         .json(&json!({ "ssrf": { "enable": true } }))
         .send()
@@ -128,15 +128,15 @@ async fn probes_reject_denied_cidrs_without_dialing_and_honor_allow_cidrs() {
 
     for (path, body) in [
         (
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({ "type": "http", "url": format!("http://127.0.0.1:{port}/") }),
         ),
         (
-            "/api/v5/actions_probe",
+            "/api/v1/actions_probe",
             json!({ "type": "webhook", "url": format!("http://127.0.0.1:{port}/hook") }),
         ),
         (
-            "/api/v5/sources_probe",
+            "/api/v1/sources_probe",
             json!({ "type": "mqtt", "server": format!("127.0.0.1:{port}") }),
         ),
     ] {
@@ -159,7 +159,7 @@ async fn probes_reject_denied_cidrs_without_dialing_and_honor_allow_cidrs() {
 
     // Explicitly permit 127.0.0.1/32 in allow_cidrs: probe now dials and succeeds.
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(&token)
         .json(&json!({
             "ssrf": {
@@ -173,7 +173,7 @@ async fn probes_reject_denied_cidrs_without_dialing_and_honor_allow_cidrs() {
     assert_eq!(res.status(), StatusCode::OK);
 
     let res = client
-        .post(format!("{base}/api/v5/connectors_probe"))
+        .post(format!("{base}/api/v1/connectors_probe"))
         .bearer_auth(&token)
         .json(&json!({ "type": "http", "url": format!("http://127.0.0.1:{port}/") }))
         .send()
@@ -192,7 +192,7 @@ async fn v1_connectors_reject_denied_targets_when_ssrf_enabled() {
     let client = reqwest::Client::new();
 
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(&token)
         .json(&json!({ "ssrf": { "enable": true } }))
         .send()
@@ -201,7 +201,7 @@ async fn v1_connectors_reject_denied_targets_when_ssrf_enabled() {
     assert_eq!(res.status(), StatusCode::OK);
 
     let res = client
-        .post(format!("{base}/api/v1/connectors"))
+        .post(format!("{base}/api/v1/direct/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "v1-wh-denied",
@@ -214,7 +214,7 @@ async fn v1_connectors_reject_denied_targets_when_ssrf_enabled() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 
     let res = client
-        .post(format!("{base}/api/v1/connectors"))
+        .post(format!("{base}/api/v1/direct/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "v1-bridge-denied",
@@ -227,7 +227,7 @@ async fn v1_connectors_reject_denied_targets_when_ssrf_enabled() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(&token)
         .json(&json!({
             "ssrf": {
@@ -241,7 +241,7 @@ async fn v1_connectors_reject_denied_targets_when_ssrf_enabled() {
     assert_eq!(res.status(), StatusCode::OK);
 
     let res = client
-        .post(format!("{base}/api/v1/connectors"))
+        .post(format!("{base}/api/v1/direct/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "v1-wh-allowed",
@@ -262,7 +262,7 @@ async fn probe_http_root_does_not_follow_302_redirect() {
 
     // Allow loopback so the probe actually dials the local 302 server instead of failing SSRF pre-check.
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(&token)
         .json(&json!({ "ssrf": { "enable": true, "allow_cidrs": ["127.0.0.1/32"] } }))
         .send()
@@ -311,7 +311,7 @@ async fn probe_http_root_does_not_follow_302_redirect() {
     });
 
     let res = client
-        .post(format!("{base}/api/v5/connectors_probe"))
+        .post(format!("{base}/api/v1/connectors_probe"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "elasticsearch",
@@ -353,9 +353,9 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
     let (port, hits, tcp_handle) = spawn_tcp_counter().await;
     let ssrf_reader = state.engine.ssrf_reader();
 
-    // GET /api/v5/configs includes `rule_engine` and matches the keyed read.
+    // GET /api/v1/configs includes `rule_engine` and matches the keyed read.
     let res = client
-        .get(format!("{base}/api/v5/configs"))
+        .get(format!("{base}/api/v1/configs"))
         .bearer_auth(&token)
         .send()
         .await
@@ -366,7 +366,7 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
 
     // By default SSRF is enabled, so a loopback probe is denied without dialing.
     let res = client
-        .post(format!("{base}/api/v5/connectors_probe"))
+        .post(format!("{base}/api/v1/connectors_probe"))
         .bearer_auth(&token)
         .json(&json!({ "type": "http", "url": format!("http://127.0.0.1:{port}/") }))
         .send()
@@ -375,9 +375,9 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     assert_eq!(hits.load(Ordering::Relaxed), 0);
 
-    // Disable SSRF via PUT /api/v5/configs?mode=merge and verify a loopback probe dials.
+    // Disable SSRF via PUT /api/v1/configs?mode=merge and verify a loopback probe dials.
     let res = client
-        .put(format!("{base}/api/v5/configs?mode=merge"))
+        .put(format!("{base}/api/v1/configs?mode=merge"))
         .bearer_auth(&token)
         .json(&json!({ "rule_engine": { "ssrf": { "enable": false } } }))
         .send()
@@ -387,7 +387,7 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
     assert!(!ssrf_reader().enable);
 
     let res = client
-        .post(format!("{base}/api/v5/connectors_probe"))
+        .post(format!("{base}/api/v1/connectors_probe"))
         .bearer_auth(&token)
         .json(&json!({ "type": "http", "url": format!("http://127.0.0.1:{port}/") }))
         .send()
@@ -398,7 +398,7 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
 
     // Merge a non-SSRF rule_engine field first to verify nested merge preservation.
     let res = client
-        .put(format!("{base}/api/v5/configs?mode=merge"))
+        .put(format!("{base}/api/v1/configs?mode=merge"))
         .bearer_auth(&token)
         .json(&json!({ "rule_engine": { "ignore_sys_message": false } }))
         .send()
@@ -406,9 +406,9 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
         .expect("merge ignore_sys_message");
     assert_eq!(res.status(), StatusCode::OK);
 
-    // Enable SSRF via PUT /api/v5/configs?mode=merge.
+    // Enable SSRF via PUT /api/v1/configs?mode=merge.
     let res = client
-        .put(format!("{base}/api/v5/configs?mode=merge"))
+        .put(format!("{base}/api/v1/configs?mode=merge"))
         .bearer_auth(&token)
         .json(&json!({ "rule_engine": { "ssrf": { "enable": true } } }))
         .send()
@@ -419,7 +419,7 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
 
     // Merged read retains `ignore_sys_message: false` alongside `ssrf.enable: true`.
     let res = client
-        .get(format!("{base}/api/v5/configs?key=rule_engine"))
+        .get(format!("{base}/api/v1/configs?key=rule_engine"))
         .bearer_auth(&token)
         .send()
         .await
@@ -431,7 +431,7 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
 
     // Live SSRF guard now blocks loopback probes without dialing and blocks v1 connector creation.
     let res = client
-        .post(format!("{base}/api/v5/connectors_probe"))
+        .post(format!("{base}/api/v1/connectors_probe"))
         .bearer_auth(&token)
         .json(&json!({ "type": "http", "url": format!("http://127.0.0.1:{port}/") }))
         .send()
@@ -443,7 +443,7 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
     assert_eq!(hits.load(Ordering::Relaxed), 1);
 
     let res = client
-        .post(format!("{base}/api/v1/connectors"))
+        .post(format!("{base}/api/v1/direct/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "v1-wh-merge-denied",
@@ -466,7 +466,7 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
         json!({ "rule_engine": { "ssrf": { "deny_cidrs": ["10.0.0.0/33"] } } }),
     ] {
         let res = client
-            .put(format!("{base}/api/v5/configs?mode=merge"))
+            .put(format!("{base}/api/v1/configs?mode=merge"))
             .bearer_auth(&token)
             .json(&bad)
             .send()
@@ -480,7 +480,7 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
     assert!(ssrf_reader().enable);
     assert!(ssrf_reader().allow_cidrs.is_empty());
     let res = client
-        .post(format!("{base}/api/v5/connectors_probe"))
+        .post(format!("{base}/api/v1/connectors_probe"))
         .bearer_auth(&token)
         .json(&json!({ "type": "http", "url": format!("http://127.0.0.1:{port}/") }))
         .send()
@@ -491,7 +491,7 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
 
     // Partial merge adding `allow_cidrs` refreshes the live SSRF guard while keeping `enable: true`.
     let res = client
-        .put(format!("{base}/api/v5/configs?mode=merge"))
+        .put(format!("{base}/api/v1/configs?mode=merge"))
         .bearer_auth(&token)
         .json(&json!({ "rule_engine": { "ssrf": { "allow_cidrs": ["127.0.0.1/32"] } } }))
         .send()
@@ -503,7 +503,7 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
     assert_eq!(live_ssrf.allow_cidrs, vec!["127.0.0.1/32".to_string()]);
 
     let res = client
-        .post(format!("{base}/api/v5/connectors_probe"))
+        .post(format!("{base}/api/v1/connectors_probe"))
         .bearer_auth(&token)
         .json(&json!({ "type": "http", "url": format!("http://127.0.0.1:{port}/") }))
         .send()
@@ -513,7 +513,7 @@ async fn configs_merge_updates_rule_engine_ssrf_live_guard_and_rejects_invalid_c
     assert_eq!(hits.load(Ordering::Relaxed), 2);
 
     let res = client
-        .post(format!("{base}/api/v1/connectors"))
+        .post(format!("{base}/api/v1/direct/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "v1-wh-merge-allowed",

@@ -67,7 +67,7 @@ fn viewer_scopes() -> Vec<&'static str> {
 /// Log in with the default administrator, clear the password flag, and return a bearer token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -77,7 +77,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -86,7 +86,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -119,7 +119,7 @@ async fn tr_009_default_admin_put_full_list_shuffled() {
         "scopes": shuffled
     });
     let put_res = client
-        .put(format!("{base_url}/api/v5/users/admin"))
+        .put(format!("{base_url}/api/v1/users/admin"))
         .bearer_auth(&admin_token)
         .json(&put_payload)
         .send()
@@ -148,7 +148,7 @@ async fn tr_009_default_admin_put_unset_sentinel() {
         "scopes": "unset"
     });
     let put_res = client
-        .put(format!("{base_url}/api/v5/users/admin"))
+        .put(format!("{base_url}/api/v1/users/admin"))
         .bearer_auth(&admin_token)
         .json(&put_payload)
         .send()
@@ -184,7 +184,7 @@ async fn tr_009_legacy_record_shows_unset_sentinel() {
         .expect("insert legacy record");
 
     let get_res = client
-        .get(format!("{base_url}/api/v5/users"))
+        .get(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -218,7 +218,7 @@ async fn tr_009_post_create_unset_sentinel() {
         "scopes": "unset"
     });
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&payload)
         .send()
@@ -230,7 +230,7 @@ async fn tr_009_post_create_unset_sentinel() {
     assert_eq!(create_body["scopes"], "unset");
 
     let get_res = client
-        .get(format!("{base_url}/api/v5/users"))
+        .get(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -264,7 +264,7 @@ async fn tr_009_post_users_materialises_default_scopes() {
         "description": "materialise admin test"
     });
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&payload)
         .send()
@@ -300,7 +300,7 @@ async fn tr_009_post_users_response_includes_scopes() {
         "scopes": assigned_scopes
     });
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&payload)
         .send()
@@ -334,7 +334,7 @@ async fn tr_009_post_users_response_role_default_scopes_when_not_set() {
         "description": "no scopes test"
     });
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&payload)
         .send()
@@ -366,7 +366,7 @@ async fn tr_009_post_users_response_viewer_default_scopes() {
         "description": "viewer default scopes test"
     });
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&payload)
         .send()
@@ -405,7 +405,7 @@ async fn tr_009_put_users_response_includes_updated_scopes() {
         "description": "initial user"
     });
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&create_payload)
         .send()
@@ -419,7 +419,7 @@ async fn tr_009_put_users_response_includes_updated_scopes() {
         "scopes": ["mfa_management"]
     });
     let put_res = client
-        .put(format!("{base_url}/api/v5/users/u_update"))
+        .put(format!("{base_url}/api/v1/users/u_update"))
         .bearer_auth(&admin_token)
         .json(&put_payload)
         .send()
@@ -450,7 +450,7 @@ async fn tr_009_regular_user_put_unset_clears_explicit() {
         "scopes": ["mfa_management"]
     });
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&create_payload)
         .send()
@@ -464,7 +464,7 @@ async fn tr_009_regular_user_put_unset_clears_explicit() {
         "scopes": "unset"
     });
     let put_res = client
-        .put(format!("{base_url}/api/v5/users/reguser2"))
+        .put(format!("{base_url}/api/v1/users/reguser2"))
         .bearer_auth(&admin_token)
         .json(&put_payload)
         .send()
@@ -500,7 +500,7 @@ async fn tr_009_regular_user_round_trip_full_list_stays_unset() {
         "scopes": "unset"
     });
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&create_payload)
         .send()
@@ -514,7 +514,7 @@ async fn tr_009_regular_user_round_trip_full_list_stays_unset() {
         "scopes": full_admin_scopes()
     });
     let put_res = client
-        .put(format!("{base_url}/api/v5/users/reguser_unset"))
+        .put(format!("{base_url}/api/v1/users/reguser_unset"))
         .bearer_auth(&admin_token)
         .json(&put_payload)
         .send()
@@ -550,7 +550,7 @@ async fn tr_009_role_demotion_with_compatible_persisted_scopes_succeeds() {
         "scopes": ["connections"]
     });
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&create_payload)
         .send()
@@ -563,7 +563,7 @@ async fn tr_009_role_demotion_with_compatible_persisted_scopes_succeeds() {
         "description": "demoted user"
     });
     let put_res = client
-        .put(format!("{base_url}/api/v5/users/demote_ok"))
+        .put(format!("{base_url}/api/v1/users/demote_ok"))
         .bearer_auth(&admin_token)
         .json(&put_payload)
         .send()
@@ -594,7 +594,7 @@ async fn tr_009_role_demotion_with_persisted_admin_scopes_is_rejected() {
         "scopes": ["user_management"]
     });
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&create_payload)
         .send()
@@ -607,7 +607,7 @@ async fn tr_009_role_demotion_with_persisted_admin_scopes_is_rejected() {
         "description": "demote attempt"
     });
     let put_res = client
-        .put(format!("{base_url}/api/v5/users/demote_bad"))
+        .put(format!("{base_url}/api/v1/users/demote_bad"))
         .bearer_auth(&admin_token)
         .json(&put_payload)
         .send()
@@ -617,7 +617,7 @@ async fn tr_009_role_demotion_with_persisted_admin_scopes_is_rejected() {
 
     // Verify stored state is unchanged.
     let get_res = client
-        .get(format!("{base_url}/api/v5/users"))
+        .get(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -653,7 +653,7 @@ async fn tr_009_unknown_scope_returns_400() {
         "scopes": ["bogus_scope_name"]
     });
     let res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&payload)
         .send()
@@ -681,7 +681,7 @@ async fn tr_009_user_non_explicit_lists_pass() {
         "description": "omitted scopes"
     });
     let res_omitted = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&omitted_payload)
         .send()
@@ -698,7 +698,7 @@ async fn tr_009_user_non_explicit_lists_pass() {
         "scopes": []
     });
     let res_empty = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&empty_payload)
         .send()

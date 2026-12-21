@@ -182,9 +182,9 @@ async fn test_login_and_logout_recover_when_tokens_lock_poisoned() {
         "poison thread must panic holding poison_tokens_for_test"
     );
 
-    // POST /api/v5/login recovers the tokens lock guard and returns 200 OK with token
+    // POST /api/v1/login recovers the tokens lock guard and returns 200 OK with token
     let login_resp = client
-        .post(format!("{base}/api/v5/login"))
+        .post(format!("{base}/api/v1/login"))
         .json(&json!({
             "username": "test_admin",
             "password": "AdminPass123!"
@@ -202,16 +202,16 @@ async fn test_login_and_logout_recover_when_tokens_lock_poisoned() {
 
     // Token lookup recovers tokens lock and succeeds on authenticated endpoint
     let users_resp = client
-        .get(format!("{base}/api/v5/users"))
+        .get(format!("{base}/api/v1/users"))
         .bearer_auth(&token)
         .send()
         .await
         .expect("send users request");
     assert_eq!(users_resp.status(), reqwest::StatusCode::OK);
 
-    // POST /api/v5/logout recovers tokens lock and returns 204 No Content with empty body
+    // POST /api/v1/logout recovers tokens lock and returns 204 No Content with empty body
     let logout_resp = client
-        .post(format!("{base}/api/v5/logout"))
+        .post(format!("{base}/api/v1/logout"))
         .bearer_auth(&token)
         .send()
         .await
@@ -222,7 +222,7 @@ async fn test_login_and_logout_recover_when_tokens_lock_poisoned() {
 
     // Revoked token no longer authorizes requests
     let retry_resp = client
-        .get(format!("{base}/api/v5/users"))
+        .get(format!("{base}/api/v1/users"))
         .bearer_auth(&token)
         .send()
         .await
@@ -249,7 +249,7 @@ async fn test_delete_user_recovers_when_tokens_lock_poisoned() {
         .expect("create administrator user");
 
     let login_resp = client
-        .post(format!("{base}/api/v5/login"))
+        .post(format!("{base}/api/v1/login"))
         .json(&json!({
             "username": "targetuser",
             "password": "TargetPass123!"
@@ -265,7 +265,7 @@ async fn test_delete_user_recovers_when_tokens_lock_poisoned() {
 
     // Verify target token works
     let user_resp = client
-        .get(format!("{base}/api/v5/users"))
+        .get(format!("{base}/api/v1/users"))
         .bearer_auth(&target_token)
         .send()
         .await
@@ -279,9 +279,9 @@ async fn test_delete_user_recovers_when_tokens_lock_poisoned() {
     });
     assert!(poison_thread.join().is_err());
 
-    // DELETE /api/v5/users/{username} recovers guard, revokes user token, returns 204 No Content
+    // DELETE /api/v1/users/{username} recovers guard, revokes user token, returns 204 No Content
     let del_resp = client
-        .delete(format!("{base}/api/v5/users/targetuser"))
+        .delete(format!("{base}/api/v1/users/targetuser"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -292,7 +292,7 @@ async fn test_delete_user_recovers_when_tokens_lock_poisoned() {
 
     // Deleted user's token is revoked and fails with 401
     let revoked_resp = client
-        .get(format!("{base}/api/v5/users"))
+        .get(format!("{base}/api/v1/users"))
         .bearer_auth(&target_token)
         .send()
         .await
@@ -402,7 +402,7 @@ async fn test_import_backup_missing_meta_json_returns_400() {
     std::fs::write(&file_path, gz_bytes).expect("write backup archive");
 
     let resp = client
-        .post(format!("{base}/api/v5/data/import"))
+        .post(format!("{base}/api/v1/data/import"))
         .bearer_auth(&admin_secret)
         .json(&json!({ "filename": filename }))
         .send()
@@ -422,18 +422,18 @@ async fn test_static_schema_and_backup_files_endpoints() {
         .build()
         .expect("client builds");
 
-    // Verify GET /api/v5/schemas/{name} operates without panic
+    // Verify GET /api/v1/schemas/{name} operates without panic
     let schema_resp = client
-        .get(format!("{base}/api/v5/schemas/connectors"))
+        .get(format!("{base}/api/v1/schemas/connectors"))
         .bearer_auth(&admin_secret)
         .send()
         .await
         .expect("send schema request");
     assert_eq!(schema_resp.status(), reqwest::StatusCode::OK);
 
-    // Verify GET /api/v5/data/files operates without panic
+    // Verify GET /api/v1/data/files operates without panic
     let files_resp = client
-        .get(format!("{base}/api/v5/data/files"))
+        .get(format!("{base}/api/v1/data/files"))
         .bearer_auth(&admin_secret)
         .send()
         .await

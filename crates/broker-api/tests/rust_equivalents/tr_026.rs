@@ -33,7 +33,7 @@ async fn start_server() -> (String, ApiState) {
 /// Log in with the default administrator, clear the password flag, and return a bearer token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -43,7 +43,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -52,7 +52,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -82,7 +82,7 @@ async fn tr_026_client_jwks_explicit_none_removes() {
 
     let file_content = "{\"keys\":[{\"kty\":\"oct\",\"k\":\"c2VjcmV0\"}]}";
     let setup_res = client
-        .put(format!("{base_url}/api/v5/sso/oidc"))
+        .put(format!("{base_url}/api/v1/sso/oidc"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "enable": false,
@@ -95,7 +95,7 @@ async fn tr_026_client_jwks_explicit_none_removes() {
     assert_eq!(setup_res.status(), StatusCode::OK);
 
     let remove_res = client
-        .put(format!("{base_url}/api/v5/sso/oidc"))
+        .put(format!("{base_url}/api/v1/sso/oidc"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "enable": false,
@@ -110,7 +110,7 @@ async fn tr_026_client_jwks_explicit_none_removes() {
     assert_eq!(remove_body["client_jwks"], json!("none"));
 
     let get_res = client
-        .get(format!("{base_url}/api/v5/sso/oidc"))
+        .get(format!("{base_url}/api/v1/sso/oidc"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -142,7 +142,7 @@ async fn tr_026_admin_resets_other_users_mfa() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "username": "tr026-viewer",
@@ -156,7 +156,7 @@ async fn tr_026_admin_resets_other_users_mfa() {
     assert_eq!(create_res.status(), StatusCode::OK);
 
     let enrol_res = client
-        .post(format!("{base_url}/api/v5/users/tr026-viewer/mfa"))
+        .post(format!("{base_url}/api/v1/users/tr026-viewer/mfa"))
         .bearer_auth(&admin_token)
         .json(&json!({}))
         .send()
@@ -165,7 +165,7 @@ async fn tr_026_admin_resets_other_users_mfa() {
     assert_eq!(enrol_res.status(), StatusCode::NO_CONTENT);
 
     let delete_res = client
-        .delete(format!("{base_url}/api/v5/users/tr026-viewer/mfa"))
+        .delete(format!("{base_url}/api/v1/users/tr026-viewer/mfa"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -175,7 +175,7 @@ async fn tr_026_admin_resets_other_users_mfa() {
     assert!(delete_bytes.is_empty(), "delete answers 204 with no body");
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/users"))
+        .get(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .send()
         .await

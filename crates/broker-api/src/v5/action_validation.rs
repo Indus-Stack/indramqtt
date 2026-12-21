@@ -20,8 +20,8 @@ const MS_PER_MINUTE: u64 = 60 * MS_PER_SECOND;
 const MS_PER_HOUR: u64 = 60 * MS_PER_MINUTE;
 const MS_PER_DAY: u64 = 24 * MS_PER_HOUR;
 
-/// Reject `fallback_actions` on `POST /api/v5/actions` and
-/// `PUT /api/v5/actions/{id}` when present and non-empty or non-array.
+/// Reject `fallback_actions` on `POST /api/v1/actions` and
+/// `PUT /api/v1/actions/{id}` when present and non-empty or non-array.
 ///
 /// Omitted or `[]` is accepted.
 pub(crate) fn reject_non_empty_fallback_actions(body: &serde_json::Value) -> Result<(), String> {
@@ -321,7 +321,7 @@ pub(crate) fn is_valid_timestream_precision(value: &str) -> bool {
     )
 }
 
-/// Validate action and connector inputs on `POST /api/v5/actions` so invalid
+/// Validate action and connector inputs on `POST /api/v1/actions` so invalid
 /// `disk_log`, `dynamodb`, `pgsql`, and `pulsar` inputs return HTTP 400
 /// (`BAD_REQUEST`) before `stage_action_sink`.
 pub(crate) fn validate_action_create(
@@ -363,7 +363,7 @@ pub(crate) fn validate_action_create(
     Ok(())
 }
 
-/// InfluxDB authenticated probe for `POST /api/v5/connectors_probe`:
+/// InfluxDB authenticated probe for `POST /api/v1/connectors_probe`:
 /// HTTP 204 on a successful probe, HTTP 400 (`TEST_FAILED`) on any probe
 /// failure, `None` for every non-influxdb kind. The probe is bounded by
 /// `timeout` and never follows redirects.

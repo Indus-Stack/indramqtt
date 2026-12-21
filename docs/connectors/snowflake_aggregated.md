@@ -22,7 +22,7 @@ flowchart LR
 
 ## Before you start
 
-- Read the action list with `GET /api/v5/action_types`. This name stays absent from that list.
+- Read the action list with `GET /api/v1/action_types`. This name stays absent from that list.
 - Use `snowflake` for Snowflake streaming delivery.
 - No feature flag enables a send path for this name in MVP.
 

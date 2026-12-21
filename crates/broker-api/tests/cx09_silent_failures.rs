@@ -65,7 +65,7 @@ async fn start_api_with_dir(dir: &std::path::Path) -> (String, ApiState) {
 
 async fn allow_loopback_ssrf(client: &reqwest::Client, base: &str, token: &str) {
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(token)
         .json(&json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"]}}))
         .send()
@@ -90,7 +90,7 @@ async fn cx09_fallback_actions_rejected_on_post_and_put() {
     let client = reqwest::Client::new();
 
     let res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({ "type": "console", "name": "con-fb" }))
         .send()
@@ -100,7 +100,7 @@ async fn cx09_fallback_actions_rejected_on_post_and_put() {
 
     // Non-empty fallback_actions on POST -> 400 BAD_REQUEST.
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "console",
@@ -117,7 +117,7 @@ async fn cx09_fallback_actions_rejected_on_post_and_put() {
 
     // Non-array fallback_actions on POST -> 400 BAD_REQUEST.
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "console",
@@ -134,7 +134,7 @@ async fn cx09_fallback_actions_rejected_on_post_and_put() {
 
     // Empty array fallback_actions on POST -> 201 CREATED.
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "console",
@@ -149,7 +149,7 @@ async fn cx09_fallback_actions_rejected_on_post_and_put() {
 
     // Non-empty fallback_actions on PUT -> 400 BAD_REQUEST.
     let res = client
-        .put(format!("{base}/api/v5/actions/act-fb-ok"))
+        .put(format!("{base}/api/v1/actions/act-fb-ok"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "console",
@@ -166,7 +166,7 @@ async fn cx09_fallback_actions_rejected_on_post_and_put() {
 
     // Omitted fallback_actions on PUT -> 200 OK.
     let res = client
-        .put(format!("{base}/api/v5/actions/act-fb-ok"))
+        .put(format!("{base}/api/v1/actions/act-fb-ok"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "console",
@@ -189,7 +189,7 @@ async fn cx09_dynamodb_key_types_accept_n_and_reject_invalid_or_conflicting() {
     allow_loopback_ssrf(&client, &base, &token).await;
 
     let res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "dynamodb",
@@ -206,7 +206,7 @@ async fn cx09_dynamodb_key_types_accept_n_and_reject_invalid_or_conflicting() {
 
     // Valid range_key_type: "N" -> 201.
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "dynamodb",
@@ -246,7 +246,7 @@ async fn cx09_dynamodb_key_types_accept_n_and_reject_invalid_or_conflicting() {
 
     // Valid hash_key_type: "B" -> 201 and builds sink with partition_key.key_type == "B".
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "dynamodb",
@@ -284,7 +284,7 @@ async fn cx09_dynamodb_key_types_accept_n_and_reject_invalid_or_conflicting() {
 
     // Invalid key type "X" -> 400.
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "dynamodb",
@@ -306,7 +306,7 @@ async fn cx09_dynamodb_key_types_accept_n_and_reject_invalid_or_conflicting() {
 
     // Conflicting aliases -> 400.
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "dynamodb",
@@ -344,7 +344,7 @@ async fn cx09_disk_log_retention_and_unsupported_fields() {
     ] {
         let con_name = format!("con-{name}");
         let res = client
-            .post(format!("{base}/api/v5/connectors"))
+            .post(format!("{base}/api/v1/connectors"))
             .bearer_auth(&token)
             .json(&json!({
                 "type": "disk_log",
@@ -360,7 +360,7 @@ async fn cx09_disk_log_retention_and_unsupported_fields() {
         assert_eq!(res.status(), StatusCode::CREATED);
 
         let res = client
-            .post(format!("{base}/api/v5/actions"))
+            .post(format!("{base}/api/v1/actions"))
             .bearer_auth(&token)
             .json(&json!({
                 "type": "disk_log",
@@ -410,7 +410,7 @@ async fn cx09_disk_log_retention_and_unsupported_fields() {
 
     // Unsupported parameters.template -> 400 BAD_REQUEST.
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "disk_log",
@@ -427,7 +427,7 @@ async fn cx09_disk_log_retention_and_unsupported_fields() {
 
     // Unsupported parameters.template on PUT -> 400 BAD_REQUEST.
     let res = client
-        .put(format!("{base}/api/v5/actions/act-dl-7d"))
+        .put(format!("{base}/api/v1/actions/act-dl-7d"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "disk_log",
@@ -444,7 +444,7 @@ async fn cx09_disk_log_retention_and_unsupported_fields() {
 
     // Non-UTC rotation.timezone -> 400 BAD_REQUEST.
     let res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "disk_log",
@@ -460,7 +460,7 @@ async fn cx09_disk_log_retention_and_unsupported_fields() {
     assert_eq!(res.status(), StatusCode::CREATED);
 
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "disk_log",
@@ -484,7 +484,7 @@ async fn cx09_timestream_seconds_and_influxdb_rejection() {
 
     // precision: "s" accepted -> 201.
     let res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "timestream",
@@ -503,7 +503,7 @@ async fn cx09_timestream_seconds_and_influxdb_rejection() {
     assert_eq!(res.status(), StatusCode::CREATED);
 
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "timestream",
@@ -532,7 +532,7 @@ async fn cx09_timestream_seconds_and_influxdb_rejection() {
 
     // aws_timestream with bucket/write_syntax -> 400 recommending influxdb.
     let res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "aws_timestream",
@@ -575,7 +575,7 @@ async fn cx09_pgsql_rejects_unimplemented_fields() {
             .expect("object")
             .insert(extra_key.to_string(), extra_val);
         let res = client
-            .post(format!("{base}/api/v5/connectors"))
+            .post(format!("{base}/api/v1/connectors"))
             .bearer_auth(&token)
             .json(&con_body)
             .send()
@@ -584,7 +584,7 @@ async fn cx09_pgsql_rejects_unimplemented_fields() {
         assert_eq!(res.status(), StatusCode::CREATED);
 
         let res = client
-            .post(format!("{base}/api/v5/actions"))
+            .post(format!("{base}/api/v1/actions"))
             .bearer_auth(&token)
             .json(&json!({
                 "type": "pgsql",

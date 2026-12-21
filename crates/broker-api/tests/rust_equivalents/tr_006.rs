@@ -145,7 +145,7 @@ async fn tr_006_sso_code_create_and_exchange() {
         .expect("build client");
 
     let res = client
-        .post(format!("{base_url}/api/v5/sso/token_exchange"))
+        .post(format!("{base_url}/api/v1/sso/token_exchange"))
         .json(&json!({
             "backend": "oidc_test",
             "code": code,
@@ -162,7 +162,7 @@ async fn tr_006_sso_code_create_and_exchange() {
     assert_eq!(body["redirect"], "/dashboard");
 
     let replay_res = client
-        .post(format!("{base_url}/api/v5/sso/token_exchange"))
+        .post(format!("{base_url}/api/v1/sso/token_exchange"))
         .json(&json!({
             "backend": "oidc_test",
             "code": code,

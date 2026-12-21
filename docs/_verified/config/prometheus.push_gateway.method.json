@@ -1,5 +1,5 @@
 {
-  "action": "Start the broker with method post and read `GET /api/v5/prometheus`.",
+  "action": "Start the broker with method post and read `GET /api/v1/prometheus`.",
   "config": "[prometheus.push_gateway]\nmethod = \"post\"\n",
   "item": "prometheus.push_gateway.method",
   "kind": "setting",

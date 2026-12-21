@@ -811,19 +811,19 @@ def verify_action_create(ex, broker):
     """Create one action through the management API. Return (ok, record)."""
     if broker is None:
         return False, {"item": ex["item"], "error": "rule broker is missing"}
-    _, listed = broker.api_call("GET", "/api/v5/action_types", None)
+    _, listed = broker.api_call("GET", "/api/v1/action_types", None)
     listed_names = listed if isinstance(listed, list) else []
     ran = []
     for case in ex["cases"]:
         name, kind = case["name"], case["type"]
         status, body = broker.api_call(
-            "POST", "/api/v5/actions", {"type": kind, "name": name}
+            "POST", "/api/v1/actions", {"type": kind, "name": name}
         )
         if status != case["expect_status"]:
             return False, {
                 "item": ex["item"],
                 "error": f"create {kind}/{name} gave {status}: {body}",
-                "request": "POST /api/v5/actions",
+                "request": "POST /api/v1/actions",
             }
         if isinstance(body, dict):
             if "expect_type" in case and body.get("type") != case["expect_type"]:
@@ -833,7 +833,7 @@ def verify_action_create(ex, broker):
                         f"type is {body.get('type')}, "
                         f"wanted {case['expect_type']}"
                     ),
-                    "request": "POST /api/v5/actions",
+                    "request": "POST /api/v1/actions",
                 }
             if "expect_code" in case and body.get("code") != case["expect_code"]:
                 return False, {
@@ -842,13 +842,13 @@ def verify_action_create(ex, broker):
                         f"code is {body.get('code')}, "
                         f"wanted {case['expect_code']}"
                     ),
-                    "request": "POST /api/v5/actions",
+                    "request": "POST /api/v1/actions",
                 }
         ran.append({"name": name, "type": kind, "status": status, "body": body})
     kinds = sorted({row["type"] for row in ran})
     return True, {
         "item": ex["item"],
-        "request": "POST /api/v5/actions",
+        "request": "POST /api/v1/actions",
         "returncode": 0,
         "cases": ran,
         "action_types": kinds,
@@ -1032,7 +1032,7 @@ def append_failure(item, ex, record):
         )
     elif ex.get("kind") == "action-create":
         inputs = "; ".join(
-            f"POST /api/v5/actions type `{c.get('type', '')}` "
+            f"POST /api/v1/actions type `{c.get('type', '')}` "
             f"name `{c.get('name', '')}` wants {c.get('expect_status', '')}"
             for c in ex.get("cases", [])
         )

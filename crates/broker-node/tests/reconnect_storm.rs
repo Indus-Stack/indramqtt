@@ -266,7 +266,7 @@ async fn listener_stop(base: &str) {
     let http = reqwest::Client::new();
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/listeners/{LISTENER_ID}/stop"))
+        http.post(format!("{base}/api/v1/listeners/{LISTENER_ID}/stop"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -285,7 +285,7 @@ async fn listener_start(base: &str) {
     let http = reqwest::Client::new();
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/listeners/{LISTENER_ID}/start"))
+        http.post(format!("{base}/api/v1/listeners/{LISTENER_ID}/start"))
             .bearer_auth(API_KEY)
             .send(),
     )

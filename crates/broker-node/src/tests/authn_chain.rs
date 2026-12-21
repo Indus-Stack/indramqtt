@@ -1088,7 +1088,7 @@ async fn mv09a_node_cache_evicts_on_user_change_over_tcp() {
     let body = serde_json::json!({"password": "new-pass"});
     let raw = serde_json::to_string(&body).expect("body serialises");
     let head = format!(
-        "PUT /api/v5/authentication/password_based:built_in_database/users/alice HTTP/1.0\r\nHost: test\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{raw}",
+        "PUT /api/v1/authentication/password_based:built_in_database/users/alice HTTP/1.0\r\nHost: test\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{raw}",
         raw.len()
     );
     let status = {

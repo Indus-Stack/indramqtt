@@ -1,7 +1,7 @@
 //! End-to-end tests for the Redis connector.
 //!
 //! Each test boots one real broker.
-//! It creates the connector, action, and rule through `/api/v5`.
+//! It creates the connector, action, and rule through `/api/v1`.
 //! It publishes on a real MQTT socket and reads back from Redis.
 
 use std::time::{Duration, Instant};
@@ -101,7 +101,7 @@ async fn create_redis_pipeline(
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": name,
                 "type": "redis",
@@ -116,7 +116,7 @@ async fn create_redis_pipeline(
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": action_name,
                 "type": "redis",
@@ -133,7 +133,7 @@ async fn create_redis_pipeline(
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": rule_id,
                 "name": rule_id,
@@ -506,7 +506,7 @@ async fn redis_malformed_raw_rejected_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-redis-dup",
                 "type": "redis",
@@ -521,7 +521,7 @@ async fn redis_malformed_raw_rejected_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-redis-dup",
                 "type": "redis",
@@ -538,7 +538,7 @@ async fn redis_malformed_raw_rejected_through_broker() {
         let (status, body) = broker
             .api(
                 reqwest::Method::POST,
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({
                     "name": "ce2-redis-empty-tpl",
                     "type": "redis",

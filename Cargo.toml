@@ -17,6 +17,7 @@ members = [
     "crates/broker-node",
     "crates/broker-gateway",
     "crates/broker-config",
+    "crates/indra-byoc-agent",
 ]
 resolver = "2"
 

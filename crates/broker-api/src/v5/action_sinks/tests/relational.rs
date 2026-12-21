@@ -416,7 +416,7 @@ async fn cx08_operator_http_api_oltp_tls_and_security_defaults() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .put_auth(
-            "/api/v5/rule_engine",
+            "/api/v1/rule_engine",
             serde_json::json!({"ssrf": {"enable": false}}),
             &token,
         )
@@ -443,7 +443,7 @@ async fn cx08_operator_http_api_oltp_tls_and_security_defaults() {
     // 1. MySQL ssl.enable: true -> 201 Created.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "mysql",
                 "name": "cx08-mysql-tls",
@@ -460,7 +460,7 @@ async fn cx08_operator_http_api_oltp_tls_and_security_defaults() {
     // 2. PostgreSQL custom CA + mTLS -> 201; cert without key -> 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "pgsql",
                 "name": "cx08-pgsql-mtls",
@@ -482,7 +482,7 @@ async fn cx08_operator_http_api_oltp_tls_and_security_defaults() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "pgsql",
                 "name": "cx08-pgsql-bad-mtls",
@@ -499,7 +499,7 @@ async fn cx08_operator_http_api_oltp_tls_and_security_defaults() {
     // 3. Oracle custom CA + mTLS -> 201; cert without key -> 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "oracle",
                 "name": "cx08-oracle-mtls",
@@ -522,7 +522,7 @@ async fn cx08_operator_http_api_oltp_tls_and_security_defaults() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "oracle",
                 "name": "cx08-oracle-bad-mtls",
@@ -540,7 +540,7 @@ async fn cx08_operator_http_api_oltp_tls_and_security_defaults() {
     // 4. MSSQL fail-closed default & unsupported certfile/keyfile -> 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "mssql",
                 "name": "cx08-mssql-default",
@@ -577,7 +577,7 @@ async fn cx08_operator_http_api_oltp_tls_and_security_defaults() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "mssql",
                 "name": "cx08-mssql-mtls-refused",

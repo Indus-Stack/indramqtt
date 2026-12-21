@@ -109,7 +109,7 @@ async fn tr_012_namespace_path_traversal_rejected() {
     let client = test_client();
 
     let upload_res = client
-        .post(format!("{base_url}/api/v5/certs/global/name/victim"))
+        .post(format!("{base_url}/api/v1/certs/global/name/victim"))
         .bearer_auth(&token)
         .json(&json!({ "key_password": "victim-secret" }))
         .send()
@@ -121,7 +121,7 @@ async fn tr_012_namespace_path_traversal_rejected() {
         let (status, body) = send_raw_request(
             &base_url,
             "GET",
-            &format!("/api/v5/certs/global/name/{seg}"),
+            &format!("/api/v1/certs/global/name/{seg}"),
             &token,
         )
         .await;
@@ -132,7 +132,7 @@ async fn tr_012_namespace_path_traversal_rejected() {
         let (status, body) = send_raw_request(
             &base_url,
             "DELETE",
-            &format!("/api/v5/certs/global/name/{seg}"),
+            &format!("/api/v1/certs/global/name/{seg}"),
             &token,
         )
         .await;
@@ -143,7 +143,7 @@ async fn tr_012_namespace_path_traversal_rejected() {
         let (status, body) = send_raw_request(
             &base_url,
             "GET",
-            &format!("/api/v5/certs/ns/{seg}/list"),
+            &format!("/api/v1/certs/ns/{seg}/list"),
             &token,
         )
         .await;
@@ -154,7 +154,7 @@ async fn tr_012_namespace_path_traversal_rejected() {
         let (status, body) = send_raw_request(
             &base_url,
             "GET",
-            &format!("/api/v5/certs/ns/{seg}/name/victim"),
+            &format!("/api/v1/certs/ns/{seg}/name/victim"),
             &token,
         )
         .await;
@@ -165,7 +165,7 @@ async fn tr_012_namespace_path_traversal_rejected() {
         let (status, body) = send_raw_request(
             &base_url,
             "DELETE",
-            &format!("/api/v5/certs/ns/{seg}/name/victim"),
+            &format!("/api/v1/certs/ns/{seg}/name/victim"),
             &token,
         )
         .await;
@@ -175,7 +175,7 @@ async fn tr_012_namespace_path_traversal_rejected() {
     }
 
     let list_global = client
-        .get(format!("{base_url}/api/v5/certs/global/list"))
+        .get(format!("{base_url}/api/v1/certs/global/list"))
         .bearer_auth(&token)
         .send()
         .await
@@ -185,7 +185,7 @@ async fn tr_012_namespace_path_traversal_rejected() {
     assert_eq!(bundles, vec![json!({ "name": "victim" })]);
 }
 
-/// Reject an invalid `conn_state` query parameter on `GET /api/v5/clients`.
+/// Reject an invalid `conn_state` query parameter on `GET /api/v1/clients`.
 #[tokio::test]
 async fn tr_012_clients_bad_value_type() {
     let (base_url, state) = start_server().await;
@@ -193,7 +193,7 @@ async fn tr_012_clients_bad_value_type() {
     let client = test_client();
 
     let res = client
-        .get(format!("{base_url}/api/v5/clients?conn_state=invalid"))
+        .get(format!("{base_url}/api/v1/clients?conn_state=invalid"))
         .bearer_auth(&token)
         .send()
         .await

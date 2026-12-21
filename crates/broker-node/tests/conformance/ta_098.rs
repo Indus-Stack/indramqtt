@@ -4,7 +4,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 /// Replaces the built-in authorization catch-all rules through the v5 API.
 async fn set_catch_all_rules(api_port: u16, rules: serde_json::Value) {
     let url = format!(
-        "http://127.0.0.1:{api_port}/api/v5/authorization/sources/built_in_database/rules/all"
+        "http://127.0.0.1:{api_port}/api/v1/authorization/sources/built_in_database/rules/all"
     );
     let resp = reqwest::Client::new()
         .post(&url)
@@ -18,7 +18,7 @@ async fn set_catch_all_rules(api_port: u16, rules: serde_json::Value) {
 
 /// Replaces global authorization settings through the v5 API.
 async fn set_authz_settings(api_port: u16, no_match: &str, deny_action: &str) {
-    let url = format!("http://127.0.0.1:{api_port}/api/v5/authorization/settings");
+    let url = format!("http://127.0.0.1:{api_port}/api/v1/authorization/settings");
     let resp = reqwest::Client::new()
         .put(&url)
         .bearer_auth(API_KEY)
@@ -34,7 +34,7 @@ async fn set_authz_settings(api_port: u16, no_match: &str, deny_action: &str) {
 
 /// Replaces topic rewrite rules through the v5 API.
 async fn set_topic_rewrites(api_port: u16, rules: serde_json::Value) {
-    let url = format!("http://127.0.0.1:{api_port}/api/v5/mqtt/topic_rewrite");
+    let url = format!("http://127.0.0.1:{api_port}/api/v1/mqtt/topic_rewrite");
     let resp = reqwest::Client::new()
         .put(&url)
         .bearer_auth(API_KEY)

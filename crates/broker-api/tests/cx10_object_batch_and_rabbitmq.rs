@@ -1,8 +1,8 @@
 //! HTTP API integration tests for object-storage batching and RabbitMQ pooling.
 //!
 //! Exercises S3 and Azure Blob batching, linger flushes, deferred metrics, and
-//! RabbitMQ channel pooling and `properties_template` through `/api/v5` and
-//! `/api/v1` rules and `POST /api/v5/publish`.
+//! RabbitMQ channel pooling and `properties_template` through `/api/v1` and
+//! `/api/v1` rules and `POST /api/v1/publish`.
 
 #[cfg(feature = "rabbitmq")]
 #[path = "../../broker-connectors/src/amqp_test_server.rs"]
@@ -116,7 +116,7 @@ async fn start_api() -> (String, ApiState, PathBuf) {
 
 async fn allow_loopback_ssrf(client: &reqwest::Client, base: &str, token: &str) {
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(token)
         .json(&json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"]}}))
         .send()
@@ -193,7 +193,7 @@ async fn create_v5_rule(
 ) {
     let res = post_json(
         client,
-        format!("{base}/api/v5/rules"),
+        format!("{base}/api/v1/rules"),
         token,
         &json!({
             "id": id,
@@ -217,7 +217,7 @@ async fn publish_v5(
 ) {
     let res = post_json(
         client,
-        format!("{base}/api/v5/publish"),
+        format!("{base}/api/v1/publish"),
         token,
         &json!({
             "topic": topic,
@@ -376,7 +376,7 @@ async fn mn31_rabbitmq_post_schema_exposes_pool_size_http() {
     let (base, _dir, client, token) = start_api_client(false).await;
     let (status, raw_body) = get_json(
         &client,
-        format!("{base}/api/v5/schemas/rabbitmq.post"),
+        format!("{base}/api/v1/schemas/rabbitmq.post"),
         &token,
     )
     .await;
@@ -406,7 +406,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     let (s3_url, recorded) = start_object_put_server(false).await;
     let res = post_json(
         &client,
-        format!("{base}/api/v5/connectors"),
+        format!("{base}/api/v1/connectors"),
         &token,
         &json!({
             "type": "s3", "name": "s3_conn", "url": s3_url,
@@ -419,7 +419,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     // 1. batch_size: 10 defers success while buffered and packs 10 records into 1 PUT.
     let res = post_json(
         &client,
-        format!("{base}/api/v5/actions"),
+        format!("{base}/api/v1/actions"),
         &token,
         &json!({
             "type": "s3", "name": "s3_batch10", "connector": "s3_conn",
@@ -443,7 +443,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     assert_eq!(recorded.puts.lock().expect("puts lock").len(), 0);
     let (status, act_mid) = get_json(
         &client,
-        format!("{base}/api/v5/actions/s3_batch10/metrics"),
+        format!("{base}/api/v1/actions/s3_batch10/metrics"),
         &token,
     )
     .await;
@@ -453,7 +453,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     assert_eq!(act_mid["metrics"]["failed"], json!(0));
     let (status, rule_mid) = get_json(
         &client,
-        format!("{base}/api/v5/rules/s3_batch10_rule/metrics"),
+        format!("{base}/api/v1/rules/s3_batch10_rule/metrics"),
         &token,
     )
     .await;
@@ -468,7 +468,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     assert_eq!(String::from_utf8_lossy(&puts[0].1).lines().count(), 10);
     let (status, act_done) = get_json(
         &client,
-        format!("{base}/api/v5/actions/s3_batch10/metrics"),
+        format!("{base}/api/v1/actions/s3_batch10/metrics"),
         &token,
     )
     .await;
@@ -478,7 +478,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     assert_eq!(act_done["metrics"]["failed"], json!(0));
     let (status, rule_done) = get_json(
         &client,
-        format!("{base}/api/v5/rules/s3_batch10_rule/metrics"),
+        format!("{base}/api/v1/rules/s3_batch10_rule/metrics"),
         &token,
     )
     .await;
@@ -491,7 +491,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     // 2. Omitted batch_size defaults to 1 (1 HTTP PUT per message).
     let res = post_json(
         &client,
-        format!("{base}/api/v5/actions"),
+        format!("{base}/api/v1/actions"),
         &token,
         &json!({
             "type": "s3", "name": "s3_default", "connector": "s3_conn",
@@ -516,7 +516,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     // 3. batch_time > 0 flushes a partial batch after linger and settles success metrics.
     let res = post_json(
         &client,
-        format!("{base}/api/v5/actions"),
+        format!("{base}/api/v1/actions"),
         &token,
         &json!({
             "type": "s3", "name": "s3_linger", "connector": "s3_conn",
@@ -541,7 +541,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     assert_eq!(String::from_utf8_lossy(&puts[0].1).lines().count(), 3);
     let act_lin = poll_metric_eq(
         &client,
-        &format!("{base}/api/v5/actions/s3_linger/metrics"),
+        &format!("{base}/api/v1/actions/s3_linger/metrics"),
         &token,
         "success",
         3,
@@ -550,7 +550,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     assert_eq!(act_lin["metrics"]["failed"], json!(0));
     let rule_lin = poll_metric_eq(
         &client,
-        &format!("{base}/api/v5/rules/s3_linger_rule/metrics"),
+        &format!("{base}/api/v1/rules/s3_linger_rule/metrics"),
         &token,
         "actions.success",
         3,
@@ -564,7 +564,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     assert_eq!(recorded.puts.lock().expect("puts lock").len(), 0);
     let (status, act_buf) = get_json(
         &client,
-        format!("{base}/api/v5/actions/s3_batch10/metrics"),
+        format!("{base}/api/v1/actions/s3_batch10/metrics"),
         &token,
     )
     .await;
@@ -572,11 +572,11 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     assert_eq!(act_buf["metrics"]["success"], json!(10));
     delete_path(
         &client,
-        format!("{base}/api/v5/rules/s3_batch10_rule"),
+        format!("{base}/api/v1/rules/s3_batch10_rule"),
         &token,
     )
     .await;
-    delete_path(&client, format!("{base}/api/v5/actions/s3_batch10"), &token).await;
+    delete_path(&client, format!("{base}/api/v1/actions/s3_batch10"), &token).await;
     let puts = recorded.puts.lock().expect("puts lock").clone();
     assert_eq!(puts.len(), 1);
     assert_eq!(String::from_utf8_lossy(&puts[0].1).lines().count(), 4);
@@ -586,7 +586,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     recorded.fail_puts.store(true, Ordering::SeqCst);
     let res = post_json(
         &client,
-        format!("{base}/api/v5/actions"),
+        format!("{base}/api/v1/actions"),
         &token,
         &json!({
             "type": "s3", "name": "s3_fail", "connector": "s3_conn",
@@ -608,7 +608,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     publish_seq(&client, &base, &token, "sensors/s3_fail", 3, "f", 0).await;
     let act_fail = poll_metric_eq(
         &client,
-        &format!("{base}/api/v5/actions/s3_fail/metrics"),
+        &format!("{base}/api/v1/actions/s3_fail/metrics"),
         &token,
         "failed",
         3,
@@ -618,7 +618,7 @@ async fn cx10_s3_batching_and_linger_via_http_api() {
     assert_eq!(act_fail["metrics"]["matched"], json!(3));
     let rule_fail = poll_metric_eq(
         &client,
-        &format!("{base}/api/v5/rules/s3_fail_rule/metrics"),
+        &format!("{base}/api/v1/rules/s3_fail_rule/metrics"),
         &token,
         "actions.failed",
         3,
@@ -638,7 +638,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     let (az_url, recorded) = start_object_put_server(true).await;
     let res = post_json(
         &client,
-        format!("{base}/api/v5/connectors"),
+        format!("{base}/api/v1/connectors"),
         &token,
         &json!({
             "type": "azure_blob", "name": "az_conn", "endpoint": az_url,
@@ -652,7 +652,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     // 1. batch_size: 10 defers success while buffered and packs 10 records into 1 PUT.
     let res = post_json(
         &client,
-        format!("{base}/api/v5/actions"),
+        format!("{base}/api/v1/actions"),
         &token,
         &json!({
             "type": "azure_blob", "name": "az_batch10", "connector": "az_conn",
@@ -676,7 +676,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     assert_eq!(recorded.puts.lock().expect("puts lock").len(), 0);
     let (status, act_mid) = get_json(
         &client,
-        format!("{base}/api/v5/actions/az_batch10/metrics"),
+        format!("{base}/api/v1/actions/az_batch10/metrics"),
         &token,
     )
     .await;
@@ -686,7 +686,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     assert_eq!(act_mid["metrics"]["failed"], json!(0));
     let (status, rule_mid) = get_json(
         &client,
-        format!("{base}/api/v5/rules/az_batch10_rule/metrics"),
+        format!("{base}/api/v1/rules/az_batch10_rule/metrics"),
         &token,
     )
     .await;
@@ -701,7 +701,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     assert_eq!(String::from_utf8_lossy(&puts[0].1).lines().count(), 10);
     let (status, act_done) = get_json(
         &client,
-        format!("{base}/api/v5/actions/az_batch10/metrics"),
+        format!("{base}/api/v1/actions/az_batch10/metrics"),
         &token,
     )
     .await;
@@ -711,7 +711,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     assert_eq!(act_done["metrics"]["failed"], json!(0));
     let (status, rule_done) = get_json(
         &client,
-        format!("{base}/api/v5/rules/az_batch10_rule/metrics"),
+        format!("{base}/api/v1/rules/az_batch10_rule/metrics"),
         &token,
     )
     .await;
@@ -724,7 +724,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     // 2. Omitted batch_size defaults to 1.
     let res = post_json(
         &client,
-        format!("{base}/api/v5/actions"),
+        format!("{base}/api/v1/actions"),
         &token,
         &json!({
             "type": "azure_blob", "name": "az_default", "connector": "az_conn",
@@ -749,7 +749,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     // 3. batch_time > 0 flushes a partial batch after linger and settles success metrics.
     let res = post_json(
         &client,
-        format!("{base}/api/v5/actions"),
+        format!("{base}/api/v1/actions"),
         &token,
         &json!({
             "type": "azure_blob", "name": "az_linger", "connector": "az_conn",
@@ -778,7 +778,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     assert_eq!(String::from_utf8_lossy(&puts[0].1).lines().count(), 3);
     let act_lin = poll_metric_eq(
         &client,
-        &format!("{base}/api/v5/actions/az_linger/metrics"),
+        &format!("{base}/api/v1/actions/az_linger/metrics"),
         &token,
         "success",
         3,
@@ -787,7 +787,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     assert_eq!(act_lin["metrics"]["failed"], json!(0));
     let rule_lin = poll_metric_eq(
         &client,
-        &format!("{base}/api/v5/rules/az_linger_rule/metrics"),
+        &format!("{base}/api/v1/rules/az_linger_rule/metrics"),
         &token,
         "actions.success",
         3,
@@ -801,7 +801,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     assert_eq!(recorded.puts.lock().expect("puts lock").len(), 0);
     let (status, act_buf) = get_json(
         &client,
-        format!("{base}/api/v5/actions/az_batch10/metrics"),
+        format!("{base}/api/v1/actions/az_batch10/metrics"),
         &token,
     )
     .await;
@@ -809,11 +809,11 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     assert_eq!(act_buf["metrics"]["success"], json!(10));
     delete_path(
         &client,
-        format!("{base}/api/v5/rules/az_batch10_rule"),
+        format!("{base}/api/v1/rules/az_batch10_rule"),
         &token,
     )
     .await;
-    delete_path(&client, format!("{base}/api/v5/actions/az_batch10"), &token).await;
+    delete_path(&client, format!("{base}/api/v1/actions/az_batch10"), &token).await;
     let puts = recorded.puts.lock().expect("puts lock").clone();
     assert_eq!(puts.len(), 1);
     assert_eq!(String::from_utf8_lossy(&puts[0].1).lines().count(), 4);
@@ -822,7 +822,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     // 5. Omitted batch_time with batch_size = 3 uses 5 s linger (no early 100 ms flush).
     let res = post_json(
         &client,
-        format!("{base}/api/v5/actions"),
+        format!("{base}/api/v1/actions"),
         &token,
         &json!({
             "type": "azure_blob", "name": "az_default_linger", "connector": "az_conn",
@@ -860,7 +860,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     assert_eq!(String::from_utf8_lossy(&puts[0].1).lines().count(), 3);
     let (status, act_dl) = get_json(
         &client,
-        format!("{base}/api/v5/actions/az_default_linger/metrics"),
+        format!("{base}/api/v1/actions/az_default_linger/metrics"),
         &token,
     )
     .await;
@@ -869,7 +869,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     assert_eq!(act_dl["metrics"]["failed"], json!(0));
     let (status, rule_dl) = get_json(
         &client,
-        format!("{base}/api/v5/rules/az_default_linger_rule/metrics"),
+        format!("{base}/api/v1/rules/az_default_linger_rule/metrics"),
         &token,
     )
     .await;
@@ -882,7 +882,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     recorded.fail_puts.store(true, Ordering::SeqCst);
     let res = post_json(
         &client,
-        format!("{base}/api/v5/actions"),
+        format!("{base}/api/v1/actions"),
         &token,
         &json!({
             "type": "azure_blob", "name": "az_fail", "connector": "az_conn",
@@ -904,7 +904,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     publish_seq(&client, &base, &token, "sensors/az_fail", 3, "f", 0).await;
     let act_fail = poll_metric_eq(
         &client,
-        &format!("{base}/api/v5/actions/az_fail/metrics"),
+        &format!("{base}/api/v1/actions/az_fail/metrics"),
         &token,
         "failed",
         3,
@@ -914,7 +914,7 @@ async fn cx10_azure_blob_batching_and_linger_via_http_api() {
     assert_eq!(act_fail["metrics"]["matched"], json!(3));
     let rule_fail = poll_metric_eq(
         &client,
-        &format!("{base}/api/v5/rules/az_fail_rule/metrics"),
+        &format!("{base}/api/v1/rules/az_fail_rule/metrics"),
         &token,
         "actions.failed",
         3,
@@ -949,7 +949,7 @@ async fn cx10_rabbitmq_pool_size_and_properties_template_api() {
     for bad_pool in [0_u64, 65_u64] {
         let res = post_json(
             &client,
-            format!("{base}/api/v5/connectors"),
+            format!("{base}/api/v1/connectors"),
             &token,
             &json!({
                 "type": "rabbitmq", "name": format!("rmq_bad_{bad_pool}"),
@@ -963,7 +963,7 @@ async fn cx10_rabbitmq_pool_size_and_properties_template_api() {
 
     let res = post_json(
         &client,
-        format!("{base}/api/v5/connectors"),
+        format!("{base}/api/v1/connectors"),
         &token,
         &json!({
             "type": "rabbitmq", "name": "rmq_pool16",
@@ -978,7 +978,7 @@ async fn cx10_rabbitmq_pool_size_and_properties_template_api() {
 
     let res = post_json(
         &client,
-        format!("{base}/api/v5/actions"),
+        format!("{base}/api/v1/actions"),
         &token,
         &json!({
             "type": "rabbitmq", "name": "rmq_bad_props", "connector": "rmq_pool16",
@@ -994,7 +994,7 @@ async fn cx10_rabbitmq_pool_size_and_properties_template_api() {
     let expected_props = sample_rmq_properties();
     let res = post_json(
         &client,
-        format!("{base}/api/v5/actions"),
+        format!("{base}/api/v1/actions"),
         &token,
         &json!({
             "type": "rabbitmq", "name": "rmq_props_ok", "connector": "rmq_pool16",
@@ -1009,7 +1009,7 @@ async fn cx10_rabbitmq_pool_size_and_properties_template_api() {
 
     let (status, action) = get_json(
         &client,
-        format!("{base}/api/v5/actions/rmq_props_ok"),
+        format!("{base}/api/v1/actions/rmq_props_ok"),
         &token,
     )
     .await;
@@ -1033,15 +1033,15 @@ async fn cx10_rabbitmq_sink_renders_properties_template_and_validates_pool_size(
         .expect("valid pool_size 16");
     assert_eq!(t.pool_size(), 16);
 
-    // Exercise the full production entry path: POST /api/v5/connectors,
-    // POST /api/v5/actions, POST /api/v5/rules, and POST /api/v5/publish.
+    // Exercise the full production entry path: POST /api/v1/connectors,
+    // POST /api/v1/actions, POST /api/v1/rules, and POST /api/v1/publish.
     let (amqp_port, _amqp_url, amqp_state) =
         start_loopback_amqp(LoopbackAmqpOptions::default()).await;
     let (base, _dir, client, token) = start_api_client(true).await;
 
     let res = post_json(
         &client,
-        format!("{base}/api/v5/connectors"),
+        format!("{base}/api/v1/connectors"),
         &token,
         &json!({
             "type": "rabbitmq", "name": "rmq_pool16",
@@ -1054,7 +1054,7 @@ async fn cx10_rabbitmq_sink_renders_properties_template_and_validates_pool_size(
 
     let res = post_json(
         &client,
-        format!("{base}/api/v5/actions"),
+        format!("{base}/api/v1/actions"),
         &token,
         &json!({
             "type": "rabbitmq", "name": "rmq_render_ok", "connector": "rmq_pool16",
@@ -1111,7 +1111,7 @@ async fn cx10_rabbitmq_concurrent_publishes_across_channels() {
 
     let res = post_json(
         &client,
-        format!("{base}/api/v5/connectors"),
+        format!("{base}/api/v1/connectors"),
         &token,
         &json!({
             "type": "rabbitmq", "name": "rmq_pool4",
@@ -1124,7 +1124,7 @@ async fn cx10_rabbitmq_concurrent_publishes_across_channels() {
 
     let res = post_json(
         &client,
-        format!("{base}/api/v5/actions"),
+        format!("{base}/api/v1/actions"),
         &token,
         &json!({
             "type": "rabbitmq", "name": "rmq_concurrent", "connector": "rmq_pool4",
@@ -1199,7 +1199,7 @@ async fn cx10_rabbitmq_v1_connector_applies_pool_size() {
     for bad_pool in [0_u64, 65_u64] {
         let res = post_json(
             &client,
-            format!("{base}/api/v1/connectors"),
+            format!("{base}/api/v1/direct/connectors"),
             &token,
             &json!({
                 "id": format!("v1_rmq_bad_{bad_pool}"), "kind": "rabbitmq",
@@ -1220,7 +1220,7 @@ async fn cx10_rabbitmq_v1_connector_applies_pool_size() {
     {
         let res = post_json(
             &client,
-            format!("{base}/api/v1/connectors"),
+            format!("{base}/api/v1/direct/connectors"),
             &token,
             &json!({
                 "id": format!("v1_rmq_bad_prop_{idx}"), "kind": "rabbitmq",
@@ -1237,7 +1237,7 @@ async fn cx10_rabbitmq_v1_connector_applies_pool_size() {
 
     let res = post_json(
         &client,
-        format!("{base}/api/v1/connectors"),
+        format!("{base}/api/v1/direct/connectors"),
         &token,
         &json!({
             "id": "v1_rmq_pool3", "kind": "rabbitmq",
@@ -1254,7 +1254,7 @@ async fn cx10_rabbitmq_v1_connector_applies_pool_size() {
 
     let res = post_json(
         &client,
-        format!("{base}/api/v1/rules"),
+        format!("{base}/api/v1/direct/rules"),
         &token,
         &json!({
             "name": "v1_rmq_pool3_rule",

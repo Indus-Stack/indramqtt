@@ -224,7 +224,7 @@ async fn assert_bad_config(b: &TestBroker, id: &str, cfg: serde_json::Value, err
     let (s, res) = b
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": id, "kind": "opentsdb", "config": cfg}),
         )
         .await;
@@ -366,7 +366,7 @@ async fn opentsdb_http_end_to_end_through_broker() {
         "actions": [{"type": "forwardconnector", "connector_id": "ce2-opentsdb-http"}]
     });
     let (status, rule_resp) = broker
-        .api(reqwest::Method::POST, "/api/v1/rules", rule_body)
+        .api(reqwest::Method::POST, "/api/v1/direct/rules", rule_body)
         .await;
     assert_eq!(status, 201);
     let rule_id = rule_resp["id"].as_str().expect("rule id");
@@ -666,7 +666,7 @@ async fn opentsdb_tls_scheme_through_api() {
     let (s, b) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ce2-tls", "kind": "opentsdb", "config": cfg}),
         )
         .await;
@@ -687,12 +687,12 @@ async fn opentsdb_duplicate_through_broker() {
     });
 
     let (s1, a1) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", cfg.clone())
+        .api(reqwest::Method::POST, "/api/v1/connectors", cfg.clone())
         .await;
     assert_eq!(s1, 201, "first connector create answers 201: {a1}");
 
     let (s2, a2) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", cfg)
+        .api(reqwest::Method::POST, "/api/v1/connectors", cfg)
         .await;
     assert_eq!(s2, 400, "duplicate connector create answers 400: {a2}");
     assert_eq!(
@@ -743,19 +743,19 @@ async fn opentsdb_persist_across_restart_through_broker() {
 
     let c_body = json!({"name": "ce2-rst-c", "type": "opentsdb", "endpoint": &http_url, "metric": "metric.restart", "value": "val"});
     let (s, b) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", c_body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", c_body)
         .await;
     assert_eq!(s, 201, "v5 connector: {b}");
 
     let a_body = json!({"name": "ce2-rst-a", "type": "opentsdb", "connector": "ce2-rst-c", "parameters": {"metric": "metric.restart", "value": "val"}});
     let (s, b) = broker
-        .api(reqwest::Method::POST, "/api/v5/actions", a_body)
+        .api(reqwest::Method::POST, "/api/v1/actions", a_body)
         .await;
     assert_eq!(s, 201, "v5 action: {b}");
 
     let r_body = json!({"id": "ce2-rst-r", "name": "ce2-rst-r", "sql": "SELECT * FROM \"ce2/opentsdb/restart\"", "actions": ["ce2-rst-a"]});
     let (s, b) = broker
-        .api(reqwest::Method::POST, "/api/v5/rules", r_body)
+        .api(reqwest::Method::POST, "/api/v1/rules", r_body)
         .await;
     assert_eq!(s, 201, "v5 rule: {b}");
 

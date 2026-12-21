@@ -208,6 +208,8 @@ async fn create_acl_rule(
         .arg(format!("http://127.0.0.1:{api_port}"))
         .arg("--api-key")
         .arg(API_KEY)
+        .arg("--timeout")
+        .arg(CLI_TIMEOUT.as_secs().to_string())
         .arg("acls")
         .arg("create")
         .arg("--client-pattern")

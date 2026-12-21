@@ -717,59 +717,59 @@ mod tests {
     fn new_segments_have_scopes() {
         use crate::v5::api_keys::PathAccess;
         assert_eq!(
-            access_for_path("/api/v5/ai/providers"),
+            access_for_path("/api/v1/ai/providers"),
             PathAccess::Scope("data_integration")
         );
         assert_eq!(
-            access_for_path("/api/v5/queues"),
+            access_for_path("/api/v1/queues"),
             PathAccess::Scope("connections")
         );
         assert_eq!(
-            access_for_path("/api/v5/queue/q1"),
+            access_for_path("/api/v1/queue/q1"),
             PathAccess::Scope("connections")
         );
         assert_eq!(
-            access_for_path("/api/v5/streams"),
+            access_for_path("/api/v1/streams"),
             PathAccess::Scope("connections")
         );
         assert_eq!(
-            access_for_path("/api/v5/stream/s1"),
+            access_for_path("/api/v1/stream/s1"),
             PathAccess::Scope("connections")
         );
         assert_eq!(
-            access_for_path("/api/v5/telemetry/status"),
+            access_for_path("/api/v1/telemetry/status"),
             PathAccess::Scope("monitoring")
         );
         assert_eq!(
-            access_for_path("/api/v5/load_rebalance/status"),
+            access_for_path("/api/v1/load_rebalance/status"),
             PathAccess::Scope("cluster_operations")
         );
         assert_eq!(
-            access_for_path("/api/v5/node_eviction/status"),
+            access_for_path("/api/v1/node_eviction/status"),
             PathAccess::Scope("cluster_operations")
         );
         assert_eq!(
-            access_for_path("/api/v5/gateways"),
+            access_for_path("/api/v1/gateways"),
             PathAccess::Scope("gateways")
         );
         assert_eq!(
-            access_for_path("/api/v5/gateways/stomp"),
+            access_for_path("/api/v1/gateways/stomp"),
             PathAccess::Scope("gateways")
         );
         assert_eq!(
-            access_for_path("/api/v5/schema_validations"),
+            access_for_path("/api/v1/schema_validations"),
             PathAccess::Scope("data_integration")
         );
         assert_eq!(
-            access_for_path("/api/v5/schema_validations/validation/v1"),
+            access_for_path("/api/v1/schema_validations/validation/v1"),
             PathAccess::Scope("data_integration")
         );
         assert_eq!(
-            access_for_path("/api/v5/opentelemetry"),
+            access_for_path("/api/v1/opentelemetry"),
             PathAccess::Scope("monitoring")
         );
         assert_eq!(
-            access_for_path("/api/v5/cluster/links"),
+            access_for_path("/api/v1/cluster/links"),
             PathAccess::Scope("cluster_operations")
         );
     }

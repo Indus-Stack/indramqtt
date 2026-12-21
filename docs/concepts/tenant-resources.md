@@ -22,7 +22,7 @@ flowchart LR
 
 ## Namespace representation
 
-The internal `"default"` tenant represents global resources. In `/api/v5` JSON responses, global resources return `"namespace": null`, and tenant resources return `"namespace": "<tenant>"`.
+The internal `"default"` tenant represents global resources. In `/api/v1` JSON responses, global resources return `"namespace": null`, and tenant resources return `"namespace": "<tenant>"`.
 
 | Query or auth context | Global resources (`default`) | Tenant A resources | Tenant B resources |
 |---|---|---|---|
@@ -44,9 +44,9 @@ The internal `"default"` tenant represents global resources. In `/api/v5` JSON r
 
 ## Lifecycle and persistence
 
-- `DELETE /api/v5/mt/ns/{tenant}` purges all rules, actions, connectors, and `tenant_kv` entries for that tenant.
-- `POST /api/v5/mt/bulk_export_ns_configs` exports each tenant's connectors, actions, and rules.
-- `POST /api/v5/mt/bulk_import_ns_configs` imports connectors, actions, and rules in dependency order.
+- `DELETE /api/v1/mt/ns/{tenant}` purges all rules, actions, connectors, and `tenant_kv` entries for that tenant.
+- `POST /api/v1/mt/bulk_export_ns_configs` exports each tenant's connectors, actions, and rules.
+- `POST /api/v1/mt/bulk_import_ns_configs` imports connectors, actions, and rules in dependency order.
 
 ## Next steps
 

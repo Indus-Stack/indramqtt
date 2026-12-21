@@ -126,12 +126,12 @@ def call(method, path, body=None):
         raw = res.read().decode()
         return res.status, (json.loads(raw) if raw else None)
 
-assert call("PUT", "/api/v5/rule_engine", {"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}})[0] == 200
-status, created = call("POST", "/api/v1/connectors", {
+assert call("PUT", "/api/v1/rule_engine", {"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}})[0] == 200
+status, created = call("POST", "/api/v1/direct/connectors", {
     "id": "docs-hook", "kind": "webhook",
     "config": {"url": f"http://127.0.0.1:{hook_port}/hook", "batch_size": 1}})
 assert status == 201 and created["kind"] == "webhook", (status, created)
-status, _ = call("POST", "/api/v1/rules", {
+status, _ = call("POST", "/api/v1/direct/rules", {
     "name": "docs-hook-rule", "topic_filter": "docs/hook/in",
     "actions": [{"type": "forwardconnector", "connector_id": "docs-hook"}]})
 assert status == 201, status
@@ -217,7 +217,7 @@ api_port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{api_port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{api_port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -235,15 +235,15 @@ def call(method, path, body=None):
         raw = res.read().decode()
         return res.status, (json.loads(raw) if raw else None)
 
-status, created = call("POST", "/api/v1/connectors", {
+status, created = call("POST", "/api/v1/direct/connectors", {
     "id": "docs-http", "kind": "http",
     "config": {"url": f"http://127.0.0.1:{hook_port}/hook", "batch_size": 1}})
 assert status == 201 and created["kind"] == "webhook", (status, created)
-status, created5 = call("POST", "/api/v5/connectors", {
+status, created5 = call("POST", "/api/v1/connectors", {
     "name": "docs-http-v5", "type": "http",
     "url": f"http://127.0.0.1:{hook_port}/hook-v5"})
 assert status == 201 and created5["type"] == "http", (status, created5)
-status, _ = call("POST", "/api/v1/rules", {
+status, _ = call("POST", "/api/v1/direct/rules", {
     "name": "docs-http-rule", "topic_filter": "docs/http-alias/in",
     "actions": [{"type": "forwardconnector", "connector_id": "docs-http"}]})
 assert status == 201, status

@@ -2,7 +2,7 @@
 //! committed auth changes (Behaviour 3, DF-37).
 //!
 //! Proves that POST /api/v1/config/reload, POST /api/v1/config/history/{id}/restore,
-//! and POST /api/v5/data/import clear GET /api/v5/clients/{clientid}/authorization/cache
+//! and POST /api/v1/data/import clear GET /api/v1/clients/{clientid}/authorization/cache
 //! when authorization roots (authz_node_cache, authz_settings, authz_sources,
 //! mqtt_users) change, and leave it intact when only unrelated roots change
 //! or validation fails.
@@ -54,7 +54,7 @@ async fn repopulate_cache(
 async fn authz_cache_len(server: &TestServer, token: &str, client_id: &str) -> usize {
     let (status, body) = server
         .get_auth(
-            &format!("/api/v5/clients/{client_id}/authorization/cache"),
+            &format!("/api/v1/clients/{client_id}/authorization/cache"),
             token,
         )
         .await;
@@ -446,7 +446,7 @@ async fn backup_import_clears_cache_when_authz_roots_change() {
     );
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({
                 "filename": "df37-settings.tar.gz",
                 "content": base64::engine::general_purpose::STANDARD.encode(&settings_backup),
@@ -457,7 +457,7 @@ async fn backup_import_clears_cache_when_authz_roots_change() {
     assert_eq!(status, 204);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "df37-settings.tar.gz"}),
             &token,
         )
@@ -490,7 +490,7 @@ async fn backup_import_clears_cache_when_authz_roots_change() {
     );
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({
                 "filename": "df37-node-cache.tar.gz",
                 "content": base64::engine::general_purpose::STANDARD.encode(&cache_backup),
@@ -501,7 +501,7 @@ async fn backup_import_clears_cache_when_authz_roots_change() {
     assert_eq!(status, 204);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "df37-node-cache.tar.gz"}),
             &token,
         )
@@ -542,7 +542,7 @@ async fn backup_import_leaves_cache_intact_on_unrelated_and_failed_import() {
     );
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({
                 "filename": "df37-unrelated.tar.gz",
                 "content": base64::engine::general_purpose::STANDARD.encode(&unrelated_backup),
@@ -553,7 +553,7 @@ async fn backup_import_leaves_cache_intact_on_unrelated_and_failed_import() {
     assert_eq!(status, 204);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "df37-unrelated.tar.gz"}),
             &token,
         )
@@ -577,7 +577,7 @@ async fn backup_import_leaves_cache_intact_on_unrelated_and_failed_import() {
     );
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({
                 "filename": "df37-bad.tar.gz",
                 "content": base64::engine::general_purpose::STANDARD.encode(&bad_backup),
@@ -588,7 +588,7 @@ async fn backup_import_leaves_cache_intact_on_unrelated_and_failed_import() {
     assert_eq!(status, 204);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "df37-bad.tar.gz"}),
             &token,
         )

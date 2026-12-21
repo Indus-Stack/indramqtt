@@ -95,22 +95,22 @@ fn mcp_tool_catalog_covers_every_route() {
         }
     }
     // Annotations follow the method and the verb.
-    let api_status = catalog::tool_by_name(&catalog, "get_api_v5_status").expect("status tool");
+    let api_status = catalog::tool_by_name(&catalog, "get_api_v1_status").expect("status tool");
     assert!(api_status.read_only);
     assert!(!api_status.destructive);
     assert_eq!(api_status.method, "GET");
-    assert_eq!(api_status.path, "/api/v5/status");
+    assert_eq!(api_status.path, "/api/v1/status");
     // The built-in status tool proves the path end to end.
     let broker = catalog::tool_by_name(&catalog, "broker_status").expect("status tool");
     assert!(broker.read_only);
     assert!(!broker.destructive);
-    // `/status` and `/api/v5/status` are two routes with two tools.
+    // `/status` and `/api/v1/status` are two routes with two tools.
     let alias = catalog::tool_by_name(&catalog, "get_status").expect("alias tool");
     assert!(alias.read_only);
     assert!(!alias.destructive);
     assert_eq!(alias.method, "GET");
     assert_eq!(alias.path, "/status");
-    for (method, path) in [("GET", "/status"), ("GET", "/api/v5/status")] {
+    for (method, path) in [("GET", "/status"), ("GET", "/api/v1/status")] {
         assert!(
             catalog::MCP_ROUTE_TABLE
                 .iter()
@@ -122,10 +122,10 @@ fn mcp_tool_catalog_covers_every_route() {
             "status route is a tool, not an exclusion: {method} {path}",
         );
     }
-    let metrics = catalog::tool_by_name(&catalog, "get_api_v5_metrics").expect("metrics tool");
+    let metrics = catalog::tool_by_name(&catalog, "get_api_v1_metrics").expect("metrics tool");
     assert!(metrics.read_only);
     let kick =
-        catalog::tool_by_name(&catalog, "post_api_v5_clients_kickout_bulk").expect("kick tool");
+        catalog::tool_by_name(&catalog, "post_api_v1_clients_kickout_bulk").expect("kick tool");
     assert!(kick.destructive);
     println!("MCP_TOOLS {tools} MCP_EXCLUSIONS {excluded}");
     // Every catalog entry covers a route row plus the built-in
@@ -136,22 +136,50 @@ fn mcp_tool_catalog_covers_every_route() {
     // Known operations survive any scanner change.
     for name in [
         "get_status",
-        "get_api_v5_status",
+        "get_api_v1_status",
         "broker_status",
-        "get_api_v5_metrics",
-        "post_api_v5_publish",
-        "delete_api_v5_rules_by_id",
+        "get_api_v1_metrics",
+        "post_api_v1_publish",
+        "delete_api_v1_rules_by_id",
         "get_api_v1_nodes",
-        "post_api_v5_rules",
+        "post_api_v1_rules",
     ] {
         assert!(
             catalog::tool_by_name(&catalog, name).is_some(),
             "known tool missing: {name}",
         );
     }
+    // Modular /api/v1 tools exist with their unified toolsets.
+    for (name, expected_toolset) in [
+        ("post_api_v1_publish", "publish"),
+        ("get_api_v1_mt_managed_ns_list", "tenants"),
+        ("get_api_v1_listeners", "listeners"),
+        ("get_api_v1_audit", "audit"),
+    ] {
+        let tool = catalog::tool_by_name(&catalog, name)
+            .unwrap_or_else(|| panic!("missing /api/v1 tool: {name}"));
+        assert_eq!(
+            tool.toolset, expected_toolset,
+            "toolset mismatch for {name}"
+        );
+    }
+    // Non-tool /api/v1 routes stay excluded from the catalog.
+    for (method, path, tool_name) in [
+        ("GET", "/api/v1/api_key", "get_api_v1_api_key"),
+        ("POST", "/api/v1/login", "post_api_v1_login"),
+    ] {
+        assert!(
+            catalog::find_exclusion(method, path).is_some(),
+            "expected exclusion missing: {method} {path}"
+        );
+        assert!(
+            catalog::tool_by_name(&catalog, tool_name).is_none(),
+            "excluded route leaked into catalog: {tool_name}"
+        );
+    }
 }
 
-/// `initialize`, `tools/list` and `tools/call get_api_v5_status`
+/// `initialize`, `tools/list` and `tools/call get_api_v1_status`
 /// work over a real socket. Missing, wrong and dashboard credentials
 /// are refused with 401 and no JSON-RPC body.
 #[tokio::test]
@@ -227,8 +255,8 @@ async fn mcp_initialize_lists_and_calls_over_a_real_socket() {
     let tools = body["result"]["tools"].as_array().expect("tools is a list");
     let status_tool = tools
         .iter()
-        .find(|tool| tool["name"] == json!("get_api_v5_status"))
-        .expect("get_api_v5_status is listed");
+        .find(|tool| tool["name"] == json!("get_api_v1_status"))
+        .expect("get_api_v1_status is listed");
     assert_eq!(status_tool["annotations"]["readOnlyHint"], json!(true));
     assert!(
         tools.iter().any(|tool| tool["name"] == json!("get_status")),
@@ -249,18 +277,18 @@ async fn mcp_initialize_lists_and_calls_over_a_real_socket() {
     assert!(
         tools
             .iter()
-            .any(|tool| tool["name"] == json!("get_api_v5_metrics")),
+            .any(|tool| tool["name"] == json!("get_api_v1_metrics")),
         "catalog tools are listed",
     );
 
-    // tools/call get_api_v5_status answers exactly as HTTP.
-    let (http_status, http_body) = server.get_auth("/api/v5/status?format=json", &token).await;
+    // tools/call get_api_v1_status answers exactly as HTTP.
+    let (http_status, http_body) = server.get_auth("/api/v1/status?format=json", &token).await;
     assert_eq!(http_status, 200);
     let (status, body) = mcp_rpc(
         &server,
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "get_api_v5_status",
+                "params": {"name": "get_api_v1_status",
                     "arguments": {"query": {"format": "json"}}}, "id": 5}),
     )
     .await;
@@ -358,8 +386,30 @@ async fn mcp_key_without_monitoring_scope_gets_403() {
     assert_eq!(status, 403);
     assert_eq!(body["code"], json!("FORBIDDEN"));
     // The same key still calls its own scope over HTTP.
-    let (status, _) = server.get_auth("/api/v5/audit", &secret).await;
+    let (status, _) = server.get_auth("/api/v1/audit", &secret).await;
     assert_eq!(status, 200);
+}
+
+/// Proves the `/mcp` publish-scope gate allows a publish-only key
+/// via `key_decision(&grant, "/api/v1/publish")` over a real socket.
+#[tokio::test]
+async fn mcp_publish_scope_key_reaches_post_mcp_via_v1_publish() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (_key_id, secret) = make_key(
+        &server,
+        &token,
+        json!({"name": "mcp-pub-v1", "scopes": ["publish"]}),
+    )
+    .await;
+    let (status, body) = mcp_rpc(
+        &server,
+        &format!("Bearer {secret}"),
+        json!({"jsonrpc": "2.0", "method": "ping", "id": 1}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["result"], json!({}));
 }
 
 /// One GET tool, one POST tool with a body and one DELETE tool
@@ -373,14 +423,14 @@ async fn mcp_tools_match_http_for_get_post_delete() {
 
     // GET: stable settings read, identical bodies.
     let (http_status, http_body) = server
-        .get_basic("/api/v5/license/setting", &key_id, &secret)
+        .get_basic("/api/v1/license/setting", &key_id, &secret)
         .await;
     assert_eq!(http_status, 200);
     let (status, body) = mcp_rpc(
         &server,
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "get_api_v5_license_setting", "arguments": {}}, "id": 1}),
+                "params": {"name": "get_api_v1_license_setting", "arguments": {}}, "id": 1}),
     )
     .await;
     assert_eq!(status, 200);
@@ -399,14 +449,14 @@ async fn mcp_tools_match_http_for_get_post_delete() {
         "payload": {"temperature": 72.5},
     });
     let (http_status, http_body) = server
-        .post_auth("/api/v5/rule_test", probe.clone(), &token)
+        .post_auth("/api/v1/rule_test", probe.clone(), &token)
         .await;
     assert_eq!(http_status, 200);
     let (status, body) = mcp_rpc(
             &server,
             &bearer,
             json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "post_api_v5_rule_test", "arguments": {"body": probe}}, "id": 2}),
+                "params": {"name": "post_api_v1_rule_test", "arguments": {"body": probe}}, "id": 2}),
         )
         .await;
     assert_eq!(status, 200);
@@ -417,14 +467,14 @@ async fn mcp_tools_match_http_for_get_post_delete() {
 
     // DELETE of a missing rule: 404 on both sides.
     let (http_status, http_body) = server
-        .delete_auth("/api/v5/rules/no-such-rule-mcp", &token)
+        .delete_auth("/api/v1/rules/no-such-rule-mcp", &token)
         .await;
     assert_eq!(http_status, 404);
     let (status, body) = mcp_rpc(
         &server,
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "delete_api_v5_rules_by_id",
+                "params": {"name": "delete_api_v1_rules_by_id",
                     "arguments": {"id": "no-such-rule-mcp"}}, "id": 3}),
     )
     .await;
@@ -440,7 +490,7 @@ async fn mcp_tools_match_http_for_get_post_delete() {
     // Real round trip: create over HTTP, delete over MCP, gone over HTTP.
     let (status, created) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"name": "mcp-del", "sql": "SELECT * FROM \"mc02/del\"",
                     "actions": [{"function": "console"}]}),
             &token,
@@ -452,7 +502,7 @@ async fn mcp_tools_match_http_for_get_post_delete() {
         &server,
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "delete_api_v5_rules_by_id",
+                "params": {"name": "delete_api_v1_rules_by_id",
                     "arguments": {"id": rule_id}}, "id": 4}),
     )
     .await;
@@ -462,7 +512,7 @@ async fn mcp_tools_match_http_for_get_post_delete() {
         "delete succeeds: {body}"
     );
     let (status, _) = server
-        .get_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .get_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 404);
 }
@@ -482,7 +532,7 @@ async fn mcp_publish_through_broker_fires_a_rule() {
         &server,
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "post_api_v5_rules", "arguments": {"body": {
+                "params": {"name": "post_api_v1_rules", "arguments": {"body": {
                     "name": "mcp-fire",
                     "sql": "SELECT * FROM \"mc02/fire\"",
                     "actions": [{"function": "console"}],
@@ -504,7 +554,7 @@ async fn mcp_publish_through_broker_fires_a_rule() {
         &server,
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "post_api_v5_publish", "arguments": {"body": {
+                "params": {"name": "post_api_v1_publish", "arguments": {"body": {
                     "topic": "mc02/fire", "payload": "{\"k\": 1}", "qos": 0,
                 }}}, "id": 2}),
     )
@@ -517,7 +567,7 @@ async fn mcp_publish_through_broker_fires_a_rule() {
 
     // The rule saw the publish through the broker.
     let (status, metrics) = server
-        .get_auth(&format!("/api/v5/rules/{rule_id}/metrics"), &token)
+        .get_auth(&format!("/api/v1/rules/{rule_id}/metrics"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["matched"], json!(1));
@@ -615,7 +665,7 @@ async fn mcp_read_only_from_indra_toml_refuses_writes_through_socket() {
         &server,
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "get_api_v5_license_setting",
+                "params": {"name": "get_api_v1_license_setting",
                     "arguments": {}}, "id": 1}),
     )
     .await;
@@ -629,7 +679,7 @@ async fn mcp_read_only_from_indra_toml_refuses_writes_through_socket() {
         &server,
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "post_api_v5_rule_test", "arguments": {"body": {
+                "params": {"name": "post_api_v1_rule_test", "arguments": {"body": {
                     "sql": "SELECT * FROM \"mc02/ro\"",
                     "topic": "mc02/ro",
                     "payload": {"k": 1},
@@ -648,7 +698,7 @@ async fn mcp_read_only_from_indra_toml_refuses_writes_through_socket() {
         &server,
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "delete_api_v5_rules_by_id",
+                "params": {"name": "delete_api_v1_rules_by_id",
                     "arguments": {"id": "no-such-rule-mcp-ro"}}, "id": 3}),
     )
     .await;
@@ -668,7 +718,7 @@ async fn mcp_read_only_from_indra_toml_refuses_writes_through_socket() {
         &server,
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "post_api_v5_rule_test", "arguments": {"body": {
+                "params": {"name": "post_api_v1_rule_test", "arguments": {"body": {
                     "sql": "SELECT * FROM \"mc02/ro\"",
                     "topic": "mc02/ro",
                     "payload": {"k": 1},
@@ -697,9 +747,9 @@ async fn mcp_toolsets_default_named_and_all() {
     let names = mcp_tool_names(&body);
     assert!(names.contains(&"broker_status".to_string()));
     assert!(names.contains(&"list_toolsets".to_string()));
-    assert!(names.contains(&"get_api_v5_metrics".to_string()));
+    assert!(names.contains(&"get_api_v1_metrics".to_string()));
     assert!(
-        !names.contains(&"post_api_v5_rules".to_string()),
+        !names.contains(&"post_api_v1_rules".to_string()),
         "default set holds no rules tool: {names:?}"
     );
 
@@ -708,9 +758,9 @@ async fn mcp_toolsets_default_named_and_all() {
     assert_eq!(status, 200);
     let names = mcp_tool_names(&body);
     assert!(names.contains(&"list_toolsets".to_string()));
-    assert!(names.contains(&"post_api_v5_rules".to_string()));
+    assert!(names.contains(&"post_api_v1_rules".to_string()));
     assert!(
-        !names.contains(&"get_api_v5_clients".to_string()),
+        !names.contains(&"get_api_v1_clients".to_string()),
         "rules set holds no client tool: {names:?}"
     );
 
@@ -718,8 +768,8 @@ async fn mcp_toolsets_default_named_and_all() {
     let (status, body) = mcp_rpc_with_query(&server, "toolsets=all", &bearer, list.clone()).await;
     assert_eq!(status, 200);
     let names = mcp_tool_names(&body);
-    assert!(names.contains(&"post_api_v5_rules".to_string()));
-    assert!(names.contains(&"get_api_v5_clients".to_string()));
+    assert!(names.contains(&"post_api_v1_rules".to_string()));
+    assert!(names.contains(&"get_api_v1_clients".to_string()));
     assert!(names.contains(&"list_toolsets".to_string()));
 }
 
@@ -779,7 +829,7 @@ async fn mcp_viewer_key_sees_and_calls_read_only() {
     assert!(names.contains(&"broker_status".to_string()));
     assert!(names.contains(&"list_toolsets".to_string()));
     assert!(
-        !names.contains(&"post_api_v5_publish".to_string()),
+        !names.contains(&"post_api_v1_publish".to_string()),
         "viewer sees no write tool: {names:?}"
     );
 
@@ -789,7 +839,7 @@ async fn mcp_viewer_key_sees_and_calls_read_only() {
         "toolsets=all",
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "post_api_v5_publish", "arguments": {"body": {
+                "params": {"name": "post_api_v1_publish", "arguments": {"body": {
                     "topic": "mc03/denied", "payload": "{}",
                 }}}, "id": 2}),
     )
@@ -831,7 +881,7 @@ async fn mcp_read_only_mode_hides_and_refuses_writes() {
     let names = mcp_tool_names(&body);
     assert!(names.contains(&"broker_status".to_string()));
     assert!(
-        !names.contains(&"post_api_v5_publish".to_string()),
+        !names.contains(&"post_api_v1_publish".to_string()),
         "read-only mode lists no write tool: {names:?}"
     );
 
@@ -841,7 +891,7 @@ async fn mcp_read_only_mode_hides_and_refuses_writes() {
         "toolsets=all",
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "post_api_v5_publish", "arguments": {"body": {
+                "params": {"name": "post_api_v1_publish", "arguments": {"body": {
                     "topic": "mc03/readonly", "payload": "{}",
                 }}}, "id": 2}),
     )
@@ -877,7 +927,7 @@ async fn mcp_call_writes_one_audit_record() {
     let (status, page) = server
         .send_with_authorization(
             "GET",
-            "/api/v5/audit?from=mcp&operation_id=mcp:broker_status",
+            "/api/v1/audit?from=mcp&operation_id=mcp:broker_status",
             None,
             Some(&bearer),
         )

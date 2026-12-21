@@ -42,7 +42,7 @@ sequenceDiagram
 - If `session_expiry_interval` is `0`, the effective delay is `0` and the broker publishes the will immediately.
 - `DISCONNECT 0x00` discards the will message without publishing.
 - Reconnecting with `Clean Start = true` publishes any pending will immediately.
-- `DELETE /api/v5/clients/{clientid}` closes the connection abnormally and arms the Will Delay Interval timer.
+- `DELETE /api/v1/clients/{clientid}` closes the connection abnormally and arms the Will Delay Interval timer.
 - `WillDelayStore` enforces `MAX_PENDING_WILLS = 10_000`. When full, it evicts and publishes the oldest pending will immediately and increments `will_delay_overflow_total`.
 
 > **Note:** MQTT 3.1.1 has no Will Delay Interval property and always publishes wills immediately on abnormal disconnect.

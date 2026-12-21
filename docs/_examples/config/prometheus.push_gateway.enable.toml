@@ -5,14 +5,14 @@ kind = "setting"
 expect = "push_enable=false"
 expected = "The broker keeps push_gateway.enable = false and refuses true because no push client runs."
 source = "`crates/broker-config/src/lib.rs` validates `prometheus.push_gateway.enable` as false and refuses true."
-action = "Start the broker with push gateway disabled and read `GET /api/v5/prometheus`."
+action = "Start the broker with push gateway disabled and read `GET /api/v1/prometheus`."
 config = '''
 [prometheus.push_gateway]
 enable = false
 '''
 script = '''
 from config_probe import *
-status, body = http("GET", "/api/v5/prometheus")
+status, body = http("GET", "/api/v1/prometheus")
 assert status == 200, (status, body)
 assert body["push_gateway"]["enable"] is False, body
 print("push_enable=false")

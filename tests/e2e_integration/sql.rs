@@ -128,7 +128,7 @@ async fn mv00_projection_order_through_mqtt_and_http() {
         let sql = format!("{fields} FROM \"mv00/in/{id}\"");
         let mut rule = mv00_rule(id, &sql);
         rule["actions"][0]["args"]["payload"] = serde_json::json!("${.}");
-        let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/rules", rule).await;
+        let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v1/rules", rule).await;
         assert_eq!(status, 201, "create {id}: {body}");
         let repeats = if *id == "explicit" { 50 } else { 1 };
         for _ in 0..repeats {
@@ -150,7 +150,7 @@ async fn mv00_projection_order_through_mqtt_and_http() {
                 }
             }
         }
-        let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/rule_test", serde_json::json!({
+        let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v1/rule_test", serde_json::json!({
             "sql": sql,
             "context": {"event_type": "message_publish", "topic": format!("mv00/in/{id}"), "payload": input},
         })).await;
@@ -185,7 +185,7 @@ async fn mv00_projection_order_through_mqtt_and_http() {
         }
         let (status, rpc) = mv00_api(&kernel, reqwest::Method::POST, "/mcp", serde_json::json!({
             "jsonrpc": "2.0", "id": id, "method": "tools/call",
-            "params": {"name": "post_api_v5_rule_test", "arguments": {"body": {
+            "params": {"name": "post_api_v1_rule_test", "arguments": {"body": {
                 "sql": sql,
                 "context": {"event_type": "message_publish", "topic": format!("mv00/in/{id}"), "payload": input},
             }}},
@@ -323,7 +323,7 @@ async fn mv00_window_sql_case(id: &str, sql: &str, inputs: &[&str], expected: &s
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(id, sql),
     )
     .await;
@@ -342,7 +342,7 @@ async fn mv00_window_sql_case(id: &str, sql: &str, inputs: &[&str], expected: &s
     assert_eq!(head & 0xf0, 0x30);
     let message = sy02_parse_publish_classic(head, &body);
     assert_eq!(message.topic, format!("mv00/out/{id}"));
-    let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/rule_test", serde_json::json!({
+    let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v1/rule_test", serde_json::json!({
         "sql": sql,
         "context": {"event_type": "message_publish", "topic": format!("mv00/in/{id}"), "payload": format!("[{}]", inputs.join(","))},
     })).await;
@@ -364,7 +364,7 @@ async fn mv00_update_refusal_and_restart_keep_projection_order() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(id, sql),
     )
     .await;
@@ -385,7 +385,7 @@ async fn mv00_update_refusal_and_restart_keep_projection_order() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/rules/update",
+        "/api/v1/rules/update",
         mv00_rule(id, sql),
     )
     .await;
@@ -395,7 +395,7 @@ async fn mv00_update_refusal_and_restart_keep_projection_order() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/rules/update",
+        "/api/v1/rules/update",
         mv00_rule(id, "SELECT WHERE WHERE"),
     )
     .await;
@@ -405,7 +405,7 @@ async fn mv00_update_refusal_and_restart_keep_projection_order() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/rules/update",
+        "/api/v1/rules/update",
         serde_json::Value::Null,
     )
     .await;
@@ -417,7 +417,7 @@ async fn mv00_update_refusal_and_restart_keep_projection_order() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/rules/absent",
+        "/api/v1/rules/absent",
         mv00_rule("absent", sql),
     )
     .await;
@@ -428,7 +428,7 @@ async fn mv00_update_refusal_and_restart_keep_projection_order() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/rules/update",
+        "/api/v1/rules/update",
         serde_json::Value::Null,
     )
     .await;
@@ -497,7 +497,7 @@ async fn mv00_window_bounds_keep_select_positions_through_mqtt() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             mv00_rule(id, &sql),
         )
         .await;
@@ -539,7 +539,7 @@ async fn sb23_window_plain_payload_emits_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(id, &sql),
     )
     .await;
@@ -563,7 +563,7 @@ async fn sb23_window_plain_payload_emits_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        &format!("/api/v5/rules/{id}/metrics"),
+        &format!("/api/v1/rules/{id}/metrics"),
         serde_json::Value::Null,
     )
     .await;
@@ -583,7 +583,7 @@ async fn sb27_inline_and_window_plain_payload_agree_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(inline_id, &inline_sql),
     )
     .await;
@@ -593,7 +593,7 @@ async fn sb27_inline_and_window_plain_payload_agree_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(window_id, &window_sql),
     )
     .await;
@@ -635,7 +635,7 @@ async fn sb27_inline_and_window_plain_payload_agree_through_mqtt() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/rules/{id}/metrics"),
+            &format!("/api/v1/rules/{id}/metrics"),
             serde_json::Value::Null,
         )
         .await;
@@ -649,7 +649,7 @@ async fn sb27_inline_and_window_plain_payload_agree_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(object_id, &object_sql),
     )
     .await;
@@ -677,7 +677,7 @@ async fn sb27_inline_and_window_plain_payload_agree_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        &format!("/api/v5/rules/{object_id}/metrics"),
+        &format!("/api/v1/rules/{object_id}/metrics"),
         serde_json::Value::Null,
     )
     .await;
@@ -691,7 +691,7 @@ async fn sb27_inline_and_window_plain_payload_agree_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(filtered_id, &filtered_sql),
     )
     .await;
@@ -711,7 +711,7 @@ async fn sb27_inline_and_window_plain_payload_agree_through_mqtt() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/rules/{filtered_id}/metrics"),
+            &format!("/api/v1/rules/{filtered_id}/metrics"),
             serde_json::Value::Null,
         )
         .await;
@@ -724,7 +724,7 @@ async fn sb27_inline_and_window_plain_payload_agree_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        &format!("/api/v5/rules/{filtered_id}/metrics"),
+        &format!("/api/v1/rules/{filtered_id}/metrics"),
         serde_json::Value::Null,
     )
     .await;
@@ -762,7 +762,7 @@ async fn mv00_group_windows_keep_order_and_payload_shadows() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             mv00_rule(id, &sql),
         )
         .await;
@@ -793,7 +793,7 @@ async fn mv00_group_windows_keep_order_and_payload_shadows() {
         if messages != expected {
             failures.push(format!("MQTT {id}: {messages:?} != {expected:?}"));
         }
-        let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/rule_test", serde_json::json!({
+        let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v1/rule_test", serde_json::json!({
             "sql": sql, "context": {"event_type": "message_publish", "topic": format!("mv00/in/{id}"), "payload": format!("[{}]", inputs.join(","))},
         })).await;
         assert_eq!(status, 200, "group HTTP: {body}");
@@ -820,7 +820,7 @@ async fn mv00_foreach_no_match_and_refused_update_keep_state() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(id, sql),
     )
     .await;
@@ -848,7 +848,7 @@ async fn mv00_foreach_no_match_and_refused_update_keep_state() {
             .is_err(),
             "no output for unmatched FOREACH"
         );
-        let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/rule_test", serde_json::json!({
+        let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v1/rule_test", serde_json::json!({
             "sql": sql, "context": {"event_type": "message_publish", "topic": format!("mv00/in/{id}"), "payload": input},
         })).await;
         if expect_not_match {
@@ -868,7 +868,7 @@ async fn mv00_foreach_no_match_and_refused_update_keep_state() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::PUT,
-            "/api/v5/rules/foreach-negative",
+            "/api/v1/rules/foreach-negative",
             mv00_rule(id, invalid),
         )
         .await;
@@ -928,14 +928,14 @@ async fn mv00_webhook_keeps_projection_bytes_through_mqtt() {
         body
     });
     let kernel = spawn_kernel("").await;
-    let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v1/connectors", serde_json::json!({
+    let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v1/direct/connectors", serde_json::json!({
         "id": "mv00-hook", "kind": "webhook", "config": {"url": format!("http://{address}/order"), "batch_size": 1},
     })).await;
     assert_eq!(status, 201, "connector create: {body}");
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v1/rules",
+        "/api/v1/direct/rules",
         serde_json::json!({
             "name": "mv00-hook-rule", "topic_filter": "mv00/hook/in",
             "sql_query": "SELECT b, a, obj FROM \"mv00/hook/in\"",
@@ -980,7 +980,7 @@ async fn mv00_case_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(id, sql),
     )
     .await;
@@ -1006,7 +1006,7 @@ async fn mv00_case_through_mqtt() {
     )
     .await;
 
-    let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/rule_test", serde_json::json!({
+    let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v1/rule_test", serde_json::json!({
         "sql": sql,
         "context": {"event_type": "message_publish", "topic": "mv00/in/case", "payload": r#"{"temperature": 72.5}"#},
     })).await;
@@ -1025,7 +1025,7 @@ async fn mv00_nested_expressions_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(id, sql),
     )
     .await;
@@ -1051,7 +1051,7 @@ async fn mv00_nested_expressions_through_mqtt() {
     )
     .await;
 
-    let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/rule_test", serde_json::json!({
+    let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v1/rule_test", serde_json::json!({
         "sql": sql,
         "context": {"event_type": "message_publish", "topic": "mv00/in/nested", "payload": r#"{"a":3,"b":5}"#},
     })).await;
@@ -1070,7 +1070,7 @@ async fn mv00_foreach_update_and_restart_keep_state() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(id, sql_v1),
     )
     .await;
@@ -1094,7 +1094,7 @@ async fn mv00_foreach_update_and_restart_keep_state() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/rules/foreach-update",
+        "/api/v1/rules/foreach-update",
         mv00_rule(id, sql_v2),
     )
     .await;
@@ -1135,7 +1135,7 @@ async fn mv00_window_update_and_restart_keep_state() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(id, sql_v1),
     )
     .await;
@@ -1177,7 +1177,7 @@ async fn mv00_window_update_and_restart_keep_state() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/rules/window-update",
+        "/api/v1/rules/window-update",
         mv00_rule(id, sql_v2),
     )
     .await;
@@ -1255,7 +1255,7 @@ async fn mv00_group_update_and_restart_keep_state() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(id, sql_v1),
     )
     .await;
@@ -1291,7 +1291,7 @@ async fn mv00_group_update_and_restart_keep_state() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/rules/group-update",
+        "/api/v1/rules/group-update",
         mv00_rule(id, sql_v2),
     )
     .await;

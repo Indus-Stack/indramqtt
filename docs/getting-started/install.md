@@ -32,7 +32,7 @@ git clone https://github.com/ankur-paan/indramqtt.git && cd indramqtt
 docker compose up -d
 ```
 
-Open the dashboard at `http://localhost:18083/dashboard`. Clients connect to port 1883.
+The management API listens on `http://localhost:18083` (`GET /status`). MQTT clients connect on port 1883.
 
 ## Option B: Build from source
 

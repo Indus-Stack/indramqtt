@@ -1,7 +1,7 @@
 //! v5 Kafka and Confluent connector/action validation and sink builders.
 //!
 //! Parses SASL, TLS/mTLS, compression, and optional partition count from
-//! `/api/v5/connectors` and `/api/v5/actions` payloads, failing closed with
+//! `/api/v1/connectors` and `/api/v1/actions` payloads, failing closed with
 //! descriptive 400 errors on invalid or half-configured settings.
 
 use std::sync::Arc;
@@ -165,7 +165,7 @@ pub(crate) fn parse_kafka_sasl_and_tls(
     Ok((sasl, tls))
 }
 
-/// Validates a Kafka connector body at `/api/v5/connectors` create/update.
+/// Validates a Kafka connector body at `/api/v1/connectors` create/update.
 pub(crate) fn validate_kafka_connector_doc(
     connector_doc: &serde_json::Value,
     connector: &str,

@@ -2165,7 +2165,7 @@ RULES_ACTIONS_A = [
 # One signature line per DX2-015 stem: the verified management call.
 RULES_ACTIONS_A_SYNTAX = {
     rules_stem("action", name): (
-        f"`POST /api/v5/actions` with "
+        f"`POST /api/v1/actions` with "
         f"`{{\"type\": \"{name}\", \"name\": \"<id>\"}}`"
     )
     for name in RULES_ACTIONS_A
@@ -2310,7 +2310,7 @@ def render_rule_action_entry(name, stem, syntax_map, notes_map):
         if cases:
             first = cases[0]
             body = first.get("body", {})
-            out.append("Example (verified through `POST /api/v5/actions`):")
+            out.append("Example (verified through `POST /api/v1/actions`):")
             out.append("")
             out.append("```json no-test")
             out.append(
@@ -2340,17 +2340,17 @@ def render_rule_action_entry(name, stem, syntax_map, notes_map):
                     )
             out.append("")
             if record.get("listed_in_action_types"):
-                out.append("`GET /api/v5/action_types` lists this name.")
+                out.append("`GET /api/v1/action_types` lists this name.")
             else:
-                out.append("`GET /api/v5/action_types` omits this name.")
+                out.append("`GET /api/v1/action_types` omits this name.")
             out.append("")
             out.append(
-                f"Verified: `POST /api/v5/actions` exits 0. "
+                f"Verified: `POST /api/v1/actions` exits 0. "
                 f"See `../_verified/rules/{stem}.json`."
             )
         else:
             out.append(
-                f"Verified: `POST /api/v5/actions` exits 0. "
+                f"Verified: `POST /api/v1/actions` exits 0. "
                 f"See `../_verified/rules/{stem}.json`."
             )
         out.append("")
@@ -2409,7 +2409,7 @@ def render_rules_actions_a_page():
         "- Read [Rule SQL](./sql.md) for the query shape.",
         "- Create each connector before an action names it. See [Connectors](../connectors/index.md).",
         "- Each entry below ran against the built broker through "
-        "`POST /api/v5/actions`.",
+        "`POST /api/v1/actions`.",
         "",
         "## Actions",
         "",
@@ -2441,7 +2441,7 @@ def render_rules_actions_a_page():
         "# Needs a live broker and an operator key. Use your own name.",
         'curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \\',
         '  -d \'{"type": "disk_log", "name": "dx-check"}\' \\',
-        "  http://127.0.0.1:18083/api/v5/actions",
+        "  http://127.0.0.1:18083/api/v1/actions",
         "```",
         "",
         "The answer is `201` with the stored shape. A second create "
@@ -2485,7 +2485,7 @@ RULES_ACTIONS_B = [
 # One signature line per DX2-016 stem: the verified management call.
 RULES_ACTIONS_B_SYNTAX = {
     rules_stem("action", name): (
-        f"`POST /api/v5/actions` with "
+        f"`POST /api/v1/actions` with "
         f"`{{\"type\": \"{name}\", \"name\": \"<id>\"}}`"
     )
     for name in RULES_ACTIONS_B
@@ -2657,7 +2657,7 @@ def render_rules_actions_b_page():
         "- Read [Rule SQL](./sql.md) for the query shape.",
         "- Create each connector before an action names it. See [Connectors](../connectors/index.md).",
         "- Each entry below ran against the built broker through "
-        "`POST /api/v5/actions`.",
+        "`POST /api/v1/actions`.",
         "",
         "## Actions",
         "",
@@ -2689,7 +2689,7 @@ def render_rules_actions_b_page():
         "# Needs a live broker and an operator key. Use your own name.",
         'curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \\',
         '  -d \'{"type": "mqtt", "name": "dx-check"}\' \\',
-        "  http://127.0.0.1:18083/api/v5/actions",
+        "  http://127.0.0.1:18083/api/v1/actions",
         "```",
         "",
         "The answer is `201` with the stored shape. A second create "
@@ -2732,7 +2732,7 @@ RULES_ACTIONS_C = [
 # One signature line per DX2-017 stem: the verified management call.
 RULES_ACTIONS_C_SYNTAX = {
     rules_stem("action", name): (
-        f"`POST /api/v5/actions` with "
+        f"`POST /api/v1/actions` with "
         f"`{{\"type\": \"{name}\", \"name\": \"<id>\"}}`"
     )
     for name in RULES_ACTIONS_C
@@ -2899,7 +2899,7 @@ def render_rules_actions_c_page():
         "- Read [Rule SQL](./sql.md) for the query shape.",
         "- Create each connector before an action names it. See [Connectors](../connectors/index.md).",
         "- Each entry below ran against the built broker through "
-        "`POST /api/v5/actions`.",
+        "`POST /api/v1/actions`.",
         "",
         "## Actions",
         "",
@@ -2931,7 +2931,7 @@ def render_rules_actions_c_page():
         "# Needs a live broker and an operator key. Use your own name.",
         'curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \\',
         '  -d \'{"type": "redis", "name": "dx-check"}\' \\',
-        "  http://127.0.0.1:18083/api/v5/actions",
+        "  http://127.0.0.1:18083/api/v1/actions",
         "```",
         "",
         "The answer is `201` with the stored shape. A second create "

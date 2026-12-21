@@ -13,14 +13,14 @@ The broker accepts the aliases and maps them to canonical types.
 
 ```mermaid
 flowchart LR
-    Client["API client"] -->|"POST /api/v5/connectors"| API["management API"]
+    Client["API client"] -->|"POST /api/v1/connectors"| API["management API"]
     API -->|"alias mongo"| Mongo["stored as mongodb"]
     API -->|"alias es"| ES["stored as elasticsearch"]
 ```
 
 ## Connector aliases
 
-The broker accepts short alias names on `POST /api/v5/connectors` and returns HTTP 201 Created.
+The broker accepts short alias names on `POST /api/v1/connectors` and returns HTTP 201 Created.
 The stored connector record keeps the canonical type name.
 
 | Request type | Canonical stored type | Status | Reason |

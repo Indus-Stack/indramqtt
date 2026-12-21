@@ -40,7 +40,7 @@ for u in ("docs-super", "docs-regular"):
 
 st, bd = http(
     "POST",
-    "/api/v5/authorization/sources/built_in_database/rules/all",
+    "/api/v1/authorization/sources/built_in_database/rules/all",
     {"rules": [{"topic": "docs/secret", "permission": "deny", "action": "all"}]},
 )
 assert st == 204, (st, bd)

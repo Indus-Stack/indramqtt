@@ -147,7 +147,7 @@ fn load_rf2_07_case(case_id: &str) -> serde_json::Value {
 }
 
 /// Runs the passing RF2-07 advanced string differential cases from
-/// `tests/e2e/rules/expected.json` through real MQTT sockets and `/api/v5/rules`.
+/// `tests/e2e/rules/expected.json` through real MQTT sockets and `/api/v1/rules`.
 #[tokio::test]
 async fn rf2_07_rule_string_advanced_through_broker() {
     let root = rules_rf01::rf01_workspace_root();

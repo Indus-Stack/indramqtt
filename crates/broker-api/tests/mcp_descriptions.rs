@@ -60,16 +60,16 @@ async fn test_tools_list_status_descriptions() {
         .as_array()
         .expect("tools array in result");
 
-    let api_v5_status = tools
+    let api_v1_status = tools
         .iter()
-        .find(|tool| tool["name"] == "get_api_v5_status")
-        .expect("find get_api_v5_status tool");
+        .find(|tool| tool["name"] == "get_api_v1_status")
+        .expect("find get_api_v1_status tool");
     let status_tool = tools
         .iter()
         .find(|tool| tool["name"] == "get_status")
         .expect("find get_status tool");
 
-    let api_v5_desc = api_v5_status["description"]
+    let api_v1_desc = api_v1_status["description"]
         .as_str()
         .expect("description must be a string");
     let status_desc = status_tool["description"]
@@ -77,13 +77,13 @@ async fn test_tools_list_status_descriptions() {
         .expect("description must be a string");
 
     // Exact expected descriptions
-    assert_eq!(api_v5_desc, "Node status read. (GET /api/v5/status)");
+    assert_eq!(api_v1_desc, "Node status read. (GET /api/v1/status)");
     assert_eq!(status_desc, "Node status read. (GET /status)");
 
     // Neither description may contain garbled comment fragments
     assert!(
-        !api_v5_desc.contains("as the ("),
-        "get_api_v5_status description contains 'as the (': {api_v5_desc}"
+        !api_v1_desc.contains("as the ("),
+        "get_api_v1_status description contains 'as the (': {api_v1_desc}"
     );
     assert!(
         !status_desc.contains("as the ("),

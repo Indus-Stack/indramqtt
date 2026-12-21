@@ -7,20 +7,20 @@ async fn the_licence_endpoints_answer_as_the_reference_does() {
     let (server, state) = TestServer::start().await;
     let token = server.login_as_admin().await;
 
-    let (status, doc) = server.get_auth("/api/v5/license", &token).await;
+    let (status, doc) = server.get_auth("/api/v1/license", &token).await;
     assert_eq!(status, 200);
     assert_eq!(doc["max_sessions"], json!(10_000_000_000u64));
     assert_eq!(doc["expiry"], json!(false));
     let (status, same) = server
-        .post_auth("/api/v5/license", json!({"key": "default"}), &token)
+        .post_auth("/api/v1/license", json!({"key": "default"}), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(same, doc);
-    let (status, body) = server.post_auth("/api/v5/license", json!({}), &token).await;
+    let (status, body) = server.post_auth("/api/v1/license", json!({}), &token).await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
 
-    let (status, setting) = server.get_auth("/api/v5/license/setting", &token).await;
+    let (status, setting) = server.get_auth("/api/v1/license/setting", &token).await;
     assert_eq!(status, 200);
     assert_eq!(
         setting,
@@ -32,7 +32,7 @@ async fn the_licence_endpoints_answer_as_the_reference_does() {
     );
     let (status, updated) = server
         .put_auth(
-            "/api/v5/license/setting",
+            "/api/v1/license/setting",
             json!({"connection_high_watermark": "90%"}),
             &token,
         )
@@ -42,7 +42,7 @@ async fn the_licence_endpoints_answer_as_the_reference_does() {
     assert_eq!(updated["connection_low_watermark"], json!("75%"));
     let (status, body) = server
         .put_auth(
-            "/api/v5/license/setting",
+            "/api/v1/license/setting",
             json!({"connection_low_watermark": "95%"}),
             &token,
         )
@@ -50,14 +50,14 @@ async fn the_licence_endpoints_answer_as_the_reference_does() {
     assert_eq!(status, 400, "low above high: {body}");
 
     let (status, empty) = server
-        .get_auth("/api/v5/license/session_hwm_history", &token)
+        .get_auth("/api/v1/license/session_hwm_history", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(empty, json!({"period": "monthly", "count": 0, "data": []}));
     state.license.record_sessions(12, 20_731 * 86_400 + 5);
     let (status, daily) = server
         .get_auth(
-            "/api/v5/license/session_hwm_history?period=daily&limit=5",
+            "/api/v1/license/session_hwm_history?period=daily&limit=5",
             &token,
         )
         .await;
@@ -75,7 +75,7 @@ async fn the_licence_endpoints_answer_as_the_reference_does() {
         })
     );
     let (status, _) = server
-        .get_auth("/api/v5/license/session_hwm_history?period=weekly", &token)
+        .get_auth("/api/v1/license/session_hwm_history?period=weekly", &token)
         .await;
     assert_eq!(status, 400);
 }

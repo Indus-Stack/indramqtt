@@ -194,7 +194,7 @@ async fn post_v1_expect_400(broker: &TestBroker, id: &str, config: Value, expect
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": id, "kind": "couchbase", "config": config}),
         )
         .await;
@@ -735,10 +735,10 @@ async fn couchbase_duplicate_through_broker() {
         "username": env.username,
         "password": env.password,
     });
-    post_v5_201(&broker, "/api/v5/connectors", body.clone()).await;
+    post_v5_201(&broker, "/api/v1/connectors", body.clone()).await;
 
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", body)
         .await;
     assert_eq!(status, 400, "duplicate connector answers 400: {answer}");
     assert_eq!(
@@ -793,7 +793,7 @@ async fn couchbase_persist_across_restart_through_broker() {
     let mut broker = TestBroker::start("").await;
     post_v5_201(
         &broker,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         json!({
             "name": "ce2-couchbase-restart",
             "type": "couchbase",
@@ -805,7 +805,7 @@ async fn couchbase_persist_across_restart_through_broker() {
     .await;
     post_v5_201(
         &broker,
-        "/api/v5/actions",
+        "/api/v1/actions",
         json!({
             "name": "ce2-couchbase-restart-act",
             "type": "couchbase",
@@ -818,7 +818,7 @@ async fn couchbase_persist_across_restart_through_broker() {
     .await;
     post_v5_201(
         &broker,
-        "/api/v5/rules",
+        "/api/v1/rules",
         json!({
             "id": "ce2-couchbase-restart-rule",
             "name": "ce2-couchbase-restart-rule",

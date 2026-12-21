@@ -34,7 +34,7 @@ fn connect5_auth(client_id: &str, username: &str, password: &[u8]) -> Vec<u8> {
 
 /// Replaces global authorization settings through the v5 API.
 async fn set_authz_settings(api_port: u16, no_match: &str, deny_action: &str) {
-    let url = format!("http://127.0.0.1:{api_port}/api/v5/authorization/settings");
+    let url = format!("http://127.0.0.1:{api_port}/api/v1/authorization/settings");
     let resp = tokio::time::timeout(
         STEP,
         reqwest::Client::new()
@@ -55,7 +55,7 @@ async fn set_authz_settings(api_port: u16, no_match: &str, deny_action: &str) {
 /// Replaces built-in authorization catch-all rules through the v5 API.
 async fn set_catch_all_rules(api_port: u16, rules: serde_json::Value) {
     let url = format!(
-        "http://127.0.0.1:{api_port}/api/v5/authorization/sources/built_in_database/rules/all"
+        "http://127.0.0.1:{api_port}/api/v1/authorization/sources/built_in_database/rules/all"
     );
     let resp = tokio::time::timeout(
         STEP,
@@ -181,7 +181,7 @@ async fn start_verdict_webhook(
 async fn ensure_authn_entry(http: &reqwest::Client, base: &str, body: serde_json::Value) {
     let resp = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/authentication"))
+        http.post(format!("{base}/api/v1/authentication"))
             .bearer_auth(API_KEY)
             .json(&body)
             .send(),
@@ -242,7 +242,7 @@ async fn ta_101_auth_connect_multi_chain_order() {
     let add_user = tokio::time::timeout(
         STEP,
         http.post(format!(
-            "{base}/api/v5/authentication/password_based:built_in_database/users"
+            "{base}/api/v1/authentication/password_based:built_in_database/users"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
@@ -258,7 +258,7 @@ async fn ta_101_auth_connect_multi_chain_order() {
 
     let order1 = tokio::time::timeout(
         STEP,
-        http.put(format!("{base}/api/v5/authentication/order"))
+        http.put(format!("{base}/api/v1/authentication/order"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!([
                 {"id": "password_based:built_in_database"},
@@ -308,7 +308,7 @@ async fn ta_101_auth_connect_multi_chain_order() {
     // Flip chain order: http runs before built_in_database.
     let order2 = tokio::time::timeout(
         STEP,
-        http.put(format!("{base}/api/v5/authentication/order"))
+        http.put(format!("{base}/api/v1/authentication/order"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!([
                 {"id": "password_based:http"},

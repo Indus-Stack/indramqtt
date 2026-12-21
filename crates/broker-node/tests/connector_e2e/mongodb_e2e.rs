@@ -287,7 +287,7 @@ async fn mongodb_connection_string_refused_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({
                 "id": bad_id, "kind": "mongodb",
                 "config": {
@@ -341,7 +341,7 @@ async fn mongodb_payload_template_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({
                 "id": "ce2-mongo-bad-tpl", "kind": "mongodb",
                 "config": {
@@ -682,10 +682,10 @@ async fn mongodb_duplicate_through_broker() {
     let env = MongoEnv::from_env();
     let broker = TestBroker::start("").await;
     let body = json!({"name": "ce2-mongodb-dup", "type": "mongodb", "server": env.url, "database": env.database});
-    post_v5_201(&broker, "/api/v5/connectors", body.clone()).await;
+    post_v5_201(&broker, "/api/v1/connectors", body.clone()).await;
 
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", body)
         .await;
     assert_eq!(status, 400, "duplicate connector answers 400: {answer}");
     assert_eq!(
@@ -727,12 +727,12 @@ async fn mongodb_unmatched_topic_through_broker() {
 async fn mongodb_persist_across_restart_through_broker() {
     let env = MongoEnv::from_env();
     let (client, coll, mut broker) = start_with_coll(&env, "restart").await;
-    post_v5_201(&broker, "/api/v5/connectors", json!({
+    post_v5_201(&broker, "/api/v1/connectors", json!({
         "name": "ce2-mongodb-restart", "type": "mongodb", "server": env.url, "database": env.database,
     })).await;
     post_v5_201(
         &broker,
-        "/api/v5/actions",
+        "/api/v1/actions",
         json!({
             "name": "ce2-mongodb-restart-act", "type": "mongodb",
             "connector": "ce2-mongodb-restart", "parameters": { "collection": coll },
@@ -741,7 +741,7 @@ async fn mongodb_persist_across_restart_through_broker() {
     .await;
     post_v5_201(
         &broker,
-        "/api/v5/rules",
+        "/api/v1/rules",
         json!({
             "id": "ce2-mongodb-restart-rule", "name": "ce2-mongodb-restart-rule",
             "sql": r#"SELECT * FROM "ce2/mongodb/restart""#, "actions": ["ce2-mongodb-restart-act"],

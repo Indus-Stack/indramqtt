@@ -115,35 +115,35 @@ full = {
     "batch_timeout_ms": 25,
 }
 
-status, created = call("POST", "/api/v1/connectors",
+status, created = call("POST", "/api/v1/direct/connectors",
                        {"id": "ts-sink-1", "kind": "timescaledb", "config": full})
 assert status in (201, 400), (status, created)
 if status == 201:
     assert created["kind"] == "timescaledb", (status, created)
 
-    status, created = call("POST", "/api/v1/connectors",
+    status, created = call("POST", "/api/v1/direct/connectors",
                            {"id": "ts-v1-alias", "kind": "timescale", "config": full})
     assert status == 201 and created["kind"] == "timescaledb", (status, created)
 
-    status, created = call("POST", "/api/v1/connectors",
+    status, created = call("POST", "/api/v1/direct/connectors",
                            {"id": "ts-bad-scheme", "kind": "timescaledb",
                             "config": {**full, "connection_url": "mysql://u:p@h/db"}})
     assert status == 400 and "connection_url" in json.dumps(created), (status, created)
 
-    status, created = call("POST", "/api/v1/connectors",
+    status, created = call("POST", "/api/v1/direct/connectors",
                            {"id": "ts-bad-template", "kind": "timescaledb",
                             "config": {**full,
                                        "sql_template": "INSERT INTO t VALUES ($1, $2, $3)"}})
     assert status == 400 and "sql_template" in json.dumps(created), (status, created)
 
-    status, created = call("POST", "/api/v1/connectors",
+    status, created = call("POST", "/api/v1/direct/connectors",
                            {"id": "ts-bad-pool", "kind": "timescaledb",
                             "config": {**full, "pool_size": 0}})
     assert status == 400 and "pool_size" in json.dumps(created), (status, created)
 else:
     assert "timescaledb" in created["error"].lower(), (status, created)
 
-status, created = call("POST", "/api/v5/connectors",
+status, created = call("POST", "/api/v1/connectors",
                        {"name": "ts-v5", "type": "timescale", **full})
 assert status == 201, (status, created)
 assert created["type"] == "timescale", (status, created)

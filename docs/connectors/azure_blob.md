@@ -105,7 +105,7 @@ body = json.dumps({"id": "azure-blob-1", "kind": "azure_blob",
                               "flush_interval_secs": 60,
                               "timeout_ms": 5000}}).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
+    f"http://127.0.0.1:{port}/api/v1/direct/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 try:
     with urllib.request.urlopen(req, timeout=5) as res:

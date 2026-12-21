@@ -141,7 +141,7 @@ async fn mv02c_connector_settings_refused_at_create_and_update() {
             refused["type"] = json!(kind);
             refused[field] = value;
             let (status, error) = server
-                .post_auth("/api/v5/connectors", refused, &token)
+                .post_auth("/api/v1/connectors", refused, &token)
                 .await;
             assert_eq!(status, 400, "{kind} {field} refuses: {error}");
             assert!(
@@ -151,7 +151,7 @@ async fn mv02c_connector_settings_refused_at_create_and_update() {
         }
         let mut valid = body;
         valid["type"] = json!(kind);
-        let (status, created) = server.post_auth("/api/v5/connectors", valid, &token).await;
+        let (status, created) = server.post_auth("/api/v1/connectors", valid, &token).await;
         assert_eq!(status, 201, "{kind} valid create: {created}");
         let name = created["name"].as_str().expect("created name").to_string();
         for (field, value) in [
@@ -164,7 +164,7 @@ async fn mv02c_connector_settings_refused_at_create_and_update() {
             let mut update = created.clone();
             update[field] = value;
             let (status, error) = server
-                .put_auth(&format!("/api/v5/connectors/{name}"), update, &token)
+                .put_auth(&format!("/api/v1/connectors/{name}"), update, &token)
                 .await;
             assert_eq!(status, 400, "{kind} {field} update refuses: {error}");
             assert!(
@@ -204,7 +204,7 @@ async fn mv02c_connector_create_refuses_missing_fields_through_the_broker() {
     ] {
         let mut body = body;
         body["type"] = json!(kind);
-        let (status, error) = server.post_auth("/api/v5/connectors", body, &token).await;
+        let (status, error) = server.post_auth("/api/v1/connectors", body, &token).await;
         assert_eq!(status, 400, "{kind} refuses without {field}: {error}");
         assert_eq!(error["code"], json!("BAD_REQUEST"));
         assert!(
@@ -233,7 +233,7 @@ async fn mv02c_probe_success_and_required_fields_through_the_broker() {
     let mongo_target = format!("127.0.0.1:{}", mongo_fake.port);
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "mongodb", "server": mongo_target, "database": "db"}),
             &token,
         )
@@ -246,7 +246,7 @@ async fn mv02c_probe_success_and_required_fields_through_the_broker() {
     let bare_target = format!("127.0.0.1:{}", bare.local_addr().expect("bare addr").port());
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "mongodb", "server": bare_target, "database": "db"}),
             &token,
         )
@@ -256,7 +256,7 @@ async fn mv02c_probe_success_and_required_fields_through_the_broker() {
     // MongoDB without a database fails instead of reading connected.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "mongodb", "server": mongo_target}),
             &token,
         )
@@ -272,7 +272,7 @@ async fn mv02c_probe_success_and_required_fields_through_the_broker() {
     let cb_target = format!("127.0.0.1:{}", cb_fake.port);
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "couchbase", "server": cb_target, "username": "u",
                        "password": "p"}),
             &token,
@@ -282,7 +282,7 @@ async fn mv02c_probe_success_and_required_fields_through_the_broker() {
     // The fake checks the PLAIN token: a wrong password fails.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "couchbase", "server": cb_target, "username": "u",
                        "password": "wrong"}),
             &token,
@@ -295,7 +295,7 @@ async fn mv02c_probe_success_and_required_fields_through_the_broker() {
     let bare_target = format!("127.0.0.1:{}", bare.local_addr().expect("bare addr").port());
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "couchbase", "server": bare_target, "username": "u"}),
             &token,
         )
@@ -305,7 +305,7 @@ async fn mv02c_probe_success_and_required_fields_through_the_broker() {
     // Couchbase without a username fails instead of reading connected.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "couchbase", "server": cb_target}),
             &token,
         )
@@ -321,7 +321,7 @@ async fn mv02c_probe_success_and_required_fields_through_the_broker() {
     let endpoint = format!("http://127.0.0.1:{}", fake.port);
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "elasticsearch", "server": endpoint}),
             &token,
         )
@@ -330,7 +330,7 @@ async fn mv02c_probe_success_and_required_fields_through_the_broker() {
     // A document kind without a target fails instead of reading connected.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "elasticsearch"}),
             &token,
         )
@@ -449,7 +449,7 @@ async fn mv02c_probe_https_success_uses_tls() {
     let endpoint = format!("https://127.0.0.1:{port}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "elasticsearch", "server": endpoint}),
             &token,
         )
@@ -561,11 +561,11 @@ async fn probe_failures_report_documented_code() {
     // (W3-01 catalogue) serves `webhook` for the same URL shape.
     for (path, body) in [
         (
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "webhook", "url": "http://127.0.0.1:9"}),
         ),
         (
-            "/api/v5/actions_probe",
+            "/api/v1/actions_probe",
             json!({"type": "webhook", "url": "http://127.0.0.1:9"}),
         ),
     ] {
@@ -589,11 +589,11 @@ async fn actions_probe_is_stateless_with_documented_shapes() {
     // validation alone. Must not create an action: the list still
     // reports an empty page afterwards.
     let (status, body) = server
-        .post_auth("/api/v5/actions_probe", json!({"type": "console"}), &token)
+        .post_auth("/api/v1/actions_probe", json!({"type": "console"}), &token)
         .await;
     assert_eq!(status, 204);
     assert_eq!(body, json!(null));
-    let (status, body) = server.get_auth("/api/v5/actions", &token).await;
+    let (status, body) = server.get_auth("/api/v1/actions", &token).await;
     assert_eq!(status, 200);
     assert_eq!(
         body.as_array().map(Vec::len),
@@ -604,7 +604,7 @@ async fn actions_probe_is_stateless_with_documented_shapes() {
     // Bad config: known kind with a closed port reports the failure.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions_probe",
+            "/api/v1/actions_probe",
             json!({"type": "webhook", "url": "http://127.0.0.1:9"}),
             &token,
         )
@@ -614,7 +614,7 @@ async fn actions_probe_is_stateless_with_documented_shapes() {
     // Unknown kind is rejected with the documented error shape.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions_probe",
+            "/api/v1/actions_probe",
             json!({"type": "no_such_kind_xyz"}),
             &token,
         )
@@ -623,12 +623,12 @@ async fn actions_probe_is_stateless_with_documented_shapes() {
     assert_eq!(body["code"], json!("TEST_FAILED"));
     // Malformed body is rejected with the documented error shape.
     let (status, body) = server
-        .post_auth("/api/v5/actions_probe", json!({}), &token)
+        .post_auth("/api/v1/actions_probe", json!({}), &token)
         .await;
     assert_eq!(status, 400, "malformed probe body must be 400");
     assert_eq!(body["code"], json!("TEST_FAILED"));
     // Probe leaves no state behind even after failures.
-    let (status, body) = server.get_auth("/api/v5/actions", &token).await;
+    let (status, body) = server.get_auth("/api/v1/actions", &token).await;
     assert_eq!(status, 200);
     assert_eq!(
         body.as_array().map(Vec::len),
@@ -656,14 +656,14 @@ async fn connectors_probe_is_stateless_with_documented_shapes() {
     // unchanged afterwards and the probe id reads back 404.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "console", "name": "w321-probe-no-create"}),
             &token,
         )
         .await;
     assert_eq!(status, 204);
     assert_eq!(body, json!(null));
-    let (status, after) = server.get_auth("/api/v5/connectors", &token).await;
+    let (status, after) = server.get_auth("/api/v1/connectors", &token).await;
     assert_eq!(status, 200);
     // Other tests add connectors to the same store at the same time,
     // thus the count can change. Look for the probe id in the list.
@@ -675,13 +675,13 @@ async fn connectors_probe_is_stateless_with_documented_shapes() {
     });
     assert!(!created, "probe must not create a connector");
     let (status, _) = server
-        .get_auth("/api/v5/connectors/w321-probe-no-create", &token)
+        .get_auth("/api/v1/connectors/w321-probe-no-create", &token)
         .await;
     assert_eq!(status, 404, "probe must leave no state behind");
     // Bad config: known kind with a closed port reports the failure.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "webhook", "url": "http://127.0.0.1:9"}),
             &token,
         )
@@ -691,7 +691,7 @@ async fn connectors_probe_is_stateless_with_documented_shapes() {
     // Unknown kind is rejected with the documented error shape.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "no_such_kind_xyz"}),
             &token,
         )
@@ -707,12 +707,12 @@ async fn connectors_probe_is_stateless_with_documented_shapes() {
     );
     // Malformed body is rejected with the documented error shape.
     let (status, body) = server
-        .post_auth("/api/v5/connectors_probe", json!({}), &token)
+        .post_auth("/api/v1/connectors_probe", json!({}), &token)
         .await;
     assert_eq!(status, 400, "malformed probe body must be 400");
     assert_eq!(body["code"], json!("TEST_FAILED"));
     // Probe leaves no state behind even after failures.
-    let (status, body) = server.get_auth("/api/v5/connectors", &token).await;
+    let (status, body) = server.get_auth("/api/v1/connectors", &token).await;
     assert_eq!(status, 200);
     let created = body["data"].as_array().is_some_and(|rows| {
         rows.iter().any(|row| {

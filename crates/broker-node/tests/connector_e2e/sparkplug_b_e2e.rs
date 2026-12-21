@@ -261,7 +261,7 @@ async fn sparkplug_b_end_to_end_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({
                 "id": "spb-empty-url",
                 "kind": "sparkplug_b",
@@ -281,7 +281,7 @@ async fn sparkplug_b_end_to_end_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({
                 "id": "spb-empty-cid",
                 "kind": "sparkplug_b",
@@ -314,7 +314,7 @@ async fn sparkplug_b_end_to_end_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({
                 "id": "spb-wild-prefix",
                 "kind": "sparkplug_b",
@@ -344,7 +344,7 @@ async fn sparkplug_b_tier_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({
                 "id": "spb-tier-community",
                 "kind": "sparkplug_b",
@@ -389,7 +389,7 @@ async fn sparkplug_b_batch_size_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({
                 "id": "spb-batch-zero",
                 "kind": "sparkplug_b",
@@ -520,7 +520,7 @@ async fn sparkplug_b_timeout_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "spb-timeout-v5",
                 "type": "sparkplug_b",
@@ -533,7 +533,7 @@ async fn sparkplug_b_timeout_through_broker() {
     assert_eq!(status, 201, "v5 create with timeout_ms answers 201: {body}");
 
     let (list_status, listed) = broker
-        .api(reqwest::Method::GET, "/api/v5/connectors", Value::Null)
+        .api(reqwest::Method::GET, "/api/v1/connectors", Value::Null)
         .await;
     assert_eq!(list_status, 200, "list v5 connectors: {listed}");
     let stored = listed
@@ -557,7 +557,7 @@ async fn sparkplug_b_tls_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({
                 "id": "spb-tls",
                 "kind": "sparkplug_b",
@@ -587,7 +587,7 @@ async fn sparkplug_b_max_aliases_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({
                 "id": "spb-alias-zero",
                 "kind": "sparkplug_b",
@@ -683,7 +683,7 @@ async fn sparkplug_b_duplicate_id_through_broker() {
         "client_id": "ce2-spb-dup",
     });
     let (first_status, first_answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body.clone())
+        .api(reqwest::Method::POST, "/api/v1/connectors", body.clone())
         .await;
     assert_eq!(
         first_status, 201,
@@ -691,7 +691,7 @@ async fn sparkplug_b_duplicate_id_through_broker() {
     );
 
     let (dup_status, dup_answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", body)
         .await;
     assert_eq!(
         dup_status, 400,
@@ -755,7 +755,7 @@ async fn sparkplug_b_restart_through_broker() {
     let (status, answer) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-spb-restart",
                 "type": "sparkplug_b",
@@ -769,7 +769,7 @@ async fn sparkplug_b_restart_through_broker() {
     let (status, answer) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "ce2-spb-restart-act",
                 "type": "sparkplug_b",
@@ -783,7 +783,7 @@ async fn sparkplug_b_restart_through_broker() {
     let (status, answer) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "ce2-spb-restart-rule",
                 "name": "ce2-spb-restart-rule",

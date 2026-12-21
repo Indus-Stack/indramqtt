@@ -657,7 +657,7 @@ async fn mv03a_redis_delivers_updates_and_recovers_through_the_broker() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "redis", "name": "mv03a-redis", "servers": servers, "password": "pw"}),
             &token,
         )
@@ -665,7 +665,7 @@ async fn mv03a_redis_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "redis", "name": "mv03a-redis-bad"}),
             &token,
         )
@@ -677,7 +677,7 @@ async fn mv03a_redis_delivers_updates_and_recovers_through_the_broker() {
     );
     let (status, _) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"type": "redis", "name": "mv03a-redis-act",
                        "connector": "mv03a-redis",
                        "parameters": {"command_template": ["HSET", "sensors:${topic}", "payload", "${payload}"]}}),
@@ -687,7 +687,7 @@ async fn mv03a_redis_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03a-redis-rule", "name": "mv03a-redis-rule",
                        "sql": "SELECT * FROM \"mv03a/redis\"", "actions": ["mv03a-redis-act"]}),
             &token,
@@ -724,7 +724,7 @@ async fn mv03a_redis_delivers_updates_and_recovers_through_the_broker() {
 
     let (status, _) = server
             .put_auth(
-                "/api/v5/actions/mv03a-redis-act",
+                "/api/v1/actions/mv03a-redis-act",
                 json!({"type": "redis", "name": "mv03a-redis-act",
                        "connector": "mv03a-redis",
                        "parameters": {"command_template": ["HSET", "upd:${topic}", "f", "${payload}"]}}),
@@ -746,7 +746,7 @@ async fn mv03a_redis_delivers_updates_and_recovers_through_the_broker() {
 
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv03a-redis-act",
+            "/api/v1/actions/mv03a-redis-act",
             json!({"type": "redis", "name": "mv03a-redis-act",
                        "connector": "mv03a-redis",
                        "parameters": {"command_template": []}}),
@@ -792,7 +792,7 @@ async fn mv03a_redis_delivers_updates_and_recovers_through_the_broker() {
     // A connector update through the production entry keeps delivery.
     let (status, _) = server
         .put_auth(
-            "/api/v5/connectors/mv03a-redis",
+            "/api/v1/connectors/mv03a-redis",
             json!({"type": "redis", "name": "mv03a-redis",
                        "servers": format!("127.0.0.1:{}", fake.port),
                        "password": "pw"}),
@@ -811,7 +811,7 @@ async fn mv03a_redis_delivers_updates_and_recovers_through_the_broker() {
     // The restart keeps the changed password. Use it.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
@@ -819,7 +819,7 @@ async fn mv03a_redis_delivers_updates_and_recovers_through_the_broker() {
     assert_eq!(body["must_change_password"], json!(false));
     let token = body["token"].as_str().expect("login token").to_string();
     let (status, _) = server
-        .get_auth("/api/v5/connectors/mv03a-redis", &token)
+        .get_auth("/api/v1/connectors/mv03a-redis", &token)
         .await;
     assert_eq!(status, 200, "stored connector survives the restart");
     let fake = Mv03aRedisFake::start_on(restart_port).await;
@@ -849,7 +849,7 @@ async fn mv03a_rocketmq_is_pending_refuses_create() {
     // Item 1: v5 create connector refuses with ALREADY_EXISTS.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "rocketmq", "name": "mv03a-rmq", "servers": "1.2.3.4:9999",
                    "access_key": "k", "secret_key": "s"}),
             &token,
@@ -865,7 +865,7 @@ async fn mv03a_rocketmq_is_pending_refuses_create() {
     // Item 2: v5 create action refuses with ALREADY_EXISTS.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "rocketmq", "name": "mv03a-rmq-act",
                    "connector": "mv03a-rmq",
                    "parameters": {"topic": "events"}}),
@@ -898,7 +898,7 @@ async fn mv03a_rabbitmq_delivers_confirmed_publishes_and_counts_a_nack() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "rabbitmq", "name": "mv03a-rb",
                        "servers": servers, "username": "u", "password": "p"}),
             &token,
@@ -907,7 +907,7 @@ async fn mv03a_rabbitmq_delivers_confirmed_publishes_and_counts_a_nack() {
     assert_eq!(status, 201);
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "rabbitmq", "name": "mv03a-rb-bad", "servers": servers}),
             &token,
         )
@@ -919,7 +919,7 @@ async fn mv03a_rabbitmq_delivers_confirmed_publishes_and_counts_a_nack() {
     );
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "rabbitmq", "name": "mv03a-rb-act",
                        "connector": "mv03a-rb",
                        "parameters": {"exchange": "events",
@@ -933,7 +933,7 @@ async fn mv03a_rabbitmq_delivers_confirmed_publishes_and_counts_a_nack() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03a-rb-rule", "name": "mv03a-rb-rule",
                        "sql": "SELECT * FROM \"mv03a/rabbit\"", "actions": ["mv03a-rb-act"]}),
             &token,
@@ -975,7 +975,7 @@ async fn mv03a_rabbitmq_delivers_confirmed_publishes_and_counts_a_nack() {
 
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03a-rb-act",
+            "/api/v1/actions/mv03a-rb-act",
             json!({"type": "rabbitmq", "name": "mv03a-rb-act",
                        "connector": "mv03a-rb",
                        "parameters": {"exchange": "events2",
@@ -997,7 +997,7 @@ async fn mv03a_rabbitmq_delivers_confirmed_publishes_and_counts_a_nack() {
 
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv03a-rb-act",
+            "/api/v1/actions/mv03a-rb-act",
             json!({"type": "rabbitmq", "name": "mv03a-rb-act",
                        "connector": "mv03a-rb",
                        "parameters": {"exchange": "events2",
@@ -1035,7 +1035,7 @@ async fn mv03a_rabbitmq_delivers_confirmed_publishes_and_counts_a_nack() {
     // A connector update through the production entry keeps delivery.
     let (status, _) = server
         .put_auth(
-            "/api/v5/connectors/mv03a-rb",
+            "/api/v1/connectors/mv03a-rb",
             json!({"type": "rabbitmq", "name": "mv03a-rb",
                        "servers": format!("127.0.0.1:{}", fake.port),
                        "username": "u", "password": "p"}),
@@ -1054,14 +1054,14 @@ async fn mv03a_rabbitmq_delivers_confirmed_publishes_and_counts_a_nack() {
     // The restart keeps the changed password. Use it.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["must_change_password"], json!(false));
     let token = body["token"].as_str().expect("login token").to_string();
-    let (status, _) = server.get_auth("/api/v5/connectors/mv03a-rb", &token).await;
+    let (status, _) = server.get_auth("/api/v1/connectors/mv03a-rb", &token).await;
     assert_eq!(status, 200, "stored connector survives the restart");
     let fake = Mv03aRabbitFake::start_on(restart_port).await;
     mv02b_publish(&server, &token, "mv03a/rabbit", "{\"v\":7}").await;
@@ -1087,7 +1087,7 @@ async fn mv03a_mqtt_bridge_forwards_without_looping_back() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "mqtt", "name": "mv03a-mq", "server": broker}),
             &token,
         )
@@ -1095,7 +1095,7 @@ async fn mv03a_mqtt_bridge_forwards_without_looping_back() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "mqtt", "name": "mv03a-mq-act",
                        "connector": "mv03a-mq",
                        "parameters": {"topic": "remote/${topic}",
@@ -1107,7 +1107,7 @@ async fn mv03a_mqtt_bridge_forwards_without_looping_back() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03a-mq-rule", "name": "mv03a-mq-rule",
                        "sql": "SELECT * FROM \"mv03a/bridge\"", "actions": ["mv03a-mq-act"]}),
             &token,
@@ -1133,7 +1133,7 @@ async fn mv03a_mqtt_bridge_forwards_without_looping_back() {
 
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03a-mq-act",
+            "/api/v1/actions/mv03a-mq-act",
             json!({"type": "mqtt", "name": "mv03a-mq-act",
                        "connector": "mv03a-mq",
                        "parameters": {"topic": "remote2/${topic}"}}),
@@ -1153,7 +1153,7 @@ async fn mv03a_mqtt_bridge_forwards_without_looping_back() {
 
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv03a-mq-act",
+            "/api/v1/actions/mv03a-mq-act",
             json!({"type": "mqtt", "name": "mv03a-mq-act",
                        "connector": "mv03a-mq",
                        "parameters": {"topic": "remote2/${topic}", "qos": 5}}),
@@ -1187,7 +1187,7 @@ async fn mv03a_mqtt_bridge_forwards_without_looping_back() {
     // A connector update through the production entry keeps delivery.
     let (status, _) = server
         .put_auth(
-            "/api/v5/connectors/mv03a-mq",
+            "/api/v1/connectors/mv03a-mq",
             json!({"type": "mqtt", "name": "mv03a-mq",
                        "server": format!("127.0.0.1:{}", fake.port)}),
             &token,
@@ -1204,14 +1204,14 @@ async fn mv03a_mqtt_bridge_forwards_without_looping_back() {
     // The restart keeps the changed password. Use it.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["must_change_password"], json!(false));
     let token = body["token"].as_str().expect("login token").to_string();
-    let (status, _) = server.get_auth("/api/v5/connectors/mv03a-mq", &token).await;
+    let (status, _) = server.get_auth("/api/v1/connectors/mv03a-mq", &token).await;
     assert_eq!(status, 200, "stored connector survives the restart");
     let fake = Mv03aMqttFake::start_on(restart_port).await;
     mv02b_publish(&server, &token, "mv03a/bridge", "{\"v\":7}").await;
@@ -1239,13 +1239,13 @@ async fn mv03a_mqtt_bridge_tenant_gate_keeps_connector_forward_in_default_tenant
 
     // A second namespace owns the refused tenant below.
     let (status, _) = server
-        .post_auth("/api/v5/mt/ns/mv03a-tenant", json!({}), &token)
+        .post_auth("/api/v1/mt/ns/mv03a-tenant", json!({}), &token)
         .await;
     assert_eq!(status, 204);
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "mqtt", "name": "mv03a-ten-mq", "server": broker}),
             &token,
         )
@@ -1253,7 +1253,7 @@ async fn mv03a_mqtt_bridge_tenant_gate_keeps_connector_forward_in_default_tenant
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "mqtt", "name": "mv03a-ten-mq-act",
                        "connector": "mv03a-ten-mq",
                        "parameters": {"topic": "remote/${topic}"}}),
@@ -1265,7 +1265,7 @@ async fn mv03a_mqtt_bridge_tenant_gate_keeps_connector_forward_in_default_tenant
     // bridge action: the path carries no tenant label.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03a-ten-mq-rule", "name": "mv03a-ten-mq-rule",
                        "sql": "SELECT * FROM \"mv03a/ten\"", "tenant": "mv03a-tenant",
                        "actions": ["mv03a-ten-mq-act"]}),
@@ -1279,7 +1279,7 @@ async fn mv03a_mqtt_bridge_tenant_gate_keeps_connector_forward_in_default_tenant
     );
     // Nothing is stored for the refused rule.
     let (status, _) = server
-        .get_auth("/api/v5/rules/mv03a-ten-mq-rule", &token)
+        .get_auth("/api/v1/rules/mv03a-ten-mq-rule", &token)
         .await;
     assert_eq!(status, 404, "refused rule stores nothing");
 
@@ -1287,7 +1287,7 @@ async fn mv03a_mqtt_bridge_tenant_gate_keeps_connector_forward_in_default_tenant
     // publish delivers through the broker to the fake.
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03a-ten-mq-rule", "name": "mv03a-ten-mq-rule",
                        "sql": "SELECT * FROM \"mv03a/ten\"",
                        "actions": ["mv03a-ten-mq-act"]}),
@@ -1305,7 +1305,7 @@ async fn mv03a_mqtt_bridge_tenant_gate_keeps_connector_forward_in_default_tenant
     // old rule: the next publish still reaches the remote.
     let (status, body) = server
         .put_auth(
-            "/api/v5/rules/mv03a-ten-mq-rule",
+            "/api/v1/rules/mv03a-ten-mq-rule",
             json!({"id": "mv03a-ten-mq-rule", "name": "mv03a-ten-mq-rule",
                        "sql": "SELECT * FROM \"mv03a/ten\"", "tenant": "mv03a-tenant",
                        "actions": ["mv03a-ten-mq-act"]}),
@@ -1314,7 +1314,7 @@ async fn mv03a_mqtt_bridge_tenant_gate_keeps_connector_forward_in_default_tenant
         .await;
     assert_eq!(status, 400, "move outside default refuses: {body}");
     let (status, fetched) = server
-        .get_auth("/api/v5/rules/mv03a-ten-mq-rule", &token)
+        .get_auth("/api/v1/rules/mv03a-ten-mq-rule", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(fetched["tenant"], json!("default"));
@@ -1610,7 +1610,7 @@ async fn dr01_rabbitmq_default_exchange_delivers_through_the_broker() {
     let endpoint = format!("amqp://u:p@127.0.0.1:{}/%2f", fake.port);
     let (status, _) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "dr01-rb", "kind": "rabbitmq",
                        "config": {"endpoint": endpoint, "exchange": "",
                                   "routing_key_template": "dr01queue.${topic}",
@@ -1621,7 +1621,7 @@ async fn dr01_rabbitmq_default_exchange_delivers_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({"name": "dr01-rb-rule", "topic_filter": "dr01/rabbit",
                        "actions": [{"type": "forwardconnector",
                                     "connector_id": "dr01-rb"}]}),

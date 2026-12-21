@@ -2949,7 +2949,7 @@ mod tests {
             "tm09/base",
         );
 
-        let (status, body) = server.request("GET", "/api/v5/clients", Some(&admin)).await;
+        let (status, body) = server.request("GET", "/api/v1/clients", Some(&admin)).await;
         assert_eq!(status, 200);
         let data = body["data"].as_array().expect("client list has data");
         let mut dups: Vec<&str> = Vec::new();
@@ -2978,7 +2978,7 @@ mod tests {
             let (status, body) = server
                 .request(
                     "GET",
-                    &format!("/api/v5/clients?tenant={tenant}"),
+                    &format!("/api/v1/clients?tenant={tenant}"),
                     Some(&admin),
                 )
                 .await;
@@ -2994,7 +2994,7 @@ mod tests {
             );
         }
         let (status, body) = server
-            .request("GET", "/api/v5/clients?tenant=tm09-ghost", Some(&admin))
+            .request("GET", "/api/v1/clients?tenant=tm09-ghost", Some(&admin))
             .await;
         assert_eq!(status, 200);
         assert_eq!(body["data"], serde_json::json!([]));
@@ -3004,7 +3004,7 @@ mod tests {
         let (status, body) = server
             .request(
                 "GET",
-                "/api/v5/clients?clientid=tm09-dup&tenant=tm09-a",
+                "/api/v1/clients?clientid=tm09-dup&tenant=tm09-a",
                 Some(&admin),
             )
             .await;
@@ -3027,7 +3027,7 @@ mod tests {
         let (status, body) = server
             .request(
                 "GET",
-                "/api/v5/clients/tm09-dup?tenant=tm09-a",
+                "/api/v1/clients/tm09-dup?tenant=tm09-a",
                 Some(&admin),
             )
             .await;
@@ -3036,7 +3036,7 @@ mod tests {
         let (status, body) = server
             .request(
                 "GET",
-                "/api/v5/clients/tm09-dup?tenant=tm09-b",
+                "/api/v1/clients/tm09-dup?tenant=tm09-b",
                 Some(&admin),
             )
             .await;
@@ -3045,14 +3045,14 @@ mod tests {
 
         // No default-tenant namesake exists, so the bare read misses.
         let (status, body) = server
-            .request("GET", "/api/v5/clients/tm09-dup", Some(&admin))
+            .request("GET", "/api/v1/clients/tm09-dup", Some(&admin))
             .await;
         assert_eq!(status, 404);
         assert_eq!(body["code"], serde_json::json!("CLIENTID_NOT_FOUND"));
         let (status, body) = server
             .request(
                 "GET",
-                "/api/v5/clients/tm09-dup?tenant=tm09-ghost",
+                "/api/v1/clients/tm09-dup?tenant=tm09-ghost",
                 Some(&admin),
             )
             .await;
@@ -3063,7 +3063,7 @@ mod tests {
         let (status, body) = server
             .request(
                 "GET",
-                "/api/v5/clients/tm09-dup/subscriptions?tenant=tm09-a",
+                "/api/v1/clients/tm09-dup/subscriptions?tenant=tm09-a",
                 Some(&admin),
             )
             .await;
@@ -3076,7 +3076,7 @@ mod tests {
         let (status, body) = server
             .request(
                 "GET",
-                "/api/v5/clients/tm09-dup/subscriptions?tenant=tm09-b",
+                "/api/v1/clients/tm09-dup/subscriptions?tenant=tm09-b",
                 Some(&admin),
             )
             .await;
@@ -3087,7 +3087,7 @@ mod tests {
         let (status, _) = server
             .request(
                 "GET",
-                "/api/v5/clients/tm09-dup/subscriptions",
+                "/api/v1/clients/tm09-dup/subscriptions",
                 Some(&admin),
             )
             .await;
@@ -3104,7 +3104,7 @@ mod tests {
         tm09_seed(&state, "tm09-a", "tm09-lone", 7261, "tm09/lone");
 
         let (status, body) = server
-            .request("GET", "/api/v5/clients/tm09-lone", Some(&admin))
+            .request("GET", "/api/v1/clients/tm09-lone", Some(&admin))
             .await;
         assert_eq!(status, 200);
         assert_eq!(body["clientid"], serde_json::json!("tm09-lone"));
@@ -3113,7 +3113,7 @@ mod tests {
         let (status, body) = server
             .request(
                 "GET",
-                "/api/v5/clients/tm09-lone/subscriptions",
+                "/api/v1/clients/tm09-lone/subscriptions",
                 Some(&admin),
             )
             .await;
@@ -3124,7 +3124,7 @@ mod tests {
 
         tm09_seed(&state, "tm09-b", "tm09-lone", 7262, "tm09/lone-b");
         let (status, body) = server
-            .request("GET", "/api/v5/clients/tm09-lone", Some(&admin))
+            .request("GET", "/api/v1/clients/tm09-lone", Some(&admin))
             .await;
         assert_eq!(status, 404);
         assert_eq!(body["code"], serde_json::json!("CLIENTID_NOT_FOUND"));
@@ -3141,7 +3141,7 @@ mod tests {
         tm09_seed(&state, "tm09-b", "tm09-sub-b", 7232, "tm09/b");
 
         let (status, body) = server
-            .request("GET", "/api/v5/subscriptions", Some(&admin))
+            .request("GET", "/api/v1/subscriptions", Some(&admin))
             .await;
         assert_eq!(status, 200);
         let rows = body.as_array().expect("subscription list is an array");
@@ -3155,14 +3155,14 @@ mod tests {
         }
 
         let (status, body) = server
-            .request("GET", "/api/v5/subscriptions?tenant=tm09-a", Some(&admin))
+            .request("GET", "/api/v1/subscriptions?tenant=tm09-a", Some(&admin))
             .await;
         assert_eq!(status, 200);
         let rows = body.as_array().expect("subscription list is an array");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["clientid"], serde_json::json!("tm09-sub-a"));
         let (status, body) = server
-            .request("GET", "/api/v5/subscriptions?tenant=tm09-b", Some(&admin))
+            .request("GET", "/api/v1/subscriptions?tenant=tm09-b", Some(&admin))
             .await;
         assert_eq!(status, 200);
         let rows = body.as_array().expect("subscription list is an array");
@@ -3171,7 +3171,7 @@ mod tests {
         let (status, body) = server
             .request(
                 "GET",
-                "/api/v5/subscriptions?tenant=tm09-ghost",
+                "/api/v1/subscriptions?tenant=tm09-ghost",
                 Some(&admin),
             )
             .await;
@@ -3195,7 +3195,7 @@ mod tests {
         );
         state.router.record_topic("tm09/known");
 
-        let (status, body) = server.request("GET", "/api/v5/clients", Some(&admin)).await;
+        let (status, body) = server.request("GET", "/api/v1/clients", Some(&admin)).await;
         assert_eq!(status, 200);
         let data = body["data"].as_array().expect("client list has data");
         assert_eq!(data.len(), 1);
@@ -3204,20 +3204,20 @@ mod tests {
         assert!(data[0].get("node").is_some());
 
         let (status, body) = server
-            .request("GET", "/api/v5/clients/tm09-base", Some(&admin))
+            .request("GET", "/api/v1/clients/tm09-base", Some(&admin))
             .await;
         assert_eq!(status, 200);
         assert_eq!(body["mountpoint"], serde_json::json!("default"));
 
         let (status, body) = server
-            .request("GET", "/api/v5/subscriptions", Some(&admin))
+            .request("GET", "/api/v1/subscriptions", Some(&admin))
             .await;
         assert_eq!(status, 200);
         let rows = body.as_array().expect("subscription list is an array");
         assert_eq!(rows.len(), 1);
         assert!(rows[0].get("tenant").is_none());
 
-        let (status, body) = server.request("GET", "/api/v5/topics", Some(&admin)).await;
+        let (status, body) = server.request("GET", "/api/v1/topics", Some(&admin)).await;
         assert_eq!(status, 200);
         let topics: Vec<&str> = body["data"]
             .as_array()
@@ -3228,7 +3228,7 @@ mod tests {
         assert!(topics.contains(&"tm09/known"));
 
         let (status, body) = server
-            .request("GET", "/api/v5/sessions_count", Some(&admin))
+            .request("GET", "/api/v1/sessions_count", Some(&admin))
             .await;
         assert_eq!(status, 200);
         assert_eq!(body, serde_json::json!("1"));
@@ -3244,12 +3244,12 @@ mod tests {
         tm09_seed(&state, "tm09-a", "tm09-dup", 7251, "tm09/check");
 
         let paths = [
-            "/api/v5/clients",
-            "/api/v5/clients?tenant=tm09-a",
-            "/api/v5/clients/tm09-dup?tenant=tm09-a",
-            "/api/v5/clients/tm09-dup/subscriptions?tenant=tm09-a",
-            "/api/v5/subscriptions",
-            "/api/v5/subscriptions?tenant=tm09-a",
+            "/api/v1/clients",
+            "/api/v1/clients?tenant=tm09-a",
+            "/api/v1/clients/tm09-dup?tenant=tm09-a",
+            "/api/v1/clients/tm09-dup/subscriptions?tenant=tm09-a",
+            "/api/v1/subscriptions",
+            "/api/v1/subscriptions?tenant=tm09-a",
         ];
         for path in paths {
             let (status, body) = server.request("GET", path, None).await;
@@ -3263,12 +3263,12 @@ mod tests {
 
         // A viewer never kicks; an admin kick of an unknown id misses.
         let (status, body) = server
-            .request("DELETE", "/api/v5/clients/tm09-ghost", Some(&viewer))
+            .request("DELETE", "/api/v1/clients/tm09-ghost", Some(&viewer))
             .await;
         assert_eq!(status, 403);
         assert_eq!(body["code"], serde_json::json!("FORBIDDEN"));
         let (status, _) = server
-            .request("DELETE", "/api/v5/clients/tm09-ghost", Some(&admin))
+            .request("DELETE", "/api/v1/clients/tm09-ghost", Some(&admin))
             .await;
         assert_eq!(status, 404);
     }

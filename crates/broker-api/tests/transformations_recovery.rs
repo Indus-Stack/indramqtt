@@ -198,7 +198,7 @@ async fn test_get_message_transformations_recovers_poisoned_lock() {
     assert!(poison_result.is_err(), "the poison thread must panic");
 
     let resp = client
-        .get(format!("{base}/api/v5/message_transformations"))
+        .get(format!("{base}/api/v1/message_transformations"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -229,7 +229,7 @@ async fn test_post_message_transformations_recovers_poisoned_lock() {
 
     let t1 = sample_transformation("post_t1");
     let resp = client
-        .post(format!("{base}/api/v5/message_transformations"))
+        .post(format!("{base}/api/v1/message_transformations"))
         .bearer_auth(&admin_secret)
         .json(&t1)
         .send()
@@ -264,7 +264,7 @@ async fn test_put_message_transformations_array_recovers_poisoned_lock() {
         sample_transformation("array_t2")
     ]);
     let resp = client
-        .put(format!("{base}/api/v5/message_transformations"))
+        .put(format!("{base}/api/v1/message_transformations"))
         .bearer_auth(&admin_secret)
         .json(&array_body)
         .send()
@@ -299,7 +299,7 @@ async fn test_put_message_transformations_object_recovers_poisoned_lock() {
     let mut update_body = sample_transformation("obj_t1");
     update_body["topics"] = json!(["sensors/updated/#"]);
     let resp = client
-        .put(format!("{base}/api/v5/message_transformations"))
+        .put(format!("{base}/api/v1/message_transformations"))
         .bearer_auth(&admin_secret)
         .json(&update_body)
         .send()
@@ -333,7 +333,7 @@ async fn test_get_single_transformation_recovers_poisoned_lock() {
 
     let resp = client
         .get(format!(
-            "{base}/api/v5/message_transformations/transformation/single_t1"
+            "{base}/api/v1/message_transformations/transformation/single_t1"
         ))
         .bearer_auth(&admin_secret)
         .send()
@@ -372,7 +372,7 @@ async fn test_reorder_validates_chain_names_recovers_poisoned_lock() {
         "order": ["reorder_b", "reorder_a"]
     });
     let resp = client
-        .post(format!("{base}/api/v5/message_transformations/reorder"))
+        .post(format!("{base}/api/v1/message_transformations/reorder"))
         .bearer_auth(&admin_secret)
         .json(&reorder_body)
         .send()
@@ -409,7 +409,7 @@ async fn test_reorder_stores_reordered_chain_recovers_poisoned_lock() {
         "order": ["store_b", "store_a"]
     });
     let resp = client
-        .post(format!("{base}/api/v5/message_transformations/reorder"))
+        .post(format!("{base}/api/v1/message_transformations/reorder"))
         .bearer_auth(&admin_secret)
         .json(&reorder_body)
         .send()
@@ -418,7 +418,7 @@ async fn test_reorder_stores_reordered_chain_recovers_poisoned_lock() {
     assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
 
     let list_resp = client
-        .get(format!("{base}/api/v5/message_transformations"))
+        .get(format!("{base}/api/v1/message_transformations"))
         .bearer_auth(&admin_secret)
         .send()
         .await
@@ -456,7 +456,7 @@ async fn test_set_transformation_enabled_recovers_poisoned_lock() {
 
     let resp = client
         .post(format!(
-            "{base}/api/v5/message_transformations/transformation/enable_t1/enable/false"
+            "{base}/api/v1/message_transformations/transformation/enable_t1/enable/false"
         ))
         .bearer_auth(&admin_secret)
         .send()
@@ -493,7 +493,7 @@ async fn test_delete_transformation_recovers_poisoned_lock() {
 
     let resp = client
         .delete(format!(
-            "{base}/api/v5/message_transformations/transformation/delete_t1"
+            "{base}/api/v1/message_transformations/transformation/delete_t1"
         ))
         .bearer_auth(&admin_secret)
         .send()
@@ -626,7 +626,7 @@ async fn test_put_transformation_exports_chain_recovers_poisoned_lock() {
 
     let update_body = sample_transformation("export_t1");
     let resp = client
-        .put(format!("{base}/api/v5/message_transformations"))
+        .put(format!("{base}/api/v1/message_transformations"))
         .bearer_auth(&admin_secret)
         .json(&update_body)
         .send()
@@ -663,7 +663,7 @@ async fn test_put_transformation_persists_recovers_poisoned_registry_lock() {
 
     let update_body = sample_transformation("reg_t1");
     let resp = client
-        .put(format!("{base}/api/v5/message_transformations"))
+        .put(format!("{base}/api/v1/message_transformations"))
         .bearer_auth(&admin_secret)
         .json(&update_body)
         .send()
@@ -694,7 +694,7 @@ async fn test_put_transformation_persists_recovers_poisoned_save_lock() {
 
     let update_body = sample_transformation("save_t1");
     let resp = client
-        .put(format!("{base}/api/v5/message_transformations"))
+        .put(format!("{base}/api/v1/message_transformations"))
         .bearer_auth(&admin_secret)
         .json(&update_body)
         .send()

@@ -37,7 +37,7 @@ async fn start_server() -> (String, ApiState) {
 /// Change the default password first, then log in with the new password.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -47,7 +47,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -56,7 +56,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -74,7 +74,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
 /// Send the username and password to the login route.
 async fn login_user(client: &reqwest::Client, base_url: &str, name: &str, pass: &str) -> String {
     let res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": name, "password": pass}))
         .send()
         .await
@@ -111,7 +111,7 @@ async fn tr_025_logout_revokes_token_for_every_role() {
 
     for token in [&admin_token, &viewer_token] {
         let out_res = client
-            .post(format!("{base_url}/api/v5/logout"))
+            .post(format!("{base_url}/api/v1/logout"))
             .bearer_auth(token)
             .json(&json!({}))
             .send()
@@ -122,7 +122,7 @@ async fn tr_025_logout_revokes_token_for_every_role() {
 
     for token in [&admin_token, &viewer_token] {
         let reuse_res = client
-            .post(format!("{base_url}/api/v5/logout"))
+            .post(format!("{base_url}/api/v1/logout"))
             .bearer_auth(token)
             .json(&json!({}))
             .send()
@@ -150,7 +150,7 @@ async fn tr_025_token_issued_after_role_change_verifies() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "username": "tr025-role",
@@ -164,7 +164,7 @@ async fn tr_025_token_issued_after_role_change_verifies() {
     assert_eq!(create_res.status(), StatusCode::OK);
 
     let demote_res = client
-        .put(format!("{base_url}/api/v5/users/tr025-role"))
+        .put(format!("{base_url}/api/v1/users/tr025-role"))
         .bearer_auth(&admin_token)
         .json(&json!({"role": "viewer", "scopes": "unset"}))
         .send()
@@ -178,7 +178,7 @@ async fn tr_025_token_issued_after_role_change_verifies() {
 
     let token = login_user(&client, &base_url, "tr025-role", "Role-pass-1").await;
     let me_res = client
-        .get(format!("{base_url}/api/v5/current_user"))
+        .get(format!("{base_url}/api/v1/current_user"))
         .bearer_auth(&token)
         .send()
         .await
@@ -225,7 +225,7 @@ async fn tr_025_viewer_denied_on_admin_enrolment_route() {
     let viewer_token = login_user(&client, &base_url, "tr025-mfa-viewer", "Viewer-pass-2").await;
 
     let denied_res = client
-        .post(format!("{base_url}/api/v5/users/tr025-mfa-target/mfa"))
+        .post(format!("{base_url}/api/v1/users/tr025-mfa-target/mfa"))
         .bearer_auth(&viewer_token)
         .json(&json!({"mechanism": "totp"}))
         .send()
@@ -236,7 +236,7 @@ async fn tr_025_viewer_denied_on_admin_enrolment_route() {
     assert_eq!(denied_body["code"], json!("FORBIDDEN"));
 
     let enrol_res = client
-        .post(format!("{base_url}/api/v5/users/tr025-mfa-target/mfa"))
+        .post(format!("{base_url}/api/v1/users/tr025-mfa-target/mfa"))
         .bearer_auth(&admin_token)
         .json(&json!({"mechanism": "totp"}))
         .send()
@@ -281,7 +281,7 @@ async fn tr_025_admin_updates_role_viewer_denied() {
     let viewer_token = login_user(&client, &base_url, "tr025-upd-viewer", "Viewer-pass-3").await;
 
     let update_res = client
-        .put(format!("{base_url}/api/v5/users/tr025-upd-target"))
+        .put(format!("{base_url}/api/v1/users/tr025-upd-target"))
         .bearer_auth(&admin_token)
         .json(&json!({"role": "administrator", "description": "promoted"}))
         .send()
@@ -294,7 +294,7 @@ async fn tr_025_admin_updates_role_viewer_denied() {
     assert_eq!(update_body["description"], json!("promoted"));
 
     let denied_res = client
-        .put(format!("{base_url}/api/v5/users/tr025-upd-target"))
+        .put(format!("{base_url}/api/v1/users/tr025-upd-target"))
         .bearer_auth(&viewer_token)
         .json(&json!({"role": "viewer", "description": "viewer try"}))
         .send()
@@ -352,7 +352,7 @@ async fn tr_025_admin_create_stores_role_and_duplicate_keeps_first() {
         ("tr025-u3", "User3-pass-1", "viewer", "third"),
     ] {
         let res = client
-            .post(format!("{base_url}/api/v5/users"))
+            .post(format!("{base_url}/api/v1/users"))
             .bearer_auth(&admin_token)
             .json(&json!({
                 "username": name,
@@ -367,7 +367,7 @@ async fn tr_025_admin_create_stores_role_and_duplicate_keeps_first() {
     }
 
     let dup_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "username": "tr025-u1",
@@ -381,7 +381,7 @@ async fn tr_025_admin_create_stores_role_and_duplicate_keeps_first() {
     assert_eq!(dup_res.status(), StatusCode::CONFLICT);
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/users"))
+        .get(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -423,7 +423,7 @@ async fn tr_025_admin_enrol_disable_round_trip() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "username": "tr025-cli-mfa",
@@ -444,7 +444,7 @@ async fn tr_025_admin_enrol_disable_round_trip() {
     );
 
     let enrol_res = client
-        .post(format!("{base_url}/api/v5/users/tr025-cli-mfa/mfa"))
+        .post(format!("{base_url}/api/v1/users/tr025-cli-mfa/mfa"))
         .bearer_auth(&admin_token)
         .json(&json!({"mechanism": "totp"}))
         .send()
@@ -459,7 +459,7 @@ async fn tr_025_admin_enrol_disable_round_trip() {
     assert!(pending.pending);
 
     let unknown_res = client
-        .post(format!("{base_url}/api/v5/users/tr025-no-such/mfa"))
+        .post(format!("{base_url}/api/v1/users/tr025-no-such/mfa"))
         .bearer_auth(&admin_token)
         .json(&json!({"mechanism": "totp"}))
         .send()
@@ -468,7 +468,7 @@ async fn tr_025_admin_enrol_disable_round_trip() {
     assert_eq!(unknown_res.status(), StatusCode::NOT_FOUND);
 
     let bad_res = client
-        .post(format!("{base_url}/api/v5/users/tr025-cli-mfa/mfa"))
+        .post(format!("{base_url}/api/v1/users/tr025-cli-mfa/mfa"))
         .bearer_auth(&admin_token)
         .json(&json!({"mechanism": "no-such-mechanism"}))
         .send()
@@ -477,7 +477,7 @@ async fn tr_025_admin_enrol_disable_round_trip() {
     assert_eq!(bad_res.status(), StatusCode::BAD_REQUEST);
 
     let disable_res = client
-        .delete(format!("{base_url}/api/v5/users/tr025-cli-mfa/mfa"))
+        .delete(format!("{base_url}/api/v1/users/tr025-cli-mfa/mfa"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -507,7 +507,7 @@ async fn tr_025_admin_password_change_rotates_credential() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "username": "tr025-pw",
@@ -521,7 +521,7 @@ async fn tr_025_admin_password_change_rotates_credential() {
     assert_eq!(create_res.status(), StatusCode::OK);
 
     let change_res = client
-        .put(format!("{base_url}/api/v5/users/tr025-pw/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/tr025-pw/change_pwd"))
         .bearer_auth(&admin_token)
         .json(&json!({"new_pwd": "New-pass-2"}))
         .send()
@@ -530,7 +530,7 @@ async fn tr_025_admin_password_change_rotates_credential() {
     assert_eq!(change_res.status(), StatusCode::NO_CONTENT);
 
     let old_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "tr025-pw", "password": "Old-pass-1"}))
         .send()
         .await
@@ -538,7 +538,7 @@ async fn tr_025_admin_password_change_rotates_credential() {
     assert_eq!(old_res.status(), StatusCode::UNAUTHORIZED);
 
     let new_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "tr025-pw", "password": "New-pass-2"}))
         .send()
         .await
@@ -571,7 +571,7 @@ async fn tr_025_admin_disable_clears_enrolment() {
         )
         .expect("create disable probe");
     let enrol_res = client
-        .post(format!("{base_url}/api/v5/users/tr025-disable/mfa"))
+        .post(format!("{base_url}/api/v1/users/tr025-disable/mfa"))
         .bearer_auth(&admin_token)
         .json(&json!({"mechanism": "totp"}))
         .send()
@@ -580,7 +580,7 @@ async fn tr_025_admin_disable_clears_enrolment() {
     assert_eq!(enrol_res.status(), StatusCode::NO_CONTENT);
 
     let disable_res = client
-        .delete(format!("{base_url}/api/v5/users/tr025-disable/mfa"))
+        .delete(format!("{base_url}/api/v1/users/tr025-disable/mfa"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -619,7 +619,7 @@ async fn tr_025_disable_without_enrolment_stays_success() {
         .expect("create fresh probe");
 
     let disable_res = client
-        .delete(format!("{base_url}/api/v5/users/tr025-fresh/mfa"))
+        .delete(format!("{base_url}/api/v1/users/tr025-fresh/mfa"))
         .bearer_auth(&admin_token)
         .send()
         .await

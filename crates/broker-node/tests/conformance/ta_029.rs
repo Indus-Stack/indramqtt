@@ -28,7 +28,7 @@ async fn ta_029_kickout_client_disconnects_socket() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = tokio::time::timeout(
         STEP,
-        http.delete(format!("{base}/api/v5/clients/ta29-cli-kick"))
+        http.delete(format!("{base}/api/v1/clients/ta29-cli-kick"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -45,7 +45,7 @@ async fn ta_029_kickout_client_disconnects_socket() {
 
     let not_found_res = tokio::time::timeout(
         STEP,
-        http.delete(format!("{base}/api/v5/clients/ta29-nonexistent-client"))
+        http.delete(format!("{base}/api/v1/clients/ta29-nonexistent-client"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -73,7 +73,7 @@ async fn ta_029_pubsub_api_subscribe_publish_unsubscribe() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let sub_res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/clients/ta29-cli-pubsub/subscribe"))
+        http.post(format!("{base}/api/v1/clients/ta29-cli-pubsub/subscribe"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
                 "topic": "ta29/topic/pubsub",
@@ -88,7 +88,7 @@ async fn ta_029_pubsub_api_subscribe_publish_unsubscribe() {
 
     let pub_res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/publish"))
+        http.post(format!("{base}/api/v1/publish"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
                 "topic": "ta29/topic/pubsub",
@@ -113,7 +113,7 @@ async fn ta_029_pubsub_api_subscribe_publish_unsubscribe() {
 
     let unsub_res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/clients/ta29-cli-pubsub/unsubscribe"))
+        http.post(format!("{base}/api/v1/clients/ta29-cli-pubsub/unsubscribe"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
                 "topic": "ta29/topic/pubsub"
@@ -150,7 +150,7 @@ async fn ta_029_kickout_clients_bulk_disconnects_sockets() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/clients/kickout/bulk"))
+        http.post(format!("{base}/api/v1/clients/kickout/bulk"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!(["ta29-bulk-k1", "ta29-bulk-k2"]))
             .send(),
@@ -186,7 +186,7 @@ async fn ta_029_list_client_subscriptions_live_client() {
     let missing_res = tokio::time::timeout(
         STEP,
         http.get(format!(
-            "{base}/api/v5/clients/ta29-cli-listsub/subscriptions"
+            "{base}/api/v1/clients/ta29-cli-listsub/subscriptions"
         ))
         .bearer_auth(API_KEY)
         .send(),
@@ -205,7 +205,7 @@ async fn ta_029_list_client_subscriptions_live_client() {
     let empty_res = tokio::time::timeout(
         STEP,
         http.get(format!(
-            "{base}/api/v5/clients/ta29-cli-listsub/subscriptions"
+            "{base}/api/v1/clients/ta29-cli-listsub/subscriptions"
         ))
         .bearer_auth(API_KEY)
         .send(),
@@ -228,7 +228,7 @@ async fn ta_029_list_client_subscriptions_live_client() {
     let list_res = tokio::time::timeout(
         STEP,
         http.get(format!(
-            "{base}/api/v5/clients/ta29-cli-listsub/subscriptions"
+            "{base}/api/v1/clients/ta29-cli-listsub/subscriptions"
         ))
         .bearer_auth(API_KEY)
         .send(),
@@ -271,7 +271,7 @@ async fn ta_029_persist_list_subs_across_disconnect() {
     let list_res = tokio::time::timeout(
         STEP,
         http.get(format!(
-            "{base}/api/v5/clients/ta29-cli-persist/subscriptions"
+            "{base}/api/v1/clients/ta29-cli-persist/subscriptions"
         ))
         .bearer_auth(API_KEY)
         .send(),
@@ -306,7 +306,7 @@ async fn ta_029_set_client_props_keepalive_live_client() {
     let not_found_res = tokio::time::timeout(
         STEP,
         http.put(format!(
-            "{base}/api/v5/clients/ta29-missing-props/keepalive"
+            "{base}/api/v1/clients/ta29-missing-props/keepalive"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({"interval": 3600}))
@@ -325,7 +325,7 @@ async fn ta_029_set_client_props_keepalive_live_client() {
 
     let bad_res = tokio::time::timeout(
         STEP,
-        http.put(format!("{base}/api/v5/clients/ta29-cli-props/keepalive"))
+        http.put(format!("{base}/api/v1/clients/ta29-cli-props/keepalive"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({"interval": "not_a_number"}))
             .send(),
@@ -337,7 +337,7 @@ async fn ta_029_set_client_props_keepalive_live_client() {
 
     let ok_res = tokio::time::timeout(
         STEP,
-        http.put(format!("{base}/api/v5/clients/ta29-cli-props/keepalive"))
+        http.put(format!("{base}/api/v1/clients/ta29-cli-props/keepalive"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({"interval": 3600}))
             .send(),
@@ -372,7 +372,7 @@ async fn ta_029_bulk_subscribe_installs_multiple_subscriptions() {
     let bulk_res = tokio::time::timeout(
         STEP,
         http.post(format!(
-            "{base}/api/v5/clients/ta29-cli-bulksub/subscribe/bulk"
+            "{base}/api/v1/clients/ta29-cli-bulksub/subscribe/bulk"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!([
@@ -390,7 +390,7 @@ async fn ta_029_bulk_subscribe_installs_multiple_subscriptions() {
 
     let pub_res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/publish"))
+        http.post(format!("{base}/api/v1/publish"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
                 "topic": "ta29/bulk/sub1",
@@ -431,7 +431,7 @@ async fn ta_029_keepalive_update_interval_on_live_client() {
 
     let not_found_res = tokio::time::timeout(
         STEP,
-        http.put(format!("{base}/api/v5/clients/ta29-cli-keep/keepalive"))
+        http.put(format!("{base}/api/v1/clients/ta29-cli-keep/keepalive"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({"interval": 11}))
             .send(),
@@ -449,7 +449,7 @@ async fn ta_029_keepalive_update_interval_on_live_client() {
 
     let ok_res = tokio::time::timeout(
         STEP,
-        http.put(format!("{base}/api/v5/clients/ta29-cli-keep/keepalive"))
+        http.put(format!("{base}/api/v1/clients/ta29-cli-keep/keepalive"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({"interval": 11}))
             .send(),
@@ -466,7 +466,7 @@ async fn ta_029_keepalive_update_interval_on_live_client() {
 
     let get_res = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients/ta29-cli-keep"))
+        http.get(format!("{base}/api/v1/clients/ta29-cli-keep"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -500,7 +500,7 @@ async fn ta_029_action_listeners_stop_start_restart() {
 
     let stop_res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/listeners/tcp:default/stop"))
+        http.post(format!("{base}/api/v1/listeners/tcp:default/stop"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -521,7 +521,7 @@ async fn ta_029_action_listeners_stop_start_restart() {
 
     let restart_res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/listeners/tcp:default/restart"))
+        http.post(format!("{base}/api/v1/listeners/tcp:default/restart"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -559,7 +559,7 @@ async fn ta_029_max_connection_default_and_limit_enforced() {
 
     let res = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/listeners/tcp:default"))
+        http.get(format!("{base}/api/v1/listeners/tcp:default"))
             .bearer_auth(API_KEY)
             .send(),
     )

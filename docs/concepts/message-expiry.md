@@ -37,7 +37,7 @@ flowchart TD
 - Offline queues drop expired messages before replay on reconnect.
 - Inflight windows drop expired messages before delivery.
 - Retained stores drop expired messages before serving new subscribers.
-- Each drop increments the `delivery.dropped.expired` counter exposed by `GET /api/v5/metrics`.
+- Each drop increments the `delivery.dropped.expired` counter exposed by `GET /api/v1/metrics`.
 - Remaining expiry is recomputed on replay so subscribers see a refreshed interval.
 
 > **Warning:** An expiry interval of `0` causes immediate message drop. Omit the property to prevent message expiry.
@@ -68,7 +68,7 @@ level = "warn"
 4. Wait more than 1 second.
 5. Reconnect the subscriber with the same client ID and clean session false.
 6. The subscriber must not receive `expired-payload`.
-7. Call `GET /api/v5/metrics` and confirm `delivery.dropped.expired` increased by one.
+7. Call `GET /api/v1/metrics` and confirm `delivery.dropped.expired` increased by one.
 
 
 ## Next steps

@@ -237,7 +237,7 @@ id = "docs-node-7"
 Action:
 
 ```text
-Read the node list with `GET /api/v5/nodes`.
+Read the node list with `GET /api/v1/nodes`.
 ```
 
 Captured output:
@@ -270,7 +270,7 @@ data_dir = "docs-data"
 Action:
 
 ```text
-Read the node list with `GET /api/v5/nodes` and check the directory.
+Read the node list with `GET /api/v1/nodes` and check the directory.
 ```
 
 Captured output:
@@ -488,7 +488,7 @@ key_file = "${TLS_DIR}/server-key.pem"
 Action:
 
 ```text
-Connect one TLS client with a username and a password, then read `GET /api/v5/listeners/ssl:default`.
+Connect one TLS client with a username and a password, then read `GET /api/v1/listeners/ssl:default`.
 ```
 
 Captured output:
@@ -522,7 +522,7 @@ key_file = "${TLS_DIR}/server-key.pem"
 Action:
 
 ```text
-Connect one TLS client to the configured bind, then read `GET /api/v5/listeners/ssl:default`.
+Connect one TLS client to the configured bind, then read `GET /api/v1/listeners/ssl:default`.
 ```
 
 Captured output:
@@ -590,7 +590,7 @@ key_file = "${TLS_DIR}/server-key.pem"
 Action:
 
 ```text
-Connect one TLS client with a username and a password, then read `GET /api/v5/listeners/ssl:default`.
+Connect one TLS client with a username and a password, then read `GET /api/v1/listeners/ssl:default`.
 ```
 
 Captured output:
@@ -621,7 +621,7 @@ native = true
 Action:
 
 ```text
-Connect one plaintext client and read `GET /api/v5/listeners/ssl:default`.
+Connect one plaintext client and read `GET /api/v1/listeners/ssl:default`.
 ```
 
 Captured output:
@@ -654,7 +654,7 @@ psk_enabled = true
 Action:
 
 ```text
-Read `GET /api/v5/listeners/ssl:default` and open one TCP connection to the bind.
+Read `GET /api/v1/listeners/ssl:default` and open one TCP connection to the bind.
 ```
 
 Captured output:
@@ -688,7 +688,7 @@ psk_keys_file = ""
 Action:
 
 ```text
-Read `GET /api/v5/listeners/ssl:default` and open one TCP connection to the bind.
+Read `GET /api/v1/listeners/ssl:default` and open one TCP connection to the bind.
 ```
 
 Captured output:
@@ -1153,7 +1153,7 @@ key_file = "${TLS_DIR}/server-key.pem"
 Action:
 
 ```text
-Run one secure WebSocket upgrade, then read `GET /api/v5/listeners/wss:default`.
+Run one secure WebSocket upgrade, then read `GET /api/v1/listeners/wss:default`.
 ```
 
 Captured output:
@@ -1187,7 +1187,7 @@ key_file = "${TLS_DIR}/server-key.pem"
 Action:
 
 ```text
-Run one secure WebSocket upgrade on the configured bind, then read `GET /api/v5/listeners/wss:default`.
+Run one secure WebSocket upgrade on the configured bind, then read `GET /api/v1/listeners/wss:default`.
 ```
 
 Captured output:
@@ -1540,7 +1540,7 @@ native = true
 Action:
 
 ```text
-Connect one plaintext client and read `GET /api/v5/listeners/wss:default`.
+Connect one plaintext client and read `GET /api/v1/listeners/wss:default`.
 ```
 
 Captured output:
@@ -3109,7 +3109,7 @@ monitor_sample_secs = 1
 Action:
 
 ```text
-Wait two seconds and read `GET /api/v5/monitor`.
+Wait two seconds and read `GET /api/v1/monitor`.
 ```
 
 Captured output:
@@ -3690,7 +3690,7 @@ Shape the metrics exposition.
 
 ### `prometheus.enable_basic_auth`
 
-`prometheus.enable_basic_auth` sets the scrape auth flag. The broker stores the flag and shows it in `GET /api/v5/prometheus`. It does not change scrape auth.
+`prometheus.enable_basic_auth` sets the scrape auth flag. The broker stores the flag and shows it in `GET /api/v1/prometheus`. It does not change scrape auth.
 
 The default is true.
 
@@ -3707,7 +3707,7 @@ enable_basic_auth = false
 Action:
 
 ```text
-Start the broker with the flag off and read `GET /api/v5/prometheus`.
+Start the broker with the flag off and read `GET /api/v1/prometheus`.
 ```
 
 Captured output:
@@ -3723,7 +3723,7 @@ Notes:
 
 ### `prometheus.latency_buckets`
 
-`prometheus.latency_buckets` sets the latency bucket list text. The broker stores the text and shows it in `GET /api/v5/prometheus`. No histogram reads it.
+`prometheus.latency_buckets` sets the latency bucket list text. The broker stores the text and shows it in `GET /api/v1/prometheus`. No histogram reads it.
 
 The default is `10ms, 100ms, 1s, 5s, 30s`.
 
@@ -3740,7 +3740,7 @@ latency_buckets = "5ms, 50ms"
 Action:
 
 ```text
-Start the broker with a custom bucket list and read `GET /api/v5/prometheus`.
+Start the broker with a custom bucket list and read `GET /api/v1/prometheus`.
 ```
 
 Captured output:
@@ -3756,7 +3756,7 @@ Notes:
 
 ### `prometheus.push_gateway.enable`
 
-`prometheus.push_gateway.enable` sets the push intent flag. The broker stores the flag and shows it in `GET /api/v5/prometheus`. It runs no push client.
+`prometheus.push_gateway.enable` sets the push intent flag. The broker stores the flag and shows it in `GET /api/v1/prometheus`. It runs no push client.
 
 The default is false.
 
@@ -3773,7 +3773,7 @@ enable = false
 Action:
 
 ```text
-Start the broker with push gateway disabled and read `GET /api/v5/prometheus`.
+Start the broker with push gateway disabled and read `GET /api/v1/prometheus`.
 ```
 
 Captured output:
@@ -3789,7 +3789,7 @@ Notes:
 
 ### `prometheus.push_gateway.url`
 
-`prometheus.push_gateway.url` sets the push target URL text. The broker stores the text and shows it in `GET /api/v5/prometheus`. It runs no push client.
+`prometheus.push_gateway.url` sets the push target URL text. The broker stores the text and shows it in `GET /api/v1/prometheus`. It runs no push client.
 
 The default is `http://127.0.0.1:9091`.
 
@@ -3806,7 +3806,7 @@ url = "http://127.0.0.1:9092"
 Action:
 
 ```text
-Start the broker with a custom push URL and read `GET /api/v5/prometheus`.
+Start the broker with a custom push URL and read `GET /api/v1/prometheus`.
 ```
 
 Captured output:
@@ -3822,7 +3822,7 @@ Notes:
 
 ### `prometheus.push_gateway.interval`
 
-`prometheus.push_gateway.interval` sets the push interval text. The broker stores the text and shows it in `GET /api/v5/prometheus`. It runs no push client.
+`prometheus.push_gateway.interval` sets the push interval text. The broker stores the text and shows it in `GET /api/v1/prometheus`. It runs no push client.
 
 The default is `15s`.
 
@@ -3839,7 +3839,7 @@ interval = "30s"
 Action:
 
 ```text
-Start the broker with a custom push interval and read `GET /api/v5/prometheus`.
+Start the broker with a custom push interval and read `GET /api/v1/prometheus`.
 ```
 
 Captured output:
@@ -3855,7 +3855,7 @@ Notes:
 
 ### `prometheus.push_gateway.job_name`
 
-`prometheus.push_gateway.job_name` sets the push job name template. The broker stores the template and shows it in `GET /api/v5/prometheus`. It runs no push client.
+`prometheus.push_gateway.job_name` sets the push job name template. The broker stores the template and shows it in `GET /api/v1/prometheus`. It runs no push client.
 
 The default is `${name}/instance/${name}~${host}`.
 
@@ -3872,7 +3872,7 @@ job_name = "docs-push-job"
 Action:
 
 ```text
-Start the broker with a custom job name and read `GET /api/v5/prometheus`.
+Start the broker with a custom job name and read `GET /api/v1/prometheus`.
 ```
 
 Captured output:
@@ -3888,7 +3888,7 @@ Notes:
 
 ### `prometheus.push_gateway.method`
 
-`prometheus.push_gateway.method` sets the push method. The broker stores the value and shows it in `GET /api/v5/prometheus`. It runs no push client.
+`prometheus.push_gateway.method` sets the push method. The broker stores the value and shows it in `GET /api/v1/prometheus`. It runs no push client.
 
 The value is `put` or `post`. The default is `put`.
 
@@ -3905,7 +3905,7 @@ method = "post"
 Action:
 
 ```text
-Start the broker with method post and read `GET /api/v5/prometheus`.
+Start the broker with method post and read `GET /api/v1/prometheus`.
 ```
 
 Captured output:
@@ -3921,7 +3921,7 @@ Notes:
 
 ### `prometheus.collectors.mnesia`
 
-`prometheus.collectors.mnesia` sets the store collector switch. The broker stores the value and shows it in `GET /api/v5/prometheus`. No sampler reads it.
+`prometheus.collectors.mnesia` sets the store collector switch. The broker stores the value and shows it in `GET /api/v1/prometheus`. No sampler reads it.
 
 The value is `enabled` or `disabled`. The default is `disabled`.
 
@@ -3938,7 +3938,7 @@ mnesia = "enabled"
 Action:
 
 ```text
-Start the broker with the collector on and read `GET /api/v5/prometheus`.
+Start the broker with the collector on and read `GET /api/v1/prometheus`.
 ```
 
 Captured output:
@@ -3954,7 +3954,7 @@ Notes:
 
 ### `prometheus.collectors.vm_dist`
 
-`prometheus.collectors.vm_dist` sets the distribution collector switch. The broker stores the value and shows it in `GET /api/v5/prometheus`. No sampler reads it.
+`prometheus.collectors.vm_dist` sets the distribution collector switch. The broker stores the value and shows it in `GET /api/v1/prometheus`. No sampler reads it.
 
 The value is `enabled` or `disabled`. The default is `disabled`.
 
@@ -3971,7 +3971,7 @@ vm_dist = "enabled"
 Action:
 
 ```text
-Start the broker with the collector on and read `GET /api/v5/prometheus`.
+Start the broker with the collector on and read `GET /api/v1/prometheus`.
 ```
 
 Captured output:
@@ -3987,7 +3987,7 @@ Notes:
 
 ### `prometheus.collectors.vm_memory`
 
-`prometheus.collectors.vm_memory` sets the memory collector switch. The broker stores the value and shows it in `GET /api/v5/prometheus`. No sampler reads it.
+`prometheus.collectors.vm_memory` sets the memory collector switch. The broker stores the value and shows it in `GET /api/v1/prometheus`. No sampler reads it.
 
 The value is `enabled` or `disabled`. The default is `disabled`.
 
@@ -4004,7 +4004,7 @@ vm_memory = "enabled"
 Action:
 
 ```text
-Start the broker with the collector on and read `GET /api/v5/prometheus`.
+Start the broker with the collector on and read `GET /api/v1/prometheus`.
 ```
 
 Captured output:
@@ -4020,7 +4020,7 @@ Notes:
 
 ### `prometheus.collectors.vm_msacc`
 
-`prometheus.collectors.vm_msacc` sets the microstate collector switch. The broker stores the value and shows it in `GET /api/v5/prometheus`. No sampler reads it.
+`prometheus.collectors.vm_msacc` sets the microstate collector switch. The broker stores the value and shows it in `GET /api/v1/prometheus`. No sampler reads it.
 
 The value is `enabled` or `disabled`. The default is `disabled`.
 
@@ -4037,7 +4037,7 @@ vm_msacc = "enabled"
 Action:
 
 ```text
-Start the broker with the collector on and read `GET /api/v5/prometheus`.
+Start the broker with the collector on and read `GET /api/v1/prometheus`.
 ```
 
 Captured output:
@@ -4053,7 +4053,7 @@ Notes:
 
 ### `prometheus.collectors.vm_statistics`
 
-`prometheus.collectors.vm_statistics` sets the statistics collector switch. The broker stores the value and shows it in `GET /api/v5/prometheus`. No sampler reads it.
+`prometheus.collectors.vm_statistics` sets the statistics collector switch. The broker stores the value and shows it in `GET /api/v1/prometheus`. No sampler reads it.
 
 The value is `enabled` or `disabled`. The default is `disabled`.
 
@@ -4070,7 +4070,7 @@ vm_statistics = "enabled"
 Action:
 
 ```text
-Start the broker with the collector on and read `GET /api/v5/prometheus`.
+Start the broker with the collector on and read `GET /api/v1/prometheus`.
 ```
 
 Captured output:
@@ -4086,7 +4086,7 @@ Notes:
 
 ### `prometheus.collectors.vm_system_info`
 
-`prometheus.collectors.vm_system_info` sets the system collector switch. The broker stores the value and shows it in `GET /api/v5/prometheus`. No sampler reads it.
+`prometheus.collectors.vm_system_info` sets the system collector switch. The broker stores the value and shows it in `GET /api/v1/prometheus`. No sampler reads it.
 
 The value is `enabled` or `disabled`. The default is `disabled`.
 
@@ -4103,7 +4103,7 @@ vm_system_info = "enabled"
 Action:
 
 ```text
-Start the broker with the collector on and read `GET /api/v5/prometheus`.
+Start the broker with the collector on and read `GET /api/v1/prometheus`.
 ```
 
 Captured output:

@@ -268,10 +268,10 @@ async fn df32_connack_session_present_zero_and_clients_api_reports_proto_ver_3()
     let (h, b) = recv(&mut s1).await;
     assert_eq!((h, b), (0x20, vec![0x00, 0x00]));
 
-    // 2. Management API /api/v5/clients reports proto_ver: 3 and proto_name: "MQIsdp".
+    // 2. Management API /api/v1/clients reports proto_ver: 3 and proto_name: "MQIsdp".
     let resp = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients/v31-persist-1"))
+        http.get(format!("{base}/api/v1/clients/v31-persist-1"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -329,7 +329,7 @@ async fn df32_suback_never_0x80_and_malformed_filter_closes_connection() {
 
     // Default deny with ignore; allow only `allowed/#` for subscribe and all for publisher.
     let r = http
-        .put(format!("{base}/api/v5/authorization/settings"))
+        .put(format!("{base}/api/v1/authorization/settings"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({ "no_match": "deny", "deny_action": "ignore" }))
         .send()
@@ -353,7 +353,7 @@ async fn df32_suback_never_0x80_and_malformed_filter_closes_connection() {
     ] {
         let resp = http
             .post(format!(
-                "{base}/api/v5/authorization/sources/built_in_database/rules"
+                "{base}/api/v1/authorization/sources/built_in_database/rules"
             ))
             .bearer_auth(API_KEY)
             .json(&rule)
@@ -419,7 +419,7 @@ async fn df32_suback_never_0x80_and_malformed_filter_closes_connection() {
 
     // With deny_action == disconnect, unauthorized v3.1 SUBSCRIBE disconnects instead of granting.
     let r = http
-        .put(format!("{base}/api/v5/authorization/settings"))
+        .put(format!("{base}/api/v1/authorization/settings"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({ "no_match": "deny", "deny_action": "disconnect" }))
         .send()

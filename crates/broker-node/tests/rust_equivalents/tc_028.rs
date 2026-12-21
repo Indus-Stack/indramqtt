@@ -98,7 +98,7 @@ async fn tc_028_auto_subscribe_respects_acl_denial() {
     let acl_resp = timeout(
         STEP,
         http.post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules/all"
+            "{base}/api/v1/authorization/sources/built_in_database/rules/all"
         ))
         .header("Authorization", &auth_header)
         .json(&json!({
@@ -116,7 +116,7 @@ async fn tc_028_auto_subscribe_respects_acl_denial() {
 
     let auto_resp = timeout(
         STEP,
-        http.put(format!("{base}/api/v5/mqtt/auto_subscribe"))
+        http.put(format!("{base}/api/v1/mqtt/auto_subscribe"))
             .header("Authorization", &auth_header)
             .json(&json!([
                 { "topic": "denied/${clientid}", "qos": MQTT_QOS1 },
@@ -138,7 +138,7 @@ async fn tc_028_auto_subscribe_respects_acl_denial() {
 
     let subs_resp = timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients/{client_id}/subscriptions"))
+        http.get(format!("{base}/api/v1/clients/{client_id}/subscriptions"))
             .header("Authorization", &auth_header)
             .send(),
     )
@@ -280,7 +280,7 @@ async fn tc_028_listener_bind_failure_exits_and_reports_running_bind() {
 
     let list_resp = timeout(
         STEP,
-        http.get(format!("{base}/api/v5/listeners"))
+        http.get(format!("{base}/api/v1/listeners"))
             .header("Authorization", &auth_header)
             .send(),
     )
@@ -309,7 +309,7 @@ async fn tc_028_listener_bind_failure_exits_and_reports_running_bind() {
     let invalid_bind = "256.256.256.256:1883";
     let put_resp = timeout(
         STEP,
-        http.put(format!("{base}/api/v5/listeners/tcp:default"))
+        http.put(format!("{base}/api/v1/listeners/tcp:default"))
             .header("Authorization", &auth_header)
             .json(&json!({
                 "type": "tcp",
@@ -340,7 +340,7 @@ async fn tc_028_listener_bind_failure_exits_and_reports_running_bind() {
 
     let after_resp = timeout(
         STEP,
-        http.get(format!("{base}/api/v5/listeners"))
+        http.get(format!("{base}/api/v1/listeners"))
             .header("Authorization", &auth_header)
             .send(),
     )
@@ -380,7 +380,7 @@ async fn tc_028_unlimited_listener_accepts_connections_past_prior_cap() {
 
     let update_resp = timeout(
         STEP,
-        http.put(format!("{base}/api/v5/listeners/tcp:default"))
+        http.put(format!("{base}/api/v1/listeners/tcp:default"))
             .header("Authorization", &auth_header)
             .json(&json!({ "max_connections": "infinity" }))
             .send(),
@@ -402,7 +402,7 @@ async fn tc_028_unlimited_listener_accepts_connections_past_prior_cap() {
 
     let restart_resp = timeout(
         STEP,
-        http.post(format!("{base}/api/v5/listeners/tcp:default/restart"))
+        http.post(format!("{base}/api/v1/listeners/tcp:default/restart"))
             .header("Authorization", &auth_header)
             .send(),
     )

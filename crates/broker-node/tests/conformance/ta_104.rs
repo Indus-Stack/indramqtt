@@ -9,7 +9,7 @@ async fn assert_no_packet(sock: &mut tokio::net::TcpStream, label: &str) {
 /// Replaces the built-in authorization catch-all rules through the v5 API.
 async fn set_catch_all_rules(api_port: u16, rules: serde_json::Value) {
     let url = format!(
-        "http://127.0.0.1:{api_port}/api/v5/authorization/sources/built_in_database/rules/all"
+        "http://127.0.0.1:{api_port}/api/v1/authorization/sources/built_in_database/rules/all"
     );
     let resp = reqwest::Client::new()
         .post(&url)

@@ -21,7 +21,7 @@ async fn rocketmq_pending_refuses_create_and_list() {
     let (status, body) = broker
         .api(
             Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "rocketmq", "name": "rmq-1", "servers": "1.2.3.4:9999",
                    "access_key": "k", "secret_key": "s"}),
         )
@@ -37,7 +37,7 @@ async fn rocketmq_pending_refuses_create_and_list() {
     let (status, body) = broker
         .api(
             Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "rocketmq", "name": "rmq-1-act",
                    "connector": "rmq-1",
                    "parameters": {"topic": "events"}}),
@@ -54,7 +54,7 @@ async fn rocketmq_pending_refuses_create_and_list() {
     let (status, body) = broker
         .api(
             Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "rmq-1", "kind": "rocketmq",
                    "config": {"endpoints": ["127.0.0.1:8081"],
                               "topic": "rocket-telemetry"}}),
@@ -71,7 +71,7 @@ async fn rocketmq_pending_refuses_create_and_list() {
 
     // Item 4: action_types list does not include rocketmq.
     let (status, body) = broker
-        .api(Method::GET, "/api/v5/action_types", json!(null))
+        .api(Method::GET, "/api/v1/action_types", json!(null))
         .await;
     assert_eq!(status, 200);
     let names: Vec<&str> = body

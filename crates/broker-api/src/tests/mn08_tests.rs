@@ -25,7 +25,7 @@ async fn mn08_v1_disk_log_directory_stays_inside_data_dir() {
     ] {
         let (status, body) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": id, "kind": "disk_log",
                        "config": {"directory": directory}}),
                 &token,
@@ -39,7 +39,7 @@ async fn mn08_v1_disk_log_directory_stays_inside_data_dir() {
             message.contains("inside the data directory"),
             "states the rule: {body}"
         );
-        let (status, list) = server.get_auth("/api/v1/connectors", &token).await;
+        let (status, list) = server.get_auth("/api/v1/direct/connectors", &token).await;
         assert_eq!(status, 200);
         assert!(
             !list
@@ -58,7 +58,7 @@ async fn mn08_v1_disk_log_directory_stays_inside_data_dir() {
     assert!(!dir.parent().unwrap_or(&dir).join("mn08-escape").exists());
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "mn08-keep", "kind": "disk_log",
                    "config": {"directory": "mn08-inside"}}),
             &token,
@@ -68,7 +68,7 @@ async fn mn08_v1_disk_log_directory_stays_inside_data_dir() {
     assert_eq!(created["kind"], json!("disk_log"));
     let (status, _) = server
         .post_auth(
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({"name": "mn08-rule", "topic_filter": "mn08/disk",
                    "actions": [{"type": "forwardconnector",
                                 "connector_id": "mn08-keep"}]}),
@@ -78,7 +78,7 @@ async fn mn08_v1_disk_log_directory_stays_inside_data_dir() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/publish",
+            "/api/v1/publish",
             json!({"topic": "mn08/disk", "payload": "{\"v\":1}", "qos": 0}),
             &token,
         )
@@ -99,14 +99,14 @@ async fn mn08_v1_disk_log_directory_stays_inside_data_dir() {
     assert!(found, "publish writes inside the data directory");
     let (status, body) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "mn08-keep", "kind": "disk_log",
                    "config": {"directory": outside_text}}),
             &token,
         )
         .await;
     assert_eq!(status, 400, "refused repeat fails: {body}");
-    let (status, list) = server.get_auth("/api/v1/connectors", &token).await;
+    let (status, list) = server.get_auth("/api/v1/direct/connectors", &token).await;
     assert_eq!(status, 200);
     assert!(
         list.as_array()
@@ -117,7 +117,7 @@ async fn mn08_v1_disk_log_directory_stays_inside_data_dir() {
     );
     let (status, _) = server
         .post_auth(
-            "/api/v5/publish",
+            "/api/v1/publish",
             json!({"topic": "mn08/disk", "payload": "{\"v\":2}", "qos": 0}),
             &token,
         )

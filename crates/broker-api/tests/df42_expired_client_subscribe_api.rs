@@ -54,7 +54,7 @@ async fn df42_expired_detached_subscribe_returns_404() {
     let body = json!({"topic": "df42/test", "qos": 1});
     let res = client()
         .await
-        .post(format!("{base}/api/v5/clients/{client_id}/subscribe"))
+        .post(format!("{base}/api/v1/clients/{client_id}/subscribe"))
         .bearer_auth(&token)
         .json(&body)
         .send()
@@ -65,7 +65,7 @@ async fn df42_expired_detached_subscribe_returns_404() {
     // Bare bulk subscribe against the same expired session is refused too.
     let res = client()
         .await
-        .post(format!("{base}/api/v5/clients/{client_id}/subscribe/bulk"))
+        .post(format!("{base}/api/v1/clients/{client_id}/subscribe/bulk"))
         .bearer_auth(&token)
         .json(&json!([{"topic": "df42/test", "qos": 1}]))
         .send()
@@ -76,7 +76,7 @@ async fn df42_expired_detached_subscribe_returns_404() {
     // Lookups exclude the session: no router routes were registered for it.
     let res = client()
         .await
-        .get(format!("{base}/api/v5/clients/{client_id}"))
+        .get(format!("{base}/api/v1/clients/{client_id}"))
         .bearer_auth(&token)
         .send()
         .await
@@ -84,7 +84,7 @@ async fn df42_expired_detached_subscribe_returns_404() {
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     let res = client()
         .await
-        .get(format!("{base}/api/v5/clients/{client_id}/subscriptions"))
+        .get(format!("{base}/api/v1/clients/{client_id}/subscriptions"))
         .bearer_auth(&token)
         .send()
         .await
@@ -115,7 +115,7 @@ async fn df42_expired_scoped_lookup_returns_404() {
     let res = client()
         .await
         .get(format!(
-            "{base}/api/v5/clients/{client_id}?tenant=df42-tenant"
+            "{base}/api/v1/clients/{client_id}?tenant=df42-tenant"
         ))
         .bearer_auth(&token)
         .send()
@@ -125,7 +125,7 @@ async fn df42_expired_scoped_lookup_returns_404() {
     let res = client()
         .await
         .get(format!(
-            "{base}/api/v5/clients/{client_id}/subscriptions?tenant=df42-tenant"
+            "{base}/api/v1/clients/{client_id}/subscriptions?tenant=df42-tenant"
         ))
         .bearer_auth(&token)
         .send()
@@ -136,7 +136,7 @@ async fn df42_expired_scoped_lookup_returns_404() {
     // The bare read still resolves the live default-tenant namesake.
     let res = client()
         .await
-        .get(format!("{base}/api/v5/clients/{client_id}"))
+        .get(format!("{base}/api/v1/clients/{client_id}"))
         .bearer_auth(&token)
         .send()
         .await

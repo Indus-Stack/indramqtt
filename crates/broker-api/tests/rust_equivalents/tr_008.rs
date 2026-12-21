@@ -30,7 +30,7 @@ async fn start_server() -> (String, ApiState) {
 /// Log in with the default administrator, clear the password flag, and return a bearer token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -40,7 +40,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -49,7 +49,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -88,7 +88,7 @@ async fn tr_008_admin_can_hold_all_4_new_scopes() {
     });
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&payload)
         .send()
@@ -117,7 +117,7 @@ async fn tr_008_admin_can_hold_all_4_new_scopes() {
     });
 
     let create_mfa_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&mfa_mixed_payload)
         .send()
@@ -147,7 +147,7 @@ async fn tr_008_default_admin_bootstrap_unset_scopes() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let res = client
-        .get(format!("{base_url}/api/v5/users"))
+        .get(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -179,7 +179,7 @@ async fn tr_008_default_admin_description_can_be_updated() {
         "description": "updated desc"
     });
     let put_res = client
-        .put(format!("{base_url}/api/v5/users/admin"))
+        .put(format!("{base_url}/api/v1/users/admin"))
         .bearer_auth(&admin_token)
         .json(&update_payload)
         .send()
@@ -225,7 +225,7 @@ async fn tr_008_default_admin_note_only_edit_full_list() {
         "scopes": full_list
     });
     let put_res = client
-        .put(format!("{base_url}/api/v5/users/admin"))
+        .put(format!("{base_url}/api/v1/users/admin"))
         .bearer_auth(&admin_token)
         .json(&put_payload)
         .send()

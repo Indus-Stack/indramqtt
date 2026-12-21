@@ -93,7 +93,7 @@ body = json.dumps({"name": "docs-bq-1", "type": "bigquery",
                                       "gcp_project_id": "p",
                                       "access_token": "test-attached-token"}}).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/connectors", data=body, method="POST",
+    f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 try:
     with urllib.request.urlopen(req, timeout=5) as res:
@@ -234,7 +234,7 @@ body = json.dumps({"id": "bigquery-1", "kind": "bigquery",
                               "max_backoff_ms": 2500,
                               "timeout_ms": 5000}}).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
+    f"http://127.0.0.1:{port}/api/v1/direct/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 try:
     with urllib.request.urlopen(req, timeout=5) as res:

@@ -1,4 +1,4 @@
-//! Tests for `GET` and `PUT` on `/api/v5/listeners/{id}` WebSocket options.
+//! Tests for `GET` and `PUT` on `/api/v1/listeners/{id}` WebSocket options.
 
 use std::sync::Arc;
 
@@ -42,7 +42,7 @@ async fn get_ws_and_wss_listeners_return_default_websocket_options() {
 
     for id in ["ws:default", "wss:default"] {
         let res = client
-            .get(format!("{base}/api/v5/listeners/{id}"))
+            .get(format!("{base}/api/v1/listeners/{id}"))
             .bearer_auth(&token)
             .send()
             .await
@@ -72,7 +72,7 @@ async fn put_ws_and_wss_listeners_update_and_validate_websocket_options() {
 
     for id in ["ws:default", "wss:default"] {
         let put_res = client
-            .put(format!("{base}/api/v5/listeners/{id}"))
+            .put(format!("{base}/api/v1/listeners/{id}"))
             .bearer_auth(&token)
             .json(&json!({
                 "websocket": {
@@ -89,7 +89,7 @@ async fn put_ws_and_wss_listeners_update_and_validate_websocket_options() {
         assert_eq!(put_res.status(), StatusCode::OK, "PUT {id} returns 200");
 
         let get_res = client
-            .get(format!("{base}/api/v5/listeners/{id}"))
+            .get(format!("{base}/api/v1/listeners/{id}"))
             .bearer_auth(&token)
             .send()
             .await
@@ -113,7 +113,7 @@ async fn put_ws_and_wss_listeners_update_and_validate_websocket_options() {
 
         // Partial PUT preserves untouched keys.
         let partial_res = client
-            .put(format!("{base}/api/v5/listeners/{id}"))
+            .put(format!("{base}/api/v1/listeners/{id}"))
             .bearer_auth(&token)
             .json(&json!({
                 "websocket": {
@@ -134,7 +134,7 @@ async fn put_ws_and_wss_listeners_update_and_validate_websocket_options() {
 
     // Invalid CIDR in proxy_address_allow is refused with 400.
     let bad_cidr = client
-        .put(format!("{base}/api/v5/listeners/ws:default"))
+        .put(format!("{base}/api/v1/listeners/ws:default"))
         .bearer_auth(&token)
         .json(&json!({
             "websocket": {
@@ -148,7 +148,7 @@ async fn put_ws_and_wss_listeners_update_and_validate_websocket_options() {
 
     // Invalid proxy_address_header with whitespace is refused with 400.
     let bad_hdr = client
-        .put(format!("{base}/api/v5/listeners/ws:default"))
+        .put(format!("{base}/api/v1/listeners/ws:default"))
         .bearer_auth(&token)
         .json(&json!({
             "websocket": {

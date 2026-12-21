@@ -12,7 +12,7 @@ async fn ro01_wait_action_success(
         let (status, body) = mv00_api(
             kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/actions/{action}/metrics"),
+            &format!("/api/v1/actions/{action}/metrics"),
             serde_json::Value::Null,
         )
         .await;
@@ -45,7 +45,7 @@ async fn ro01_action_runtime_applies_options_through_publish_and_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "ro01-restart",
             "type": "webhook",
@@ -57,7 +57,7 @@ async fn ro01_action_runtime_applies_options_through_publish_and_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-restart-action",
             "type": "webhook",
@@ -81,7 +81,7 @@ async fn ro01_action_runtime_applies_options_through_publish_and_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-restart-rule",
             "sql": "SELECT * FROM \"ro01/in/restart\"",
@@ -93,7 +93,7 @@ async fn ro01_action_runtime_applies_options_through_publish_and_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/ro01-restart-action/metrics",
+        "/api/v1/actions/ro01-restart-action/metrics",
         serde_json::Value::Null,
     )
     .await;
@@ -144,7 +144,7 @@ async fn ro01_action_runtime_applies_options_through_publish_and_restart() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/actions/ro01-restart-action/metrics/reset",
+        "/api/v1/actions/ro01-restart-action/metrics/reset",
         serde_json::json!({}),
     )
     .await;
@@ -152,7 +152,7 @@ async fn ro01_action_runtime_applies_options_through_publish_and_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/ro01-restart-action/metrics",
+        "/api/v1/actions/ro01-restart-action/metrics",
         serde_json::Value::Null,
     )
     .await;
@@ -179,7 +179,7 @@ async fn ro01_action_runtime_applies_options_through_publish_and_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/ro01-restart-action",
+        "/api/v1/actions/ro01-restart-action",
         serde_json::Value::Null,
     )
     .await;
@@ -188,7 +188,7 @@ async fn ro01_action_runtime_applies_options_through_publish_and_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/ro01-restart-action/metrics",
+        "/api/v1/actions/ro01-restart-action/metrics",
         serde_json::Value::Null,
     )
     .await;
@@ -244,7 +244,7 @@ async fn ro01_connector_update_keeps_action_options() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         connector.clone(),
     )
     .await;
@@ -252,7 +252,7 @@ async fn ro01_connector_update_keeps_action_options() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-update-action",
             "type": "webhook",
@@ -270,7 +270,7 @@ async fn ro01_connector_update_keeps_action_options() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-update-rule",
             "sql": "SELECT * FROM \"ro01/in/update\"",
@@ -282,7 +282,7 @@ async fn ro01_connector_update_keeps_action_options() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/connectors/ro01-update",
+        "/api/v1/connectors/ro01-update",
         connector,
     )
     .await;
@@ -335,7 +335,7 @@ async fn ro01_stored_pgsql_legacy_batch_timeout_boots() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "ro01-legacy-pg",
             "type": "postgres",
@@ -350,7 +350,7 @@ async fn ro01_stored_pgsql_legacy_batch_timeout_boots() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-legacy-pg-action",
             "type": "pgsql",
@@ -368,7 +368,7 @@ async fn ro01_stored_pgsql_legacy_batch_timeout_boots() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-legacy-rule",
             "sql": "SELECT * FROM \"ro01/in/legacy\"",
@@ -381,7 +381,7 @@ async fn ro01_stored_pgsql_legacy_batch_timeout_boots() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/ro01-legacy-pg-action",
+        "/api/v1/actions/ro01-legacy-pg-action",
         serde_json::Value::Null,
     )
     .await;
@@ -427,7 +427,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "ro01-fields",
             "type": "webhook",
@@ -442,7 +442,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-f-time",
             "type": "webhook",
@@ -460,7 +460,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-f-time-rule",
             "sql": "SELECT * FROM \"ro01/in/f-time\"",
@@ -495,7 +495,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/ro01-f-time-rule",
+        "/api/v1/rules/ro01-f-time-rule",
         serde_json::Value::Null,
     )
     .await;
@@ -503,7 +503,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/ro01-f-time",
+        "/api/v1/actions/ro01-f-time",
         serde_json::Value::Null,
     )
     .await;
@@ -513,7 +513,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-f-buf",
             "type": "webhook",
@@ -532,7 +532,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-f-buf-rule",
             "sql": "SELECT * FROM \"ro01/in/f-buf\"",
@@ -560,7 +560,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/ro01-f-buf/metrics",
+        "/api/v1/actions/ro01-f-buf/metrics",
         serde_json::Value::Null,
     )
     .await;
@@ -579,7 +579,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/ro01-f-buf-rule",
+        "/api/v1/rules/ro01-f-buf-rule",
         serde_json::Value::Null,
     )
     .await;
@@ -587,7 +587,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/ro01-f-buf",
+        "/api/v1/actions/ro01-f-buf",
         serde_json::Value::Null,
     )
     .await;
@@ -606,7 +606,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-f-ttl",
             "type": "webhook",
@@ -625,7 +625,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-f-ttl-rule",
             "sql": "SELECT * FROM \"ro01/in/f-ttl\"",
@@ -650,7 +650,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/ro01-f-ttl/metrics",
+        "/api/v1/actions/ro01-f-ttl/metrics",
         serde_json::Value::Null,
     )
     .await;
@@ -663,7 +663,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/ro01-f-ttl-rule",
+        "/api/v1/rules/ro01-f-ttl-rule",
         serde_json::Value::Null,
     )
     .await;
@@ -671,7 +671,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/ro01-f-ttl",
+        "/api/v1/actions/ro01-f-ttl",
         serde_json::Value::Null,
     )
     .await;
@@ -681,7 +681,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-f-inflight",
             "type": "webhook",
@@ -701,7 +701,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-f-inflight-rule",
             "sql": "SELECT * FROM \"ro01/in/f-inflight\"",
@@ -740,7 +740,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/ro01-f-inflight-rule",
+        "/api/v1/rules/ro01-f-inflight-rule",
         serde_json::Value::Null,
     )
     .await;
@@ -748,7 +748,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/ro01-f-inflight",
+        "/api/v1/actions/ro01-f-inflight",
         serde_json::Value::Null,
     )
     .await;
@@ -758,7 +758,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-f-sync",
             "type": "webhook",
@@ -777,7 +777,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-f-sync-rule",
             "sql": "SELECT * FROM \"ro01/in/f-sync\"",
@@ -804,7 +804,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/ro01-f-sync-rule",
+        "/api/v1/rules/ro01-f-sync-rule",
         serde_json::Value::Null,
     )
     .await;
@@ -812,7 +812,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/ro01-f-sync",
+        "/api/v1/actions/ro01-f-sync",
         serde_json::Value::Null,
     )
     .await;
@@ -822,7 +822,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-f-worker",
             "type": "webhook",
@@ -841,7 +841,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-f-worker-rule",
             "sql": "SELECT * FROM \"ro01/in/f-worker\"",
@@ -883,7 +883,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/ro01-f-worker-rule",
+        "/api/v1/rules/ro01-f-worker-rule",
         serde_json::Value::Null,
     )
     .await;
@@ -891,7 +891,7 @@ async fn ro01_action_resource_opts_fields_apply_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/ro01-f-worker",
+        "/api/v1/actions/ro01-f-worker",
         serde_json::Value::Null,
     )
     .await;
@@ -915,7 +915,7 @@ async fn ro01_inflight_window_bounds_concurrent_driver_calls_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "ro01-inflight-conn",
             "type": "webhook",
@@ -927,7 +927,7 @@ async fn ro01_inflight_window_bounds_concurrent_driver_calls_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-inflight-action",
             "type": "webhook",
@@ -947,7 +947,7 @@ async fn ro01_inflight_window_bounds_concurrent_driver_calls_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-inflight-rule",
             "sql": "SELECT * FROM \"ro01/in/inflight\"",
@@ -985,7 +985,7 @@ async fn ro01_inflight_window_bounds_concurrent_driver_calls_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/ro01-inflight-rule",
+        "/api/v1/rules/ro01-inflight-rule",
         serde_json::Value::Null,
     )
     .await;
@@ -993,7 +993,7 @@ async fn ro01_inflight_window_bounds_concurrent_driver_calls_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/ro01-inflight-action",
+        "/api/v1/actions/ro01-inflight-action",
         serde_json::Value::Null,
     )
     .await;
@@ -1001,7 +1001,7 @@ async fn ro01_inflight_window_bounds_concurrent_driver_calls_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/connectors/ro01-inflight-conn",
+        "/api/v1/connectors/ro01-inflight-conn",
         serde_json::Value::Null,
     )
     .await;
@@ -1032,7 +1032,7 @@ async fn ro01_worker_pool_size_caps_driver_batches_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "ro01-worker-pg",
             "type": "postgres",
@@ -1047,7 +1047,7 @@ async fn ro01_worker_pool_size_caps_driver_batches_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-worker-action",
             "type": "pgsql",
@@ -1067,7 +1067,7 @@ async fn ro01_worker_pool_size_caps_driver_batches_through_publish() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-worker-rule",
             "sql": "SELECT * FROM \"ro01/in/worker\"",
@@ -1106,7 +1106,7 @@ async fn ro01_worker_pool_size_caps_driver_batches_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/ro01-worker-rule",
+        "/api/v1/rules/ro01-worker-rule",
         serde_json::Value::Null,
     )
     .await;
@@ -1114,7 +1114,7 @@ async fn ro01_worker_pool_size_caps_driver_batches_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/ro01-worker-action",
+        "/api/v1/actions/ro01-worker-action",
         serde_json::Value::Null,
     )
     .await;
@@ -1122,7 +1122,7 @@ async fn ro01_worker_pool_size_caps_driver_batches_through_publish() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/connectors/ro01-worker-pg",
+        "/api/v1/connectors/ro01-worker-pg",
         serde_json::Value::Null,
     )
     .await;
@@ -1138,7 +1138,7 @@ async fn ro01_action_resource_opts_refusals_through_the_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "ro01-refusal-hook",
             "type": "webhook",
@@ -1173,7 +1173,7 @@ async fn ro01_action_resource_opts_refusals_through_the_api() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "name": name,
                 "type": "webhook",
@@ -1191,7 +1191,7 @@ async fn ro01_action_resource_opts_refusals_through_the_api() {
         let (status, _) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/actions/{name}"),
+            &format!("/api/v1/actions/{name}"),
             serde_json::Value::Null,
         )
         .await;
@@ -1200,7 +1200,7 @@ async fn ro01_action_resource_opts_refusals_through_the_api() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/connectors/ro01-refusal-hook",
+        "/api/v1/connectors/ro01-refusal-hook",
         serde_json::Value::Null,
     )
     .await;
@@ -1225,7 +1225,7 @@ async fn ro01_inflight_window_one_keeps_publish_order() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "ro01-order-conn",
             "type": "webhook",
@@ -1237,7 +1237,7 @@ async fn ro01_inflight_window_one_keeps_publish_order() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-order-action",
             "type": "webhook",
@@ -1255,7 +1255,7 @@ async fn ro01_inflight_window_one_keeps_publish_order() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-order-rule",
             "sql": "SELECT * FROM \"ro01/in/order\"",
@@ -1299,7 +1299,7 @@ async fn ro01_inflight_window_one_keeps_publish_order() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/ro01-order-rule",
+        "/api/v1/rules/ro01-order-rule",
         serde_json::Value::Null,
     )
     .await;
@@ -1307,7 +1307,7 @@ async fn ro01_inflight_window_one_keeps_publish_order() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/ro01-order-action",
+        "/api/v1/actions/ro01-order-action",
         serde_json::Value::Null,
     )
     .await;
@@ -1315,7 +1315,7 @@ async fn ro01_inflight_window_one_keeps_publish_order() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/connectors/ro01-order-conn",
+        "/api/v1/connectors/ro01-order-conn",
         serde_json::Value::Null,
     )
     .await;
@@ -1332,7 +1332,7 @@ async fn lf08_malformed_batch_timeout_ms_refused_and_integer_accepted() {
     let kernel = spawn_kernel("").await;
     let conn =
         serde_json::json!({"name": "lf08-c", "type": "webhook", "url": format!("http://{addr}")});
-    let (s, b) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/connectors", conn).await;
+    let (s, b) = mv00_api(&kernel, reqwest::Method::POST, "/api/v1/connectors", conn).await;
     assert_eq!(s, 201, "{b}");
     let mut act = serde_json::json!({
         "name": "lf08-a", "type": "webhook", "connector": "lf08-c",
@@ -1341,7 +1341,7 @@ async fn lf08_malformed_batch_timeout_ms_refused_and_integer_accepted() {
     let (s, b) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         act.clone(),
     )
     .await;
@@ -1351,7 +1351,7 @@ async fn lf08_malformed_batch_timeout_ms_refused_and_integer_accepted() {
         "names batch_timeout_ms: {b}"
     );
     act["resource_opts"]["batch_timeout_ms"] = serde_json::json!(1000);
-    let (s, b) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/actions", act).await;
+    let (s, b) = mv00_api(&kernel, reqwest::Method::POST, "/api/v1/actions", act).await;
     assert_eq!(s, 201, "valid batch_timeout_ms accepted: {b}");
     kernel.finish().await;
 }

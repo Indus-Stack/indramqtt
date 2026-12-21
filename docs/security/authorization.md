@@ -152,7 +152,7 @@ Read the rules of one client through the management API.
 
 ```sh no-test
 # Needs a running broker with an operator key. The docs test never starts one.
-curl -sf http://127.0.0.1:18083/api/v5/authorization/sources/built_in_database/rules/clients/press-02 -H "Authorization: Bearer $INDRA_API_KEY"
+curl -sf http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/clients/press-02 -H "Authorization: Bearer $INDRA_API_KEY"
 ```
 
 ## Authorization settings
@@ -165,8 +165,8 @@ Only the built-in database source runs. The broker refuses other kinds at create
 
 ```sh no-test
 # Needs a running broker with an operator key. The docs test never starts one.
-curl -sf -X PUT http://127.0.0.1:18083/api/v5/authorization/settings -H "Authorization: Bearer $INDRA_API_KEY" -H "Content-Type: application/json" -d '{"no_match":"deny","deny_action":"ignore"}'
-curl -sf http://127.0.0.1:18083/api/v5/alarms -H "Authorization: Bearer $INDRA_API_KEY"
+curl -sf -X PUT http://127.0.0.1:18083/api/v1/authorization/settings -H "Authorization: Bearer $INDRA_API_KEY" -H "Content-Type: application/json" -d '{"no_match":"deny","deny_action":"ignore"}'
+curl -sf http://127.0.0.1:18083/api/v1/alarms -H "Authorization: Bearer $INDRA_API_KEY"
 ```
 
 ## Limits

@@ -22,7 +22,7 @@ flowchart LR
 
 ## Before you start
 
-- Read the action list with `GET /api/v5/action_types`. This name stays absent from that list.
+- Read the action list with `GET /api/v1/action_types`. This name stays absent from that list.
 - Use `azure_event_hub_producer` for Azure event delivery.
 - No feature flag applies. No build enables a send path for this name.
 
@@ -83,11 +83,11 @@ def call(method, path, body):
             return res.status, json.load(res)
     except urllib.error.HTTPError as err:
         return err.code, json.load(err)
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "azure-eg-1", "kind": "azure_event_grid", "config": {}})
 assert s1 == 400, (s1, b1)
 assert "azure_event_grid" in json.dumps(b1), (s1, b1)
-s2, b2 = call("POST", "/api/v5/actions",
+s2, b2 = call("POST", "/api/v1/actions",
               {"type": "azure_event_grid", "name": "azure-event-grid-1"})
 assert s2 == 400, (s2, b2)
 assert b2["code"] == "ALREADY_EXISTS", (s2, b2)
@@ -103,8 +103,8 @@ ok
 ## Limits
 
 - `POST /api/v1/connectors` with this kind answers 400. The message names `azure_event_grid` as an unknown kind.
-- `POST /api/v5/actions` with this type answers 400 with code `ALREADY_EXISTS`. The message names `azure_event_grid`. Nothing is stored.
-- `GET /api/v5/action_types` omits this name. No runtime stands behind it in this build.
+- `POST /api/v1/actions` with this type answers 400 with code `ALREADY_EXISTS`. The message names `azure_event_grid`. Nothing is stored.
+- `GET /api/v1/action_types` omits this name. No runtime stands behind it in this build.
 - No row leaves the broker through this name. Use `azure_event_hub_producer` for event delivery.
 - No tier applies. No feature build enables this path.
 

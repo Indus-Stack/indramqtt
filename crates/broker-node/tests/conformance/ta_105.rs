@@ -1,8 +1,8 @@
 use super::support::*;
 
-/// Queries `/api/v5/clients/{client_id}` and returns the decoded JSON object.
+/// Queries `/api/v1/clients/{client_id}` and returns the decoded JSON object.
 async fn fetch_client_detail(api_port: u16, client_id: &str) -> serde_json::Value {
-    let url = format!("http://127.0.0.1:{api_port}/api/v5/clients/{client_id}");
+    let url = format!("http://127.0.0.1:{api_port}/api/v1/clients/{client_id}");
     let resp = tokio::time::timeout(
         STEP,
         reqwest::Client::new().get(&url).bearer_auth(API_KEY).send(),

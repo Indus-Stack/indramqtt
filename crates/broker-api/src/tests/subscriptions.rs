@@ -6,7 +6,7 @@ async fn global_subscriptions_lists_both_with_paging_and_shrinks() {
     let token = server.login_as_admin().await;
 
     // Empty system reads as a bare empty array, not an envelope.
-    let (status, body) = server.get_auth("/api/v5/subscriptions", &token).await;
+    let (status, body) = server.get_auth("/api/v1/subscriptions", &token).await;
     assert_eq!(status, 200);
     let empty = body.as_array().expect("global list is a bare array");
     assert!(empty.is_empty(), "no subscriptions yet: {empty:?}");
@@ -16,7 +16,7 @@ async fn global_subscriptions_lists_both_with_paging_and_shrinks() {
         state.sessions.get_or_create(id, true);
         let (status, _) = server
             .post_auth(
-                &format!("/api/v5/clients/{id}/subscribe"),
+                &format!("/api/v1/clients/{id}/subscribe"),
                 json!({"topic": topic, "qos": 1}),
                 &token,
             )
@@ -25,7 +25,7 @@ async fn global_subscriptions_lists_both_with_paging_and_shrinks() {
     }
 
     // List shows both entries with the documented per-entry fields.
-    let (status, body) = server.get_auth("/api/v5/subscriptions", &token).await;
+    let (status, body) = server.get_auth("/api/v1/subscriptions", &token).await;
     assert_eq!(status, 200);
     let subs = body.as_array().expect("global list is a bare array");
     assert_eq!(subs.len(), 2, "both subscriptions listed: {subs:?}");
@@ -46,7 +46,7 @@ async fn global_subscriptions_lists_both_with_paging_and_shrinks() {
 
     // Paging is honoured: one row per page.
     let (status, body) = server
-        .get_auth("/api/v5/subscriptions?page=1&limit=1", &token)
+        .get_auth("/api/v1/subscriptions?page=1&limit=1", &token)
         .await;
     assert_eq!(status, 200);
     let first = body.as_array().expect("paged list stays a bare array");
@@ -54,7 +54,7 @@ async fn global_subscriptions_lists_both_with_paging_and_shrinks() {
     assert_eq!(first[0]["clientid"], json!("w1-14-a"));
 
     let (status, body) = server
-        .get_auth("/api/v5/subscriptions?page=2&limit=1", &token)
+        .get_auth("/api/v1/subscriptions?page=2&limit=1", &token)
         .await;
     assert_eq!(status, 200);
     let second = body.as_array().expect("paged list stays a bare array");
@@ -64,14 +64,14 @@ async fn global_subscriptions_lists_both_with_paging_and_shrinks() {
     // After one unsubscribe the list shrinks to the survivor.
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/w1-14-a/unsubscribe",
+            "/api/v1/clients/w1-14-a/unsubscribe",
             json!({"topic": "w1-14/first"}),
             &token,
         )
         .await;
     assert_eq!(status, 204);
 
-    let (status, body) = server.get_auth("/api/v5/subscriptions", &token).await;
+    let (status, body) = server.get_auth("/api/v1/subscriptions", &token).await;
     assert_eq!(status, 200);
     let subs = body.as_array().expect("global list is a bare array");
     assert_eq!(subs.len(), 1, "list shrinks after unsubscribe: {subs:?}");
@@ -86,7 +86,7 @@ async fn client_subscribe_returns_documented_status() {
     state.sessions.get_or_create("tk02-sub", true);
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/tk02-sub/subscribe",
+            "/api/v1/clients/tk02-sub/subscribe",
             json!({"topic": "tk02/sub", "qos": 0}),
             &token,
         )
@@ -102,7 +102,7 @@ async fn subscribe_single_registers_and_lists() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/clients/w1-08-a/subscribe",
+            "/api/v1/clients/w1-08-a/subscribe",
             json!({"topic": "w1-08/single", "qos": 1}),
             &token,
         )
@@ -114,7 +114,7 @@ async fn subscribe_single_registers_and_lists() {
     assert_eq!(body["node"], json!(crate::node_scope::local_node_name()));
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-08-a/subscriptions", &token)
+        .get_auth("/api/v1/clients/w1-08-a/subscriptions", &token)
         .await;
     assert_eq!(status, 200);
     let subs = body.as_array().expect("subscriptions list");
@@ -133,7 +133,7 @@ async fn subscribe_bulk_mixed_good_and_bad_reports_per_entry() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/clients/w1-08-b/subscribe/bulk",
+            "/api/v1/clients/w1-08-b/subscribe/bulk",
             json!([
                 {"topic": "w1-08/bulk/good", "qos": 0},
                 {"topic": "bad/#/topic", "qos": 0},
@@ -148,7 +148,7 @@ async fn subscribe_bulk_mixed_good_and_bad_reports_per_entry() {
     assert_eq!(results[0]["clientid"], json!("w1-08-b"));
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-08-b/subscriptions", &token)
+        .get_auth("/api/v1/clients/w1-08-b/subscriptions", &token)
         .await;
     assert_eq!(status, 200);
     let subs = body.as_array().expect("subscriptions list");
@@ -169,7 +169,7 @@ async fn subscribe_unknown_client_is_not_found() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/clients/w1-08-missing/subscribe",
+            "/api/v1/clients/w1-08-missing/subscribe",
             json!({"topic": "w1-08/nowhere", "qos": 0}),
             &token,
         )
@@ -179,7 +179,7 @@ async fn subscribe_unknown_client_is_not_found() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/clients/w1-08-missing/subscribe/bulk",
+            "/api/v1/clients/w1-08-missing/subscribe/bulk",
             json!([{"topic": "w1-08/nowhere", "qos": 0}]),
             &token,
         )
@@ -202,7 +202,7 @@ async fn subscribe_malformed_body_is_bad_request() {
         json!({"topic": "w1-08/ok", "nl": 2}),
     ] {
         let (status, body) = server
-            .post_auth("/api/v5/clients/w1-08-c/subscribe", bad, &token)
+            .post_auth("/api/v1/clients/w1-08-c/subscribe", bad, &token)
             .await;
         assert_eq!(status, 400);
         assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -211,7 +211,7 @@ async fn subscribe_malformed_body_is_bad_request() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/clients/w1-08-c/subscribe/bulk",
+            "/api/v1/clients/w1-08-c/subscribe/bulk",
             json!({"topic": "w1-08/ok"}),
             &token,
         )
@@ -228,7 +228,7 @@ async fn unsubscribe_single_round_trip_removes_and_reads_empty() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/w1-10-a/subscribe",
+            "/api/v1/clients/w1-10-a/subscribe",
             json!({"topic": "w1-10/single", "qos": 0}),
             &token,
         )
@@ -236,7 +236,7 @@ async fn unsubscribe_single_round_trip_removes_and_reads_empty() {
     assert_eq!(status, 200);
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-10-a/subscriptions", &token)
+        .get_auth("/api/v1/clients/w1-10-a/subscriptions", &token)
         .await;
     assert_eq!(status, 200);
     let subs = body.as_array().expect("subscriptions list");
@@ -247,7 +247,7 @@ async fn unsubscribe_single_round_trip_removes_and_reads_empty() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/w1-10-a/unsubscribe",
+            "/api/v1/clients/w1-10-a/unsubscribe",
             json!({"topic": "w1-10/single"}),
             &token,
         )
@@ -255,7 +255,7 @@ async fn unsubscribe_single_round_trip_removes_and_reads_empty() {
     assert_eq!(status, 204);
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-10-a/subscriptions", &token)
+        .get_auth("/api/v1/clients/w1-10-a/subscriptions", &token)
         .await;
     assert_eq!(status, 200);
     let subs = body.as_array().expect("subscriptions list");
@@ -267,7 +267,7 @@ async fn unsubscribe_single_round_trip_removes_and_reads_empty() {
     // Removing an absent subscription still succeeds.
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/w1-10-a/unsubscribe",
+            "/api/v1/clients/w1-10-a/unsubscribe",
             json!({"topic": "w1-10/single"}),
             &token,
         )
@@ -283,7 +283,7 @@ async fn unsubscribe_bulk_mixed_present_absent_reports_success() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/w1-10-b/subscribe",
+            "/api/v1/clients/w1-10-b/subscribe",
             json!({"topic": "w1-10/bulk/present", "qos": 0}),
             &token,
         )
@@ -292,7 +292,7 @@ async fn unsubscribe_bulk_mixed_present_absent_reports_success() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/w1-10-b/unsubscribe/bulk",
+            "/api/v1/clients/w1-10-b/unsubscribe/bulk",
             json!([
                 {"topic": "w1-10/bulk/present"},
                 {"topic": "w1-10/bulk/absent"},
@@ -304,7 +304,7 @@ async fn unsubscribe_bulk_mixed_present_absent_reports_success() {
     assert_eq!(status, 204);
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-10-b/subscriptions", &token)
+        .get_auth("/api/v1/clients/w1-10-b/subscriptions", &token)
         .await;
     assert_eq!(status, 200);
     let subs = body.as_array().expect("subscriptions list");
@@ -323,7 +323,7 @@ async fn unsubscribe_unknown_client_is_not_found() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/clients/w1-10-missing/unsubscribe",
+            "/api/v1/clients/w1-10-missing/unsubscribe",
             json!({"topic": "w1-10/nowhere"}),
             &token,
         )
@@ -333,7 +333,7 @@ async fn unsubscribe_unknown_client_is_not_found() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/clients/w1-10-missing/unsubscribe/bulk",
+            "/api/v1/clients/w1-10-missing/unsubscribe/bulk",
             json!([{"topic": "w1-10/nowhere"}]),
             &token,
         )
@@ -354,7 +354,7 @@ async fn unsubscribe_malformed_body_is_bad_request() {
         json!({"topic": "bad/#/topic"}),
     ] {
         let (status, body) = server
-            .post_auth("/api/v5/clients/w1-10-c/unsubscribe", bad, &token)
+            .post_auth("/api/v1/clients/w1-10-c/unsubscribe", bad, &token)
             .await;
         assert_eq!(status, 400);
         assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -363,7 +363,7 @@ async fn unsubscribe_malformed_body_is_bad_request() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/clients/w1-10-c/unsubscribe/bulk",
+            "/api/v1/clients/w1-10-c/unsubscribe/bulk",
             json!({"topic": "w1-10/ok"}),
             &token,
         )
@@ -374,7 +374,7 @@ async fn unsubscribe_malformed_body_is_bad_request() {
     // One bad entry fails the whole batch with 400.
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/w1-10-c/subscribe",
+            "/api/v1/clients/w1-10-c/subscribe",
             json!({"topic": "w1-10/bulk/good", "qos": 0}),
             &token,
         )
@@ -383,7 +383,7 @@ async fn unsubscribe_malformed_body_is_bad_request() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/clients/w1-10-c/unsubscribe/bulk",
+            "/api/v1/clients/w1-10-c/unsubscribe/bulk",
             json!([
                 {"topic": "w1-10/bulk/good"},
                 {"topic": "bad/#/topic"},
@@ -403,7 +403,7 @@ async fn client_subscriptions_empty_list_is_empty_not_error() {
     state.sessions.get_or_create("w1-09-empty", true);
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-09-empty/subscriptions", &token)
+        .get_auth("/api/v1/clients/w1-09-empty/subscriptions", &token)
         .await;
     assert_eq!(status, 200);
     let subs = body.as_array().expect("subscriptions list");
@@ -418,7 +418,7 @@ async fn client_subscriptions_lists_subscribe_with_options() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/w1-09-opts/subscribe",
+            "/api/v1/clients/w1-09-opts/subscribe",
             json!({"topic": "w1-09/with-opts", "qos": 1, "nl": 1, "rap": 0, "rh": 1}),
             &token,
         )
@@ -427,7 +427,7 @@ async fn client_subscriptions_lists_subscribe_with_options() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/w1-09-opts/subscribe",
+            "/api/v1/clients/w1-09-opts/subscribe",
             json!({"topic": "w1-09/defaults", "qos": 0}),
             &token,
         )
@@ -435,7 +435,7 @@ async fn client_subscriptions_lists_subscribe_with_options() {
     assert_eq!(status, 200);
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-09-opts/subscriptions", &token)
+        .get_auth("/api/v1/clients/w1-09-opts/subscriptions", &token)
         .await;
     assert_eq!(status, 200);
     let subs = body.as_array().expect("subscriptions list");
@@ -471,7 +471,7 @@ async fn client_subscriptions_unknown_is_not_found() {
     let token = server.login_as_admin().await;
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-09-missing/subscriptions", &token)
+        .get_auth("/api/v1/clients/w1-09-missing/subscriptions", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("CLIENTID_NOT_FOUND"));

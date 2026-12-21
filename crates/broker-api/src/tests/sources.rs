@@ -32,14 +32,14 @@ async fn source_metrics_move_on_real_ingress_and_reset_zeroes() {
     let token = server.login_as_admin().await;
     // Unknown ids miss with the documented shape, not an empty body.
     let (status, body) = server
-        .get_auth("/api/v5/sources/no-such-source/metrics", &token)
+        .get_auth("/api/v1/sources/no-such-source/metrics", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     let (status, body) = server
         .send(
             "PUT",
-            "/api/v5/sources/no-such-source/metrics/reset",
+            "/api/v1/sources/no-such-source/metrics/reset",
             Some(json!({})),
             Some(&token),
         )
@@ -49,14 +49,14 @@ async fn source_metrics_move_on_real_ingress_and_reset_zeroes() {
     // Create one source via the W3-26 route; metrics start at zero.
     let (status, _) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"name": "w3-29-source", "type": "mqtt", "connector": "mqtt:up", "parameters": {"topic": "in/w3-29-source"}}),
                 &token,
             )
             .await;
     assert_eq!(status, 201);
     let (status, body) = server
-        .get_auth("/api/v5/sources/w3-29-source/metrics", &token)
+        .get_auth("/api/v1/sources/w3-29-source/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["id"], json!("w3-29-source"));
@@ -64,7 +64,7 @@ async fn source_metrics_move_on_real_ingress_and_reset_zeroes() {
     assert_eq!(body["metrics"]["dropped"], json!(0));
     // Unknown query parameters are ignored on both routes.
     let (status, _) = server
-        .get_auth("/api/v5/sources/w3-29-source/metrics?unknown=param", &token)
+        .get_auth("/api/v1/sources/w3-29-source/metrics?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
     // Drive real ingress through the source: one publish through
@@ -84,7 +84,7 @@ async fn source_metrics_move_on_real_ingress_and_reset_zeroes() {
         .await;
     // Counters moved only through the real ingress, never constants.
     let (status, body) = server
-        .get_auth("/api/v5/sources/w3-29-source/metrics", &token)
+        .get_auth("/api/v1/sources/w3-29-source/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["received"], json!(1));
@@ -95,7 +95,7 @@ async fn source_metrics_move_on_real_ingress_and_reset_zeroes() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/sources/w3-29-source/enable/false",
+            "/api/v1/sources/w3-29-source/enable/false",
             None,
             Some(&token),
         )
@@ -111,7 +111,7 @@ async fn source_metrics_move_on_real_ingress_and_reset_zeroes() {
         )
         .await;
     let (status, body) = server
-        .get_auth("/api/v5/sources/w3-29-source/metrics", &token)
+        .get_auth("/api/v1/sources/w3-29-source/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["received"], json!(1));
@@ -120,14 +120,14 @@ async fn source_metrics_move_on_real_ingress_and_reset_zeroes() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/sources/w3-29-source/metrics/reset",
+            "/api/v1/sources/w3-29-source/metrics/reset",
             Some(json!({})),
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/sources/w3-29-source/metrics", &token)
+        .get_auth("/api/v1/sources/w3-29-source/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["received"], json!(0));
@@ -135,7 +135,7 @@ async fn source_metrics_move_on_real_ingress_and_reset_zeroes() {
     // Cleanup: delete the source (which drops its metric record, so a
     // later re-create starts at zero).
     let (status, _) = server
-        .delete_auth("/api/v5/sources/w3-29-source", &token)
+        .delete_auth("/api/v1/sources/w3-29-source", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -144,17 +144,17 @@ async fn source_metrics_move_on_real_ingress_and_reset_zeroes() {
 async fn removed_sources_rulenotest_routes_return_404() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    // W3-31 restores `POST /api/v5/sources`, `DELETE
-    // /api/v5/sources/:id` and `GET /api/v5/sources_summary` on the
-    // real source directory, so `/api/v5/sources` is no longer a
+    // W3-31 restores `POST /api/v1/sources`, `DELETE
+    // /api/v1/sources/:id` and `GET /api/v1/sources_summary` on the
+    // real source directory, so `/api/v1/sources` is no longer a
     // removed route (GET on the POST-only path is 405); W3-11
-    // restores `GET /api/v5/rule_events` on the real producer
+    // restores `GET /api/v1/rule_events` on the real producer
     // registry, so no GET path stays removed here; W3-12 restores
-    // `POST /api/v5/rule_test` on the real offline evaluator, so it
+    // `POST /api/v1/rule_test` on the real offline evaluator, so it
     // is no longer a removed route either; W3-16 restores `POST
-    // /api/v5/rules/:id/test` on the stored-rule evaluator, so it is
+    // /api/v1/rules/:id/test` on the stored-rule evaluator, so it is
     // no longer a removed route either.
-    for path in ["/api/v5/rule_events_missing"] {
+    for path in ["/api/v1/rule_events_missing"] {
         let (status, _) = server.get_auth(path, &token).await;
         assert_eq!(status, 404, "removed route {path} must be 404");
     }
@@ -170,7 +170,7 @@ async fn rule_test_rejects_excessive_nesting_and_accepts_valid_depth() {
     let ok_sql = format!("SELECT {open16}1 + 2{close16} AS v FROM \"sensors/+\"");
     let (status, body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({"sql": ok_sql, "topic": "sensors/a", "payload": {}}),
             &token,
         )
@@ -183,7 +183,7 @@ async fn rule_test_rejects_excessive_nesting_and_accepts_valid_depth() {
     let bad_sql = format!("SELECT {open512}1{close512} FROM \"sensors/+\"");
     let (status, body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({"sql": bad_sql, "topic": "sensors/a", "payload": {}}),
             &token,
         )
@@ -193,7 +193,7 @@ async fn rule_test_rejects_excessive_nesting_and_accepts_valid_depth() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"sql": bad_sql, "actions": []}),
             &token,
         )
@@ -218,7 +218,7 @@ async fn rule_test_offline_match_no_match_side_effect_free() {
     // Matching sample reports matched output.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({
                 "sql": "SELECT temperature FROM \"sensors/+\" WHERE temperature > 0",
                 "topic": "sensors/kitchen",
@@ -234,7 +234,7 @@ async fn rule_test_offline_match_no_match_side_effect_free() {
     // Non-matching sample answers 412 with the documented code.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({
                 "sql": "SELECT * FROM \"sensors/+\" WHERE temperature > 100.0",
                 "topic": "sensors/kitchen",
@@ -249,7 +249,7 @@ async fn rule_test_offline_match_no_match_side_effect_free() {
     // Malformed rule bodies are rejected with the documented shape.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({"sql": "SELECT WHERE WHERE", "topic": "a/b", "payload": {}}),
             &token,
         )
@@ -286,7 +286,7 @@ async fn rule_test_offline_match_no_match_side_effect_free() {
         matched, 0,
         "no stored rule so live dispatch matches nothing"
     );
-    let (status, body) = server.get_auth("/api/v5/rules", &token).await;
+    let (status, body) = server.get_auth("/api/v1/rules", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
     assert_eq!(state.engine.list_rules().len(), 0);
@@ -312,7 +312,7 @@ async fn rule_test_one_match_no_match_side_effect_free() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/rules",
+            "/api/v1/rules",
             Some(json!({
                 "id": "w3-16-rule",
                 "sql": "SELECT temperature FROM \"sensors/+\" WHERE temperature > 100.0",
@@ -326,7 +326,7 @@ async fn rule_test_one_match_no_match_side_effect_free() {
     // Matching sample reports matched output.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules/w3-16-rule/test",
+            "/api/v1/rules/w3-16-rule/test",
             json!({
                 "topic": "sensors/kitchen",
                 "payload": {"temperature": 150.0, "secret": "x"},
@@ -342,7 +342,7 @@ async fn rule_test_one_match_no_match_side_effect_free() {
     // Non-matching sample answers 412 with the documented code.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules/w3-16-rule/test",
+            "/api/v1/rules/w3-16-rule/test",
             json!({
                 "topic": "sensors/kitchen",
                 "payload": {"temperature": 72.5},
@@ -356,7 +356,7 @@ async fn rule_test_one_match_no_match_side_effect_free() {
     // A sample with no topic is a normal no-match.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules/w3-16-rule/test",
+            "/api/v1/rules/w3-16-rule/test",
             json!({"payload": {"temperature": 1.0}}),
             &token,
         )
@@ -367,7 +367,7 @@ async fn rule_test_one_match_no_match_side_effect_free() {
     // Unknown rule id is 404 with the documented error code.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules/no-such-rule/test",
+            "/api/v1/rules/no-such-rule/test",
             json!({
                 "topic": "sensors/kitchen",
                 "payload": {"temperature": 1.0},
@@ -406,7 +406,7 @@ async fn rule_test_one_match_no_match_side_effect_free() {
         .await;
     assert_eq!(matched, 1, "stored rule still fires on live dispatch");
     let (status, body) = server
-        .get_auth("/api/v5/rules/w3-16-rule/metrics", &token)
+        .get_auth("/api/v1/rules/w3-16-rule/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -414,7 +414,7 @@ async fn rule_test_one_match_no_match_side_effect_free() {
         json!(1),
         "only the live dispatch bumped counters; offline probes bump nothing"
     );
-    let (status, _) = server.delete_auth("/api/v5/rules/w3-16-rule", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/rules/w3-16-rule", &token).await;
     assert_eq!(status, 204);
 }
 
@@ -435,7 +435,7 @@ async fn rule_events_catalogue_lists_only_produced_events() {
     let (server, state) = TestServer::start().await;
     let token = server.login_as_admin().await;
 
-    let (status, body) = server.get_auth("/api/v5/rule_events", &token).await;
+    let (status, body) = server.get_auth("/api/v1/rule_events", &token).await;
     assert_eq!(status, 200);
     let entries = body.as_array().expect("catalogue is a list");
     assert!(!entries.is_empty(), "catalogue must not be empty");
@@ -463,7 +463,7 @@ async fn rule_events_catalogue_lists_only_produced_events() {
 
     // Unknown query parameters are ignored, never an error.
     let (status, again) = server
-        .get_auth("/api/v5/rule_events?unknown=param", &token)
+        .get_auth("/api/v1/rule_events?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(again, body);
@@ -519,10 +519,10 @@ async fn sources_probe_is_stateless_with_documented_shapes() {
     // reports zeroes (W3-31 restores the source directory, so the
     // absence check reads the live summary, not a 404).
     let (status, _) = server
-        .post_auth("/api/v5/sources_probe", json!({"type": "mqtt"}), &token)
+        .post_auth("/api/v1/sources_probe", json!({"type": "mqtt"}), &token)
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/sources_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(
         body.as_array().map(Vec::len),
@@ -532,7 +532,7 @@ async fn sources_probe_is_stateless_with_documented_shapes() {
     // Bad config: known kind with a closed port reports the failure.
     let (status, body) = server
         .post_auth(
-            "/api/v5/sources_probe",
+            "/api/v1/sources_probe",
             json!({"type": "webhook", "url": "http://127.0.0.1:9"}),
             &token,
         )
@@ -542,7 +542,7 @@ async fn sources_probe_is_stateless_with_documented_shapes() {
     // Unknown kind is rejected with the documented error shape.
     let (status, body) = server
         .post_auth(
-            "/api/v5/sources_probe",
+            "/api/v1/sources_probe",
             json!({"type": "no_such_source_kind_xyz"}),
             &token,
         )
@@ -551,7 +551,7 @@ async fn sources_probe_is_stateless_with_documented_shapes() {
     assert_eq!(body["code"], json!("TEST_FAILED"));
     // Malformed body is rejected with the documented error shape.
     let (status, body) = server
-        .post_auth("/api/v5/sources_probe", json!({}), &token)
+        .post_auth("/api/v1/sources_probe", json!({}), &token)
         .await;
     assert_eq!(status, 400, "malformed probe body must be 400");
     assert_eq!(body["code"], json!("TEST_FAILED"));
@@ -568,13 +568,13 @@ async fn sources_summary_tracks_create_delete() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
     // Empty store returns zeroes, not an error.
-    let (status, body) = server.get_auth("/api/v5/sources_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     // Two sources of different states: one enabled, one disabled.
     let (status, _) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"name": "sum-src-a", "type": "mqtt", "connector": "mqtt:up", "parameters": {"topic": "in/sum-src-a"}}),
                 &token,
             )
@@ -582,7 +582,7 @@ async fn sources_summary_tracks_create_delete() {
     assert_eq!(status, 201);
     let (status, _) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"name": "sum-src-b", "type": "mqtt", "enable": false, "connector": "mqtt:up", "parameters": {"topic": "in/sum-src-b"}}),
                 &token,
             )
@@ -591,7 +591,7 @@ async fn sources_summary_tracks_create_delete() {
     // Counts match the live snapshot; unknown query parameters are
     // ignored.
     let (status, body) = server
-        .get_auth("/api/v5/sources_summary?unknown=param", &token)
+        .get_auth("/api/v1/sources_summary?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
     let rows = body.as_array().expect("summary is a list");
@@ -609,20 +609,20 @@ async fn sources_summary_tracks_create_delete() {
         .all(|r| r["name"].is_string() && r["type"].is_string()));
     // Delete of an unknown id is 404 with the documented shape.
     let (status, body) = server
-        .delete_auth("/api/v5/sources/no-such-source", &token)
+        .delete_auth("/api/v1/sources/no-such-source", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     // Delete both; the summary returns to zeroes.
     let (status, _) = server
-        .delete_auth("/api/v5/sources/sum-src-a", &token)
+        .delete_auth("/api/v1/sources/sum-src-a", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/sources/sum-src-b", &token)
+        .delete_auth("/api/v1/sources/sum-src-b", &token)
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/sources_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
 }
@@ -639,19 +639,19 @@ async fn sources_list_create_delete_round_trip() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
     // Empty store returns an empty page, not an error.
-    let (status, body) = server.get_auth("/api/v5/sources", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     assert_eq!(body.as_array().map(Vec::len), Some(0));
     // Unknown query parameters are ignored.
     let (status, _) = server
-        .get_auth("/api/v5/sources?unknown=param", &token)
+        .get_auth("/api/v1/sources?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
     // Unknown source kind is rejected with the documented shape.
     let (status, body) = server
         .post_auth(
-            "/api/v5/sources",
+            "/api/v1/sources",
             json!({"name": "bad-kind-source", "type": "no_such_kind_xyz"}),
             &token,
         )
@@ -661,7 +661,7 @@ async fn sources_list_create_delete_round_trip() {
     // Create one source.
     let (status, body) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"name": "w3-26-source", "type": "mqtt", "connector": "mqtt:up", "parameters": {"topic": "in/w3-26-source"}}),
                 &token,
             )
@@ -670,7 +670,7 @@ async fn sources_list_create_delete_round_trip() {
     assert_eq!(body["id"], json!("w3-26-source"));
     assert_eq!(body["type"], json!("mqtt"));
     // List shows it with paging metadata.
-    let (status, body) = server.get_auth("/api/v5/sources", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
     let ids: Vec<String> = body
@@ -683,7 +683,7 @@ async fn sources_list_create_delete_round_trip() {
     // Duplicate create is rejected cleanly, never overwritten.
     let (status, body) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"name": "w3-26-source", "type": "mqtt", "connector": "mqtt:up", "parameters": {"topic": "in/w3-26-source"}}),
                 &token,
             )
@@ -692,16 +692,16 @@ async fn sources_list_create_delete_round_trip() {
     assert_eq!(body["code"], json!("ALREADY_EXISTS"));
     // Delete hit, then miss.
     let (status, _) = server
-        .delete_auth("/api/v5/sources/w3-26-source", &token)
+        .delete_auth("/api/v1/sources/w3-26-source", &token)
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .delete_auth("/api/v5/sources/w3-26-source", &token)
+        .delete_auth("/api/v1/sources/w3-26-source", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     // Store is empty again.
-    let (status, body) = server.get_auth("/api/v5/sources", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(0));
 }
@@ -721,14 +721,14 @@ async fn sources_single_read_and_replace_round_trip() {
     let token = server.login_as_admin().await;
     // Unknown read is 404 with the documented shape, not an empty body.
     let (status, body) = server
-        .get_auth("/api/v5/sources/no-such-source", &token)
+        .get_auth("/api/v1/sources/no-such-source", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     // Create one source via the W3-26 route.
     let (status, _) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"name": "w3-27-source", "type": "mqtt", "connector": "mqtt:up", "parameters": {"topic": "in/w3-27-source"}}),
                 &token,
             )
@@ -736,7 +736,7 @@ async fn sources_single_read_and_replace_round_trip() {
     assert_eq!(status, 201);
     // Read hit carries the documented fields.
     let (status, body) = server
-        .get_auth("/api/v5/sources/w3-27-source", &token)
+        .get_auth("/api/v1/sources/w3-27-source", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["id"], json!("w3-27-source"));
@@ -744,13 +744,13 @@ async fn sources_single_read_and_replace_round_trip() {
     assert_eq!(body["enable"], json!(true));
     // Unknown query parameters are ignored on the single read.
     let (status, _) = server
-        .get_auth("/api/v5/sources/w3-27-source?unknown=param", &token)
+        .get_auth("/api/v1/sources/w3-27-source?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
     // Replace the stored config with the same validation as create.
     let (status, body) = server
             .put_auth(
-                "/api/v5/sources/w3-27-source",
+                "/api/v1/sources/w3-27-source",
                 json!({"type": "mqtt", "enable": false, "connector": "mqtt:up", "parameters": {"topic": "in/w3-27-source"}}),
                 &token,
             )
@@ -761,7 +761,7 @@ async fn sources_single_read_and_replace_round_trip() {
     assert_eq!(body["enable"], json!(false));
     // Read again sees the new values.
     let (status, body) = server
-        .get_auth("/api/v5/sources/w3-27-source", &token)
+        .get_auth("/api/v1/sources/w3-27-source", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["type"], json!("mqtt"));
@@ -769,7 +769,7 @@ async fn sources_single_read_and_replace_round_trip() {
     // Update of an unknown id is 404 and creates nothing.
     let (status, body) = server
         .put_auth(
-            "/api/v5/sources/no-such-source",
+            "/api/v1/sources/no-such-source",
             json!({"type": "mqtt"}),
             &token,
         )
@@ -777,14 +777,14 @@ async fn sources_single_read_and_replace_round_trip() {
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     let (status, _) = server
-        .get_auth("/api/v5/sources/no-such-source", &token)
+        .get_auth("/api/v1/sources/no-such-source", &token)
         .await;
     assert_eq!(status, 404);
     // Unknown kind and malformed bodies are rejected, leaving the
     // stored entry untouched.
     let (status, body) = server
         .put_auth(
-            "/api/v5/sources/w3-27-source",
+            "/api/v1/sources/w3-27-source",
             json!({"type": "no_such_kind_xyz"}),
             &token,
         )
@@ -793,7 +793,7 @@ async fn sources_single_read_and_replace_round_trip() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, body) = server
         .put_auth(
-            "/api/v5/sources/w3-27-source",
+            "/api/v1/sources/w3-27-source",
             json!({"enable": true}),
             &token,
         )
@@ -801,14 +801,14 @@ async fn sources_single_read_and_replace_round_trip() {
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, body) = server
-        .get_auth("/api/v5/sources/w3-27-source", &token)
+        .get_auth("/api/v1/sources/w3-27-source", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["type"], json!("mqtt"));
     // Mismatched body id is rejected instead of renaming.
     let (status, body) = server
         .put_auth(
-            "/api/v5/sources/w3-27-source",
+            "/api/v1/sources/w3-27-source",
             json!({"id": "other-source", "type": "mqtt"}),
             &token,
         )
@@ -818,7 +818,7 @@ async fn sources_single_read_and_replace_round_trip() {
     // Cleanup so the id does not leak into sibling tests sharing
     // nothing but the name space of fresh servers.
     let (status, _) = server
-        .delete_auth("/api/v5/sources/w3-27-source", &token)
+        .delete_auth("/api/v1/sources/w3-27-source", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -834,7 +834,7 @@ async fn sources_survive_restart() {
     let token = server.login_as_admin().await;
     let (status, _) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"name": "restart-src", "type": "mqtt", "connector": "mqtt:up", "parameters": {"topic": "in/restart-src"}}),
                 &token,
             )
@@ -846,13 +846,13 @@ async fn sources_survive_restart() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, body) = server.get_auth("/api/v5/sources", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
     let ids: Vec<String> = body
@@ -886,7 +886,7 @@ async fn source_operation_start_stop_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            "/api/v5/sources/no-such-source/start",
+            "/api/v1/sources/no-such-source/start",
             None,
             Some(&token),
         )
@@ -898,7 +898,7 @@ async fn source_operation_start_stop_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            "/api/v5/sources/no-such-source/frobnicate",
+            "/api/v1/sources/no-such-source/frobnicate",
             None,
             Some(&token),
         )
@@ -908,7 +908,7 @@ async fn source_operation_start_stop_round_trip() {
     // Create one source (defaults to enabled).
     let (status, _) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"name": "w3-23-src", "type": "mqtt", "connector": "mqtt:up", "parameters": {"topic": "in/w3-23-src"}}),
                 &token,
             )
@@ -919,14 +919,14 @@ async fn source_operation_start_stop_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            "/api/v5/sources/w3-23-src/frobnicate",
+            "/api/v1/sources/w3-23-src/frobnicate",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 400, "unknown operation must be rejected");
     assert_eq!(body["code"], json!("BAD_REQUEST"));
-    let (status, body) = server.get_auth("/api/v5/sources_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
     assert_eq!(
@@ -936,10 +936,10 @@ async fn source_operation_start_stop_round_trip() {
     );
     // Stop: the reported runtime state changes to disabled.
     let (status, _) = server
-        .send("POST", "/api/v5/sources/w3-23-src/stop", None, Some(&token))
+        .send("POST", "/api/v1/sources/w3-23-src/stop", None, Some(&token))
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/sources_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
     assert_eq!(
@@ -951,13 +951,13 @@ async fn source_operation_start_stop_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/sources/w3-23-src/start",
+            "/api/v1/sources/w3-23-src/start",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/sources_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
     assert_eq!(
@@ -994,11 +994,11 @@ async fn source_operation_start_stop_round_trip() {
         matched, 0,
         "no stored rule so live dispatch matches nothing"
     );
-    let (status, body) = server.get_auth("/api/v5/sources_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
     let (status, _) = server
-        .delete_auth("/api/v5/sources/w3-23-src", &token)
+        .delete_auth("/api/v1/sources/w3-23-src", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1023,7 +1023,7 @@ async fn source_enable_flag_round_trip_and_runtime_effect() {
     let (status, body) = server
         .send(
             "PUT",
-            "/api/v5/sources/no-such-source/enable/false",
+            "/api/v1/sources/no-such-source/enable/false",
             None,
             Some(&token),
         )
@@ -1035,7 +1035,7 @@ async fn source_enable_flag_round_trip_and_runtime_effect() {
     let (status, body) = server
         .send(
             "PUT",
-            "/api/v5/sources/no-such-source/enable/maybe",
+            "/api/v1/sources/no-such-source/enable/maybe",
             None,
             Some(&token),
         )
@@ -1045,7 +1045,7 @@ async fn source_enable_flag_round_trip_and_runtime_effect() {
     // Create one source (defaults to enabled).
     let (status, _) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"name": "w3-28-src", "type": "mqtt", "connector": "mqtt:up", "parameters": {"topic": "in/w3-28-src"}}),
                 &token,
             )
@@ -1057,7 +1057,7 @@ async fn source_enable_flag_round_trip_and_runtime_effect() {
         let (status, body) = server
             .send(
                 "PUT",
-                &format!("/api/v5/sources/w3-28-src/enable/{bad}"),
+                &format!("/api/v1/sources/w3-28-src/enable/{bad}"),
                 None,
                 Some(&token),
             )
@@ -1065,7 +1065,7 @@ async fn source_enable_flag_round_trip_and_runtime_effect() {
         assert_eq!(status, 400, "flag {bad:?} must be rejected");
         assert_eq!(body["code"], json!("BAD_REQUEST"));
     }
-    let (status, body) = server.get_auth("/api/v5/sources/w3-28-src", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources/w3-28-src", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
     // Disable: the reported flag changes and reads back disabled on
@@ -1073,16 +1073,16 @@ async fn source_enable_flag_round_trip_and_runtime_effect() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/sources/w3-28-src/enable/false",
+            "/api/v1/sources/w3-28-src/enable/false",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/sources/w3-28-src", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources/w3-28-src", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(false));
-    let (status, body) = server.get_auth("/api/v5/sources_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
     assert_eq!(
@@ -1095,7 +1095,7 @@ async fn source_enable_flag_round_trip_and_runtime_effect() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/sources/w3-28-src/start",
+            "/api/v1/sources/w3-28-src/start",
             None,
             Some(&token),
         )
@@ -1106,7 +1106,7 @@ async fn source_enable_flag_round_trip_and_runtime_effect() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/sources/w3-28-src/enable/false",
+            "/api/v1/sources/w3-28-src/enable/false",
             None,
             Some(&token),
         )
@@ -1115,13 +1115,13 @@ async fn source_enable_flag_round_trip_and_runtime_effect() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/sources/w3-28-src/enable/true",
+            "/api/v1/sources/w3-28-src/enable/true",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/sources/w3-28-src", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources/w3-28-src", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
     // The message path is untouched: live ingress dispatch still
@@ -1153,7 +1153,7 @@ async fn source_enable_flag_round_trip_and_runtime_effect() {
         matched, 0,
         "no stored rule so live dispatch matches nothing"
     );
-    let (status, body) = server.get_auth("/api/v5/sources_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
     assert_eq!(
@@ -1162,7 +1162,7 @@ async fn source_enable_flag_round_trip_and_runtime_effect() {
         Some(1)
     );
     let (status, _) = server
-        .delete_auth("/api/v5/sources/w3-28-src", &token)
+        .delete_auth("/api/v1/sources/w3-28-src", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1190,7 +1190,7 @@ async fn node_source_operation_single_node_round_trip() {
     // even when the id and operation are also unknown (node scope is
     // checked first, fail closed).
     for unknown in ["no-such-node-xyz", ""] {
-        let path = format!("/api/v5/nodes/{unknown}/sources/no-such-source/start");
+        let path = format!("/api/v1/nodes/{unknown}/sources/no-such-source/start");
         let (status, body) = server.send("POST", &path, None, Some(&token)).await;
         assert_eq!(status, 404, "unknown node {unknown:?} must be 404");
         assert_eq!(body["code"], serde_json::json!("NOT_FOUND"));
@@ -1204,7 +1204,7 @@ async fn node_source_operation_single_node_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{local}/sources/no-such-source/start"),
+            &format!("/api/v1/nodes/{local}/sources/no-such-source/start"),
             None,
             Some(&token),
         )
@@ -1215,7 +1215,7 @@ async fn node_source_operation_single_node_round_trip() {
     // Create one source via the W3-26 route (defaults to enabled).
     let (status, _) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"name": "w3-24-src", "type": "mqtt", "connector": "mqtt:up", "parameters": {"topic": "in/w3-24-src"}}),
                 &token,
             )
@@ -1226,7 +1226,7 @@ async fn node_source_operation_single_node_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{local}/sources/w3-24-src/frobnicate"),
+            &format!("/api/v1/nodes/{local}/sources/w3-24-src/frobnicate"),
             None,
             Some(&token),
         )
@@ -1234,7 +1234,7 @@ async fn node_source_operation_single_node_round_trip() {
     assert_eq!(status, 400, "unknown operation must be rejected");
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     assert!(!body.to_string().is_empty());
-    let (status, body) = server.get_auth("/api/v5/sources_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
     assert_eq!(
@@ -1246,13 +1246,13 @@ async fn node_source_operation_single_node_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{local}/sources/w3-24-src/stop"),
+            &format!("/api/v1/nodes/{local}/sources/w3-24-src/stop"),
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/sources_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(
         body.as_array()
@@ -1262,7 +1262,7 @@ async fn node_source_operation_single_node_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{legacy}/sources/w3-24-src/start"),
+            &format!("/api/v1/nodes/{legacy}/sources/w3-24-src/start"),
             None,
             Some(&token),
         )
@@ -1297,11 +1297,11 @@ async fn node_source_operation_single_node_round_trip() {
         matched, 0,
         "no stored rule so live dispatch matches nothing"
     );
-    let (status, body) = server.get_auth("/api/v5/sources_summary", &token).await;
+    let (status, body) = server.get_auth("/api/v1/sources_summary", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
     let (status, _) = server
-        .delete_auth("/api/v5/sources/w3-24-src", &token)
+        .delete_auth("/api/v1/sources/w3-24-src", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1314,7 +1314,7 @@ async fn source_types_lists_documented_names() {
     let (server, state) = TestServer::start().await;
     let token = server.login_as_admin().await;
 
-    let (status, body) = server.get_auth("/api/v5/source_types", &token).await;
+    let (status, body) = server.get_auth("/api/v1/source_types", &token).await;
     assert_eq!(status, 200);
     let entries = body.as_array().expect("type list is an array");
     let kinds: std::collections::HashSet<&str> =
@@ -1371,7 +1371,7 @@ async fn source_types_lists_documented_names() {
     }
 
     let (status, again) = server
-        .get_auth("/api/v5/source_types?unknown=param", &token)
+        .get_auth("/api/v1/source_types?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(again, body);
@@ -1380,14 +1380,14 @@ async fn source_types_lists_documented_names() {
     // broker API.
     let (status, _) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"name": "w325-probe-src", "type": "mqtt", "connector": "mqtt:up", "parameters": {"topic": "in/w325-probe-src"}}),
                 &token,
             )
             .await;
     assert_eq!(status, 201);
     let (status, _) = server
-        .delete_auth("/api/v5/sources/w325-probe-src", &token)
+        .delete_auth("/api/v1/sources/w325-probe-src", &token)
         .await;
     assert_eq!(status, 204);
 
@@ -1451,25 +1451,25 @@ async fn ap05_sources_typed_round_trip() {
         ),
     ];
     for (bare, body) in cases {
-        let (status, created) = server.post_auth("/api/v5/sources", body, &token).await;
+        let (status, created) = server.post_auth("/api/v1/sources", body, &token).await;
         assert_eq!(status, 201, "create for {bare}");
         assert_eq!(created["name"], json!(bare));
         assert!(created["parameters"].is_object());
         assert_eq!(created["status"], json!("disconnected"));
         assert_eq!(created["status_reason"], json!("source is starting"));
         let (status, _) = server
-            .get_auth(&format!("/api/v5/sources/{bare}"), &token)
+            .get_auth(&format!("/api/v1/sources/{bare}"), &token)
             .await;
         assert_eq!(status, 200);
         let (status, _) = server
-            .delete_auth(&format!("/api/v5/sources/{bare}"), &token)
+            .delete_auth(&format!("/api/v1/sources/{bare}"), &token)
             .await;
         assert_eq!(status, 204);
     }
     for (name, kind) in [("ap05-src-oci", "oci_streaming")] {
         let (status, refused) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"type": kind, "name": name}),
                 &token,
             )
@@ -1480,7 +1480,7 @@ async fn ap05_sources_typed_round_trip() {
             "the refusal names the kind: {refused}"
         );
         let (status, _) = server
-            .get_auth(&format!("/api/v5/sources/{name}"), &token)
+            .get_auth(&format!("/api/v1/sources/{name}"), &token)
             .await;
         assert_eq!(status, 404, "{kind} source stores nothing");
     }
@@ -1521,7 +1521,7 @@ async fn rule_test_and_create_accept_trf03_stdlib_functions() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({
                 "sql": sql,
                 "topic": "trf03/1",
@@ -1566,7 +1566,7 @@ async fn rule_test_and_create_accept_trf03_stdlib_functions() {
     // Rule creation accepts static offset literals '+03:00:00' and 'local'.
     let (status, created) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "trf03-tz-rule",
                 "sql": "SELECT timezone_to_offset_seconds('+03:00:00') AS a, timezone_to_second('local') AS b FROM \"trf03/#\"",
@@ -1580,7 +1580,7 @@ async fn rule_test_and_create_accept_trf03_stdlib_functions() {
     // Rule creation refuses named zones.
     let (status, refused) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "trf03-named-tz-refused",
                 "sql": "SELECT timezone_to_offset_seconds('Mars/Olympus') AS a FROM \"trf03/#\"",
@@ -1608,7 +1608,7 @@ async fn rule_test_exercises_trf01_arrays_ranges_aliases_operators_and_is_null()
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({
                 "sql": sql,
                 "topic": "trf01/1",
@@ -1644,7 +1644,7 @@ async fn rule_test_exercises_trf02_foreach_context_malformed_json_and_jq() {
     // 1. FOREACH explicit AS alias without DO preserves parent context.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({
                 "sql": r#"FOREACH payload.items AS it FROM "trf02/#""#,
                 "topic": "trf02/a",
@@ -1666,7 +1666,7 @@ async fn rule_test_exercises_trf02_foreach_context_malformed_json_and_jq() {
     // 2. Top-level array payload in FOREACH.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({
                 "sql": r#"FOREACH payload AS item DO item.data AS next_data FROM "trf02/#""#,
                 "topic": "trf02/b",
@@ -1688,7 +1688,7 @@ async fn rule_test_exercises_trf02_foreach_context_malformed_json_and_jq() {
     );
     let (status, body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({
                 "sql": cascaded_sql,
                 "topic": "trf02/c",
@@ -1705,7 +1705,7 @@ async fn rule_test_exercises_trf02_foreach_context_malformed_json_and_jq() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({
                 "sql": r#"FOREACH payload.items AS it DO it AS v FROM "trf02/#""#,
                 "topic": "trf02/d",
@@ -1721,7 +1721,7 @@ async fn rule_test_exercises_trf02_foreach_context_malformed_json_and_jq() {
     // 4. Synthetic context injection and SELECT * key-stripping.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({
                 "sql": r#"SELECT *, user_properties AS up FROM "trf02/#""#,
                 "topic": "trf02/e",
@@ -1736,7 +1736,7 @@ async fn rule_test_exercises_trf02_foreach_context_malformed_json_and_jq() {
     // 5. Malformed JSON payload.* traversal returns HTTP 400.
     let (status, _body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({
                 "sql": r#"SELECT payload.a[1..4] AS c FROM "trf02/#""#,
                 "topic": "trf02/f",
@@ -1750,7 +1750,7 @@ async fn rule_test_exercises_trf02_foreach_context_malformed_json_and_jq() {
     // 6. std_jq dot-paths, .[], +, | and invalid filter returning HTTP 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({
                 "sql": r#"SELECT jq('.a|.[]', payload) AS items, jq('.n + .n', payload) AS doubled FROM "trf02/#""#,
                 "topic": "trf02/g",
@@ -1765,7 +1765,7 @@ async fn rule_test_exercises_trf02_foreach_context_malformed_json_and_jq() {
 
     let (status, _body) = server
         .post_auth(
-            "/api/v5/rule_test",
+            "/api/v1/rule_test",
             json!({
                 "sql": r#"SELECT jq('.a | [', payload) AS bad FROM "trf02/#""#,
                 "topic": "trf02/h",

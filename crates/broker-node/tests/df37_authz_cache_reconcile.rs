@@ -3,7 +3,7 @@
 //!
 //! Proves that flipping authorization policy from allow to deny via
 //! POST /api/v1/config/reload, POST /api/v1/config/history/{id}/restore, or
-//! POST /api/v5/data/import clears cached grants and makes the next QoS 1
+//! POST /api/v1/data/import clears cached grants and makes the next QoS 1
 //! publish on the same live connection receive PUBACK 0x87, while failed or
 //! non-authorization reloads, restores, and imports preserve the cache.
 
@@ -278,7 +278,7 @@ async fn fetch_current_snapshot(http: &reqwest::Client, base: &str) -> serde_jso
 async fn fetch_authz_cache_len(http: &reqwest::Client, base: &str, client_id: &str) -> usize {
     let resp = http
         .get(format!(
-            "{base}/api/v5/clients/{client_id}/authorization/cache"
+            "{base}/api/v1/clients/{client_id}/authorization/cache"
         ))
         .bearer_auth(API_KEY)
         .send()
@@ -334,7 +334,7 @@ async fn cached_allow_flips_to_puback_0x87_after_config_reload() {
 
     let status = http
         .post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules"
+            "{base}/api/v1/authorization/sources/built_in_database/rules"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
@@ -372,7 +372,7 @@ async fn cached_allow_flips_to_puback_0x87_after_config_reload() {
     // Cache is non-empty: GET returns entries.
     let cache_resp = http
         .get(format!(
-            "{base}/api/v5/clients/authz-cache-client/authorization/cache"
+            "{base}/api/v1/clients/authz-cache-client/authorization/cache"
         ))
         .bearer_auth(API_KEY)
         .send()
@@ -412,7 +412,7 @@ async fn cached_allow_flips_to_puback_0x87_after_config_reload() {
     // Cache is empty right after reload.
     let cache_resp = http
         .get(format!(
-            "{base}/api/v5/clients/authz-cache-client/authorization/cache"
+            "{base}/api/v1/clients/authz-cache-client/authorization/cache"
         ))
         .bearer_auth(API_KEY)
         .send()
@@ -471,7 +471,7 @@ async fn non_authorization_reload_leaves_cache_intact() {
 
     let status = http
         .post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules"
+            "{base}/api/v1/authorization/sources/built_in_database/rules"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
@@ -517,7 +517,7 @@ async fn non_authorization_reload_leaves_cache_intact() {
     snapshot["global_zone"]["max_awaiting_rel"] = serde_json::json!(200);
     post_config_reload(&http, &base, snapshot).await;
 
-    // Query GET /api/v5/clients/authz-cache-client-2/authorization/cache after reload.
+    // Query GET /api/v1/clients/authz-cache-client-2/authorization/cache after reload.
     let after_cache_len = fetch_authz_cache_len(&http, &base, "authz-cache-client-2").await;
     assert_eq!(
         after_cache_len, before_cache_len,
@@ -559,7 +559,7 @@ async fn cached_allow_flips_to_puback_0x87_after_history_restore() {
     // so restoring allow_version later changes only unrelated global_zone fields.
     let status = http
         .post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules"
+            "{base}/api/v1/authorization/sources/built_in_database/rules"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
@@ -699,7 +699,7 @@ async fn cached_allow_flips_to_puback_0x87_after_backup_import() {
     post_config_reload(&http, &base, deny_snapshot).await;
     let status = http
         .post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules"
+            "{base}/api/v1/authorization/sources/built_in_database/rules"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
@@ -716,7 +716,7 @@ async fn cached_allow_flips_to_puback_0x87_after_backup_import() {
         .status();
     assert_eq!(status.as_u16(), 201);
     let deny_export: serde_json::Value = http
-        .post(format!("{base}/api/v5/data/export"))
+        .post(format!("{base}/api/v1/data/export"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({}))
         .send()
@@ -735,7 +735,7 @@ async fn cached_allow_flips_to_puback_0x87_after_backup_import() {
     // Switch to allow (clear deny rule, add allow rule, no_match=allow) and export allow backup.
     let status = http
         .delete(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules"
+            "{base}/api/v1/authorization/sources/built_in_database/rules"
         ))
         .bearer_auth(API_KEY)
         .send()
@@ -747,7 +747,7 @@ async fn cached_allow_flips_to_puback_0x87_after_backup_import() {
     assert_eq!(status.as_u16(), 204);
     let status = http
         .post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules"
+            "{base}/api/v1/authorization/sources/built_in_database/rules"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
@@ -768,7 +768,7 @@ async fn cached_allow_flips_to_puback_0x87_after_backup_import() {
     allow_snapshot["authz_settings"]["deny_action"] = serde_json::json!("ignore");
     post_config_reload(&http, &base, allow_snapshot).await;
     let allow_export: serde_json::Value = http
-        .post(format!("{base}/api/v5/data/export"))
+        .post(format!("{base}/api/v1/data/export"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({}))
         .send()
@@ -806,7 +806,7 @@ async fn cached_allow_flips_to_puback_0x87_after_backup_import() {
 
     // Failed backup import (missing file) preserves cache.
     let failed_resp = http
-        .post(format!("{base}/api/v5/data/import"))
+        .post(format!("{base}/api/v1/data/import"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({"filename": "df37-missing-backup.tar.gz"}))
         .send()
@@ -824,7 +824,7 @@ async fn cached_allow_flips_to_puback_0x87_after_backup_import() {
     unrelated["global_zone"]["max_awaiting_rel"] = serde_json::json!(200);
     post_config_reload(&http, &base, unrelated).await;
     let status = http
-        .post(format!("{base}/api/v5/data/import"))
+        .post(format!("{base}/api/v1/data/import"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({"filename": allow_filename}))
         .send()
@@ -850,7 +850,7 @@ async fn cached_allow_flips_to_puback_0x87_after_backup_import() {
 
     // Authz-changing backup import (deny backup) clears cache and flips publish to 0x87.
     let status = http
-        .post(format!("{base}/api/v5/data/import"))
+        .post(format!("{base}/api/v1/data/import"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({"filename": deny_filename}))
         .send()

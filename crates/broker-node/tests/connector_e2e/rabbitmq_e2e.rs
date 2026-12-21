@@ -162,7 +162,7 @@ async fn create_rejected(broker: &TestBroker, id: &str, config: Value, expected_
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": id, "kind": "rabbitmq", "config": config}),
         )
         .await;
@@ -575,7 +575,7 @@ async fn rabbitmq_unmatched_topic_through_broker() {
     broker.finish().await;
 }
 
-/// Case 7: covers duplicate `/api/v5/connectors` creation returning `ALREADY_EXISTS`.
+/// Case 7: covers duplicate `/api/v1/connectors` creation returning `ALREADY_EXISTS`.
 #[tokio::test]
 #[ignore = "needs a real server (see RABBITMQ_* env)"]
 async fn rabbitmq_duplicate_through_broker() {
@@ -590,12 +590,12 @@ async fn rabbitmq_duplicate_through_broker() {
     });
 
     let (status1, body1) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", payload.clone())
+        .api(reqwest::Method::POST, "/api/v1/connectors", payload.clone())
         .await;
     assert_eq!(status1, 201, "first create: {body1}");
 
     let (status2, body2) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", payload)
+        .api(reqwest::Method::POST, "/api/v1/connectors", payload)
         .await;
     assert_eq!(status2, 400, "duplicate create: {body2}");
     assert_eq!(body2["code"], "ALREADY_EXISTS");
@@ -603,7 +603,7 @@ async fn rabbitmq_duplicate_through_broker() {
     broker.finish().await;
 }
 
-/// Case 8: persists `/api/v5` connector, action, and rule across an orderly restart.
+/// Case 8: persists `/api/v1` connector, action, and rule across an orderly restart.
 #[tokio::test]
 #[ignore = "needs a real server (see RABBITMQ_* env)"]
 async fn rabbitmq_persist_across_restart_through_broker() {
@@ -614,7 +614,7 @@ async fn rabbitmq_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-rabbit-restart",
                 "type": "rabbitmq",
@@ -629,7 +629,7 @@ async fn rabbitmq_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "ce2-rabbit-restart-act",
                 "type": "rabbitmq",
@@ -647,7 +647,7 @@ async fn rabbitmq_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "ce2-rabbit-restart-rule",
                 "name": "ce2-rabbit-restart-rule",

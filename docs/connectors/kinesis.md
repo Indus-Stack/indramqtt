@@ -94,7 +94,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -106,7 +106,7 @@ body = json.dumps({"name": "docs-kinesis-1", "type": "kinesis",
                    "aws_access_key_id": "AKID",
                    "aws_secret_access_key": "secret"}).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/connectors", data=body, method="POST",
+    f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 try:
     with urllib.request.urlopen(req, timeout=5) as res:
@@ -247,7 +247,7 @@ config = {"stream_name": "telemetry-stream", "region": "us-east-1",
           "batch_bytes": 4194304, "linger_ms": 20, "max_retries": 5,
           "initial_backoff_ms": 100, "max_backoff_ms": 3000,
           "timeout_ms": 5000}
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "kinesis-1", "kind": "kinesis", "config": config})
 assert s1 in (201, 400), (s1, b1)
 if s1 == 201:
@@ -255,7 +255,7 @@ if s1 == 201:
 else:
     assert "kinesis" in json.dumps(b1).lower(), b1
 
-s2, b2 = call("POST", "/api/v5/connectors",
+s2, b2 = call("POST", "/api/v1/connectors",
               {"name": "kinesis-2", "type": "kinesis",
                "stream_name": "telemetry-stream", "region": "us-east-1",
                "access_key_id": "AKID", "secret_access_key": "secret",
@@ -266,7 +266,7 @@ if s2 == 201:
 else:
     assert "kinesis" in json.dumps(b2).lower(), b2
 
-s3, b3 = call("POST", "/api/v1/connectors",
+s3, b3 = call("POST", "/api/v1/direct/connectors",
               {"id": "kinesis-bad-endpoint", "kind": "kinesis",
                "config": {**config, "endpoint": "ftp://example.com"}})
 assert s3 == 400, (s3, b3)

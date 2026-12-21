@@ -107,7 +107,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -116,7 +116,7 @@ urllib.request.urlopen(
 ).read()
 def post(body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        f"http://127.0.0.1:{port}/api/v1/connectors", data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=5) as res:
@@ -266,7 +266,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -294,14 +294,14 @@ config = {"bootstrap_servers": ["pkc-xxxx.us-east-1.aws.confluent.cloud:9092"],
               "schema_id": 1001},
           "partitions": 12, "batch_size": 500,
           "buffer_capacity": None, "timeout_ms": 5000}
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "confluent-1", "kind": "confluent", "config": config})
 assert s1 in (201, 400), (s1, b1)
 if s1 == 201:
     assert b1["kind"] == "confluent", (s1, b1)
 else:
     assert "confluent" in json.dumps(b1).lower(), (s1, b1)
-s2, b2 = call("POST", "/api/v5/connectors",
+s2, b2 = call("POST", "/api/v1/connectors",
               {"name": "confluent-2", "type": "confluent",
                "bootstrap_servers": "pkc-xxxx.us-east-1.aws.confluent.cloud:9092",
                "api_key": "EXAMPLE_KEY", "api_secret": "EXAMPLE_SECRET",
@@ -311,7 +311,7 @@ if s2 == 201:
     assert b2["type"] == "confluent_producer", (s2, b2)
 else:
     assert "confluent" in json.dumps(b2).lower(), (s2, b2)
-s3, b3 = call("POST", "/api/v5/connectors",
+s3, b3 = call("POST", "/api/v1/connectors",
               {"name": "confluent-no-secret", "type": "confluent",
                "bootstrap_servers": "127.0.0.1:9092",
                "api_key": "EXAMPLE_KEY",

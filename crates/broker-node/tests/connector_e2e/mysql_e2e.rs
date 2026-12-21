@@ -383,7 +383,7 @@ async fn mysql_sql_template_rejected_through_broker() {
         let (status, body) = broker
             .api(
                 reqwest::Method::POST,
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({
                     "id": id,
                     "kind": "mysql",
@@ -618,11 +618,11 @@ async fn mysql_duplicate_through_broker() {
         "username": "root",
     });
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body.clone())
+        .api(reqwest::Method::POST, "/api/v1/connectors", body.clone())
         .await;
     assert_eq!(status, 201, "v5 connector creates: {answer}");
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", body)
         .await;
     assert_eq!(status, 400, "v5 duplicate fails: {answer}");
     assert_eq!(
@@ -658,7 +658,7 @@ async fn mysql_unknown_nomatch_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::GET,
-            "/api/v5/connectors/ce2-mysql-no-such-connector",
+            "/api/v1/connectors/ce2-mysql-no-such-connector",
             Value::Null,
         )
         .await;
@@ -744,7 +744,7 @@ async fn mysql_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-mysql-restart",
                 "type": "mysql",
@@ -759,7 +759,7 @@ async fn mysql_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "ce2-mysql-restart-act",
                 "type": "mysql",
@@ -772,7 +772,7 @@ async fn mysql_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "ce2-mysql-restart-rule",
                 "name": "ce2-mysql-restart-rule",

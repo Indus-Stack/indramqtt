@@ -4436,7 +4436,7 @@ pub(crate) struct Shared {
     /// Gauge-plus-high-water-mark store for the broker `/stats` endpoint (W1 reads it;
     /// lifecycle points below keep it exact).
     stats: Arc<StatsStore>,
-    /// Node readiness flag for `GET /api/v5/status` (W1-27): single atomic
+    /// Node readiness flag for `GET /api/v1/status` (W1-27): single atomic
     /// bool shared with the management API. Set at boot; the handler does
     /// one constant-time load per request. Management-plane only; never
     /// touched on the per-message path.
@@ -4557,7 +4557,7 @@ pub(crate) struct Shared {
     /// reads this store. Publish and deliver take no lock here.
     schema_registry: Arc<broker_api::v5::schema_registry::SchemaRegistryStore>,
     /// Managed tenant namespaces for TM-02 (`GET/POST/PUT/DELETE
-    /// /api/v5/mt/...`): shared with the management API so validated
+    /// /api/v1/mt/...`): shared with the management API so validated
     /// creates and deletes are visible to reads without a restart. One
     /// `Arc` clone at boot. Management-plane only; publish and deliver
     /// never touch it.

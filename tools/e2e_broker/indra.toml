@@ -1,0 +1,24 @@
+# Live E2E test broker configuration.
+# Auth stays enabled with anonymous access disabled.
+[auth]
+enabled = true
+allow_anonymous = false
+
+# Default SSRF policy (enable = true, allow_cidrs = []) applies automatically;
+# `rule_engine.ssrf` is configured via runtime API/state rather than indra.toml.
+
+# Disable extra listeners so tests do not collide on port 8083.
+[listeners.ws]
+enabled = false
+
+[listeners.tls]
+enabled = false
+
+[listeners.wss]
+enabled = false
+
+# Route all MQTT clients into e2e-tenant.
+[[tenants.rules]]
+listener = ""
+attribute = "tenant"
+expression = "e2e-tenant"

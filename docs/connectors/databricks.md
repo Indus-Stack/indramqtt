@@ -116,7 +116,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -145,10 +145,10 @@ config = {"host": "dbc-a1b2c3d4-e5f6.cloud.databricks.com",
           "batch_size": 50, "batch_bytes": 65536, "linger_ms": 10,
           "max_retries": 2, "initial_backoff_ms": 10,
           "max_backoff_ms": 100, "timeout_ms": 5000}
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "databricks-1", "kind": "databricks", "config": config})
 assert s1 == 201 and b1["kind"] == "databricks", (s1, b1)
-s2, b2 = call("POST", "/api/v5/connectors",
+s2, b2 = call("POST", "/api/v1/connectors",
               {"name": "databricks-2", "type": "databricks",
                "host": "dbc-a1b2c3d4-e5f6.cloud.databricks.com",
                "token": "dapi-example-token", "catalog": "main",

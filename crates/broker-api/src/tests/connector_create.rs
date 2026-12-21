@@ -22,7 +22,7 @@ async fn test_connectors_create_kafka_rabbitmq_logger() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .put_auth(
-            "/api/v5/rule_engine",
+            "/api/v1/rule_engine",
             json!({"ssrf": {"enable": false}}),
             &token,
         )
@@ -69,7 +69,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-10: gated behind Cargo feature `kafka`.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "kafka-sink-1",
                        "kind": "kafka",
                        "config": {"bootstrap_servers": "127.0.0.1:9092",
@@ -97,7 +97,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-10: gated behind Cargo feature `rabbitmq`.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "rabbit-sink-1",
                        "kind": "rabbitmq",
                        "config": {"endpoint": "amqp://127.0.0.1:5672/%2f",
@@ -121,7 +121,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // Logger sink needs no config at all.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "diag", "kind": "logger", "config": {}}),
             &token,
         )
@@ -132,7 +132,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // Postgres sink: validated without touching any database.
     let (status, created) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": "pg-sink-1",
                        "kind": "postgres",
                        "config": {"connection_url": "postgresql://u:p@127.0.0.1:5432/db",
@@ -149,7 +149,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // Redis sink: XADD stream config accepted (command is flat).
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "redis-sink-1",
                        "kind": "redis",
                        "config": {"endpoint": "redis://127.0.0.1:6379",
@@ -165,7 +165,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // MySQL sink: validated without touching any database.
     let (status, created) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": "mysql-sink-1",
                        "kind": "mysql",
                        "config": {"connection_url": "mysql://u:p@127.0.0.1:3306/db",
@@ -183,7 +183,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-10: gated behind Cargo feature `clickhouse`.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ch-sink-1",
                        "kind": "clickhouse",
                        "config": {"endpoint": "http://127.0.0.1:8123",
@@ -212,7 +212,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // InfluxDB sink: validated without touching any server.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "influx-sink-1",
                        "kind": "influxdb",
                        "config": {"endpoint": "http://127.0.0.1:8086",
@@ -234,7 +234,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // fail closed naming the feature.
     let (status, created) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": "s3-sink-1",
                        "kind": "s3",
                        "config": {"endpoint": "http://127.0.0.1:9000",
@@ -263,7 +263,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-10: gated behind Cargo feature `elasticsearch`.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "es-sink-1",
                        "kind": "elasticsearch",
                        "config": {"endpoint": "http://127.0.0.1:9200",
@@ -292,7 +292,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // TimescaleDB sink: validated without touching any database.
     let (status, created) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": "ts-sink-1",
                        "kind": "timescaledb",
                        "config": {"connection_url": "postgresql://u:p@127.0.0.1:5432/timeseries",
@@ -311,7 +311,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // Webhook sink: validated without sending any request.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "hook-1",
                        "kind": "webhook",
                        "config": {"url": "https://hooks.example.com/ingest/${topic}",
@@ -335,7 +335,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // MQTT bridge sink: validated without opening any socket.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "bridge-1",
                        "kind": "mqtt_bridge",
                        "config": {"broker_address": "mqtt://127.0.0.1:1883",
@@ -356,7 +356,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     let disk_dir = format!("indra-test-disk-{}", std::process::id());
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "disk-1",
                        "kind": "disk_log",
                        "config": {"directory": disk_dir,
@@ -375,7 +375,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // the create step does not need a server.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "spb-1",
                        "kind": "sparkplug_b",
                        "config": {"topic_prefix": "spBv1.0/plant1",
@@ -393,7 +393,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-10: gated behind Cargo feature `kinesis`.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "kinesis-1",
                        "kind": "kinesis",
                        "config": {"stream_name": "telemetry-stream",
@@ -425,7 +425,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-10: gated behind Cargo feature `gcp_pubsub`.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "gcp-1",
                        "kind": "gcp_pubsub",
                        "config": {"project_id": "my-iot-project",
@@ -458,7 +458,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-09: gated behind Cargo feature `azure_eventhubs`.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "azure-1",
                        "kind": "azure_eventhubs",
                        "config": {"namespace": "my-eventhub-ns",
@@ -492,7 +492,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // Pulsar sink: validated without opening any socket.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "pulsar-1",
                        "kind": "pulsar",
                        "config": {"service_url": "pulsar://127.0.0.1:6650",
@@ -516,7 +516,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-10: gated behind Cargo feature `mongodb`.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "mongo-1",
                        "kind": "mongodb",
                        "config": {"connection_string": "mongodb://u:p@127.0.0.1:27017",
@@ -546,7 +546,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // MSSQL sink: validated without opening any socket.
     let (status, created) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": "mssql-1",
                        "kind": "mssql",
                        "config": {"host": "127.0.0.1",
@@ -571,7 +571,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-10: gated behind Cargo feature `cassandra`.
     let (status, created) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": "cassandra-1",
                        "kind": "cassandra",
                        "config": {"contact_points": ["10.0.0.1:9042"],
@@ -600,7 +600,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-10: gated behind Cargo feature `couchbase`.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "couchbase-1",
                        "kind": "couchbase",
                        "config": {"connection_string": "couchbase://127.0.0.1",
@@ -634,7 +634,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // TDengine sink: validated without touching any server.
     let (status, created) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": "tdengine-1",
                        "kind": "tdengine",
                        "config": {"endpoint": "http://127.0.0.1:6041/rest/sql",
@@ -659,7 +659,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // IoTDB sink: validated without touching any server.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "iotdb-1",
                        "kind": "iotdb",
                        "config": {"endpoint": "http://127.0.0.1:18080/rest/v2",
@@ -683,7 +683,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // Timestream sink: validated without touching AWS.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "timestream-1",
                        "kind": "timestream",
                        "config": {"database_name": "iot_database",
@@ -710,7 +710,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-09: gated behind Cargo feature `dynamodb`.
     let (status, created) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": "dynamodb-1",
                        "kind": "dynamodb",
                        "config": {"table_name": "telemetry_table",
@@ -745,7 +745,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     const SNOWFLAKE_TEST_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCwQ2w63oB3FtHg\n7xysQK8MuX9S0WkbAVlxWpLHDNIdRVxA9Ra2gFFpKy8jX45UMSow6Yny7IvYWFzZ\nL4y9yoFiqu+LxhlJHIO6JO8+ZmeBoNwuDiIzgesbZwjyQiQ2M7p/4c18a2ffGPWF\nBETT7uVwVKJ3hTp97RN7Mc1/eFMimuT/TC11I+sFCZUHgrbhEG3L5Gg3RJ2MKbcX\nGEIxjFDJdLJ9RK0BopD6lxR1a4zeYr+iF/m3+JeJPAaS15yMD+sB1g5C7XZ1OIsB\nNBBnHWHpNhYO2IrCc9lZeSSzSkbRC6k1oqvTurFRzHWZqBKQGYnH8BftubIPSTBg\nU/BM4rR3AgMBAAECggEAHSRwmwUZoVb1CWcPSw2Aw65RtkwoQA5Hjv3GIcHlZXCH\n0beT80Wg8C3zI7qTSik8zAx4weDJOFJXu5LohqKaJMmVRHtSx+s+fkLICX2d5GlH\nrhepIPH8gLHW4VL9MLb5wVYAhu8tI845Ha54gL/RUHK1z+QHqTVO0MIJs2cd+6zx\nKsAtnqEQJMFpl1D0y0uutuboK4soHJMyRyrHBNWdgfzmTrCsngzu2zVM4aZh/gQY\nHcQgJ1rK6Wnen/GGPrNluwWU+bfLdlWO2qiXXwGLfhyx2H6cuROGdoU607BFJNpM\nkAudvEuLa0fOi1ym6lJ5pcJ6pSLkbeveW6+thkO2fQKBgQDXc2GiKx15vQHmdDmZ\nUJEiPJ+hSry5fjaowzrfgqJHyeNfUjnM/E9WlNn2AuxKDWGc3UNEr6jB9V7leKev\nQaPB2LAgXt0YVHmyim51/gTDguE9TOTGWqL4npZG9Nqh8xMxWt08ULvknkOQQOso\nzCoZQYlG4BHegAG7n0/5IN7HdQKBgQDRb/VbJ9iE0wtY/A3e3eWPbGfTF7AZREUu\n/mt94tFEWDDvedX1EPi4DJgPMqQ4eHnBZb3+G7jPcRdm6/KQzR5QiRMHSylfIQRH\nLqqfHBzZDDSZINLW1FMReC9xGfkRoG0Tlt2iQzXOy90+uE/9k5BGSbQNakfVDXJs\n3JAHDMy6uwKBgQCaazxC+xv5MRq3jf3qgPBE1aaj9+kkGe4bLzJ3GC4vveeVXl3H\nKd/DcpR12sp4mPapc3zPMgeGXNNTLRMiba1tNl2mFdfppEJFUSqyrwnDB39gbEhc\nUoIUJ7YVzVEWWh4bdcCzhjnlNfm+3oitiQdzaqF1hwvHqX+Udi7fpEuIMQKBgQC5\nu0bkQu7Rw/MRQ93tIe19ho6AdkZV8eREq52Z8vbQXEFxbiOfBCD93zVObQOTjMu1\nBcw6uEzpsgol3OKtJSpYE2eLlU0oLriDg9AN8DlpBljy31f66iqMmH/CFl16E0II\nGEeOqXnjXYlkIMHXR/CvVJdXOkRfnWA3SFZ12hUJFwKBgD8JlGTyrVfNsNMOaTDV\nNopoYnUQ6ljFmJi6TGmnkliCRXPuqBl+2hVxiKeWI2MprJ5Ya8qLbL6M56uCwAD2\nqEhvjEuatma5rJyE5NULOjAXA5tLw9qM1M9j1FNOaXnFC9/Yii2a49R8zu05wRB2\nH+dMMSDXQ4EHHYcKIFJjDbxn\n-----END PRIVATE KEY-----\n";
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "snowflake-1",
                        "kind": "snowflake",
                        "config": {"account": "xy12345.us-east-1",
@@ -770,7 +770,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // Databricks sink: validated without touching any workspace.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "databricks-1",
                        "kind": "databricks",
                        "config": {"host": "dbc-a1b2c3d4-e5f6.cloud.databricks.com",
@@ -793,7 +793,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // Doris sink: validated without touching any cluster.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "doris-1",
                        "kind": "doris",
                        "config": {"fe_host": "127.0.0.1",
@@ -819,7 +819,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-09: gated behind Cargo feature `bigquery`.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "bigquery-1",
                        "kind": "bigquery",
                        "config": {"project_id": "my-iot-project",
@@ -851,7 +851,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // Redshift sink: validated without touching AWS.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "redshift-1",
                        "kind": "redshift",
                        "config": {"database": "analytics",
@@ -875,7 +875,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // OCI Streaming sink: Cavage-signed, validated without touching OCI.
     let (status, created) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": "oci-1",
                        "kind": "oci_streaming",
                        "config": {"endpoint": "https://cell-1.streaming.us-east-1.oci.oraclecloud.com",
@@ -920,7 +920,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     };
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "aws-iot-1",
                    "kind": "aws_iot",
                    "config": {"endpoint": "abc-ats.iot.us-east-1.amazonaws.com",
@@ -949,7 +949,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-09: gated behind Cargo feature `azure_iot`.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "azure-iot-1",
                        "kind": "azure_iot",
                        "config": {"iot_hub_name": "e2e-hub",
@@ -977,7 +977,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-09: gated behind Cargo feature `gcp_iot`.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "gcp-iot-1",
                        "kind": "gcp_iot",
                        "config": {"project_id": "e2e-project",
@@ -1008,7 +1008,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // OPC-UA sink: validated without opening any socket.
     let (status, created) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": "opcua-1",
                        "kind": "opc_ua",
                        "config": {"endpoint_url": "opc.tcp://127.0.0.1:4840",
@@ -1030,7 +1030,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-09: gated behind Cargo feature `azure_blob`.
     let (status, created) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": "azblob-1",
                        "kind": "azure_blob",
                        "config": {"account_name": "mydeviceblobs",
@@ -1062,7 +1062,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // Tablestore sink: validated without touching Alibaba Cloud.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ots-1",
                        "kind": "tablestore",
                        "config": {"endpoint": "https://test-instance.cn-hangzhou.ots.aliyuncs.com",
@@ -1088,7 +1088,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // X1-10: gated behind Cargo feature `confluent`.
     let (status, created) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": "confluent-1",
                        "kind": "confluent",
                        "config": {"bootstrap_servers": ["pkc-test.us-east-1.aws.confluent.cloud:9092"],
@@ -1119,7 +1119,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // RocketMQ sink: pending kind, refused at build.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "rmq-1",
                        "kind": "rocketmq",
                        "config": {"endpoints": ["127.0.0.1:8081"],
@@ -1143,7 +1143,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // Oracle sink: validated without touching ORDS.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "oracle-1",
                        "kind": "oracle",
                        "config": {"url": "https://oracle-host:8080/ords/admin/_/sql",
@@ -1162,7 +1162,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // CockroachDB sink: validated without touching CockroachDB.
     let (status, created) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": "cockroach-1",
                        "kind": "cockroachdb",
                        "config": {"connection_string": "postgresql://root@127.0.0.1:26257/defaultdb",
@@ -1179,7 +1179,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // AlloyDB sink: validated without touching AlloyDB.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "alloydb-1",
                        "kind": "alloydb",
                        "config": {"host": "10.0.0.1",
@@ -1198,7 +1198,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // OpenTSDB sink: validated without touching OpenTSDB.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "opentsdb-1",
                        "kind": "opentsdb",
                        "config": {"endpoint": "http://127.0.0.1:4242",
@@ -1217,7 +1217,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // GreptimeDB sink: validated without touching GreptimeDB.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "greptimedb-1",
                        "kind": "greptimedb",
                        "config": {"endpoint": "http://127.0.0.1:4000",
@@ -1235,7 +1235,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     // Datalayers sink: validated without touching Datalayers.
     let (status, created) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "datalayers-1",
                        "kind": "datalayers",
                        "config": {"endpoint": "http://127.0.0.1:8360",
@@ -1249,7 +1249,7 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
     assert_eq!(status, 201);
     assert_eq!(created["kind"], json!("datalayers"));
 
-    let (status, body) = server.get_auth("/api/v1/connectors", &token).await;
+    let (status, body) = server.get_auth("/api/v1/direct/connectors", &token).await;
     assert_eq!(status, 200);
     // X1-09/X1-10: each gated kind is present only when its Cargo
     // feature is enabled; otherwise creation above failed closed and
@@ -1524,11 +1524,11 @@ Y7LzJJ6LCjfUFy8dMINZC7M=
                               "table": "metrics"}}),
     ] {
         let (status, _) = server
-            .post_auth("/api/v1/connectors", payload, &token)
+            .post_auth("/api/v1/direct/connectors", payload, &token)
             .await;
         assert_eq!(status, 400);
     }
-    let (status, body) = server.get_auth("/api/v1/connectors", &token).await;
+    let (status, body) = server.get_auth("/api/v1/direct/connectors", &token).await;
     assert_eq!(status, 200);
     // X1-09/X1-10: count follows the enabled gated features (29 always
     // plus each gated kind when its feature is on).
@@ -1560,7 +1560,7 @@ async fn mv02d_v1_tablestore_create_without_measurement_is_400() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ots-no-measurement",
                        "kind": "tablestore",
                        "config": {"endpoint": "https://test-instance.cn-hangzhou.ots.aliyuncs.com",
@@ -1594,7 +1594,7 @@ async fn mv02d_v1_tablestore_create_with_non_object_config_is_400() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ots-bad-config",
                        "kind": "tablestore",
                        "config": "not-an-object"}),
@@ -1672,7 +1672,7 @@ async fn s101_no_default_credentials_rejects_and_accepts() {
             "shared_access_key",
         ),
     ] {
-        let (status, body) = server.post_auth("/api/v5/connectors", body, &token).await;
+        let (status, body) = server.post_auth("/api/v1/connectors", body, &token).await;
         assert_eq!(status, 400, "missing credential for {name}: {body}");
         assert!(
             body["message"].as_str().unwrap_or("").contains(field),
@@ -1686,7 +1686,7 @@ async fn s101_no_default_credentials_rejects_and_accepts() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "s101-ready", "type": "pgsql"}),
             &token,
         )
@@ -1694,7 +1694,7 @@ async fn s101_no_default_credentials_rejects_and_accepts() {
     assert_eq!(status, 201, "ready kind still stores: {body}");
     assert!(state.engine.connectors().get("s101-ready").is_some());
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/s101-ready", &token)
+        .delete_auth("/api/v1/connectors/s101-ready", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1716,7 +1716,7 @@ async fn cf05_v5_connector_create_refuses_sink_build_failure() {
     ] {
         let (status, body) = server
                 .post_auth(
-                    "/api/v5/connectors",
+                    "/api/v1/connectors",
                     json!({"name": name, "type": kind, "endpoint": "http://1.2.3.4:9",
                            "account": "xy12345.us-east-1", "user": "indra_loader",
                            "database": "IOT", "schema": "PUBLIC", "table": "TELEMETRY",
@@ -1773,7 +1773,7 @@ async fn cf05_v5_connector_create_refuses_sink_build_failure() {
     ] {
         let (status, refused) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": id, "kind": kind, "config": config}),
                 &token,
             )
@@ -1788,7 +1788,7 @@ async fn cf05_v5_connector_create_refuses_sink_build_failure() {
     // A refused update keeps the stored ready record.
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "cf05-keep", "type": "webhook", "url": "http://1.2.3.4:9"}),
             &token,
         )
@@ -1796,7 +1796,7 @@ async fn cf05_v5_connector_create_refuses_sink_build_failure() {
     assert_eq!(status, 201);
     let (status, body) = server
         .put_auth(
-            "/api/v5/connectors/cf05-keep",
+            "/api/v1/connectors/cf05-keep",
             json!({"name": "cf05-keep", "type": "datalayers",
                        "endpoint": "http://1.2.3.4:8360"}),
             &token,
@@ -1805,13 +1805,13 @@ async fn cf05_v5_connector_create_refuses_sink_build_failure() {
     assert_eq!(status, 400, "pending replace must fail, got: {body}");
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, kept) = server
-        .get_auth("/api/v5/connectors/cf05-keep", &token)
+        .get_auth("/api/v1/connectors/cf05-keep", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(kept["type"], json!("webhook"));
     assert_eq!(kept["url"], json!("http://1.2.3.4:9"));
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/cf05-keep", &token)
+        .delete_auth("/api/v1/connectors/cf05-keep", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1828,7 +1828,7 @@ async fn cf05_v5_connector_valid_but_unreachable_stays_stored() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .put_auth(
-            "/api/v5/rule_engine",
+            "/api/v1/rule_engine",
             json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"]}}),
             &token,
         )
@@ -1836,7 +1836,7 @@ async fn cf05_v5_connector_valid_but_unreachable_stays_stored() {
     assert_eq!(status, 200, "allow loopback ssrf: {body}");
     let (status, created) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "cf05-dl-down", "type": "pgsql",
                        "server": "127.0.0.1:9", "database": "factory_db",
                        "table": "sensor_events"}),
@@ -1855,14 +1855,14 @@ async fn cf05_v5_connector_valid_but_unreachable_stays_stored() {
     let (server, state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, read) = server
-        .get_auth("/api/v5/connectors/cf05-dl-down", &token)
+        .get_auth("/api/v1/connectors/cf05-dl-down", &token)
         .await;
     assert_eq!(status, 200, "stored entry survives the restart");
     assert_eq!(read["status"], json!("disconnected"));

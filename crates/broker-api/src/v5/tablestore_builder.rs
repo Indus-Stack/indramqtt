@@ -1,6 +1,6 @@
 //! v5 Tablestore action sink builder.
 //!
-//! Aligns the `/api/v5/actions` schema with Alibaba Cloud OTS
+//! Aligns the `/api/v1/actions` schema with Alibaba Cloud OTS
 //! `storage_model_type` (`"timeseries"` or `"wide_column"`).
 
 use std::collections::BTreeMap;

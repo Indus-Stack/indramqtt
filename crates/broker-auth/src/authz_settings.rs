@@ -149,7 +149,7 @@ impl AuthzSettingsStore {
         self.current.load().no_match == "allow"
     }
 
-    /// True once [`AuthzSettingsStore::replace`] (e.g. `PUT /api/v5/authorization/settings`)
+    /// True once [`AuthzSettingsStore::replace`] (e.g. `PUT /api/v1/authorization/settings`)
     /// has been called.
     pub fn was_explicitly_written(&self) -> bool {
         self.explicitly_written

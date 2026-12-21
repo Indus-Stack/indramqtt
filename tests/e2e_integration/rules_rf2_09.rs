@@ -86,7 +86,7 @@ fn rf2_09_array_coverage_check() {
 }
 
 /// Runs the matching `rf2_09_*` differential cases (normal + valid edge inputs)
-/// from `tests/e2e/rules/expected.json` through real MQTT sockets and `/api/v5/rules`.
+/// from `tests/e2e/rules/expected.json` through real MQTT sockets and `/api/v1/rules`.
 #[tokio::test]
 async fn rf2_09_array_functions_differential_through_broker() {
     let root = rf01_workspace_root();
@@ -155,7 +155,7 @@ async fn rf2_09_array_edges_defect_through_broker() {
         let (st, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             serde_json::json!({
                 "id": rid,
                 "name": rid,
@@ -191,7 +191,7 @@ async fn rf2_09_array_edges_defect_through_broker() {
         let (del_st, _) = mv00_api(
             &kernel,
             reqwest::Method::DELETE,
-            &format!("/api/v5/rules/{rid}"),
+            &format!("/api/v1/rules/{rid}"),
             serde_json::Value::Null,
         )
         .await;

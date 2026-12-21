@@ -20,7 +20,7 @@ sequenceDiagram
     participant Router as Axum router (tower oneshot)
     participant Handler as Route handler
     participant Audit as Audit log
-    Agent->>MCP: tools/call get_api_v5_status
+    Agent->>MCP: tools/call get_api_v1_status
     MCP->>Switch: check enabled, check read_only
     Switch-->>MCP: pass
     MCP->>Router: same request, same Authorization header
@@ -138,7 +138,7 @@ names the groups with their tool counts.
 - Every `tools/call` writes one audit record through the existing audit log.
 - The record carries the key name, the tool name and the result code.
 - It never carries tool arguments: arguments may hold secrets.
-- Read the records with `GET /api/v5/audit`, for example with `from=mcp`.
+- Read the records with `GET /api/v1/audit`, for example with `from=mcp`.
 
 ## Settings
 
@@ -167,8 +167,8 @@ The full catalogue with one entry per tool lives in [MCP tools catalogue](./refe
 ### `broker_status`
 
 - Toolset: `status`
-- Route: `GET /api/v5/status`
-- Description: Read the version, uptime and node name of this node. (GET /api/v5/status)
+- Route: `GET /api/v1/status`
+- Description: Read the version, uptime and node name of this node. (GET /api/v1/status)
 
 **inputSchema**
 ```json
@@ -208,11 +208,11 @@ The full catalogue with one entry per tool lives in [MCP tools catalogue](./refe
 {"version":"2026.11.0-beta.1","uptime_ms":112883,"node":"indra-node-1@bfe554c525c5"}
 ```
 
-### `get_api_v5_status`
+### `get_api_v1_status`
 
 - Toolset: `status`
-- Route: `GET /api/v5/status`
-- Description: Node status read. (GET /api/v5/status)
+- Route: `GET /api/v1/status`
+- Description: Node status read. (GET /api/v1/status)
 
 **inputSchema**
 ```json
@@ -236,7 +236,7 @@ The full catalogue with one entry per tool lives in [MCP tools catalogue](./refe
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_status",
+  "name": "get_api_v1_status",
   "arguments": {
    "query": {
     "format": "json"
@@ -329,11 +329,11 @@ The full catalogue with one entry per tool lives in [MCP tools catalogue](./refe
 {"toolsets":[...]}
 ```
 
-### `delete_api_v5_banned`
+### `delete_api_v1_banned`
 
 - Toolset: `clients`
-- Route: `DELETE /api/v5/banned`
-- Description: `DELETE /banned`: drop every entry and report success with 204. (DELETE /api/v5/banned)
+- Route: `DELETE /api/v1/banned`
+- Description: `DELETE /banned`: drop every entry and report success with 204. (DELETE /api/v1/banned)
 
 **inputSchema**
 ```json
@@ -353,11 +353,11 @@ The full catalogue with one entry per tool lives in [MCP tools catalogue](./refe
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `delete_api_v5_banned_by_as_by_who`
+### `delete_api_v1_banned_by_as_by_who`
 
 - Toolset: `clients`
-- Route: `DELETE /api/v5/banned/:as/:who`
-- Description: `DELETE /banned/{as}/{who}`: drop one entry addressed by its kind plus (DELETE /api/v5/banned/:as/:who)
+- Route: `DELETE /api/v1/banned/:as/:who`
+- Description: `DELETE /banned/{as}/{who}`: drop one entry addressed by its kind plus (DELETE /api/v1/banned/:as/:who)
 
 **inputSchema**
 ```json
@@ -388,11 +388,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `delete_api_v5_clients_by_clientid`
+### `delete_api_v1_clients_by_clientid`
 
 - Toolset: `clients`
-- Route: `DELETE /api/v5/clients/:clientid`
-- Description: DELETE /api/v5/clients/:clientid
+- Route: `DELETE /api/v1/clients/:clientid`
+- Description: DELETE /api/v1/clients/:clientid
 
 **inputSchema**
 ```json
@@ -418,11 +418,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `delete_api_v5_clients_by_clientid_authorization_cache`
+### `delete_api_v1_clients_by_clientid_authorization_cache`
 
 - Toolset: `clients`
-- Route: `DELETE /api/v5/clients/:clientid/authorization/cache`
-- Description: Per-client authorization decision cache clear. (DELETE /api/v5/clients/:clientid/authorization/cache)
+- Route: `DELETE /api/v1/clients/:clientid/authorization/cache`
+- Description: Per-client authorization decision cache clear. (DELETE /api/v1/clients/:clientid/authorization/cache)
 
 **inputSchema**
 ```json
@@ -447,12 +447,82 @@ _No live example captured: this operation requires a path-segment value or a req
 ```
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
+
+### `get_api_v1_clients_by_id`
+
+- Toolset: `clients`
+- Route: `GET /api/v1/clients/:id`
+- Description: Full detail row for one client session. (GET /api/v1/clients/:id)
+
+**inputSchema**
+```json
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Value for the :id path segment."
+    },
+    "query": {
+      "type": "object",
+      "description": "Query keys of the operation. Omit keys the call does not need.",
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "additionalProperties": false
+}
+```
+
+_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
+
+### `get_api_v1_banned`
+
+- Toolset: `clients`
+- Route: `GET /api/v1/banned`
+- Description: `GET /banned`: wrapped page (`data` plus `meta`). An empty store reads (GET /api/v1/banned)
+
+**inputSchema**
+```json
+{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "object",
+      "description": "Query keys of the operation. Omit keys the call does not need.",
+      "additionalProperties": true
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+**Verified `tools/call`**
+```json
+{
+ "jsonrpc": "2.0",
+ "method": "tools/call",
+ "params": {
+  "name": "get_api_v1_banned",
+  "arguments": {}
+ },
+ "id": 9
+}
+```
+
+**Output**
+```
+{"data":[],"meta":{"page":1,"limit":100,"count":0,"hasnext":false}}
+```
 
 ### `get_api_v1_clients`
 
 - Toolset: `clients`
 - Route: `GET /api/v1/clients`
-- Description: Sorted ids of currently connected clients. (GET /api/v1/clients)
+- Description: GET /api/v1/clients
 
 **inputSchema**
 ```json
@@ -485,84 +555,188 @@ _No live example captured: this operation requires a path-segment value or a req
 
 **Output**
 ```
-[]
-```
-
-### `get_api_v1_clients_by_id`
-
-- Toolset: `clients`
-- Route: `GET /api/v1/clients/:id`
-- Description: Full detail row for one client session. (GET /api/v1/clients/:id)
-
-**inputSchema**
-```json
-{
-  "type": "object",
-  "properties": {
-    "id": {
-      "type": "string",
-      "description": "Value for the :id path segment."
-    },
-    "query": {
-      "type": "object",
-      "description": "Query keys of the operation. Omit keys the call does not need.",
-      "additionalProperties": true
-    }
-  },
-  "required": [
-    "id"
-  ],
-  "additionalProperties": false
-}
-```
-
-_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
-
-### `get_api_v5_banned`
-
-- Toolset: `clients`
-- Route: `GET /api/v5/banned`
-- Description: `GET /banned`: wrapped page (`data` plus `meta`). An empty store reads (GET /api/v5/banned)
-
-**inputSchema**
-```json
-{
-  "type": "object",
-  "properties": {
-    "query": {
-      "type": "object",
-      "description": "Query keys of the operation. Omit keys the call does not need.",
-      "additionalProperties": true
-    }
-  },
-  "required": [],
-  "additionalProperties": false
-}
-```
-
-**Verified `tools/call`**
-```json
-{
- "jsonrpc": "2.0",
- "method": "tools/call",
- "params": {
-  "name": "get_api_v5_banned",
-  "arguments": {}
- },
- "id": 9
-}
-```
-
-**Output**
-```
 {"data":[],"meta":{"page":1,"limit":100,"count":0,"hasnext":false}}
 ```
 
-### `get_api_v5_clients`
+### `get_api_v1_clients_by_clientid`
 
 - Toolset: `clients`
-- Route: `GET /api/v5/clients`
-- Description: GET /api/v5/clients
+- Route: `GET /api/v1/clients/:clientid`
+- Description: GET /api/v1/clients/:clientid
+
+**inputSchema**
+```json
+{
+  "type": "object",
+  "properties": {
+    "clientid": {
+      "type": "string",
+      "description": "Value for the :clientid path segment."
+    },
+    "query": {
+      "type": "object",
+      "description": "Query keys of the operation. Omit keys the call does not need.",
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "clientid"
+  ],
+  "additionalProperties": false
+}
+```
+
+_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
+
+### `get_api_v1_clients_by_clientid_authorization_cache`
+
+- Toolset: `clients`
+- Route: `GET /api/v1/clients/:clientid/authorization/cache`
+- Description: Per-client authorization decision cache read. (GET /api/v1/clients/:clientid/authorization/cache)
+
+**inputSchema**
+```json
+{
+  "type": "object",
+  "properties": {
+    "clientid": {
+      "type": "string",
+      "description": "Value for the :clientid path segment."
+    },
+    "query": {
+      "type": "object",
+      "description": "Query keys of the operation. Omit keys the call does not need.",
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "clientid"
+  ],
+  "additionalProperties": false
+}
+```
+
+_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
+
+### `get_api_v1_clients_by_clientid_inflight_messages`
+
+- Toolset: `clients`
+- Route: `GET /api/v1/clients/:clientid/inflight_messages`
+- Description: GET /api/v1/clients/:clientid/inflight_messages
+
+**inputSchema**
+```json
+{
+  "type": "object",
+  "properties": {
+    "clientid": {
+      "type": "string",
+      "description": "Value for the :clientid path segment."
+    },
+    "query": {
+      "type": "object",
+      "description": "Query keys of the operation. Omit keys the call does not need.",
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "clientid"
+  ],
+  "additionalProperties": false
+}
+```
+
+_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
+
+### `get_api_v1_clients_by_clientid_mqueue_messages`
+
+- Toolset: `clients`
+- Route: `GET /api/v1/clients/:clientid/mqueue_messages`
+- Description: GET /api/v1/clients/:clientid/mqueue_messages
+
+**inputSchema**
+```json
+{
+  "type": "object",
+  "properties": {
+    "clientid": {
+      "type": "string",
+      "description": "Value for the :clientid path segment."
+    },
+    "query": {
+      "type": "object",
+      "description": "Query keys of the operation. Omit keys the call does not need.",
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "clientid"
+  ],
+  "additionalProperties": false
+}
+```
+
+_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
+
+### `get_api_v1_clients_by_clientid_subscriptions`
+
+- Toolset: `clients`
+- Route: `GET /api/v1/clients/:clientid/subscriptions`
+- Description: GET /api/v1/clients/:clientid/subscriptions
+
+**inputSchema**
+```json
+{
+  "type": "object",
+  "properties": {
+    "clientid": {
+      "type": "string",
+      "description": "Value for the :clientid path segment."
+    },
+    "query": {
+      "type": "object",
+      "description": "Query keys of the operation. Omit keys the call does not need.",
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "clientid"
+  ],
+  "additionalProperties": false
+}
+```
+
+_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
+
+### `get_api_v1_clients_v2`
+
+- Toolset: `clients`
+- Route: `GET /api/v1/clients_v2`
+- Description: GET /api/v1/clients_v2
+
+**inputSchema**
+```json
+{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "object",
+      "description": "Query keys of the operation. Omit keys the call does not need.",
+      "additionalProperties": true
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
+
+### `get_api_v1_sessions_count`
+
+- Toolset: `clients`
+- Route: `GET /api/v1/sessions_count`
+- Description: `GET /sessions_count`: the number of sessions that have not expired. (GET /api/v1/sessions_count)
 
 **inputSchema**
 ```json
@@ -586,221 +760,7 @@ _No live example captured: this operation requires a path-segment value or a req
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_clients",
-  "arguments": {}
- },
- "id": 9
-}
-```
-
-**Output**
-```
-{"data":[],"meta":{"page":1,"limit":100,"count":0,"hasnext":false}}
-```
-
-### `get_api_v5_clients_by_clientid`
-
-- Toolset: `clients`
-- Route: `GET /api/v5/clients/:clientid`
-- Description: GET /api/v5/clients/:clientid
-
-**inputSchema**
-```json
-{
-  "type": "object",
-  "properties": {
-    "clientid": {
-      "type": "string",
-      "description": "Value for the :clientid path segment."
-    },
-    "query": {
-      "type": "object",
-      "description": "Query keys of the operation. Omit keys the call does not need.",
-      "additionalProperties": true
-    }
-  },
-  "required": [
-    "clientid"
-  ],
-  "additionalProperties": false
-}
-```
-
-_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
-
-### `get_api_v5_clients_by_clientid_authorization_cache`
-
-- Toolset: `clients`
-- Route: `GET /api/v5/clients/:clientid/authorization/cache`
-- Description: Per-client authorization decision cache read. (GET /api/v5/clients/:clientid/authorization/cache)
-
-**inputSchema**
-```json
-{
-  "type": "object",
-  "properties": {
-    "clientid": {
-      "type": "string",
-      "description": "Value for the :clientid path segment."
-    },
-    "query": {
-      "type": "object",
-      "description": "Query keys of the operation. Omit keys the call does not need.",
-      "additionalProperties": true
-    }
-  },
-  "required": [
-    "clientid"
-  ],
-  "additionalProperties": false
-}
-```
-
-_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
-
-### `get_api_v5_clients_by_clientid_inflight_messages`
-
-- Toolset: `clients`
-- Route: `GET /api/v5/clients/:clientid/inflight_messages`
-- Description: GET /api/v5/clients/:clientid/inflight_messages
-
-**inputSchema**
-```json
-{
-  "type": "object",
-  "properties": {
-    "clientid": {
-      "type": "string",
-      "description": "Value for the :clientid path segment."
-    },
-    "query": {
-      "type": "object",
-      "description": "Query keys of the operation. Omit keys the call does not need.",
-      "additionalProperties": true
-    }
-  },
-  "required": [
-    "clientid"
-  ],
-  "additionalProperties": false
-}
-```
-
-_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
-
-### `get_api_v5_clients_by_clientid_mqueue_messages`
-
-- Toolset: `clients`
-- Route: `GET /api/v5/clients/:clientid/mqueue_messages`
-- Description: GET /api/v5/clients/:clientid/mqueue_messages
-
-**inputSchema**
-```json
-{
-  "type": "object",
-  "properties": {
-    "clientid": {
-      "type": "string",
-      "description": "Value for the :clientid path segment."
-    },
-    "query": {
-      "type": "object",
-      "description": "Query keys of the operation. Omit keys the call does not need.",
-      "additionalProperties": true
-    }
-  },
-  "required": [
-    "clientid"
-  ],
-  "additionalProperties": false
-}
-```
-
-_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
-
-### `get_api_v5_clients_by_clientid_subscriptions`
-
-- Toolset: `clients`
-- Route: `GET /api/v5/clients/:clientid/subscriptions`
-- Description: GET /api/v5/clients/:clientid/subscriptions
-
-**inputSchema**
-```json
-{
-  "type": "object",
-  "properties": {
-    "clientid": {
-      "type": "string",
-      "description": "Value for the :clientid path segment."
-    },
-    "query": {
-      "type": "object",
-      "description": "Query keys of the operation. Omit keys the call does not need.",
-      "additionalProperties": true
-    }
-  },
-  "required": [
-    "clientid"
-  ],
-  "additionalProperties": false
-}
-```
-
-_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
-
-### `get_api_v5_clients_v2`
-
-- Toolset: `clients`
-- Route: `GET /api/v5/clients_v2`
-- Description: GET /api/v5/clients_v2
-
-**inputSchema**
-```json
-{
-  "type": "object",
-  "properties": {
-    "query": {
-      "type": "object",
-      "description": "Query keys of the operation. Omit keys the call does not need.",
-      "additionalProperties": true
-    }
-  },
-  "required": [],
-  "additionalProperties": false
-}
-```
-
-_No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
-
-### `get_api_v5_sessions_count`
-
-- Toolset: `clients`
-- Route: `GET /api/v5/sessions_count`
-- Description: `GET /sessions_count`: the number of sessions that have not expired. (GET /api/v5/sessions_count)
-
-**inputSchema**
-```json
-{
-  "type": "object",
-  "properties": {
-    "query": {
-      "type": "object",
-      "description": "Query keys of the operation. Omit keys the call does not need.",
-      "additionalProperties": true
-    }
-  },
-  "required": [],
-  "additionalProperties": false
-}
-```
-
-**Verified `tools/call`**
-```json
-{
- "jsonrpc": "2.0",
- "method": "tools/call",
- "params": {
-  "name": "get_api_v5_sessions_count",
+  "name": "get_api_v1_sessions_count",
   "arguments": {}
  },
  "id": 9
@@ -812,11 +772,11 @@ _No live example captured: this operation requires a path-segment value or a req
 "0"
 ```
 
-### `post_api_v5_banned`
+### `post_api_v1_banned`
 
 - Toolset: `clients`
-- Route: `POST /api/v5/banned`
-- Description: `POST /banned`: create one entry from a who-value plus what-kind and (POST /api/v5/banned)
+- Route: `POST /api/v1/banned`
+- Description: `POST /banned`: create one entry from a who-value plus what-kind and (POST /api/v1/banned)
 
 **inputSchema**
 ```json
@@ -843,11 +803,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `post_api_v5_clients_by_clientid_subscribe`
+### `post_api_v1_clients_by_clientid_subscribe`
 
 - Toolset: `clients`
-- Route: `POST /api/v5/clients/:clientid/subscribe`
-- Description: POST /api/v5/clients/:clientid/subscribe
+- Route: `POST /api/v1/clients/:clientid/subscribe`
+- Description: POST /api/v1/clients/:clientid/subscribe
 
 **inputSchema**
 ```json
@@ -880,11 +840,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `post_api_v5_clients_by_clientid_subscribe_bulk`
+### `post_api_v1_clients_by_clientid_subscribe_bulk`
 
 - Toolset: `clients`
-- Route: `POST /api/v5/clients/:clientid/subscribe/bulk`
-- Description: POST /api/v5/clients/:clientid/subscribe/bulk
+- Route: `POST /api/v1/clients/:clientid/subscribe/bulk`
+- Description: POST /api/v1/clients/:clientid/subscribe/bulk
 
 **inputSchema**
 ```json
@@ -917,11 +877,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `post_api_v5_clients_by_clientid_unsubscribe`
+### `post_api_v1_clients_by_clientid_unsubscribe`
 
 - Toolset: `clients`
-- Route: `POST /api/v5/clients/:clientid/unsubscribe`
-- Description: POST /api/v5/clients/:clientid/unsubscribe
+- Route: `POST /api/v1/clients/:clientid/unsubscribe`
+- Description: POST /api/v1/clients/:clientid/unsubscribe
 
 **inputSchema**
 ```json
@@ -954,11 +914,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `post_api_v5_clients_by_clientid_unsubscribe_bulk`
+### `post_api_v1_clients_by_clientid_unsubscribe_bulk`
 
 - Toolset: `clients`
-- Route: `POST /api/v5/clients/:clientid/unsubscribe/bulk`
-- Description: POST /api/v5/clients/:clientid/unsubscribe/bulk
+- Route: `POST /api/v1/clients/:clientid/unsubscribe/bulk`
+- Description: POST /api/v1/clients/:clientid/unsubscribe/bulk
 
 **inputSchema**
 ```json
@@ -991,11 +951,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `post_api_v5_clients_kickout_bulk`
+### `post_api_v1_clients_kickout_bulk`
 
 - Toolset: `clients`
-- Route: `POST /api/v5/clients/kickout/bulk`
-- Description: `POST /clients/kickout/bulk`: disconnect many clients. The reference (POST /api/v5/clients/kickout/bulk)
+- Route: `POST /api/v1/clients/kickout/bulk`
+- Description: `POST /clients/kickout/bulk`: disconnect many clients. The reference (POST /api/v1/clients/kickout/bulk)
 
 **inputSchema**
 ```json
@@ -1022,11 +982,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `put_api_v5_clients_by_clientid_keepalive`
+### `put_api_v1_clients_by_clientid_keepalive`
 
 - Toolset: `clients`
-- Route: `PUT /api/v5/clients/:clientid/keepalive`
-- Description: Update the keepalive of one connected client. (PUT /api/v5/clients/:clientid/keepalive)
+- Route: `PUT /api/v1/clients/:clientid/keepalive`
+- Description: Update the keepalive of one connected client. (PUT /api/v1/clients/:clientid/keepalive)
 
 **inputSchema**
 ```json
@@ -1059,11 +1019,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `get_api_v5_subscriptions`
+### `get_api_v1_subscriptions`
 
 - Toolset: `subscriptions`
-- Route: `GET /api/v5/subscriptions`
-- Description: GET /api/v5/subscriptions
+- Route: `GET /api/v1/subscriptions`
+- Description: GET /api/v1/subscriptions
 
 **inputSchema**
 ```json
@@ -1087,7 +1047,7 @@ _No live example captured: this operation requires a path-segment value or a req
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_subscriptions",
+  "name": "get_api_v1_subscriptions",
   "arguments": {}
  },
  "id": 9
@@ -1099,11 +1059,11 @@ _No live example captured: this operation requires a path-segment value or a req
 []
 ```
 
-### `get_api_v5_topics`
+### `get_api_v1_topics`
 
 - Toolset: `topics`
-- Route: `GET /api/v5/topics`
-- Description: Topic list as a paged collection (W1-15). (GET /api/v5/topics)
+- Route: `GET /api/v1/topics`
+- Description: Topic list as a paged collection (W1-15). (GET /api/v1/topics)
 
 **inputSchema**
 ```json
@@ -1127,7 +1087,7 @@ _No live example captured: this operation requires a path-segment value or a req
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_topics",
+  "name": "get_api_v1_topics",
   "arguments": {}
  },
  "id": 9
@@ -1139,11 +1099,11 @@ _No live example captured: this operation requires a path-segment value or a req
 {"data":[],"meta":{"page":1,"limit":100,"count":0,"hasnext":false}}
 ```
 
-### `get_api_v5_topics_by_topic`
+### `get_api_v1_topics_by_topic`
 
 - Toolset: `topics`
-- Route: `GET /api/v5/topics/:topic`
-- Description: Topic detail for one exact topic name (W1-15). (GET /api/v5/topics/:topic)
+- Route: `GET /api/v1/topics/:topic`
+- Description: Topic detail for one exact topic name (W1-15). (GET /api/v1/topics/:topic)
 
 **inputSchema**
 ```json
@@ -1169,11 +1129,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `post_api_v5_publish`
+### `post_api_v1_publish`
 
 - Toolset: `publish`
-- Route: `POST /api/v5/publish`
-- Description: POST /api/v5/publish
+- Route: `POST /api/v1/publish`
+- Description: POST /api/v1/publish
 
 **inputSchema**
 ```json
@@ -1200,11 +1160,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `post_api_v5_publish_bulk`
+### `post_api_v1_publish_bulk`
 
 - Toolset: `publish`
-- Route: `POST /api/v5/publish/bulk`
-- Description: Bulk management publish through the single-entry injection routine. (POST /api/v5/publish/bulk)
+- Route: `POST /api/v1/publish/bulk`
+- Description: Bulk management publish through the single-entry injection routine. (POST /api/v1/publish/bulk)
 
 **inputSchema**
 ```json
@@ -1274,11 +1234,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `delete_api_v5_alarms`
+### `delete_api_v1_alarms`
 
 - Toolset: `metrics`
-- Route: `DELETE /api/v5/alarms`
-- Description: `DELETE /alarms`: deactivate every alarm (active entries move to the (DELETE /api/v5/alarms)
+- Route: `DELETE /api/v1/alarms`
+- Description: `DELETE /alarms`: deactivate every alarm (active entries move to the (DELETE /api/v1/alarms)
 
 **inputSchema**
 ```json
@@ -1298,11 +1258,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `delete_api_v5_monitor`
+### `delete_api_v1_monitor`
 
 - Toolset: `metrics`
-- Route: `DELETE /api/v5/monitor`
-- Description: `DELETE /monitor`: drop every history point and report success with (DELETE /api/v5/monitor)
+- Route: `DELETE /api/v1/monitor`
+- Description: `DELETE /monitor`: drop every history point and report success with (DELETE /api/v1/monitor)
 
 **inputSchema**
 ```json
@@ -1322,11 +1282,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `delete_api_v5_slow_subscriptions`
+### `delete_api_v1_slow_subscriptions`
 
 - Toolset: `metrics`
-- Route: `DELETE /api/v5/slow_subscriptions`
-- Description: `DELETE /slow_subscriptions`: drop every recorded slow delivery and (DELETE /api/v5/slow_subscriptions)
+- Route: `DELETE /api/v1/slow_subscriptions`
+- Description: `DELETE /slow_subscriptions`: drop every recorded slow delivery and (DELETE /api/v1/slow_subscriptions)
 
 **inputSchema**
 ```json
@@ -1346,11 +1306,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `delete_api_v5_trace`
+### `delete_api_v1_trace`
 
 - Toolset: `metrics`
-- Route: `DELETE /api/v5/trace`
-- Description: `DELETE /trace`: drop every session and report success with 204. (DELETE /api/v5/trace)
+- Route: `DELETE /api/v1/trace`
+- Description: `DELETE /trace`: drop every session and report success with 204. (DELETE /api/v1/trace)
 
 **inputSchema**
 ```json
@@ -1370,11 +1330,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `delete_api_v5_trace_by_name`
+### `delete_api_v1_trace_by_name`
 
 - Toolset: `metrics`
-- Route: `DELETE /api/v5/trace/:name`
-- Description: `DELETE /trace/{name}`: drop one session and report success with 204. (DELETE /api/v5/trace/:name)
+- Route: `DELETE /api/v1/trace/:name`
+- Description: `DELETE /trace/{name}`: drop one session and report success with 204. (DELETE /api/v1/trace/:name)
 
 **inputSchema**
 ```json
@@ -1400,11 +1360,51 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
+### `get_api_v1_alarms`
+
+- Toolset: `metrics`
+- Route: `GET /api/v1/alarms`
+- Description: `GET /alarms`: wrapped page (`data` plus `meta`). An empty store reads (GET /api/v1/alarms)
+
+**inputSchema**
+```json
+{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "object",
+      "description": "Query keys of the operation. Omit keys the call does not need.",
+      "additionalProperties": true
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+**Verified `tools/call`**
+```json
+{
+ "jsonrpc": "2.0",
+ "method": "tools/call",
+ "params": {
+  "name": "get_api_v1_alarms",
+  "arguments": {}
+ },
+ "id": 9
+}
+```
+
+**Output**
+```
+{"data":[],"meta":{"page":1,"limit":100,"count":0,"hasnext":false}}
+```
+
 ### `get_api_v1_metrics`
 
 - Toolset: `metrics`
 - Route: `GET /api/v1/metrics`
-- Description: Prometheus text exposition of node counters and gauges. (GET /api/v1/metrics)
+- Description: Documented `GET /metrics` snapshot: a flat object of named counters. (GET /api/v1/metrics)
 
 **inputSchema**
 ```json
@@ -1437,166 +1437,14 @@ _No live example captured: this operation requires a path-segment value or a req
 
 **Output**
 ```
-# HELP indramqtt_messages_received_total Total MQTT ingress messages accepted over BrokerLink.
-# TYPE indramqtt_messages_received_total counter
-indramqtt_messages_received_total 1
-# HELP indramqtt_messages_forwarded_total Total PublishOut frames admitted into the shard transport mailbox (transport enqueue, not edge arrival; compare with transport_sent).
-# TYPE indramqtt_messages_forwarded_total counter
-indramqtt_messages_forwarded_total 0
-# HELP indramqtt_messages_dropped_total Total ingress messages dropped by quota/rate policing.
-# TYPE indramqtt_messages_dropped_total counter
-indramqtt_messages_dropped_total 0
-# HELP indramqtt_rules_executed_total Total ingress rules whose filter matched.
-# TYPE indramqtt_rules_executed_total counter
-indramqtt_rules_executed_total 0
-# HELP indramqtt_connections_active Currently bound edge connections.
-# TYPE indramqtt_connections_active gauge
-indramqtt_connections_active 0
-# HELP indramqtt_unknown_conn_dropped_total Frames routed to a conn_id with no registered mailbox.
-# TYPE indramqtt_unknown_conn_dropped_total counter
-indramqtt_unknown_conn_dropped_total 0
-# HELP indramqtt_dead_mailbox_dropped_total Frames sent into a dead mailbox whose receiver is gone.
-# TYPE indramqtt_dead_mailbox_dropped_total counter
-indramqtt_dead_mailbox_dropped_total 0
-# HELP indramqtt_detached_clean_dropped_total Frames dropped for detached clean sessions.
-# TYPE indramqtt_detached_clean_dropped_total counter
-indramqtt_detached_clean_dropped_total 0
-# HELP indramqtt_offline_queue_evicted_total Offline-queue entries evicted for detached durable sessions.
-# TYPE indramqtt_offline_queue_evicted_total counter
-indramqtt_offline_queue_evicted_total 0
-# HELP indramqtt_inflight_dropped_total QoS 1 downlinks delivered live but untracked for redelivery (per-session inflight window full).
-# TYPE indramqtt_inflight_dropped_total counter
-indramqtt_inflight_dropped_total 0
-# HELP indramqtt_inflight_spilled_total QoS 1 downlinks spilled past the window into the bounded overflow buffer (still tracked for DUP redelivery).
-# TYPE indramqtt_inflight_spilled_total counter
-indramqtt_inflight_spilled_total 0
-# HELP indramqtt_inflight_spill_replayed_total Spilled QoS 1 entries redelivered with DUP set on reconnect replay.
-# TYPE indramqtt_inflight_spill_replayed_total counter
-indramqtt_inflight_spill_replayed_total 0
-# HELP indramqtt_inflight_spill_evicted_total Live QoS 1 deliveries past both window and spill bounds, left untracked.
-# TYPE indramqtt_inflight_spill_evicted_total counter
-indramqtt_inflight_spill_evicted_total 0
-# HELP indramqtt_rule_spill_spilled_total Rule-ingress events appended to the on-disk spill buffer instead of erroring.
-# TYPE indramqtt_rule_spill_spilled_total counter
-indramqtt_rule_spill_spilled_total 0
-# HELP indramqtt_rule_spill_replayed_total Spilled rule-ingress events replayed to the consumer in order.
-# TYPE indramqtt_rule_spill_replayed_total counter
-indramqtt_rule_spill_replayed_total 0
-# HELP indramqtt_rule_spill_dropped_total Rule-ingress overflow events refused (no spill directory, oversize event, disk cap, I/O error).
-# TYPE indramqtt_rule_spill_dropped_total counter
-indramqtt_rule_spill_dropped_total 0
-# HELP indramqtt_rule_spill_torn_total Torn spill tails truncated (plus later segments discarded) on recovery or replay.
-# TYPE indramqtt_rule_spill_torn_total counter
-indramqtt_rule_spill_torn_total 0
-# HELP indramqtt_rule_spill_recovered_total Rule-ingress events found on disk when a spill directory opened.
-# TYPE indramqtt_rule_spill_recovered_total counter
-indramqtt_rule_spill_recovered_total 0
-# HELP indramqtt_tenant_mismatch_dropped_total Fan-out matches excluded by tenant scope.
-# TYPE indramqtt_tenant_mismatch_dropped_total counter
-indramqtt_tenant_mismatch_dropped_total 0
-# HELP indramqtt_transport_sent_total Frames actually written toward the edge by successful transport batch writes.
-# TYPE indramqtt_transport_sent_total counter
-indramqtt_transport_sent_total 0
-# HELP indramqtt_transport_send_failed_total Failed transport batch writes toward the edge.
-# TYPE indramqtt_transport_send_failed_total counter
-indramqtt_transport_send_failed_total 0
-# HELP indramqtt_egress_qos0_shed_total QoS 0 frames shed at route time by the per-connection egress bound.
-# TYPE indramqtt_egress_qos0_shed_total counter
-indramqtt_egress_qos0_shed_total 0
-# HELP indramqtt_puback_deferred_total QoS 1 publishes whose PUBACK is deferred for credit.
-# TYPE indramqtt_puback_deferred_total counter
-indramqtt_puback_deferred_total 0
-# HELP indramqtt_puback_deferred_released_total Deferred PUBACKs released after credit arrived.
-# TYPE indramqtt_puback_deferred_released_total counter
-indramqtt_puback_deferred_released_total 0
-
-```
-
-### `get_api_v5_alarms`
-
-- Toolset: `metrics`
-- Route: `GET /api/v5/alarms`
-- Description: `GET /alarms`: wrapped page (`data` plus `meta`). An empty store reads (GET /api/v5/alarms)
-
-**inputSchema**
-```json
-{
-  "type": "object",
-  "properties": {
-    "query": {
-      "type": "object",
-      "description": "Query keys of the operation. Omit keys the call does not need.",
-      "additionalProperties": true
-    }
-  },
-  "required": [],
-  "additionalProperties": false
-}
-```
-
-**Verified `tools/call`**
-```json
-{
- "jsonrpc": "2.0",
- "method": "tools/call",
- "params": {
-  "name": "get_api_v5_alarms",
-  "arguments": {}
- },
- "id": 9
-}
-```
-
-**Output**
-```
-{"data":[],"meta":{"page":1,"limit":100,"count":0,"hasnext":false}}
-```
-
-### `get_api_v5_metrics`
-
-- Toolset: `metrics`
-- Route: `GET /api/v5/metrics`
-- Description: Documented `GET /metrics` snapshot: a flat object of named counters. (GET /api/v5/metrics)
-
-**inputSchema**
-```json
-{
-  "type": "object",
-  "properties": {
-    "query": {
-      "type": "object",
-      "description": "Query keys of the operation. Omit keys the call does not need.",
-      "additionalProperties": true
-    }
-  },
-  "required": [],
-  "additionalProperties": false
-}
-```
-
-**Verified `tools/call`**
-```json
-{
- "jsonrpc": "2.0",
- "method": "tools/call",
- "params": {
-  "name": "get_api_v5_metrics",
-  "arguments": {}
- },
- "id": 9
-}
-```
-
-**Output**
-```
 {"bytes.received":0,"bytes.sent":0,"packets.received":1,"packets.sent":0,"packets.connect.received":0,"packets.connack.sent":0,"packets.connack.error":0,"packets.connack.auth_error":0,"packets.publish.received":1,"packets.publish.sent":0,"packets.subscribe.received":0,"packets.suback.sent":0,"packets.pingreq.received":0,"packets.pingresp.sent":0,"messages.received":1,"messages.sent":0,"messages.dropped":0,"messages.delivered":0,"messages.delayed":0,"messages.qos0.received":1,"messages.qos1.received":0,"messages.qos2.received":0,"delivery.dropped":0,"delivery.dropped.no_subscribers":0,"delivery.dropped.qos0_msg":0,"delivery.dropped.queue_full":0,"client.connect":0,"client.connack":0,"client.connected":0,"client.subscribe":0,"rules.matched":0,"actions.executed":0,"messages.transformation_succeeded":0,"messages.transformation_failed":0}
 ```
 
-### `get_api_v5_monitor`
+### `get_api_v1_monitor`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/monitor`
-- Description: `GET /monitor`: ordered history array (oldest first). An empty store (GET /api/v5/monitor)
+- Route: `GET /api/v1/monitor`
+- Description: `GET /monitor`: ordered history array (oldest first). An empty store (GET /api/v1/monitor)
 
 **inputSchema**
 ```json
@@ -1620,7 +1468,7 @@ indramqtt_puback_deferred_released_total 0
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_monitor",
+  "name": "get_api_v1_monitor",
   "arguments": {}
  },
  "id": 9
@@ -1632,11 +1480,11 @@ indramqtt_puback_deferred_released_total 0
 [{"time_stamp":1794834153,"connections":0,"live_connections":0,"topics":0,"subscriptions":0,"received":0,"sent":0,"dropped":0,"rules_matched":0,"tenant":"default"},{"time_stamp":1794834163,"connections":0,"live_connections":0,"topics":0,"subscriptions":0,"received":0,"sent":0,"dropped":0,"rules_matched":0,"tenant":"default"},{"time_stamp":1794834173,"connections":0,"live_connections":0,"topics":0,"subscriptions":0,"received":1,"sent":0,"dropped":0,"rules_matched":0,"tenant":"default"},{"time_stamp":1794834183,"connections":0,"live_connections":0,"topics":0,"subscriptions":0,"received":1,"sent":0,"dropped":0,"rules_matched":0,"tenant":"default"},{"time_stamp":1794834193,"connections":0,"live_connections":0,"topics":0,"subscriptions":0,"received":1,"sent":0,"dropped":0,"rules_matched":0,"tenant":"default"}]
 ```
 
-### `get_api_v5_monitor_current`
+### `get_api_v1_monitor_current`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/monitor_current`
-- Description: Documented `GET /monitor_current` snapshot: one object with the (GET /api/v5/monitor_current)
+- Route: `GET /api/v1/monitor_current`
+- Description: Documented `GET /monitor_current` snapshot: one object with the (GET /api/v1/monitor_current)
 
 **inputSchema**
 ```json
@@ -1660,7 +1508,7 @@ indramqtt_puback_deferred_released_total 0
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_monitor_current",
+  "name": "get_api_v1_monitor_current",
   "arguments": {}
  },
  "id": 9
@@ -1672,11 +1520,11 @@ indramqtt_puback_deferred_released_total 0
 {"connections":0,"live_connections":0,"topics":0,"subscriptions":0,"cluster_sessions":0,"retained_msg_count":0,"received_msg_rate":0,"sent_msg_rate":0,"dropped_msg_rate":0,"rules_matched_rate":0}
 ```
 
-### `get_api_v5_monitor_current_nodes_by_node`
+### `get_api_v1_monitor_current_nodes_by_node`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/monitor_current/nodes/:node`
-- Description: `GET /monitor_current/nodes/{node}`: node-scoped read of the same (GET /api/v5/monitor_current/nodes/:node)
+- Route: `GET /api/v1/monitor_current/nodes/:node`
+- Description: `GET /monitor_current/nodes/{node}`: node-scoped read of the same (GET /api/v1/monitor_current/nodes/:node)
 
 **inputSchema**
 ```json
@@ -1702,11 +1550,11 @@ indramqtt_puback_deferred_released_total 0
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `get_api_v5_monitor_nodes_by_node`
+### `get_api_v1_monitor_nodes_by_node`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/monitor/nodes/:node`
-- Description: `GET /monitor/nodes/{node}`: node-scoped read over the same bounded (GET /api/v5/monitor/nodes/:node)
+- Route: `GET /api/v1/monitor/nodes/:node`
+- Description: `GET /monitor/nodes/{node}`: node-scoped read over the same bounded (GET /api/v1/monitor/nodes/:node)
 
 **inputSchema**
 ```json
@@ -1732,11 +1580,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `get_api_v5_prometheus`
+### `get_api_v1_prometheus`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/prometheus`
-- Description: `GET /prometheus`: the stored exporter settings in the documented (GET /api/v5/prometheus)
+- Route: `GET /api/v1/prometheus`
+- Description: `GET /prometheus`: the stored exporter settings in the documented (GET /api/v1/prometheus)
 
 **inputSchema**
 ```json
@@ -1760,7 +1608,7 @@ _No live example captured: this operation requires a path-segment value or a req
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_prometheus",
+  "name": "get_api_v1_prometheus",
   "arguments": {}
  },
  "id": 9
@@ -1772,11 +1620,11 @@ _No live example captured: this operation requires a path-segment value or a req
 {"collectors":{"mnesia":"disabled","vm_dist":"disabled","vm_memory":"disabled","vm_msacc":"disabled","vm_statistics":"disabled","vm_system_info":"disabled"},"enable_basic_auth":true,"latency_buckets":"10ms, 100ms, 1s, 5s, 30s","push_gateway":{"enable":false,"headers":{},"interval":"15s","job_name":"${name}/instance/${name}~${host}","method":"put","url":"http://127.0.0.1:9091"}}
 ```
 
-### `get_api_v5_prometheus_auth`
+### `get_api_v1_prometheus_auth`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/prometheus/auth`
-- Description: `GET /prometheus/auth`: same exposition as `/prometheus/stats`. One (GET /api/v5/prometheus/auth)
+- Route: `GET /api/v1/prometheus/auth`
+- Description: `GET /prometheus/auth`: same exposition as `/prometheus/stats`. One (GET /api/v1/prometheus/auth)
 
 **inputSchema**
 ```json
@@ -1800,7 +1648,7 @@ _No live example captured: this operation requires a path-segment value or a req
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_prometheus_auth",
+  "name": "get_api_v1_prometheus_auth",
   "arguments": {}
  },
  "id": 9
@@ -1919,11 +1767,11 @@ indramqtt_topics_max 0
 
 ```
 
-### `get_api_v5_prometheus_data_integration`
+### `get_api_v1_prometheus_data_integration`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/prometheus/data_integration`
-- Description: `GET /prometheus/data_integration`: same exposition as (GET /api/v5/prometheus/data_integration)
+- Route: `GET /api/v1/prometheus/data_integration`
+- Description: `GET /prometheus/data_integration`: same exposition as (GET /api/v1/prometheus/data_integration)
 
 **inputSchema**
 ```json
@@ -1947,7 +1795,7 @@ indramqtt_topics_max 0
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_prometheus_data_integration",
+  "name": "get_api_v1_prometheus_data_integration",
   "arguments": {}
  },
  "id": 9
@@ -2066,11 +1914,11 @@ indramqtt_topics_max 0
 
 ```
 
-### `get_api_v5_prometheus_message_transformation`
+### `get_api_v1_prometheus_message_transformation`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/prometheus/message_transformation`
-- Description: `GET /prometheus/message_transformation`: same exposition as (GET /api/v5/prometheus/message_transformation)
+- Route: `GET /api/v1/prometheus/message_transformation`
+- Description: `GET /prometheus/message_transformation`: same exposition as (GET /api/v1/prometheus/message_transformation)
 
 **inputSchema**
 ```json
@@ -2094,7 +1942,7 @@ indramqtt_topics_max 0
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_prometheus_message_transformation",
+  "name": "get_api_v1_prometheus_message_transformation",
   "arguments": {}
  },
  "id": 9
@@ -2213,11 +2061,11 @@ indramqtt_topics_max 0
 
 ```
 
-### `get_api_v5_prometheus_namespaced_stats`
+### `get_api_v1_prometheus_namespaced_stats`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/prometheus/namespaced_stats`
-- Description: `GET /prometheus/namespaced_stats`: same exposition as (GET /api/v5/prometheus/namespaced_stats)
+- Route: `GET /api/v1/prometheus/namespaced_stats`
+- Description: `GET /prometheus/namespaced_stats`: same exposition as (GET /api/v1/prometheus/namespaced_stats)
 
 **inputSchema**
 ```json
@@ -2241,7 +2089,7 @@ indramqtt_topics_max 0
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_prometheus_namespaced_stats",
+  "name": "get_api_v1_prometheus_namespaced_stats",
   "arguments": {}
  },
  "id": 9
@@ -2360,11 +2208,11 @@ indramqtt_topics_max 0
 
 ```
 
-### `get_api_v5_prometheus_schema_validation`
+### `get_api_v1_prometheus_schema_validation`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/prometheus/schema_validation`
-- Description: `GET /prometheus/schema_validation`: same exposition as (GET /api/v5/prometheus/schema_validation)
+- Route: `GET /api/v1/prometheus/schema_validation`
+- Description: `GET /prometheus/schema_validation`: same exposition as (GET /api/v1/prometheus/schema_validation)
 
 **inputSchema**
 ```json
@@ -2388,7 +2236,7 @@ indramqtt_topics_max 0
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_prometheus_schema_validation",
+  "name": "get_api_v1_prometheus_schema_validation",
   "arguments": {}
  },
  "id": 9
@@ -2507,11 +2355,11 @@ indramqtt_topics_max 0
 
 ```
 
-### `get_api_v5_prometheus_stats`
+### `get_api_v1_prometheus_stats`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/prometheus/stats`
-- Description: `GET /prometheus/stats`: text exposition of the node counters and (GET /api/v5/prometheus/stats)
+- Route: `GET /api/v1/prometheus/stats`
+- Description: `GET /prometheus/stats`: text exposition of the node counters and (GET /api/v1/prometheus/stats)
 
 **inputSchema**
 ```json
@@ -2535,7 +2383,7 @@ indramqtt_topics_max 0
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_prometheus_stats",
+  "name": "get_api_v1_prometheus_stats",
   "arguments": {}
  },
  "id": 9
@@ -2654,11 +2502,11 @@ indramqtt_topics_max 0
 
 ```
 
-### `get_api_v5_prometheus_topic_metrics`
+### `get_api_v1_prometheus_topic_metrics`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/prometheus/topic_metrics`
-- Description: `GET /prometheus/topic_metrics`: same exposition as (GET /api/v5/prometheus/topic_metrics)
+- Route: `GET /api/v1/prometheus/topic_metrics`
+- Description: `GET /prometheus/topic_metrics`: same exposition as (GET /api/v1/prometheus/topic_metrics)
 
 **inputSchema**
 ```json
@@ -2682,7 +2530,7 @@ indramqtt_topics_max 0
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_prometheus_topic_metrics",
+  "name": "get_api_v1_prometheus_topic_metrics",
   "arguments": {}
  },
  "id": 9
@@ -2801,11 +2649,11 @@ indramqtt_topics_max 0
 
 ```
 
-### `get_api_v5_slow_subscriptions`
+### `get_api_v1_slow_subscriptions`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/slow_subscriptions`
-- Description: `GET /slow_subscriptions`: paged list of recorded slow deliveries. (GET /api/v5/slow_subscriptions)
+- Route: `GET /api/v1/slow_subscriptions`
+- Description: `GET /slow_subscriptions`: paged list of recorded slow deliveries. (GET /api/v1/slow_subscriptions)
 
 **inputSchema**
 ```json
@@ -2829,7 +2677,7 @@ indramqtt_topics_max 0
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_slow_subscriptions",
+  "name": "get_api_v1_slow_subscriptions",
   "arguments": {}
  },
  "id": 9
@@ -2841,11 +2689,11 @@ indramqtt_topics_max 0
 {"data":[],"meta":{"page":1,"limit":100,"count":0,"hasnext":false}}
 ```
 
-### `get_api_v5_slow_subscriptions_settings`
+### `get_api_v1_slow_subscriptions_settings`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/slow_subscriptions/settings`
-- Description: `GET /slow_subscriptions/settings`: current thresholds. (GET /api/v5/slow_subscriptions/settings)
+- Route: `GET /api/v1/slow_subscriptions/settings`
+- Description: `GET /slow_subscriptions/settings`: current thresholds. (GET /api/v1/slow_subscriptions/settings)
 
 **inputSchema**
 ```json
@@ -2869,7 +2717,7 @@ indramqtt_topics_max 0
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_slow_subscriptions_settings",
+  "name": "get_api_v1_slow_subscriptions_settings",
   "arguments": {}
  },
  "id": 9
@@ -2881,11 +2729,11 @@ indramqtt_topics_max 0
 {"enable":true,"threshold":"500ms","top_k_num":10,"expire_interval":"300s","stats_type":"whole"}
 ```
 
-### `get_api_v5_stats`
+### `get_api_v1_stats`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/stats`
-- Description: Documented `GET /stats` snapshot: aggregated resource and session statistics. (GET /api/v5/stats)
+- Route: `GET /api/v1/stats`
+- Description: Documented `GET /stats` snapshot: aggregated resource and session statistics. (GET /api/v1/stats)
 
 **inputSchema**
 ```json
@@ -2909,7 +2757,7 @@ indramqtt_topics_max 0
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_stats",
+  "name": "get_api_v1_stats",
   "arguments": {}
  },
  "id": 9
@@ -2921,11 +2769,11 @@ indramqtt_topics_max 0
 [{"channels.count":0,"channels.max":0,"connections.count":0,"connections.max":0,"delayed.count":0,"live_connections.count":0,"live_connections.max":0,"cluster_sessions.count":0,"cluster_sessions.max":0,"retained.count":0,"retained.max":0,"sessions.count":0,"sessions.max":0,"suboptions.count":0,"suboptions.max":0,"subscriptions.count":0,"subscriptions.max":0,"topics.count":0,"topics.max":0,"node":"indra-node-1@bfe554c525c5"}]
 ```
 
-### `get_api_v5_telemetry_data`
+### `get_api_v1_telemetry_data`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/telemetry/data`
-- Description: `GET /telemetry/data`: miss. Telemetry is disabled, and the documented (GET /api/v5/telemetry/data)
+- Route: `GET /api/v1/telemetry/data`
+- Description: `GET /telemetry/data`: miss. Telemetry is disabled, and the documented (GET /api/v1/telemetry/data)
 
 **inputSchema**
 ```json
@@ -2949,7 +2797,7 @@ indramqtt_topics_max 0
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_telemetry_data",
+  "name": "get_api_v1_telemetry_data",
   "arguments": {}
  },
  "id": 9
@@ -2961,11 +2809,11 @@ indramqtt_topics_max 0
 NOT_FOUND: telemetry is currently not enabled
 ```
 
-### `get_api_v5_telemetry_status`
+### `get_api_v1_telemetry_status`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/telemetry/status`
-- Description: `GET /telemetry/status`: disabled. The broker collects no telemetry. (GET /api/v5/telemetry/status)
+- Route: `GET /api/v1/telemetry/status`
+- Description: `GET /telemetry/status`: disabled. The broker collects no telemetry. (GET /api/v1/telemetry/status)
 
 **inputSchema**
 ```json
@@ -2989,7 +2837,7 @@ NOT_FOUND: telemetry is currently not enabled
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_telemetry_status",
+  "name": "get_api_v1_telemetry_status",
   "arguments": {}
  },
  "id": 9
@@ -3001,11 +2849,11 @@ NOT_FOUND: telemetry is currently not enabled
 {"enable":false}
 ```
 
-### `get_api_v5_trace`
+### `get_api_v1_trace`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/trace`
-- Description: `GET /trace`: list sessions as a bare JSON array (newest first). (GET /api/v5/trace)
+- Route: `GET /api/v1/trace`
+- Description: `GET /trace`: list sessions as a bare JSON array (newest first). (GET /api/v1/trace)
 
 **inputSchema**
 ```json
@@ -3029,7 +2877,7 @@ NOT_FOUND: telemetry is currently not enabled
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_trace",
+  "name": "get_api_v1_trace",
   "arguments": {}
  },
  "id": 9
@@ -3041,11 +2889,11 @@ NOT_FOUND: telemetry is currently not enabled
 []
 ```
 
-### `get_api_v5_trace_by_name_download`
+### `get_api_v1_trace_by_name_download`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/trace/:name/download`
-- Description: `GET /trace/{name}/download`: serve one session's captured log as a (GET /api/v5/trace/:name/download)
+- Route: `GET /api/v1/trace/:name/download`
+- Description: `GET /trace/{name}/download`: serve one session's captured log as a (GET /api/v1/trace/:name/download)
 
 **inputSchema**
 ```json
@@ -3071,11 +2919,11 @@ NOT_FOUND: telemetry is currently not enabled
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `get_api_v5_trace_by_name_log`
+### `get_api_v1_trace_by_name_log`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/trace/:name/log`
-- Description: `GET /trace/{name}/log`: paged inline read over one session's captured (GET /api/v5/trace/:name/log)
+- Route: `GET /api/v1/trace/:name/log`
+- Description: `GET /trace/{name}/log`: paged inline read over one session's captured (GET /api/v1/trace/:name/log)
 
 **inputSchema**
 ```json
@@ -3101,11 +2949,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `get_api_v5_trace_by_name_log_detail`
+### `get_api_v1_trace_by_name_log_detail`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/trace/:name/log_detail`
-- Description: `GET /trace/{name}/log_detail`: file facts for one session. (GET /api/v5/trace/:name/log_detail)
+- Route: `GET /api/v1/trace/:name/log_detail`
+- Description: `GET /trace/{name}/log_detail`: file facts for one session. (GET /api/v1/trace/:name/log_detail)
 
 **inputSchema**
 ```json
@@ -3131,11 +2979,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `get_api_v5_tracing`
+### `get_api_v1_tracing`
 
 - Toolset: `metrics`
-- Route: `GET /api/v5/tracing`
-- Description: `GET /tracing`: whether packet tracing is active. (GET /api/v5/tracing)
+- Route: `GET /api/v1/tracing`
+- Description: `GET /tracing`: whether packet tracing is active. (GET /api/v1/tracing)
 
 **inputSchema**
 ```json
@@ -3159,7 +3007,7 @@ _No live example captured: this operation requires a path-segment value or a req
  "jsonrpc": "2.0",
  "method": "tools/call",
  "params": {
-  "name": "get_api_v5_tracing",
+  "name": "get_api_v1_tracing",
   "arguments": {}
  },
  "id": 9
@@ -3171,11 +3019,11 @@ _No live example captured: this operation requires a path-segment value or a req
 {"enable":false}
 ```
 
-### `post_api_v5_alarms_force_deactivate`
+### `post_api_v1_alarms_force_deactivate`
 
 - Toolset: `metrics`
-- Route: `POST /api/v5/alarms/force_deactivate`
-- Description: `POST /alarms/force_deactivate`: deactivate one named active alarm. (POST /api/v5/alarms/force_deactivate)
+- Route: `POST /api/v1/alarms/force_deactivate`
+- Description: `POST /alarms/force_deactivate`: deactivate one named active alarm. (POST /api/v1/alarms/force_deactivate)
 
 **inputSchema**
 ```json
@@ -3202,11 +3050,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `post_api_v5_trace`
+### `post_api_v1_trace`
 
 - Toolset: `metrics`
-- Route: `POST /api/v5/trace`
-- Description: `POST /trace`: create one session from a filter plus name. (POST /api/v5/trace)
+- Route: `POST /api/v1/trace`
+- Description: `POST /trace`: create one session from a filter plus name. (POST /api/v1/trace)
 
 **inputSchema**
 ```json
@@ -3233,11 +3081,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `put_api_v5_prometheus`
+### `put_api_v1_prometheus`
 
 - Toolset: `metrics`
-- Route: `PUT /api/v5/prometheus`
-- Description: `PUT /prometheus`: validated settings replace, answered in the (PUT /api/v5/prometheus)
+- Route: `PUT /api/v1/prometheus`
+- Description: `PUT /prometheus`: validated settings replace, answered in the (PUT /api/v1/prometheus)
 
 **inputSchema**
 ```json
@@ -3264,11 +3112,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `put_api_v5_slow_subscriptions_settings`
+### `put_api_v1_slow_subscriptions_settings`
 
 - Toolset: `metrics`
-- Route: `PUT /api/v5/slow_subscriptions/settings`
-- Description: `PUT /slow_subscriptions/settings`: validated update. (PUT /api/v5/slow_subscriptions/settings)
+- Route: `PUT /api/v1/slow_subscriptions/settings`
+- Description: `PUT /slow_subscriptions/settings`: validated update. (PUT /api/v1/slow_subscriptions/settings)
 
 **inputSchema**
 ```json
@@ -3295,11 +3143,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `put_api_v5_telemetry_status`
+### `put_api_v1_telemetry_status`
 
 - Toolset: `metrics`
-- Route: `PUT /api/v5/telemetry/status`
-- Description: `PUT /telemetry/status`: refused. The broker collects no telemetry. (PUT /api/v5/telemetry/status)
+- Route: `PUT /api/v1/telemetry/status`
+- Description: `PUT /telemetry/status`: refused. The broker collects no telemetry. (PUT /api/v1/telemetry/status)
 
 **inputSchema**
 ```json
@@ -3326,11 +3174,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `put_api_v5_trace_by_name_stop`
+### `put_api_v1_trace_by_name_stop`
 
 - Toolset: `metrics`
-- Route: `PUT /api/v5/trace/:name/stop`
-- Description: `PUT /trace/{name}/stop`: halt capture for one session, keeping it listed. (PUT /api/v5/trace/:name/stop)
+- Route: `PUT /api/v1/trace/:name/stop`
+- Description: `PUT /trace/{name}/stop`: halt capture for one session, keeping it listed. (PUT /api/v1/trace/:name/stop)
 
 **inputSchema**
 ```json
@@ -3363,11 +3211,11 @@ _No live example captured: this operation requires a path-segment value or a req
 
 _No live example captured: this operation requires a path-segment value or a request body (see `inputSchema` above)._
 
-### `put_api_v5_tracing`
+### `put_api_v1_tracing`
 
 - Toolset: `metrics`
-- Route: `PUT /api/v5/tracing`
-- Description: `PUT /tracing`: flip the packet-tracing flag. (PUT /api/v5/tracing)
+- Route: `PUT /api/v1/tracing`
+- Description: `PUT /tracing`: flip the packet-tracing flag. (PUT /api/v1/tracing)
 
 **inputSchema**
 ```json
@@ -3401,7 +3249,7 @@ Call the status tool through `/mcp` with an API key:
 
 ```json
 {"jsonrpc": "2.0", "method": "tools/call",
- "params": {"name": "get_api_v5_status",
+ "params": {"name": "get_api_v1_status",
             "arguments": {"query": {"format": "json"}}}, "id": 1}
 ```
 
@@ -3410,7 +3258,7 @@ Call the status tool through `/mcp` with an API key:
 ```
 
 The result content holds the same JSON as HTTP
-`GET /api/v5/status?format=json`. The object has four fields:
+`GET /api/v1/status?format=json`. The object has four fields:
 `rel_vsn` (the build version with a `v` prefix), `node_name`,
 `broker_status` (`started` or `stopped`) and `app_status`
 (`running` or `not_running`).
@@ -3425,18 +3273,18 @@ List the default tool set with a key. The answer holds
 call with no `Authorization` header. The endpoint refuses it with
 HTTP `401`. The test suite covers the default set, a named set,
 `all`, a viewer key, read-only mode and the audit record. Read the
-call history with `GET /api/v5/audit?from=mcp`.
+call history with `GET /api/v1/audit?from=mcp`.
 
 Publish one message through `/mcp` with an API key:
 
 ```json
 {"jsonrpc": "2.0", "method": "tools/call",
- "params": {"name": "post_api_v5_publish",
+ "params": {"name": "post_api_v1_publish",
             "arguments": {"body": {"topic": "mcp/docs",
                                    "payload": "hello"}}}, "id": 2}
 ```
 
-The tool runs the same handler as HTTP `POST /api/v5/publish`
+The tool runs the same handler as HTTP `POST /api/v1/publish`
 and returns the same answer. With no subscriber the answer is
 `202` with `no_matching_subscribers`. The test `mcp_client_proof`
 publishes a retained message through the tool and reads it
@@ -3487,7 +3335,7 @@ The code holds one exclusion table with a reason for each entry:
 
 - Read [Settings reference](./reference/settings.md) for the `mcp` settings table.
 - Read [Configuration](./operations/configuration.md) for file, fragment and environment layers.
-- Query `GET /api/v5/audit?from=mcp` for the call history.
+- Query `GET /api/v1/audit?from=mcp` for the call history.
 
 ## Check that it works
 

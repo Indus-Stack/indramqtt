@@ -886,7 +886,7 @@ async fn mv05_tenant_session_limit_refuses_second_mqtt_session() {
 
     let created = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/mt/ns/t-mv05-lim"))
+        http.post(format!("{base}/api/v1/mt/ns/t-mv05-lim"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({}))
             .send(),
@@ -898,7 +898,7 @@ async fn mv05_tenant_session_limit_refuses_second_mqtt_session() {
 
     let limit = tokio::time::timeout(
         STEP,
-        http.put(format!("{base}/api/v5/mt/ns/t-mv05-lim/config"))
+        http.put(format!("{base}/api/v1/mt/ns/t-mv05-lim/config"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({"limits": {"max_sessions": 1}}))
             .send(),
@@ -1183,7 +1183,7 @@ async fn tm09_tenant_client_reads_through_sockets_and_api() {
             &http,
             &base,
             api_key,
-            &format!("/api/v5/clients?tenant={tenant}"),
+            &format!("/api/v1/clients?tenant={tenant}"),
         )
         .await;
         assert_eq!(status, 200, "client list of {tenant}");
@@ -1197,7 +1197,7 @@ async fn tm09_tenant_client_reads_through_sockets_and_api() {
             "{tenant} shows its namesake"
         );
     }
-    let (status, body) = api_get(&http, &base, api_key, "/api/v5/clients").await;
+    let (status, body) = api_get(&http, &base, api_key, "/api/v1/clients").await;
     assert_eq!(status, 200);
     let data = body["data"].as_array().expect("client list has data");
     let mut mounts: Vec<&str> = data
@@ -1210,13 +1210,13 @@ async fn tm09_tenant_client_reads_through_sockets_and_api() {
 
     // The bare detail read keeps the default tenant, so it misses
     // here instead of leaking another tenant session.
-    let (status, _) = api_get(&http, &base, api_key, "/api/v5/clients/tm09-dup").await;
+    let (status, _) = api_get(&http, &base, api_key, "/api/v1/clients/tm09-dup").await;
     assert_eq!(status, 404);
     let (status, body) = api_get(
         &http,
         &base,
         api_key,
-        "/api/v5/clients/tm09-dup?tenant=t-tm09-a",
+        "/api/v1/clients/tm09-dup?tenant=t-tm09-a",
     )
     .await;
     assert_eq!(status, 200);
@@ -1227,7 +1227,7 @@ async fn tm09_tenant_client_reads_through_sockets_and_api() {
         &http,
         &base,
         api_key,
-        "/api/v5/subscriptions?tenant=t-tm09-a",
+        "/api/v1/subscriptions?tenant=t-tm09-a",
     )
     .await;
     assert_eq!(status, 200);
@@ -1240,9 +1240,9 @@ async fn tm09_tenant_client_reads_through_sockets_and_api() {
         rows.iter().any(|row| row["topic"] == "tm09/check"),
         "tenant A shows its subscription"
     );
-    let (status, _) = api_get(&http, &base, api_key, "/api/v5/topics").await;
+    let (status, _) = api_get(&http, &base, api_key, "/api/v1/topics").await;
     assert_eq!(status, 200);
-    let (status, _) = api_get(&http, &base, api_key, "/api/v5/sessions_count").await;
+    let (status, _) = api_get(&http, &base, api_key, "/api/v1/sessions_count").await;
     assert_eq!(status, 200);
 
     let _ = child.kill().await;

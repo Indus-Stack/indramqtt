@@ -4,7 +4,7 @@ use crate::rules_rf01::{
 };
 
 /// Runs all RF2-04 type-conversion differential cases in `tests/e2e/rules/expected.json`
-/// through real MQTT sockets and `/api/v5/rules` (excluding `rf2_04_str_utf16_le_normal`,
+/// through real MQTT sockets and `/api/v1/rules` (excluding `rf2_04_str_utf16_le_normal`,
 /// which is tracked separately for raw UTF-16LE vs base64 wire parity).
 #[tokio::test]
 async fn rf2_04_type_conversion_expected_cases_through_broker() {
@@ -59,7 +59,7 @@ async fn rf2_04_str_utf16_le_normal_parity_defect() {
 }
 
 /// Tests null, missing-field, edge, and wrong-type inputs for all 14 type-conversion
-/// functions end-to-end through real MQTT sockets and `/api/v5/rules`.
+/// functions end-to-end through real MQTT sockets and `/api/v1/rules`.
 #[tokio::test]
 async fn rf2_04_type_conversion_edges_null_and_wrong_type_through_broker() {
     let kernel = spawn_kernel("").await;
@@ -131,7 +131,7 @@ async fn rf2_04_type_conversion_edges_null_and_wrong_type_through_broker() {
         let (st, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             serde_json::json!({
                 "id": rid,
                 "name": rid,
@@ -167,7 +167,7 @@ async fn rf2_04_type_conversion_edges_null_and_wrong_type_through_broker() {
         let (del_st, _) = mv00_api(
             &kernel,
             reqwest::Method::DELETE,
-            &format!("/api/v5/rules/{rid}"),
+            &format!("/api/v1/rules/{rid}"),
             serde_json::Value::Null,
         )
         .await;

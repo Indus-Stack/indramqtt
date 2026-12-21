@@ -65,15 +65,23 @@ async fn wait_client_detached(api_port: u16, client_id: &str) {
     let deadline = std::time::Instant::now() + STEP;
     loop {
         if let Ok(res) = http
-            .get(format!("{base}/api/v1/clients"))
+            .get(format!("{base}/api/v1/clients_v2"))
             .bearer_auth(API_KEY)
             .send()
             .await
         {
             if let Ok(text) = res.text().await {
-                if let Ok(ids) = serde_json::from_str::<Vec<String>>(&text) {
-                    if !ids.iter().any(|id| id == client_id) {
-                        return;
+                if let Ok(body) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if let Some(data) = body.get("data").and_then(|v| v.as_array()) {
+                        if !data.iter().any(|row| {
+                            row.get("clientid").and_then(|v| v.as_str()) == Some(client_id)
+                                && row
+                                    .get("connected")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(true)
+                        }) {
+                            return;
+                        }
                     }
                 }
             }
@@ -327,7 +335,7 @@ async fn ta_020_publish_hook_message_qos2() {
     let res = tokio::time::timeout(
         STEP,
         http.put(format!(
-            "http://127.0.0.1:{}/api/v5/authorization/settings",
+            "http://127.0.0.1:{}/api/v1/authorization/settings",
             kernel.api_port
         ))
         .bearer_auth(API_KEY)
@@ -345,7 +353,7 @@ async fn ta_020_publish_hook_message_qos2() {
     let res = tokio::time::timeout(
         STEP,
         http.post(format!(
-            "http://127.0.0.1:{}/api/v5/authorization/sources/built_in_database/rules/all",
+            "http://127.0.0.1:{}/api/v1/authorization/sources/built_in_database/rules/all",
             kernel.api_port
         ))
         .bearer_auth(API_KEY)
@@ -890,7 +898,7 @@ async fn ta_020_ingress_and_authorize_deny() {
     let res = tokio::time::timeout(
         STEP,
         http.put(format!(
-            "http://127.0.0.1:{}/api/v5/authorization/settings",
+            "http://127.0.0.1:{}/api/v1/authorization/settings",
             kernel.api_port
         ))
         .bearer_auth(API_KEY)
@@ -908,7 +916,7 @@ async fn ta_020_ingress_and_authorize_deny() {
     let res = tokio::time::timeout(
         STEP,
         http.post(format!(
-            "http://127.0.0.1:{}/api/v5/authorization/sources/built_in_database/rules/all",
+            "http://127.0.0.1:{}/api/v1/authorization/sources/built_in_database/rules/all",
             kernel.api_port
         ))
         .bearer_auth(API_KEY)

@@ -4,7 +4,7 @@ use super::*;
 /// the real management API.
 ///
 /// The kernel boots from `indra.toml` with its own MQTT listener, so no
-/// edge is needed. Each rule is created with `POST /api/v5/rules`. Real
+/// edge is needed. Each rule is created with `POST /api/v1/rules`. Real
 /// MQTT clients publish, and other clients receive on the republish
 /// topic. Every value is random, so the broker cannot know it.
 #[tokio::test]
@@ -199,7 +199,7 @@ async fn rule_builtin_actions_republish_and_console_through_the_broker() {
             &base,
             api_key,
             reqwest::Method::POST,
-            &format!("/api/v5/mt/ns/{ns}"),
+            &format!("/api/v1/mt/ns/{ns}"),
             None,
         )
         .await;
@@ -215,7 +215,7 @@ async fn rule_builtin_actions_republish_and_console_through_the_broker() {
         &base,
         api_key,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         Some(make_rule(
             "rb-fixed",
             "SELECT * FROM \"rb/one/#\"",
@@ -247,7 +247,7 @@ async fn rule_builtin_actions_republish_and_console_through_the_broker() {
         &base,
         api_key,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         Some(make_rule(
             "rb-template",
             "SELECT temp, dev FROM \"rb/two/+\"",
@@ -275,7 +275,7 @@ async fn rule_builtin_actions_republish_and_console_through_the_broker() {
         &base,
         api_key,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         Some(make_rule(
             "rb-where",
             "SELECT * FROM \"rb/three\" WHERE n > 5",
@@ -303,7 +303,7 @@ async fn rule_builtin_actions_republish_and_console_through_the_broker() {
         &base,
         api_key,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         Some(make_rule(
             "rb-qos",
             "SELECT * FROM \"rb/four\"",
@@ -351,7 +351,7 @@ async fn rule_builtin_actions_republish_and_console_through_the_broker() {
         &base,
         api_key,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         Some(make_rule(
             "rb-retain",
             "SELECT * FROM \"rb/five\"",
@@ -379,7 +379,7 @@ async fn rule_builtin_actions_republish_and_console_through_the_broker() {
         &base,
         api_key,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         Some(serde_json::json!({
             "name": "rb-tenant-a",
             "tenant": "t-rb-a",
@@ -434,7 +434,7 @@ async fn rule_builtin_actions_republish_and_console_through_the_broker() {
         &base,
         api_key,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         Some(make_rule(
             "rb-props",
             "SELECT * FROM \"rb/seven\"",
@@ -492,7 +492,7 @@ async fn rule_builtin_actions_republish_and_console_through_the_broker() {
         &base,
         api_key,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         Some(make_rule(
             "rb-console",
             "SELECT * FROM \"rb/eight\"",
@@ -550,7 +550,7 @@ async fn rule_builtin_actions_republish_and_console_through_the_broker() {
         &base,
         api_key,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         Some(make_rule(
             "rb-user-fn",
             "SELECT * FROM \"rb/nine\"",
@@ -565,7 +565,7 @@ async fn rule_builtin_actions_republish_and_console_through_the_broker() {
         &base,
         api_key,
         reqwest::Method::GET,
-        "/api/v5/rules/rb-user-fn",
+        "/api/v1/rules/rb-user-fn",
         None,
     )
     .await;
@@ -587,7 +587,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "sb14-topic-a",
             "sql": r#"SELECT * FROM "sb14/topic/+""#,
@@ -605,7 +605,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         create(
             "sb14-topic-event",
             r#"SELECT * FROM "$events/client_connected""#,
@@ -621,7 +621,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "sb14-topic-multi",
             "sql": r#"SELECT * FROM "sb14/multi/a", "sb14/multi/b""#,
@@ -662,7 +662,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             create(id, sql),
         )
         .await;
@@ -673,7 +673,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/rules?like_id=sb14-topic",
+        "/api/v1/rules?like_id=sb14-topic",
         serde_json::Value::Null,
     )
     .await;
@@ -692,7 +692,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/rules?like_description=kitchen",
+        "/api/v1/rules?like_description=kitchen",
         serde_json::Value::Null,
     )
     .await;
@@ -708,7 +708,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/rules?from=sb14%2Fmulti%2Fa",
+        "/api/v1/rules?from=sb14%2Fmulti%2Fa",
         serde_json::Value::Null,
     )
     .await;
@@ -722,7 +722,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/rules/sb14-topic-a",
+        "/api/v1/rules/sb14-topic-a",
         serde_json::json!({"name": "renamed"}),
     )
     .await;
@@ -737,7 +737,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/rules/sb14-topic-a",
+        "/api/v1/rules/sb14-topic-a",
         serde_json::json!({"enable": false}),
     )
     .await;
@@ -746,7 +746,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/rules?enable=false",
+        "/api/v1/rules?enable=false",
         serde_json::Value::Null,
     )
     .await;
@@ -760,7 +760,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/rules/sb14-topic-a",
+        "/api/v1/rules/sb14-topic-a",
         serde_json::json!({"sql": "SELECT WHERE WHERE"}),
     )
     .await;
@@ -768,7 +768,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/rules/sb14-topic-a",
+        "/api/v1/rules/sb14-topic-a",
         serde_json::Value::Null,
     )
     .await;
@@ -782,7 +782,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/rules?{query}"),
+            &format!("/api/v1/rules?{query}"),
             serde_json::Value::Null,
         )
         .await;
@@ -792,7 +792,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/rule_events",
+        "/api/v1/rule_events",
         serde_json::Value::Null,
     )
     .await;
@@ -806,7 +806,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rule_test",
+        "/api/v1/rule_test",
         serde_json::json!({
             "sql": r#"SELECT * FROM "sb14/test""#,
             "context": {"event_type": "message_publish", "topic": "sb14/test", "payload": "{\"a\":1}"},
@@ -818,7 +818,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rule_test",
+        "/api/v1/rule_test",
         serde_json::json!({"sql": r#"SELECT * FROM "sb14/test""#}),
     )
     .await;
@@ -827,7 +827,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rule_test",
+        "/api/v1/rule_test",
         serde_json::json!({"context": {"event_type": "message_publish", "topic": "t"}}),
     )
     .await;
@@ -836,7 +836,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/sb14-topic-multi",
+        "/api/v1/rules/sb14-topic-multi",
         serde_json::Value::Null,
     )
     .await;
@@ -844,7 +844,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/rules/sb14-topic-multi",
+        "/api/v1/rules/sb14-topic-multi",
         serde_json::Value::Null,
     )
     .await;
@@ -852,7 +852,7 @@ async fn sb14_rules_crud_topic_parsing_and_filters_through_api() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/rules/sb14-absent",
+        "/api/v1/rules/sb14-absent",
         serde_json::json!({"sql": r#"SELECT * FROM "sb14/absent""#}),
     )
     .await;
@@ -871,7 +871,7 @@ async fn sb14_rule_counters_and_reset_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": id,
             "sql": r#"SELECT * FROM "sb14/count/in" WHERE v = 1"#,
@@ -894,7 +894,7 @@ async fn sb14_rule_counters_and_reset_through_mqtt() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/rules/{id}/metrics"),
+            &format!("/api/v1/rules/{id}/metrics"),
             serde_json::Value::Null,
         )
         .await;
@@ -939,7 +939,7 @@ async fn sb14_rule_counters_and_reset_through_mqtt() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        &format!("/api/v5/rules/{id}/metrics/reset"),
+        &format!("/api/v1/rules/{id}/metrics/reset"),
         serde_json::Value::Null,
     )
     .await;
@@ -947,7 +947,7 @@ async fn sb14_rule_counters_and_reset_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        &format!("/api/v5/rules/{id}/metrics"),
+        &format!("/api/v1/rules/{id}/metrics"),
         serde_json::Value::Null,
     )
     .await;
@@ -967,7 +967,7 @@ async fn sb14_rule_counters_and_reset_through_mqtt() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        &format!("/api/v5/rules/{id}"),
+        &format!("/api/v1/rules/{id}"),
         serde_json::json!({"enable": false}),
     )
     .await;
@@ -980,7 +980,7 @@ async fn sb14_rule_counters_and_reset_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        &format!("/api/v5/rules/{id}/metrics"),
+        &format!("/api/v1/rules/{id}/metrics"),
         serde_json::Value::Null,
     )
     .await;
@@ -991,7 +991,7 @@ async fn sb14_rule_counters_and_reset_through_mqtt() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": multi_id,
             "sql": r#"SELECT * FROM "sb14/count/multi""#,
@@ -1013,7 +1013,7 @@ async fn sb14_rule_counters_and_reset_through_mqtt() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/rules/{multi_id}/metrics"),
+            &format!("/api/v1/rules/{multi_id}/metrics"),
             serde_json::Value::Null,
         )
         .await;
@@ -1048,7 +1048,7 @@ async fn mv00_api_error_duplicate_create_keeps_live_and_stored_rule() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(id, sql),
     )
     .await;
@@ -1056,7 +1056,7 @@ async fn mv00_api_error_duplicate_create_keeps_live_and_stored_rule() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         mv00_rule(id, "SELECT a FROM \"mv00/in/duplicate-error\""),
     )
     .await;
@@ -1067,7 +1067,7 @@ async fn mv00_api_error_duplicate_create_keeps_live_and_stored_rule() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            "/api/v5/rules/duplicate-error",
+            "/api/v1/rules/duplicate-error",
             serde_json::Value::Null,
         )
         .await;
@@ -1111,7 +1111,7 @@ async fn mv00_api_error_missing_probe_keeps_store_empty() {
             let (status, body) = mv00_api(
                 &kernel,
                 reqwest::Method::POST,
-                "/api/v5/rules/no-such-rule/test",
+                "/api/v1/rules/no-such-rule/test",
                 sample,
             )
             .await;
@@ -1122,7 +1122,7 @@ async fn mv00_api_error_missing_probe_keeps_store_empty() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            "/api/v5/rules",
+            "/api/v1/rules",
             serde_json::Value::Null,
         )
         .await;
@@ -1150,7 +1150,7 @@ async fn mv00_api_error_missing_probe_keeps_store_empty() {
 async fn mv00_events_client_connected_rule_test() {
     let kernel = spawn_kernel("").await;
     let sql = "SELECT clientid, username FROM \"$events/client_connected\"";
-    let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v5/rule_test", serde_json::json!({
+    let (status, body) = mv00_api(&kernel, reqwest::Method::POST, "/api/v1/rule_test", serde_json::json!({
         "sql": sql,
         "context": {"event_type": "client_connected", "topic": "$events/client_connected", "payload": r#"{"clientid":"c1","username":"u1"}"#},
     })).await;

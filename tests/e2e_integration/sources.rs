@@ -4,7 +4,7 @@ async fn sb17_source_status(kernel: &Kernel, id: &str) -> serde_json::Value {
     let (status, body) = mv00_api(
         kernel,
         reqwest::Method::GET,
-        &format!("/api/v5/sources/{id}"),
+        &format!("/api/v1/sources/{id}"),
         serde_json::Value::Null,
     )
     .await;
@@ -70,7 +70,7 @@ async fn sb17_mqtt_source_ingress_lifecycle_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "sb17-conn",
             "type": "mqtt",
@@ -83,7 +83,7 @@ async fn sb17_mqtt_source_ingress_lifecycle_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/sources",
+        "/api/v1/sources",
         serde_json::json!({
             "name": "sb17-src",
             "type": "mqtt",
@@ -115,7 +115,7 @@ async fn sb17_mqtt_source_ingress_lifecycle_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/sources/sb17-src",
+        "/api/v1/sources/sb17-src",
         serde_json::json!({
             "name": "sb17-src",
             "type": "mqtt",
@@ -132,7 +132,7 @@ async fn sb17_mqtt_source_ingress_lifecycle_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/sources/sb17-src",
+        "/api/v1/sources/sb17-src",
         serde_json::json!({
             "name": "sb17-src",
             "type": "mqtt",
@@ -151,7 +151,7 @@ async fn sb17_mqtt_source_ingress_lifecycle_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/sources/sb17-src/start",
+        "/api/v1/sources/sb17-src/start",
         serde_json::Value::Null,
     )
     .await;
@@ -180,7 +180,7 @@ async fn sb17_mqtt_source_ingress_lifecycle_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/sources/sb17-src",
+        "/api/v1/sources/sb17-src",
         serde_json::json!({
             "name": "sb17-src",
             "type": "mqtt",
@@ -231,7 +231,7 @@ async fn sb17_mqtt_source_ingress_lifecycle_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/sources/sb17-src",
+        "/api/v1/sources/sb17-src",
         serde_json::json!({"name": "sb17-src", "type": "kafka_consumer"}),
     )
     .await;
@@ -243,7 +243,7 @@ async fn sb17_mqtt_source_ingress_lifecycle_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/sources_probe",
+        "/api/v1/sources_probe",
         serde_json::json!({
             "type": "mqtt",
             "server": format!("127.0.0.1:{}", fake.port),
@@ -255,7 +255,7 @@ async fn sb17_mqtt_source_ingress_lifecycle_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/sources_probe",
+        "/api/v1/sources_probe",
         serde_json::json!({"type": "mqtt", "server": "127.0.0.1:9"}),
     )
     .await;
@@ -266,7 +266,7 @@ async fn sb17_mqtt_source_ingress_lifecycle_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/sources",
+        "/api/v1/sources",
         serde_json::json!({
             "name": "sb17-bad",
             "type": "mqtt",
@@ -284,7 +284,7 @@ async fn sb17_mqtt_source_ingress_lifecycle_through_broker() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/sources/sb17-bad",
+        "/api/v1/sources/sb17-bad",
         serde_json::Value::Null,
     )
     .await;
@@ -293,7 +293,7 @@ async fn sb17_mqtt_source_ingress_lifecycle_through_broker() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/sources/sb17-src",
+        "/api/v1/sources/sb17-src",
         serde_json::Value::Null,
     )
     .await;
@@ -309,7 +309,7 @@ async fn sb17_mqtt_source_ingress_lifecycle_through_broker() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/sources/sb17-src",
+        "/api/v1/sources/sb17-src",
         serde_json::Value::Null,
     )
     .await;
@@ -331,7 +331,7 @@ async fn sb17_source_resource_opts_apply_and_refuse_through_the_api() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "name": format!("{name}-conn"),
                 "type": "mqtt",
@@ -345,7 +345,7 @@ async fn sb17_source_resource_opts_apply_and_refuse_through_the_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/sources",
+        "/api/v1/sources",
         serde_json::json!({
             "name": "sb17-opts-slow",
             "type": "mqtt",
@@ -365,7 +365,7 @@ async fn sb17_source_resource_opts_apply_and_refuse_through_the_api() {
         "resource_opts": {"health_check_interval": "10ms"},
     });
     let (status, body) =
-        mv00_api(&kernel, reqwest::Method::POST, "/api/v5/sources", fast_body).await;
+        mv00_api(&kernel, reqwest::Method::POST, "/api/v1/sources", fast_body).await;
     assert_eq!(status, 201, "fast source create: {body}");
 
     // An unknown key and a malformed duration are refused before the
@@ -373,7 +373,7 @@ async fn sb17_source_resource_opts_apply_and_refuse_through_the_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/sources",
+        "/api/v1/sources",
         serde_json::json!({
             "name": "sb17-opts-bad",
             "type": "mqtt",
@@ -393,7 +393,7 @@ async fn sb17_source_resource_opts_apply_and_refuse_through_the_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/sources/sb17-opts-fast",
+        "/api/v1/sources/sb17-opts-fast",
         serde_json::json!({
             "name": "sb17-opts-fast",
             "type": "mqtt",
@@ -446,7 +446,7 @@ async fn sb17_mqtt_source_survives_restart_and_keeps_delivering() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "sb17-restart-conn",
             "type": "mqtt",
@@ -458,7 +458,7 @@ async fn sb17_mqtt_source_survives_restart_and_keeps_delivering() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/sources",
+        "/api/v1/sources",
         serde_json::json!({
             "name": "sb17-restart-src",
             "type": "mqtt",
@@ -509,7 +509,7 @@ async fn sb17_mqtt_source_stays_in_the_default_tenant() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "sb17-tenant-conn",
             "type": "mqtt",
@@ -521,7 +521,7 @@ async fn sb17_mqtt_source_stays_in_the_default_tenant() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/sources",
+        "/api/v1/sources",
         serde_json::json!({
             "name": "sb17-tenant-src",
             "type": "mqtt",
@@ -606,7 +606,7 @@ async fn sb17_mqtt_source_refuses_tls_and_v5_with_a_reason() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             connector_body,
         )
         .await;
@@ -614,7 +614,7 @@ async fn sb17_mqtt_source_refuses_tls_and_v5_with_a_reason() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/sources",
+            "/api/v1/sources",
             serde_json::json!({
                 "name": format!("{name}-src"),
                 "type": "mqtt",

@@ -199,7 +199,7 @@ async fn test_schema_registry_lifecycle_and_sql_rule() {
     let token = get_admin_token(kernel.api_port).await;
     let client = reqwest::Client::new();
 
-    // 1. POST /api/v5/schema_registry: register "sensor_avro"
+    // 1. POST /api/v1/schema_registry: register "sensor_avro"
     let avro_schema = serde_json::json!({
         "type": "record",
         "name": "SensorReading",
@@ -212,7 +212,7 @@ async fn test_schema_registry_lifecycle_and_sql_rule() {
         STEP_TIMEOUT,
         client
             .post(format!(
-                "http://127.0.0.1:{}/api/v5/schema_registry",
+                "http://127.0.0.1:{}/api/v1/schema_registry",
                 kernel.api_port
             ))
             .header("Authorization", format!("Bearer {token}"))
@@ -230,12 +230,12 @@ async fn test_schema_registry_lifecycle_and_sql_rule() {
 
     assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
 
-    // 2. GET /api/v5/schema_registry/sensor_avro
+    // 2. GET /api/v1/schema_registry/sensor_avro
     let resp = tokio::time::timeout(
         STEP_TIMEOUT,
         client
             .get(format!(
-                "http://127.0.0.1:{}/api/v5/schema_registry/sensor_avro",
+                "http://127.0.0.1:{}/api/v1/schema_registry/sensor_avro",
                 kernel.api_port
             ))
             .header("Authorization", format!("Bearer {token}"))
@@ -249,12 +249,12 @@ async fn test_schema_registry_lifecycle_and_sql_rule() {
     let body: serde_json::Value = resp.json().await.expect("schema json");
     assert_eq!(body["name"], "sensor_avro");
 
-    // 3. PUT /api/v5/schema_registry/sensor_avro: update description
+    // 3. PUT /api/v1/schema_registry/sensor_avro: update description
     let resp = tokio::time::timeout(
         STEP_TIMEOUT,
         client
             .put(format!(
-                "http://127.0.0.1:{}/api/v5/schema_registry/sensor_avro",
+                "http://127.0.0.1:{}/api/v1/schema_registry/sensor_avro",
                 kernel.api_port
             ))
             .header("Authorization", format!("Bearer {token}"))
@@ -278,7 +278,7 @@ async fn test_schema_registry_lifecycle_and_sql_rule() {
     let resp = tokio::time::timeout(
         STEP_TIMEOUT,
         client
-            .post(format!("http://127.0.0.1:{}/api/v5/rules", kernel.api_port))
+            .post(format!("http://127.0.0.1:{}/api/v1/rules", kernel.api_port))
             .header("Authorization", format!("Bearer {token}"))
             .json(&serde_json::json!({
                 "id": "rule_decode_avro",
@@ -422,7 +422,7 @@ async fn test_schema_registry_lifecycle_and_sql_rule() {
         STEP_TIMEOUT,
         client
             .get(format!(
-                "http://127.0.0.1:{}/api/v5/rules/rule_decode_avro/metrics",
+                "http://127.0.0.1:{}/api/v1/rules/rule_decode_avro/metrics",
                 kernel.api_port
             ))
             .header("Authorization", format!("Bearer {token}"))
@@ -446,7 +446,7 @@ async fn test_schema_registry_lifecycle_and_sql_rule() {
         STEP_TIMEOUT,
         client
             .delete(format!(
-                "http://127.0.0.1:{}/api/v5/schema_registry/sensor_avro",
+                "http://127.0.0.1:{}/api/v1/schema_registry/sensor_avro",
                 kernel.api_port
             ))
             .header("Authorization", format!("Bearer {token}"))
@@ -462,7 +462,7 @@ async fn test_schema_registry_lifecycle_and_sql_rule() {
         STEP_TIMEOUT,
         client
             .get(format!(
-                "http://127.0.0.1:{}/api/v5/schema_registry/sensor_avro",
+                "http://127.0.0.1:{}/api/v1/schema_registry/sensor_avro",
                 kernel.api_port
             ))
             .header("Authorization", format!("Bearer {token}"))
@@ -585,7 +585,7 @@ async fn test_schema_registry_protobuf_bundle_and_sql_rule() {
     let (status, err_json) = post_multipart(
         kernel.api_port,
         "POST",
-        "/api/v5/schema_registry_protobuf/bundle",
+        "/api/v1/schema_registry_protobuf/bundle",
         &token,
         &[("name", "bad_proto"), ("root_proto_file", "../bad.proto")],
         &[("bundle", "bundle.tar.gz", &bad_gz)],
@@ -598,7 +598,7 @@ async fn test_schema_registry_protobuf_bundle_and_sql_rule() {
     let (status, res_json) = post_multipart(
         kernel.api_port,
         "POST",
-        "/api/v5/schema_registry_protobuf/bundle",
+        "/api/v1/schema_registry_protobuf/bundle",
         &token,
         &[
             ("name", "sensor_proto"),
@@ -616,7 +616,7 @@ async fn test_schema_registry_protobuf_bundle_and_sql_rule() {
     let resp = tokio::time::timeout(
         STEP_TIMEOUT,
         client
-            .post(format!("http://127.0.0.1:{}/api/v5/rules", kernel.api_port))
+            .post(format!("http://127.0.0.1:{}/api/v1/rules", kernel.api_port))
             .header("Authorization", format!("Bearer {token}"))
             .json(&serde_json::json!({
                 "id": "rule_decode_proto",
@@ -746,7 +746,7 @@ async fn test_schema_registry_protobuf_bundle_and_sql_rule() {
         STEP_TIMEOUT,
         client
             .get(format!(
-                "http://127.0.0.1:{}/api/v5/rules/rule_decode_proto/metrics",
+                "http://127.0.0.1:{}/api/v1/rules/rule_decode_proto/metrics",
                 kernel.api_port
             ))
             .header("Authorization", format!("Bearer {token}"))
@@ -766,7 +766,7 @@ async fn test_schema_registry_protobuf_bundle_and_sql_rule() {
         STEP_TIMEOUT,
         client
             .delete(format!(
-                "http://127.0.0.1:{}/api/v5/schema_registry/sensor_proto",
+                "http://127.0.0.1:{}/api/v1/schema_registry/sensor_proto",
                 kernel.api_port
             ))
             .header("Authorization", format!("Bearer {token}"))
@@ -781,7 +781,7 @@ async fn test_schema_registry_protobuf_bundle_and_sql_rule() {
         STEP_TIMEOUT,
         client
             .get(format!(
-                "http://127.0.0.1:{}/api/v5/schema_registry/sensor_proto",
+                "http://127.0.0.1:{}/api/v1/schema_registry/sensor_proto",
                 kernel.api_port
             ))
             .header("Authorization", format!("Bearer {token}"))

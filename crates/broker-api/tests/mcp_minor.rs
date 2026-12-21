@@ -218,7 +218,7 @@ async fn mn01_mcp_body_base64_publish_and_error() {
             "id": 1,
             "method": "tools/call",
             "params": {
-                "name": "post_api_v5_publish",
+                "name": "post_api_v1_publish",
                 "arguments": {
                     "body_base64": body_base64,
                 }
@@ -263,7 +263,7 @@ async fn mn01_mcp_body_base64_publish_and_error() {
             "id": 2,
             "method": "tools/call",
             "params": {
-                "name": "post_api_v5_publish",
+                "name": "post_api_v1_publish",
                 "arguments": {
                     "body_base64": "not base64!",
                 }

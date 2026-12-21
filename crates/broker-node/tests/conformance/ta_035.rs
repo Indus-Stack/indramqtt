@@ -38,7 +38,7 @@ async fn ta_035_publish_last_will_banned_client() {
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = http
-        .post(format!("{base}/api/v5/banned"))
+        .post(format!("{base}/api/v1/banned"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "as": "clientid",
@@ -95,7 +95,7 @@ async fn ta_035_publish_last_will_denied_topic() {
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = http
-        .put(format!("{base}/api/v5/authorization/settings"))
+        .put(format!("{base}/api/v1/authorization/settings"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "no_match": "allow",
@@ -108,7 +108,7 @@ async fn ta_035_publish_last_will_denied_topic() {
 
     let res = http
         .post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules/all"
+            "{base}/api/v1/authorization/sources/built_in_database/rules/all"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
@@ -236,7 +236,7 @@ async fn t_publish_deny_disconnect_publishes_last_will_testament() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
     let res = http
-        .put(format!("{base}/api/v5/authorization/settings"))
+        .put(format!("{base}/api/v1/authorization/settings"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "no_match": "allow",
@@ -249,7 +249,7 @@ async fn t_publish_deny_disconnect_publishes_last_will_testament() {
 
     let res = http
         .post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules/all"
+            "{base}/api/v1/authorization/sources/built_in_database/rules/all"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
@@ -325,7 +325,7 @@ async fn t_subscribe_deny_disconnect_publishes_last_will_testament() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
     let res = http
-        .put(format!("{base}/api/v5/authorization/settings"))
+        .put(format!("{base}/api/v1/authorization/settings"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "no_match": "allow",
@@ -338,7 +338,7 @@ async fn t_subscribe_deny_disconnect_publishes_last_will_testament() {
 
     let res = http
         .post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules/all"
+            "{base}/api/v1/authorization/sources/built_in_database/rules/all"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({

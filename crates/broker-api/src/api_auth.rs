@@ -287,11 +287,22 @@ fn login_scope_for_path(segments: &[&str]) -> Option<&'static str> {
     }
 }
 
+/// Strip `/api/v1` only at a path boundary (end of path or `/`).
+/// Paths such as `/api/v10/...` and bare unprefixed paths return `None`.
+fn strip_api_prefix(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/api/v1")?;
+    if rest.is_empty() || rest.starts_with('/') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
 /// Tenant roles may reach only routes whose handlers enforce the tenant boundary.
 /// All other management routes operate on global broker state. Keep this
 /// allowlist aligned with the handlers when adding a tenant-facing route.
 fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> bool {
-    let relative = path.strip_prefix("/api/v5").unwrap_or(path);
+    let relative = strip_api_prefix(path).unwrap_or(path);
     let segments: Vec<&str> = relative
         .split('/')
         .filter(|part| !part.is_empty())
@@ -310,6 +321,8 @@ fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> boo
         ["sso", "mfa", "setup" | "setup_info" | "verify"] => true,
         ["users"] | ["users", _] | ["users", _, "change_pwd"] => true,
         ["api_key"] | ["api_key", _] => true,
+        // Native global rule helper routes remain super-admin only.
+        ["rules", "test" | "functions" | "sources"] => false,
         ["rules"] | ["rules", _] => true,
         ["connectors"]
         | ["connectors", _]
@@ -320,6 +333,7 @@ fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> boo
         ["certs", "ns", ns, "list"] => *ns == tenant && get,
         ["certs", "ns", ns, "name", _] => *ns == tenant,
         ["prometheus", "namespaced_stats" | "data_integration"] => get,
+        ["direct", ..] => false,
         _ => false,
     }
 }
@@ -333,7 +347,7 @@ fn user_may_call(info: &TokenInfo, path: &str) -> bool {
             return false;
         }
     }
-    let relative = path.strip_prefix("/api/v5").unwrap_or(path);
+    let relative = strip_api_prefix(path).unwrap_or(path);
     let segments: Vec<&str> = relative
         .split('/')
         .filter(|part| !part.is_empty())
@@ -376,7 +390,7 @@ fn user_may_call(info: &TokenInfo, path: &str) -> bool {
 /// for a bearer token only. `POST /logout` documents 401 and the other
 /// operations document 403 or nothing, thus they get 403.
 fn login_only(path: &str) -> Response {
-    if path.trim_end_matches('/') == "/api/v5/logout" {
+    if strip_api_prefix(path.trim_end_matches('/')) == Some("/logout") {
         return unauthorized("this operation needs the token of a user who logged in");
     }
     (
@@ -400,7 +414,7 @@ fn forbidden() -> Response {
         .into_response()
 }
 
-/// Path of `PUT`/`POST /api/v5/users/<own username>/change_pwd`, the one
+/// Path of `PUT`/`POST /api/v1/users/<own username>/change_pwd`, the one
 /// mutating route a must-change-password user may still call. The username
 /// segment is percent-decoded before comparing; malformed encodings never
 /// match.
@@ -408,7 +422,7 @@ pub(crate) fn is_own_change_pwd(method: &axum::http::Method, path: &str, usernam
     if *method != axum::http::Method::PUT && *method != axum::http::Method::POST {
         return false;
     }
-    let Some(rest) = path.strip_prefix("/api/v5/users/") else {
+    let Some(rest) = strip_api_prefix(path).and_then(|r| r.strip_prefix("/users/")) else {
         return false;
     };
     let Some((name, tail)) = rest.split_once('/') else {
@@ -462,8 +476,8 @@ fn hex_val(byte: u8) -> Option<u8> {
 fn is_mfa_self_service(method: &axum::http::Method, path: &str) -> bool {
     *method == axum::http::Method::POST
         && matches!(
-            path,
-            "/api/v5/sso/mfa/setup" | "/api/v5/sso/mfa/setup_info" | "/api/v5/sso/mfa/verify"
+            strip_api_prefix(path),
+            Some("/sso/mfa/setup" | "/sso/mfa/setup_info" | "/sso/mfa/verify")
         )
 }
 
@@ -480,6 +494,19 @@ pub async fn require_api_auth(
     req: Request,
     next: Next,
 ) -> Response {
+    // Because the auth middleware wraps the merged router's fallback,
+    // unmatched non-API paths (such as the removed dashboard routes)
+    // arrive here with no `MatchedPath`. Return 404 directly instead of
+    // 401 while keeping auth enforcement on `/api/*` paths (including
+    // malformed ones such as `/api/v1/%zz` and `/api/v1//logout`).
+    if req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .is_none()
+        && !req.uri().path().starts_with("/api/")
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let Some(identity) = resolve_credentials(&state, req.headers()) else {
         return unauthorized("missing or invalid credentials");
     };
@@ -513,8 +540,10 @@ pub async fn require_api_auth(
     // role and `must_change_password` with no second `admin_users.get`.
     let must_change = info.must_change_password;
 
-    let is_logout = method == axum::http::Method::POST && path == "/api/v5/logout";
-    let is_current_user = method == axum::http::Method::GET && path == "/api/v5/current_user";
+    let is_logout =
+        method == axum::http::Method::POST && strip_api_prefix(&path) == Some("/logout");
+    let is_current_user =
+        method == axum::http::Method::GET && strip_api_prefix(&path) == Some("/current_user");
     let own_change = is_own_change_pwd(&method, &path, &info.username);
     let is_publisher_publish = identity.key_grant.as_ref().is_some_and(|grant| {
         grant.role == KeyRole::Publisher
@@ -573,7 +602,7 @@ pub async fn require_api_auth(
         .map(str::to_string)
         .or(query_ns)
         .unwrap_or_else(|| broker_session::tenant::DEFAULT_TENANT_ID.to_string());
-    let http_request = if path.starts_with("/api/v5/rules") {
+    let http_request = if strip_api_prefix(&path).is_some_and(|r| r.starts_with("/rules")) {
         Some(serde_json::json!({ "namespace": exec_tenant }))
     } else {
         None
@@ -645,50 +674,50 @@ mod tests {
         let put = axum::http::Method::PUT;
         assert!(is_own_change_pwd(
             &put,
-            "/api/v5/users/admin/change_pwd",
+            "/api/v1/users/admin/change_pwd",
             "admin"
         ));
         assert!(!is_own_change_pwd(
             &put,
-            "/api/v5/users/other/change_pwd",
+            "/api/v1/users/other/change_pwd",
             "admin"
         ));
         assert!(!is_own_change_pwd(
             &axum::http::Method::GET,
-            "/api/v5/users/admin/change_pwd",
+            "/api/v1/users/admin/change_pwd",
             "admin"
         ));
-        assert!(!is_own_change_pwd(&put, "/api/v5/users/admin", "admin"));
+        assert!(!is_own_change_pwd(&put, "/api/v1/users/admin", "admin"));
     }
 
     #[test]
     fn canonical_scope_path_removes_trailing_slash_and_dot_segments() {
         assert_eq!(
-            canonical_scope_path("/api/v5/users/").as_deref(),
-            Some("/api/v5/users")
+            canonical_scope_path("/api/v1/users/").as_deref(),
+            Some("/api/v1/users")
         );
         assert_eq!(
-            canonical_scope_path("/api/v5/metrics/../users").as_deref(),
-            Some("/api/v5/users")
+            canonical_scope_path("/api/v1/metrics/../users").as_deref(),
+            Some("/api/v1/users")
         );
         assert_eq!(
-            canonical_scope_path("/api/v5/./users").as_deref(),
-            Some("/api/v5/users")
+            canonical_scope_path("/api/v1/./users").as_deref(),
+            Some("/api/v1/users")
         );
     }
 
     #[test]
     fn canonical_scope_path_decodes_and_refuses_encoded_slashes() {
         assert_eq!(
-            canonical_scope_path("/api/v5/%75sers").as_deref(),
-            Some("/api/v5/users")
+            canonical_scope_path("/api/v1/%75sers").as_deref(),
+            Some("/api/v1/users")
         );
         assert_eq!(
-            canonical_scope_path("/api/v5/%2e%2e/users").as_deref(),
+            canonical_scope_path("/api/v1/%2e%2e/users").as_deref(),
             Some("/api/users")
         );
-        assert_eq!(canonical_scope_path("/api/v5/%2fetc"), None);
-        assert_eq!(canonical_scope_path("/api/v5/%zz"), None);
+        assert_eq!(canonical_scope_path("/api/v1/%2fetc"), None);
+        assert_eq!(canonical_scope_path("/api/v1/%zz"), None);
     }
 
     #[test]
@@ -700,7 +729,7 @@ mod tests {
             must_change_password: false,
             scopes: None,
         };
-        assert!(!user_may_call(&reserved_info, "/api/v5/users"));
+        assert!(!user_may_call(&reserved_info, "/api/v1/users"));
     }
 
     #[test]
@@ -728,7 +757,7 @@ mod tests {
                 scopes,
             };
             assert!(
-                !user_may_call(&info, "/api/v5/unmapped_closed_route"),
+                !user_may_call(&info, "/api/v1/unmapped_closed_route"),
                 "{username} must be denied on closed paths"
             );
         }
@@ -740,7 +769,7 @@ mod tests {
             must_change_password: false,
             scopes: None,
         };
-        assert!(user_may_call(&admin_info, "/api/v5/unmapped_closed_route"));
+        assert!(user_may_call(&admin_info, "/api/v1/unmapped_closed_route"));
     }
 
     #[test]
@@ -767,5 +796,166 @@ mod tests {
             key_identity(tenant_pub).info.role,
             AdminRole::TenantViewer("t1".to_string())
         );
+    }
+
+    #[test]
+    fn tenant_may_call_normalizes_prefixes_and_guards_native_routes() {
+        let get = axum::http::Method::GET;
+        let post = axum::http::Method::POST;
+        for path in [
+            "/api/v1/rules/functions",
+            "/api/v1/rules/sources",
+            "/api/v1/rules/test",
+            "/api/v1/prometheus/node",
+            "/api/v1/direct/connectors",
+        ] {
+            assert!(
+                !tenant_may_call("t1", &get, path),
+                "tenant must be denied GET {path}"
+            );
+        }
+        assert!(!tenant_may_call("t1", &post, "/api/v1/rules/test"));
+
+        for path in [
+            "/api/v1/rules",
+            "/api/v1/rules/r1",
+            "/api/v1/connectors",
+            "/api/v1/mt/ns/t1/config",
+            "/api/v1/certs/ns/t1/list",
+            "/api/v1/actions",
+            "/api/v1/users",
+            "/api/v1/api_key",
+            "/api/v1/prometheus/namespaced_stats",
+        ] {
+            assert!(
+                tenant_may_call("t1", &get, path),
+                "tenant must be allowed GET {path}"
+            );
+        }
+        assert!(tenant_may_call("t1", &post, "/api/v1/rules"));
+        assert!(tenant_may_call("t1", &post, "/api/v1/connectors"));
+    }
+
+    #[test]
+    fn tenant_may_call_denies_direct_sink_routes() {
+        let get = axum::http::Method::GET;
+        let post = axum::http::Method::POST;
+        let delete = axum::http::Method::DELETE;
+        for (method, path) in [
+            (&get, "/api/v1/direct/connectors"),
+            (&post, "/api/v1/direct/connectors"),
+            (&get, "/api/v1/direct/rules"),
+            (&post, "/api/v1/direct/rules"),
+            (&get, "/api/v1/direct/rules/r1"),
+            (&delete, "/api/v1/direct/rules/r1"),
+        ] {
+            assert!(
+                !tenant_may_call("t1", method, path),
+                "tenant must be denied {method} {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn user_may_call_enforces_scopes_and_rejects_legacy_prefix() {
+        let expires_at = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let admin = TokenInfo {
+            username: "admin".to_string(),
+            role: AdminRole::Administrator,
+            expires_at,
+            must_change_password: false,
+            scopes: None,
+        };
+        let scoped_monitoring = TokenInfo {
+            username: "mon".to_string(),
+            role: AdminRole::Administrator,
+            expires_at,
+            must_change_password: false,
+            scopes: Some(vec!["monitoring".to_string()]),
+        };
+        assert!(user_may_call(&admin, "/api/v1/features"));
+        assert!(!user_may_call(&scoped_monitoring, "/api/v1/features"));
+        assert!(user_may_call(&scoped_monitoring, "/api/v1/metrics"));
+        let legacy_prefix = concat!("/api/", "v5");
+        assert!(!user_may_call(
+            &scoped_monitoring,
+            &format!("{legacy_prefix}/metrics")
+        ));
+        assert!(!user_may_call(
+            &scoped_monitoring,
+            &format!("{legacy_prefix}/features")
+        ));
+        assert!(user_may_call(&scoped_monitoring, "/api/v1/logout"));
+        assert!(user_may_call(&scoped_monitoring, "/api/v1/current_user"));
+
+        let reserved_tenant = TokenInfo {
+            username: "bad".to_string(),
+            role: AdminRole::TenantAdministrator("global".to_string()),
+            expires_at,
+            must_change_password: false,
+            scopes: None,
+        };
+        assert!(!user_may_call(&reserved_tenant, "/api/v1/users"));
+    }
+
+    #[test]
+    fn login_only_returns_401_on_logout_and_403_otherwise() {
+        assert_eq!(
+            login_only("/api/v1/logout").status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            login_only(&format!("{}/logout", concat!("/api/", "v5"))).status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            login_only("/api/v1/logout/").status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            login_only("/api/v1/api_key").status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            login_only("/api/v10/logout").status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[test]
+    fn self_service_paths_accept_v1_and_reject_unprefixed_or_v10() {
+        let put = axum::http::Method::PUT;
+        let post = axum::http::Method::POST;
+        assert!(is_own_change_pwd(
+            &put,
+            "/api/v1/users/alice/change_pwd",
+            "alice"
+        ));
+        assert!(is_own_change_pwd(
+            &post,
+            "/api/v1/users/alice/change_pwd",
+            "alice"
+        ));
+        assert!(is_own_change_pwd(
+            &put,
+            "/api/v1/users/alice%20b/change_pwd",
+            "alice b"
+        ));
+        assert!(!is_own_change_pwd(&put, "/users/alice/change_pwd", "alice"));
+        assert!(!is_own_change_pwd(
+            &put,
+            "/api/v10/users/alice/change_pwd",
+            "alice"
+        ));
+
+        for suffix in ["/sso/mfa/setup", "/sso/mfa/setup_info", "/sso/mfa/verify"] {
+            assert!(is_mfa_self_service(&post, &format!("/api/v1{suffix}")));
+            assert!(!is_mfa_self_service(
+                &post,
+                &format!("{}{suffix}", concat!("/api/", "v5"))
+            ));
+            assert!(!is_mfa_self_service(&post, suffix));
+            assert!(!is_mfa_self_service(&post, &format!("/api/v10{suffix}")));
+        }
     }
 }

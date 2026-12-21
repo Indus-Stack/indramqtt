@@ -122,12 +122,12 @@ def call(method, path, body):
             return res.status, json.load(res)
     except urllib.error.HTTPError as err:
         return err.code, json.load(err)
-s0, b0 = call("POST", "/api/v5/connectors",
+s0, b0 = call("POST", "/api/v1/connectors",
               {"name": "azure-iot-no-key", "type": "azure_iot",
                "iot_hub_name": "127.0.0.1:8883", "device_id": "device-01"})
 assert s0 == 400, (s0, b0)
 assert "shared_access_key" in json.dumps(b0), (s0, b0)
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "azure-iot-1", "kind": "azure_iot",
                "config": {"iot_hub_name": "my-hub.azure-devices.net",
                           "device_id": "device-01",

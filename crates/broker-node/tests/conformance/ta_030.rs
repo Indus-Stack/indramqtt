@@ -27,7 +27,7 @@ async fn ta_030_publish_api_delivers_to_subscriber() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/publish"))
+        http.post(format!("{base}/api/v1/publish"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
                 "topic": "ta30/pub/single",
@@ -70,7 +70,7 @@ async fn ta_030_publish_bad_topic_returns_bad_request() {
 
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/publish"))
+        http.post(format!("{base}/api/v1/publish"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
                 "topic": "not/a+/valid/topic",
@@ -104,7 +104,7 @@ async fn ta_030_publish_bad_topic_bulk_returns_bad_request() {
 
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/publish/bulk"))
+        http.post(format!("{base}/api/v1/publish/bulk"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!([
                 {"topic": "not/a+/valid/topic", "payload": "hello-bad"},
@@ -148,7 +148,7 @@ async fn ta_030_publish_bulk_api_delivers_messages() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/publish/bulk"))
+        http.post(format!("{base}/api/v1/publish/bulk"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!([
                 {"topic": "ta30/bulk/topic1", "payload": "bulk-payload-1", "qos": 0},
@@ -208,7 +208,7 @@ async fn ta_030_publish_bulk_one_invalid_topic_fails_batch() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/publish/bulk"))
+        http.post(format!("{base}/api/v1/publish/bulk"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!([
                 {"topic": "ta30/bulk/valid1", "payload": "p1", "qos": 0},
@@ -240,7 +240,7 @@ async fn ta_030_publish_no_subscriber_returns_accepted() {
 
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/publish"))
+        http.post(format!("{base}/api/v1/publish"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
                 "topic": "ta30/nobody/home",
@@ -295,7 +295,7 @@ async fn ta_030_publish_no_subscriber_bulk_returns_accepted() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/publish/bulk"))
+        http.post(format!("{base}/api/v1/publish/bulk"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!([
                 {"topic": "ta30/bulk/sub1", "payload": "matched1", "qos": 0},
@@ -366,7 +366,7 @@ async fn ta_030_publish_offline_durable_session_queues_and_delivers() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/publish"))
+        http.post(format!("{base}/api/v1/publish"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
                 "topic": "ta30/offline/delivery",

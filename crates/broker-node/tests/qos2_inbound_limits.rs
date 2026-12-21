@@ -234,7 +234,7 @@ fn disconnect() -> Vec<u8> {
 }
 
 async fn get_metrics(api_port: u16) -> serde_json::Value {
-    let url = format!("http://127.0.0.1:{api_port}/api/v5/metrics");
+    let url = format!("http://127.0.0.1:{api_port}/api/v1/metrics");
     let resp = reqwest::Client::new()
         .get(&url)
         .bearer_auth(API_KEY)
@@ -451,7 +451,7 @@ async fn await_rel_timeout_drops_messages() {
     // Set a very short timeout (1 second) via the API.
     let put_resp = reqwest::Client::new()
         .put(format!(
-            "http://127.0.0.1:{api_port}/api/v5/configs/global_zone"
+            "http://127.0.0.1:{api_port}/api/v1/configs/global_zone"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
@@ -522,7 +522,7 @@ async fn reconnect_after_timeout_accepts_new_publish() {
     // Set a short timeout (1 second).
     let put_resp = reqwest::Client::new()
         .put(format!(
-            "http://127.0.0.1:{api_port}/api/v5/configs/global_zone"
+            "http://127.0.0.1:{api_port}/api/v1/configs/global_zone"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
@@ -600,10 +600,10 @@ async fn clients_api_exposes_awaiting_rel_cnt_and_max() {
 
     let http = reqwest::Client::new();
 
-    // Check GET /api/v5/clients/{clientid}.
+    // Check GET /api/v1/clients/{clientid}.
     let detail_resp = http
         .get(format!(
-            "http://127.0.0.1:{api_port}/api/v5/clients/client-api-qos2"
+            "http://127.0.0.1:{api_port}/api/v1/clients/client-api-qos2"
         ))
         .bearer_auth(API_KEY)
         .send()
@@ -614,9 +614,9 @@ async fn clients_api_exposes_awaiting_rel_cnt_and_max() {
     assert_eq!(detail["awaiting_rel_cnt"], 3);
     assert_eq!(detail["awaiting_rel_max"], 100);
 
-    // Check GET /api/v5/clients list.
+    // Check GET /api/v1/clients list.
     let list_resp = http
-        .get(format!("http://127.0.0.1:{api_port}/api/v5/clients"))
+        .get(format!("http://127.0.0.1:{api_port}/api/v1/clients"))
         .bearer_auth(API_KEY)
         .send()
         .await
@@ -638,10 +638,10 @@ async fn clients_api_exposes_awaiting_rel_cnt_and_max() {
 async fn global_zone_api_reads_updates_and_rejects_invalid() {
     let kernel = boot().await;
     let api_port = kernel.api_port;
-    let url = format!("http://127.0.0.1:{api_port}/api/v5/configs/global_zone");
+    let url = format!("http://127.0.0.1:{api_port}/api/v1/configs/global_zone");
     let http = reqwest::Client::new();
 
-    // GET /api/v5/configs/global_zone returns defaults.
+    // GET /api/v1/configs/global_zone returns defaults.
     let get_resp = http
         .get(&url)
         .bearer_auth(API_KEY)
@@ -653,7 +653,7 @@ async fn global_zone_api_reads_updates_and_rejects_invalid() {
     assert_eq!(initial["mqtt"]["max_awaiting_rel"], 100);
     assert_eq!(initial["mqtt"]["await_rel_timeout"], "300s");
 
-    // PUT /api/v5/configs/global_zone updates both fields (including > 10_000).
+    // PUT /api/v1/configs/global_zone updates both fields (including > 10_000).
     let put_resp = http
         .put(&url)
         .bearer_auth(API_KEY)

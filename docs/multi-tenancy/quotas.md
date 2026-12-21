@@ -13,7 +13,7 @@ Use this page to cap tenant resource use and operate tenant namespaces. You get 
 
 ```mermaid
 flowchart LR
-    Ops["operator"] -- "POST /api/v5/mt/ns/{id}" --> Ns["tenant namespace"]
+    Ops["operator"] -- "POST /api/v1/mt/ns/{id}" --> Ns["tenant namespace"]
     Ops -- "users, ACLs, rules (?tenant=id)" --> Scope["tenant scope"]
     Scope -- "enforced per-tenant + per-user bounds" --> Enforced["active quota check"]
     Enforced -- "within bound" --> Allow["accept"]
@@ -82,14 +82,14 @@ A global administrator manages the namespaces. A namespace operation acts on the
 
 | Task | Request | Success status |
 |---|---|---|
-| Create a namespace | `POST /api/v5/mt/ns/{id}` with `{}` | `204` |
-| List namespaces | `GET /api/v5/mt/ns_list` | `200` (JSON id array) |
-| List tenant clients | `GET /api/v5/mt/ns/{id}/client_list` | `200` |
-| Count tenant clients | `GET /api/v5/mt/ns/{id}/client_count` | `200` |
-| Read tenant metrics | `GET /api/v5/mt/ns/{id}/metrics` | `200` |
-| Read or update namespace config | `GET` or `PUT /api/v5/mt/ns/{id}/config` | `200` |
-| Disconnect all tenant clients | `POST /api/v5/mt/ns/{id}/kick_all_clients` | `204` |
-| Delete a namespace | `DELETE /api/v5/mt/ns/{id}` | `204` |
+| Create a namespace | `POST /api/v1/mt/ns/{id}` with `{}` | `204` |
+| List namespaces | `GET /api/v1/mt/ns_list` | `200` (JSON id array) |
+| List tenant clients | `GET /api/v1/mt/ns/{id}/client_list` | `200` |
+| Count tenant clients | `GET /api/v1/mt/ns/{id}/client_count` | `200` |
+| Read tenant metrics | `GET /api/v1/mt/ns/{id}/metrics` | `200` |
+| Read or update namespace config | `GET` or `PUT /api/v1/mt/ns/{id}/config` | `200` |
+| Disconnect all tenant clients | `POST /api/v1/mt/ns/{id}/kick_all_clients` | `204` |
+| Delete a namespace | `DELETE /api/v1/mt/ns/{id}` | `204` |
 | Create a tenant user | `POST /api/v1/auth/users?tenant={id}` | `201` |
 | Create a tenant access rule | `POST /api/v1/auth/acls?tenant={id}` | `201` |
 | Create a tenant SQL rule | `POST /api/v1/rules` with `"tenant": "{id}"` | `201` |
@@ -98,15 +98,15 @@ When you delete a namespace, the broker disconnects all clients in that namespac
 
 ### What a tenant role can do
 
-A tenant administrator or tenant viewer reaches only these routes, and only for its own namespace. Every other `/api/v5/mt` route answers `403`, and so do the routes of another namespace.
+A tenant administrator or tenant viewer reaches only these routes, and only for its own namespace. Every other `/api/v1/mt` route answers `403`, and so do the routes of another namespace.
 
 | Task | Call | Tenant administrator | Tenant viewer |
 |---|---|---|---|
-| Count clients | `GET /api/v5/mt/ns/{own}/client_count` | yes | yes |
-| List clients | `GET /api/v5/mt/ns/{own}/client_list` | yes | yes |
-| Read metrics | `GET /api/v5/mt/ns/{own}/metrics` | yes | yes |
-| Read config | `GET /api/v5/mt/ns/{own}/config` | yes | yes |
-| Kick every client | `POST /api/v5/mt/ns/{own}/kick_all_clients` | yes | no |
+| Count clients | `GET /api/v1/mt/ns/{own}/client_count` | yes | yes |
+| List clients | `GET /api/v1/mt/ns/{own}/client_list` | yes | yes |
+| Read metrics | `GET /api/v1/mt/ns/{own}/metrics` | yes | yes |
+| Read config | `GET /api/v1/mt/ns/{own}/config` | yes | yes |
+| Kick every client | `POST /api/v1/mt/ns/{own}/kick_all_clients` | yes | no |
 
 A tenant role cannot change the namespace configuration, because it holds the quotas of the tenant. The schema registry and the schema validations are global, because a validation runs on the publishes of every tenant. Only a global role manages them.
 
@@ -154,9 +154,9 @@ def call(method, path, body=None):
         raw = res.read().decode()
         return res.status, (json.loads(raw) if raw else None)
 
-status, _ = call("POST", "/api/v5/mt/ns/docs-quota-a", {})
+status, _ = call("POST", "/api/v1/mt/ns/docs-quota-a", {})
 assert status == 204, status
-status, listed = call("GET", "/api/v5/mt/ns_list")
+status, listed = call("GET", "/api/v1/mt/ns_list")
 assert status == 200 and "docs-quota-a" in listed, (status, listed)
 status, _ = call("POST", "/api/v1/auth/users?tenant=docs-quota-a",
                  {"username": "quota-01", "password": "Quota-docs-pw-1",

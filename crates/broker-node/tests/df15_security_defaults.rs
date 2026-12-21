@@ -2,7 +2,7 @@
 //! - Default-empty `auth.superusers` and `"default"`-tenant-only superuser bypass
 //!   (publish + subscribe ACLs, exercising `broker-node/src/main.rs`).
 //! - Zero-rule ACL enforcement (`no_match = "deny"`) after deleting the last rule
-//!   or calling `PUT /api/v5/authorization/settings` over real MQTT PUBLISH/SUBSCRIBE.
+//!   or calling `PUT /api/v1/authorization/settings` over real MQTT PUBLISH/SUBSCRIBE.
 //! - Default `auth.password_hash = "bcrypt"` and `dbauth.password_hash = "bcrypt"`
 //!   with legacy SHA-256 verification, full MQTT 5.0 SCRAM-SHA-256 handshake,
 //!   72-byte bcrypt enforcement, and real Redis `dbauth` CONNECT verification.
@@ -733,7 +733,7 @@ async fn df15_zero_rule_acl_enforces_no_match_deny_over_socket() {
 
     let r = http
         .post(format!(
-            "{base1}/api/v5/authorization/sources/built_in_database/rules"
+            "{base1}/api/v1/authorization/sources/built_in_database/rules"
         ))
         .bearer_auth(API_KEY)
         .json(&json!({"action": "publish", "permission": "allow", "topic": "other/#"}))
@@ -744,7 +744,7 @@ async fn df15_zero_rule_acl_enforces_no_match_deny_over_socket() {
 
     let r = http
         .delete(format!(
-            "{base1}/api/v5/authorization/sources/built_in_database/rules"
+            "{base1}/api/v1/authorization/sources/built_in_database/rules"
         ))
         .bearer_auth(API_KEY)
         .send()
@@ -766,13 +766,13 @@ async fn df15_zero_rule_acl_enforces_no_match_deny_over_socket() {
     );
     k1.stop().await;
 
-    // Part 2: Explicit PUT /api/v5/authorization/settings on a fresh broker
+    // Part 2: Explicit PUT /api/v1/authorization/settings on a fresh broker
     // enforces no_match = "deny" over real MQTT sockets (exercises main.rs:11788-11790).
     let k2 = boot_kernel("zero-rule-settings", "[auth]\nallow_anonymous = true\n").await;
     let base2 = format!("http://127.0.0.1:{}", k2.api_port);
 
     let r = http
-        .put(format!("{base2}/api/v5/authorization/settings"))
+        .put(format!("{base2}/api/v1/authorization/settings"))
         .bearer_auth(API_KEY)
         .json(&json!({"no_match": "deny", "deny_action": "ignore"}))
         .send()
@@ -888,7 +888,7 @@ async fn df15_password_hash_defaults_bcrypt_verifies_legacy_scram_and_dbauth() {
 
     // Full MQTT 5.0 SCRAM-SHA-256 handshake (CONNECT -> AUTH -> AUTH -> CONNACK).
     let create_authn = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&json!({
             "mechanism": "scram",
@@ -903,7 +903,7 @@ async fn df15_password_hash_defaults_bcrypt_verifies_legacy_scram_and_dbauth() {
     let authn_id = authn_json["id"].as_str().expect("authn id");
 
     let create_scram_user = http
-        .post(format!("{base}/api/v5/authentication/{authn_id}/users"))
+        .post(format!("{base}/api/v1/authentication/{authn_id}/users"))
         .bearer_auth(API_KEY)
         .json(&json!({"user_id": "u-scram", "password": "scram-password"}))
         .send()

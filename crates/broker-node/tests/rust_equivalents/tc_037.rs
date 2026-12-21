@@ -276,7 +276,7 @@ async fn tc_037_bulk_kick_extracts_result_branches() {
 
     let (status, _) = api_post_json(
         kernel.api_port,
-        "/api/v5/clients/kickout/bulk",
+        "/api/v1/clients/kickout/bulk",
         &serde_json::json!([live_id, unknown_id]),
     )
     .await;
@@ -294,7 +294,7 @@ async fn tc_037_bulk_kick_extracts_result_branches() {
 
     let (status, _) = api_post_json(
         kernel.api_port,
-        "/api/v5/clients/kickout/bulk",
+        "/api/v1/clients/kickout/bulk",
         &serde_json::json!([unknown_id]),
     )
     .await;

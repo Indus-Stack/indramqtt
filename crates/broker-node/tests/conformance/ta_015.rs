@@ -292,7 +292,7 @@ async fn ta_015_batch_subscribe() {
     let res = tokio::time::timeout(
         STEP,
         http.put(format!(
-            "http://127.0.0.1:{}/api/v5/authorization/settings",
+            "http://127.0.0.1:{}/api/v1/authorization/settings",
             kernel.api_port
         ))
         .bearer_auth(API_KEY)
@@ -310,7 +310,7 @@ async fn ta_015_batch_subscribe() {
     let res = tokio::time::timeout(
         STEP,
         http.post(format!(
-            "http://127.0.0.1:{}/api/v5/authorization/sources/built_in_database/rules/all",
+            "http://127.0.0.1:{}/api/v1/authorization/sources/built_in_database/rules/all",
             kernel.api_port
         ))
         .bearer_auth(API_KEY)

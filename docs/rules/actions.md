@@ -77,7 +77,7 @@ def call(method, path, body=None):
     with urllib.request.urlopen(req, timeout=5) as res:
         return res.status, json.load(res) if res.status != 204 else None
 
-status, rule = call("POST", "/api/v1/rules", {
+status, rule = call("POST", "/api/v1/direct/rules", {
     "name": "docs-hot-republish",
     "topic_filter": "docs/in",
     "sql_query": 'SELECT device, temp FROM "docs/in" WHERE temp > 80.0',
@@ -127,7 +127,7 @@ Then create the rule and watch the effect:
 4. Publish a non-matching message. Nothing arrives.
 5. Delete the rule with `DELETE /api/v1/rules/{id}`. It answers 204.
 
-Check rule counters at `GET /api/v5/rules/{id}/metrics` with `matched`, `passed`, `failed` and `failed.no_result`. `failed` counts `WHERE`-false rows and non-JSON payloads. `failed.no_result` counts the subset that produced no SQL result. The same body carries `node_metrics` for the local node. `PUT /api/v5/rules/{id}/metrics/reset` zeroes every counter.
+Check rule counters at `GET /api/v1/rules/{id}/metrics` with `matched`, `passed`, `failed` and `failed.no_result`. `failed` counts `WHERE`-false rows and non-JSON payloads. `failed.no_result` counts the subset that produced no SQL result. The same body carries `node_metrics` for the local node. `PUT /api/v1/rules/{id}/metrics/reset` zeroes every counter.
 
 ## Action resource options and counters
 
@@ -155,10 +155,10 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("PUT", "/api/v5/rule_engine", {"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}})[0] == 200
-assert call("POST", "/api/v5/connectors", {"name": "docs-bs-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-bs-act", "type": "webhook", "connector": "docs-bs-hook", "parameters": {"path": "/bs"}, "resource_opts": {"batch_size": 2, "batch_time": "1s"}})[0] == 201
-_, rule = call("POST", "/api/v5/rules", {"name": "docs-bs-rule", "sql": 'SELECT * FROM "docs/ro/bs"', "actions": ["docs-bs-act"]})
+assert call("PUT", "/api/v1/rule_engine", {"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}})[0] == 200
+assert call("POST", "/api/v1/connectors", {"name": "docs-bs-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-bs-act", "type": "webhook", "connector": "docs-bs-hook", "parameters": {"path": "/bs"}, "resource_opts": {"batch_size": 2, "batch_time": "1s"}})[0] == 201
+_, rule = call("POST", "/api/v1/rules", {"name": "docs-bs-rule", "sql": 'SELECT * FROM "docs/ro/bs"', "actions": ["docs-bs-act"]})
 s = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
 cid = b"docs-bs-pub"
 s.sendall(bytes([0x10, 12 + len(cid)]) + b"\x00\x04MQTT\x04\x02\x00\x3c" + struct.pack(">H", len(cid)) + cid)
@@ -169,7 +169,7 @@ s.sendall(pkt)
 dl = time.time() + 5
 while len(hits) < 2 and time.time() < dl: time.sleep(0.01)
 assert len(hits) == 2, hits
-s.close(); call("DELETE", f"/api/v5/rules/{rule['id']}"); call("DELETE", "/api/v5/actions/docs-bs-act"); call("DELETE", "/api/v5/connectors/docs-bs-hook"); srv.shutdown()
+s.close(); call("DELETE", f"/api/v1/rules/{rule['id']}"); call("DELETE", "/api/v1/actions/docs-bs-act"); call("DELETE", "/api/v1/connectors/docs-bs-hook"); srv.shutdown()
 print("batch_size=2")
 PY
 ```
@@ -200,9 +200,9 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("POST", "/api/v5/connectors", {"name": "docs-bt-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-bt-act", "type": "webhook", "connector": "docs-bt-hook", "parameters": {"path": "/bt"}, "resource_opts": {"batch_size": 10, "batch_time": "100ms"}})[0] == 201
-_, rule = call("POST", "/api/v5/rules", {"name": "docs-bt-rule", "sql": 'SELECT * FROM "docs/ro/bt"', "actions": ["docs-bt-act"]})
+assert call("POST", "/api/v1/connectors", {"name": "docs-bt-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-bt-act", "type": "webhook", "connector": "docs-bt-hook", "parameters": {"path": "/bt"}, "resource_opts": {"batch_size": 10, "batch_time": "100ms"}})[0] == 201
+_, rule = call("POST", "/api/v1/rules", {"name": "docs-bt-rule", "sql": 'SELECT * FROM "docs/ro/bt"', "actions": ["docs-bt-act"]})
 s = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
 cid = b"docs-bt-pub"
 s.sendall(bytes([0x10, 12 + len(cid)]) + b"\x00\x04MQTT\x04\x02\x00\x3c" + struct.pack(">H", len(cid)) + cid)
@@ -211,7 +211,7 @@ s.sendall(bytes([0x30, 2 + 10 + 7]) + struct.pack(">H", 10) + b"docs/ro/bt" + b'
 dl = time.time() + 5
 while len(hits) < 1 and time.time() < dl: time.sleep(0.01)
 assert len(hits) == 1, hits
-s.close(); call("DELETE", f"/api/v5/rules/{rule['id']}"); call("DELETE", "/api/v5/actions/docs-bt-act"); call("DELETE", "/api/v5/connectors/docs-bt-hook"); srv.shutdown()
+s.close(); call("DELETE", f"/api/v1/rules/{rule['id']}"); call("DELETE", "/api/v1/actions/docs-bt-act"); call("DELETE", "/api/v1/connectors/docs-bt-hook"); srv.shutdown()
 print("batch_time=100ms")
 PY
 ```
@@ -235,10 +235,10 @@ def call(m, p, b=None):
     try:
         with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
     except urllib.error.HTTPError as e: return e.code, json.load(e)
-assert call("POST", "/api/v5/connectors", {"name": "docs-iw-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-iw-act", "type": "webhook", "connector": "docs-iw-hook", "parameters": {"path": "/iw"}, "resource_opts": {"batch_size": 4, "batch_time": "100ms", "inflight_window": 4, "worker_pool_size": 2}})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-iw-bad", "type": "webhook", "connector": "docs-iw-hook", "parameters": {"path": "/iw"}, "resource_opts": {"inflight_window": 0}})[0] == 400
-call("DELETE", "/api/v5/actions/docs-iw-act"); call("DELETE", "/api/v5/connectors/docs-iw-hook")
+assert call("POST", "/api/v1/connectors", {"name": "docs-iw-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-iw-act", "type": "webhook", "connector": "docs-iw-hook", "parameters": {"path": "/iw"}, "resource_opts": {"batch_size": 4, "batch_time": "100ms", "inflight_window": 4, "worker_pool_size": 2}})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-iw-bad", "type": "webhook", "connector": "docs-iw-hook", "parameters": {"path": "/iw"}, "resource_opts": {"inflight_window": 0}})[0] == 400
+call("DELETE", "/api/v1/actions/docs-iw-act"); call("DELETE", "/api/v1/connectors/docs-iw-hook")
 print("inflight_window=4")
 PY
 ```
@@ -262,10 +262,10 @@ def call(m, p, b=None):
     try:
         with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
     except urllib.error.HTTPError as e: return e.code, json.load(e)
-assert call("POST", "/api/v5/connectors", {"name": "docs-mb-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-mb-act", "type": "webhook", "connector": "docs-mb-hook", "parameters": {"path": "/mb"}, "resource_opts": {"max_buffer_bytes": "32MB"}})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-mb-bad", "type": "webhook", "connector": "docs-mb-hook", "parameters": {"path": "/mb"}, "resource_opts": {"max_buffer_bytes": "0B"}})[0] == 400
-call("DELETE", "/api/v5/actions/docs-mb-act"); call("DELETE", "/api/v5/connectors/docs-mb-hook")
+assert call("POST", "/api/v1/connectors", {"name": "docs-mb-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-mb-act", "type": "webhook", "connector": "docs-mb-hook", "parameters": {"path": "/mb"}, "resource_opts": {"max_buffer_bytes": "32MB"}})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-mb-bad", "type": "webhook", "connector": "docs-mb-hook", "parameters": {"path": "/mb"}, "resource_opts": {"max_buffer_bytes": "0B"}})[0] == 400
+call("DELETE", "/api/v1/actions/docs-mb-act"); call("DELETE", "/api/v1/connectors/docs-mb-hook")
 print("max_buffer_bytes=32MB")
 PY
 ```
@@ -289,10 +289,10 @@ def call(m, p, b=None):
     try:
         with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
     except urllib.error.HTTPError as e: return e.code, json.load(e)
-assert call("POST", "/api/v5/connectors", {"name": "docs-ttl-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-ttl-act", "type": "webhook", "connector": "docs-ttl-hook", "parameters": {"path": "/ttl"}, "resource_opts": {"request_ttl": "10s"}})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-ttl-bad", "type": "webhook", "connector": "docs-ttl-hook", "parameters": {"path": "/ttl"}, "resource_opts": {"batch_time": "20s", "request_ttl": "10s"}})[0] == 400
-call("DELETE", "/api/v5/actions/docs-ttl-act"); call("DELETE", "/api/v5/connectors/docs-ttl-hook")
+assert call("POST", "/api/v1/connectors", {"name": "docs-ttl-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-ttl-act", "type": "webhook", "connector": "docs-ttl-hook", "parameters": {"path": "/ttl"}, "resource_opts": {"request_ttl": "10s"}})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-ttl-bad", "type": "webhook", "connector": "docs-ttl-hook", "parameters": {"path": "/ttl"}, "resource_opts": {"batch_time": "20s", "request_ttl": "10s"}})[0] == 400
+call("DELETE", "/api/v1/actions/docs-ttl-act"); call("DELETE", "/api/v1/connectors/docs-ttl-hook")
 print("request_ttl=10s")
 PY
 ```
@@ -316,10 +316,10 @@ def call(m, p, b=None):
     try:
         with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
     except urllib.error.HTTPError as e: return e.code, json.load(e)
-assert call("POST", "/api/v5/connectors", {"name": "docs-qm-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-qm-act", "type": "webhook", "connector": "docs-qm-hook", "parameters": {"path": "/qm"}, "resource_opts": {"query_mode": "sync"}})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-qm-bad", "type": "webhook", "connector": "docs-qm-hook", "parameters": {"path": "/qm"}, "resource_opts": {"query_mode": "bad"}})[0] == 400
-call("DELETE", "/api/v5/actions/docs-qm-act"); call("DELETE", "/api/v5/connectors/docs-qm-hook")
+assert call("POST", "/api/v1/connectors", {"name": "docs-qm-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-qm-act", "type": "webhook", "connector": "docs-qm-hook", "parameters": {"path": "/qm"}, "resource_opts": {"query_mode": "sync"}})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-qm-bad", "type": "webhook", "connector": "docs-qm-hook", "parameters": {"path": "/qm"}, "resource_opts": {"query_mode": "bad"}})[0] == 400
+call("DELETE", "/api/v1/actions/docs-qm-act"); call("DELETE", "/api/v1/connectors/docs-qm-hook")
 print("query_mode=sync")
 PY
 ```
@@ -343,10 +343,10 @@ def call(m, p, b=None):
     try:
         with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
     except urllib.error.HTTPError as e: return e.code, json.load(e)
-assert call("POST", "/api/v5/connectors", {"name": "docs-wp-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-wp-act", "type": "webhook", "connector": "docs-wp-hook", "parameters": {"path": "/wp"}, "resource_opts": {"batch_size": 8, "batch_time": "100ms", "worker_pool_size": 4}})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-wp-bad", "type": "webhook", "connector": "docs-wp-hook", "parameters": {"path": "/wp"}, "resource_opts": {"worker_pool_size": 1025}})[0] == 400
-call("DELETE", "/api/v5/actions/docs-wp-act"); call("DELETE", "/api/v5/connectors/docs-wp-hook")
+assert call("POST", "/api/v1/connectors", {"name": "docs-wp-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-wp-act", "type": "webhook", "connector": "docs-wp-hook", "parameters": {"path": "/wp"}, "resource_opts": {"batch_size": 8, "batch_time": "100ms", "worker_pool_size": 4}})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-wp-bad", "type": "webhook", "connector": "docs-wp-hook", "parameters": {"path": "/wp"}, "resource_opts": {"worker_pool_size": 1025}})[0] == 400
+call("DELETE", "/api/v1/actions/docs-wp-act"); call("DELETE", "/api/v1/connectors/docs-wp-hook")
 print("worker_pool_size=4")
 PY
 ```
@@ -370,10 +370,10 @@ def call(m, p, b=None):
     try:
         with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
     except urllib.error.HTTPError as e: return e.code, json.load(e)
-assert call("POST", "/api/v5/connectors", {"name": "docs-ds-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-st, body = call("POST", "/api/v5/actions", {"name": "docs-ds-bad", "type": "webhook", "connector": "docs-ds-hook", "parameters": {"path": "/ds"}, "resource_opts": {"dispatch_strategy": "random"}})
+assert call("POST", "/api/v1/connectors", {"name": "docs-ds-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+st, body = call("POST", "/api/v1/actions", {"name": "docs-ds-bad", "type": "webhook", "connector": "docs-ds-hook", "parameters": {"path": "/ds"}, "resource_opts": {"dispatch_strategy": "random"}})
 assert st == 400 and "dispatch_strategy" in body["message"], body
-call("DELETE", "/api/v5/connectors/docs-ds-hook")
+call("DELETE", "/api/v1/connectors/docs-ds-hook")
 print("400")
 PY
 ```
@@ -399,10 +399,10 @@ def call(m, p, b=None):
     try:
         with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
     except urllib.error.HTTPError as e: return e.code, json.load(e)
-assert call("POST", "/api/v5/connectors", {"name": "docs-hci-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-hci-act", "type": "webhook", "connector": "docs-hci-hook", "parameters": {"path": "/hci"}, "resource_opts": {"health_check_interval": "30s"}})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-hci-bad", "type": "webhook", "connector": "docs-hci-hook", "parameters": {"path": "/hci"}, "resource_opts": {"health_check_interval": "0ms"}})[0] == 400
-call("DELETE", "/api/v5/actions/docs-hci-act"); call("DELETE", "/api/v5/connectors/docs-hci-hook")
+assert call("POST", "/api/v1/connectors", {"name": "docs-hci-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-hci-act", "type": "webhook", "connector": "docs-hci-hook", "parameters": {"path": "/hci"}, "resource_opts": {"health_check_interval": "30s"}})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-hci-bad", "type": "webhook", "connector": "docs-hci-hook", "parameters": {"path": "/hci"}, "resource_opts": {"health_check_interval": "0ms"}})[0] == 400
+call("DELETE", "/api/v1/actions/docs-hci-act"); call("DELETE", "/api/v1/connectors/docs-hci-hook")
 print("health_check_interval=30s")
 PY
 ```
@@ -426,10 +426,10 @@ def call(m, p, b=None):
     try:
         with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
     except urllib.error.HTTPError as e: return e.code, json.load(e)
-assert call("POST", "/api/v5/connectors", {"name": "docs-hcij-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-st, body = call("POST", "/api/v5/actions", {"name": "docs-hcij-bad", "type": "webhook", "connector": "docs-hcij-hook", "parameters": {"path": "/hcij"}, "resource_opts": {"health_check_interval_jitter": "1s"}})
+assert call("POST", "/api/v1/connectors", {"name": "docs-hcij-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+st, body = call("POST", "/api/v1/actions", {"name": "docs-hcij-bad", "type": "webhook", "connector": "docs-hcij-hook", "parameters": {"path": "/hcij"}, "resource_opts": {"health_check_interval_jitter": "1s"}})
 assert st == 400 and "health_check_interval_jitter" in body["message"], body
-call("DELETE", "/api/v5/connectors/docs-hcij-hook")
+call("DELETE", "/api/v1/connectors/docs-hcij-hook")
 print("400")
 PY
 ```
@@ -451,9 +451,9 @@ api_port, key = os.environ.get("API_PORT", "18083"), os.environ["API_KEY"]
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("POST", "/api/v5/connectors", {"name": "docs-hct-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-hct-act", "type": "webhook", "connector": "docs-hct-hook", "parameters": {"path": "/hct"}, "resource_opts": {"health_check_timeout": "30s"}})[0] == 201
-call("DELETE", "/api/v5/actions/docs-hct-act"); call("DELETE", "/api/v5/connectors/docs-hct-hook")
+assert call("POST", "/api/v1/connectors", {"name": "docs-hct-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-hct-act", "type": "webhook", "connector": "docs-hct-hook", "parameters": {"path": "/hct"}, "resource_opts": {"health_check_timeout": "30s"}})[0] == 201
+call("DELETE", "/api/v1/actions/docs-hct-act"); call("DELETE", "/api/v1/connectors/docs-hct-hook")
 print("health_check_timeout=30s")
 PY
 ```
@@ -464,7 +464,7 @@ health_check_timeout=30s
 
 ## Read the action counters
 
-Read the counters at `GET /api/v5/actions/{id}/metrics`. Each counter starts at zero. The verified example below shows `matched`, `success` and the reset for two rows.
+Read the counters at `GET /api/v1/actions/{id}/metrics`. Each counter starts at zero. The verified example below shows `matched`, `success` and the reset for two rows.
 
 ### `total`
 
@@ -486,9 +486,9 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("POST", "/api/v5/connectors", {"name": "docs-tot-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-tot-act", "type": "webhook", "connector": "docs-tot-hook", "parameters": {"path": "/tot"}})[0] == 201
-_, rule = call("POST", "/api/v5/rules", {"name": "docs-tot-rule", "sql": 'SELECT * FROM "docs/cnt/tot"', "actions": ["docs-tot-act"]})
+assert call("POST", "/api/v1/connectors", {"name": "docs-tot-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-tot-act", "type": "webhook", "connector": "docs-tot-hook", "parameters": {"path": "/tot"}})[0] == 201
+_, rule = call("POST", "/api/v1/rules", {"name": "docs-tot-rule", "sql": 'SELECT * FROM "docs/cnt/tot"', "actions": ["docs-tot-act"]})
 s = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
 cid = b"docs-tot-pub"
 s.sendall(bytes([0x10, 12 + len(cid)]) + b"\x00\x04MQTT\x04\x02\x00\x3c" + struct.pack(">H", len(cid)) + cid)
@@ -496,8 +496,8 @@ assert s.recv(4) == b"\x20\x02\x00\x00"
 s.sendall(bytes([0x30, 2 + 12 + 7]) + struct.pack(">H", 12) + b"docs/cnt/tot" + b'{"n":1}')
 dl = time.time() + 5
 while len(hits) < 1 and time.time() < dl: time.sleep(0.01)
-assert call("GET", "/api/v5/actions/docs-tot-act/metrics")[1]["metrics"]["total"] == 1
-s.close(); call("DELETE", f"/api/v5/rules/{rule['id']}"); call("DELETE", "/api/v5/actions/docs-tot-act"); call("DELETE", "/api/v5/connectors/docs-tot-hook"); srv.shutdown()
+assert call("GET", "/api/v1/actions/docs-tot-act/metrics")[1]["metrics"]["total"] == 1
+s.close(); call("DELETE", f"/api/v1/rules/{rule['id']}"); call("DELETE", "/api/v1/actions/docs-tot-act"); call("DELETE", "/api/v1/connectors/docs-tot-hook"); srv.shutdown()
 print("total=1")
 PY
 ```
@@ -526,9 +526,9 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("POST", "/api/v5/connectors", {"name": "docs-mch-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-mch-act", "type": "webhook", "connector": "docs-mch-hook", "parameters": {"path": "/mch"}})[0] == 201
-_, rule = call("POST", "/api/v5/rules", {"name": "docs-mch-rule", "sql": 'SELECT * FROM "docs/cnt/mch"', "actions": ["docs-mch-act"]})
+assert call("POST", "/api/v1/connectors", {"name": "docs-mch-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-mch-act", "type": "webhook", "connector": "docs-mch-hook", "parameters": {"path": "/mch"}})[0] == 201
+_, rule = call("POST", "/api/v1/rules", {"name": "docs-mch-rule", "sql": 'SELECT * FROM "docs/cnt/mch"', "actions": ["docs-mch-act"]})
 s = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
 cid = b"docs-mch-pub"
 s.sendall(bytes([0x10, 12 + len(cid)]) + b"\x00\x04MQTT\x04\x02\x00\x3c" + struct.pack(">H", len(cid)) + cid)
@@ -536,8 +536,8 @@ assert s.recv(4) == b"\x20\x02\x00\x00"
 s.sendall(bytes([0x30, 2 + 12 + 7]) + struct.pack(">H", 12) + b"docs/cnt/mch" + b'{"n":1}')
 dl = time.time() + 5
 while len(hits) < 1 and time.time() < dl: time.sleep(0.01)
-assert call("GET", "/api/v5/actions/docs-mch-act/metrics")[1]["metrics"]["matched"] == 1
-s.close(); call("DELETE", f"/api/v5/rules/{rule['id']}"); call("DELETE", "/api/v5/actions/docs-mch-act"); call("DELETE", "/api/v5/connectors/docs-mch-hook"); srv.shutdown()
+assert call("GET", "/api/v1/actions/docs-mch-act/metrics")[1]["metrics"]["matched"] == 1
+s.close(); call("DELETE", f"/api/v1/rules/{rule['id']}"); call("DELETE", "/api/v1/actions/docs-mch-act"); call("DELETE", "/api/v1/connectors/docs-mch-hook"); srv.shutdown()
 print("matched=1")
 PY
 ```
@@ -566,9 +566,9 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("POST", "/api/v5/connectors", {"name": "docs-suc-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-suc-act", "type": "webhook", "connector": "docs-suc-hook", "parameters": {"path": "/suc"}})[0] == 201
-_, rule = call("POST", "/api/v5/rules", {"name": "docs-suc-rule", "sql": 'SELECT * FROM "docs/cnt/suc"', "actions": ["docs-suc-act"]})
+assert call("POST", "/api/v1/connectors", {"name": "docs-suc-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-suc-act", "type": "webhook", "connector": "docs-suc-hook", "parameters": {"path": "/suc"}})[0] == 201
+_, rule = call("POST", "/api/v1/rules", {"name": "docs-suc-rule", "sql": 'SELECT * FROM "docs/cnt/suc"', "actions": ["docs-suc-act"]})
 s = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
 cid = b"docs-suc-pub"
 s.sendall(bytes([0x10, 12 + len(cid)]) + b"\x00\x04MQTT\x04\x02\x00\x3c" + struct.pack(">H", len(cid)) + cid)
@@ -576,8 +576,8 @@ assert s.recv(4) == b"\x20\x02\x00\x00"
 s.sendall(bytes([0x30, 2 + 12 + 7]) + struct.pack(">H", 12) + b"docs/cnt/suc" + b'{"n":1}')
 dl = time.time() + 5
 while len(hits) < 1 and time.time() < dl: time.sleep(0.01)
-assert call("GET", "/api/v5/actions/docs-suc-act/metrics")[1]["metrics"]["success"] == 1
-s.close(); call("DELETE", f"/api/v5/rules/{rule['id']}"); call("DELETE", "/api/v5/actions/docs-suc-act"); call("DELETE", "/api/v5/connectors/docs-suc-hook"); srv.shutdown()
+assert call("GET", "/api/v1/actions/docs-suc-act/metrics")[1]["metrics"]["success"] == 1
+s.close(); call("DELETE", f"/api/v1/rules/{rule['id']}"); call("DELETE", "/api/v1/actions/docs-suc-act"); call("DELETE", "/api/v1/connectors/docs-suc-hook"); srv.shutdown()
 print("success=1")
 PY
 ```
@@ -605,9 +605,9 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("POST", "/api/v5/connectors", {"name": "docs-fld-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-fld-act", "type": "webhook", "connector": "docs-fld-hook", "parameters": {"path": "/fld"}})[0] == 201
-_, rule = call("POST", "/api/v5/rules", {"name": "docs-fld-rule", "sql": 'SELECT * FROM "docs/cnt/fld"', "actions": ["docs-fld-act"]})
+assert call("POST", "/api/v1/connectors", {"name": "docs-fld-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-fld-act", "type": "webhook", "connector": "docs-fld-hook", "parameters": {"path": "/fld"}})[0] == 201
+_, rule = call("POST", "/api/v1/rules", {"name": "docs-fld-rule", "sql": 'SELECT * FROM "docs/cnt/fld"', "actions": ["docs-fld-act"]})
 s = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
 cid = b"docs-fld-pub"
 s.sendall(bytes([0x10, 12 + len(cid)]) + b"\x00\x04MQTT\x04\x02\x00\x3c" + struct.pack(">H", len(cid)) + cid)
@@ -615,11 +615,11 @@ assert s.recv(4) == b"\x20\x02\x00\x00"
 s.sendall(bytes([0x30, 2 + 12 + 7]) + struct.pack(">H", 12) + b"docs/cnt/fld" + b'{"n":1}')
 dl, got = time.time() + 5, 0
 while time.time() < dl:
-    got = call("GET", "/api/v5/actions/docs-fld-act/metrics")[1]["metrics"]["failed"]
+    got = call("GET", "/api/v1/actions/docs-fld-act/metrics")[1]["metrics"]["failed"]
     if got >= 1: break
     time.sleep(0.02)
 assert got == 1, got
-s.close(); call("DELETE", f"/api/v5/rules/{rule['id']}"); call("DELETE", "/api/v5/actions/docs-fld-act"); call("DELETE", "/api/v5/connectors/docs-fld-hook"); srv.shutdown()
+s.close(); call("DELETE", f"/api/v1/rules/{rule['id']}"); call("DELETE", "/api/v1/actions/docs-fld-act"); call("DELETE", "/api/v1/connectors/docs-fld-hook"); srv.shutdown()
 print("failed=1")
 PY
 ```
@@ -639,10 +639,10 @@ api_port, mqtt_port, key = os.environ.get("API_PORT", "18083"), int(os.environ.g
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("POST", "/api/v5/connectors", {"name": "docs-drp-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-drp-act", "type": "webhook", "connector": "docs-drp-hook", "parameters": {"path": "/drp"}})[0] == 201
-assert call("PUT", "/api/v5/actions/docs-drp-act/enable/false", {})[0] == 204
-_, rule = call("POST", "/api/v5/rules", {"name": "docs-drp-rule", "sql": 'SELECT * FROM "docs/cnt/drp"', "actions": ["docs-drp-act"]})
+assert call("POST", "/api/v1/connectors", {"name": "docs-drp-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-drp-act", "type": "webhook", "connector": "docs-drp-hook", "parameters": {"path": "/drp"}})[0] == 201
+assert call("PUT", "/api/v1/actions/docs-drp-act/enable/false", {})[0] == 204
+_, rule = call("POST", "/api/v1/rules", {"name": "docs-drp-rule", "sql": 'SELECT * FROM "docs/cnt/drp"', "actions": ["docs-drp-act"]})
 s = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
 cid = b"docs-drp-pub"
 s.sendall(bytes([0x10, 12 + len(cid)]) + b"\x00\x04MQTT\x04\x02\x00\x3c" + struct.pack(">H", len(cid)) + cid)
@@ -650,11 +650,11 @@ assert s.recv(4) == b"\x20\x02\x00\x00"
 s.sendall(bytes([0x30, 2 + 12 + 7]) + struct.pack(">H", 12) + b"docs/cnt/drp" + b'{"n":1}')
 dl, got = time.time() + 5, 0
 while time.time() < dl:
-    got = call("GET", "/api/v5/actions/docs-drp-act/metrics")[1]["metrics"]["dropped"]
+    got = call("GET", "/api/v1/actions/docs-drp-act/metrics")[1]["metrics"]["dropped"]
     if got >= 1: break
     time.sleep(0.02)
 assert got == 1, got
-s.close(); call("DELETE", f"/api/v5/rules/{rule['id']}"); call("DELETE", "/api/v5/actions/docs-drp-act"); call("DELETE", "/api/v5/connectors/docs-drp-hook")
+s.close(); call("DELETE", f"/api/v1/rules/{rule['id']}"); call("DELETE", "/api/v1/actions/docs-drp-act"); call("DELETE", "/api/v1/connectors/docs-drp-hook")
 print("dropped=1")
 PY
 ```
@@ -674,9 +674,9 @@ api_port, mqtt_port, key = os.environ.get("API_PORT", "18083"), int(os.environ.g
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("POST", "/api/v5/connectors", {"name": "docs-dqf-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-dqf-act", "type": "webhook", "connector": "docs-dqf-hook", "parameters": {"path": "/dqf"}, "resource_opts": {"max_buffer_bytes": "10B"}})[0] == 201
-_, rule = call("POST", "/api/v5/rules", {"name": "docs-dqf-rule", "sql": 'SELECT * FROM "docs/cnt/dqf"', "actions": ["docs-dqf-act"]})
+assert call("POST", "/api/v1/connectors", {"name": "docs-dqf-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-dqf-act", "type": "webhook", "connector": "docs-dqf-hook", "parameters": {"path": "/dqf"}, "resource_opts": {"max_buffer_bytes": "10B"}})[0] == 201
+_, rule = call("POST", "/api/v1/rules", {"name": "docs-dqf-rule", "sql": 'SELECT * FROM "docs/cnt/dqf"', "actions": ["docs-dqf-act"]})
 s = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
 cid = b"docs-dqf-pub"
 s.sendall(bytes([0x10, 12 + len(cid)]) + b"\x00\x04MQTT\x04\x02\x00\x3c" + struct.pack(">H", len(cid)) + cid)
@@ -684,11 +684,11 @@ assert s.recv(4) == b"\x20\x02\x00\x00"
 s.sendall(bytes([0x30, 2 + 12 + 7]) + struct.pack(">H", 12) + b"docs/cnt/dqf" + b'{"n":1}')
 dl, got = time.time() + 5, 0
 while time.time() < dl:
-    got = call("GET", "/api/v5/actions/docs-dqf-act/metrics")[1]["metrics"]["dropped.queue_full"]
+    got = call("GET", "/api/v1/actions/docs-dqf-act/metrics")[1]["metrics"]["dropped.queue_full"]
     if got >= 1: break
     time.sleep(0.02)
 assert got == 1, got
-s.close(); call("DELETE", f"/api/v5/rules/{rule['id']}"); call("DELETE", "/api/v5/actions/docs-dqf-act"); call("DELETE", "/api/v5/connectors/docs-dqf-hook")
+s.close(); call("DELETE", f"/api/v1/rules/{rule['id']}"); call("DELETE", "/api/v1/actions/docs-dqf-act"); call("DELETE", "/api/v1/connectors/docs-dqf-hook")
 print("dropped.queue_full=1")
 PY
 ```
@@ -708,11 +708,11 @@ api_port, key = os.environ.get("API_PORT", "18083"), os.environ["API_KEY"]
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("POST", "/api/v5/connectors", {"name": "docs-rnf-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-rnf-act", "type": "webhook", "connector": "docs-rnf-hook", "parameters": {"path": "/rnf"}})[0] == 201
-got = call("GET", "/api/v5/actions/docs-rnf-act/metrics")[1]["metrics"]["dropped.resource_not_found"]
+assert call("POST", "/api/v1/connectors", {"name": "docs-rnf-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-rnf-act", "type": "webhook", "connector": "docs-rnf-hook", "parameters": {"path": "/rnf"}})[0] == 201
+got = call("GET", "/api/v1/actions/docs-rnf-act/metrics")[1]["metrics"]["dropped.resource_not_found"]
 assert got == 0, got
-call("DELETE", "/api/v5/actions/docs-rnf-act"); call("DELETE", "/api/v5/connectors/docs-rnf-hook")
+call("DELETE", "/api/v1/actions/docs-rnf-act"); call("DELETE", "/api/v1/connectors/docs-rnf-hook")
 print("dropped.resource_not_found=0")
 PY
 ```
@@ -732,10 +732,10 @@ api_port, mqtt_port, key = os.environ.get("API_PORT", "18083"), int(os.environ.g
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("POST", "/api/v5/connectors", {"name": "docs-drs-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-drs-act", "type": "webhook", "connector": "docs-drs-hook", "parameters": {"path": "/drs"}})[0] == 201
-assert call("PUT", "/api/v5/actions/docs-drs-act/enable/false", {})[0] == 204
-_, rule = call("POST", "/api/v5/rules", {"name": "docs-drs-rule", "sql": 'SELECT * FROM "docs/cnt/drs"', "actions": ["docs-drs-act"]})
+assert call("POST", "/api/v1/connectors", {"name": "docs-drs-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-drs-act", "type": "webhook", "connector": "docs-drs-hook", "parameters": {"path": "/drs"}})[0] == 201
+assert call("PUT", "/api/v1/actions/docs-drs-act/enable/false", {})[0] == 204
+_, rule = call("POST", "/api/v1/rules", {"name": "docs-drs-rule", "sql": 'SELECT * FROM "docs/cnt/drs"', "actions": ["docs-drs-act"]})
 s = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
 cid = b"docs-drs-pub"
 s.sendall(bytes([0x10, 12 + len(cid)]) + b"\x00\x04MQTT\x04\x02\x00\x3c" + struct.pack(">H", len(cid)) + cid)
@@ -743,11 +743,11 @@ assert s.recv(4) == b"\x20\x02\x00\x00"
 s.sendall(bytes([0x30, 2 + 12 + 7]) + struct.pack(">H", 12) + b"docs/cnt/drs" + b'{"n":1}')
 dl, got = time.time() + 5, 0
 while time.time() < dl:
-    got = call("GET", "/api/v5/actions/docs-drs-act/metrics")[1]["metrics"]["dropped.resource_stopped"]
+    got = call("GET", "/api/v1/actions/docs-drs-act/metrics")[1]["metrics"]["dropped.resource_stopped"]
     if got >= 1: break
     time.sleep(0.02)
 assert got == 1, got
-s.close(); call("DELETE", f"/api/v5/rules/{rule['id']}"); call("DELETE", "/api/v5/actions/docs-drs-act"); call("DELETE", "/api/v5/connectors/docs-drs-hook")
+s.close(); call("DELETE", f"/api/v1/rules/{rule['id']}"); call("DELETE", "/api/v1/actions/docs-drs-act"); call("DELETE", "/api/v1/connectors/docs-drs-hook")
 print("dropped.resource_stopped=1")
 PY
 ```
@@ -767,9 +767,9 @@ api_port, mqtt_port, key = os.environ.get("API_PORT", "18083"), int(os.environ.g
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("POST", "/api/v5/connectors", {"name": "docs-do-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-do-act", "type": "webhook", "connector": "docs-do-hook", "parameters": {"path": "/do"}, "resource_opts": {"request_ttl": "0ms"}})[0] == 201
-_, rule = call("POST", "/api/v5/rules", {"name": "docs-do-rule", "sql": 'SELECT * FROM "docs/cnt/do"', "actions": ["docs-do-act"]})
+assert call("POST", "/api/v1/connectors", {"name": "docs-do-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-do-act", "type": "webhook", "connector": "docs-do-hook", "parameters": {"path": "/do"}, "resource_opts": {"request_ttl": "0ms"}})[0] == 201
+_, rule = call("POST", "/api/v1/rules", {"name": "docs-do-rule", "sql": 'SELECT * FROM "docs/cnt/do"', "actions": ["docs-do-act"]})
 s = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
 cid = b"docs-do-pub"
 s.sendall(bytes([0x10, 12 + len(cid)]) + b"\x00\x04MQTT\x04\x02\x00\x3c" + struct.pack(">H", len(cid)) + cid)
@@ -777,11 +777,11 @@ assert s.recv(4) == b"\x20\x02\x00\x00"
 s.sendall(bytes([0x30, 2 + 11 + 7]) + struct.pack(">H", 11) + b"docs/cnt/do" + b'{"n":1}')
 dl, got = time.time() + 5, 0
 while time.time() < dl:
-    got = call("GET", "/api/v5/actions/docs-do-act/metrics")[1]["metrics"]["dropped.other"]
+    got = call("GET", "/api/v1/actions/docs-do-act/metrics")[1]["metrics"]["dropped.other"]
     if got >= 1: break
     time.sleep(0.02)
 assert got == 1, got
-s.close(); call("DELETE", f"/api/v5/rules/{rule['id']}"); call("DELETE", "/api/v5/actions/docs-do-act"); call("DELETE", "/api/v5/connectors/docs-do-hook")
+s.close(); call("DELETE", f"/api/v1/rules/{rule['id']}"); call("DELETE", "/api/v1/actions/docs-do-act"); call("DELETE", "/api/v1/connectors/docs-do-hook")
 print("dropped.other=1")
 PY
 ```
@@ -801,9 +801,9 @@ api_port, mqtt_port, key = os.environ.get("API_PORT", "18083"), int(os.environ.g
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("POST", "/api/v5/connectors", {"name": "docs-que-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-que-act", "type": "webhook", "connector": "docs-que-hook", "parameters": {"path": "/que"}, "resource_opts": {"batch_size": 2, "batch_time": "5s"}})[0] == 201
-_, rule = call("POST", "/api/v5/rules", {"name": "docs-que-rule", "sql": 'SELECT * FROM "docs/cnt/que"', "actions": ["docs-que-act"]})
+assert call("POST", "/api/v1/connectors", {"name": "docs-que-hook", "type": "webhook", "url": "http://127.0.0.1:1"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-que-act", "type": "webhook", "connector": "docs-que-hook", "parameters": {"path": "/que"}, "resource_opts": {"batch_size": 2, "batch_time": "5s"}})[0] == 201
+_, rule = call("POST", "/api/v1/rules", {"name": "docs-que-rule", "sql": 'SELECT * FROM "docs/cnt/que"', "actions": ["docs-que-act"]})
 s = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
 cid = b"docs-que-pub"
 s.sendall(bytes([0x10, 12 + len(cid)]) + b"\x00\x04MQTT\x04\x02\x00\x3c" + struct.pack(">H", len(cid)) + cid)
@@ -811,11 +811,11 @@ assert s.recv(4) == b"\x20\x02\x00\x00"
 s.sendall(bytes([0x30, 2 + 12 + 7]) + struct.pack(">H", 12) + b"docs/cnt/que" + b'{"n":1}')
 dl, got = time.time() + 5, 0
 while time.time() < dl:
-    got = call("GET", "/api/v5/actions/docs-que-act/metrics")[1]["metrics"]["queuing"]
+    got = call("GET", "/api/v1/actions/docs-que-act/metrics")[1]["metrics"]["queuing"]
     if got >= 1: break
     time.sleep(0.02)
 assert got == 1, got
-s.close(); call("DELETE", f"/api/v5/rules/{rule['id']}"); call("DELETE", "/api/v5/actions/docs-que-act"); call("DELETE", "/api/v5/connectors/docs-que-hook")
+s.close(); call("DELETE", f"/api/v1/rules/{rule['id']}"); call("DELETE", "/api/v1/actions/docs-que-act"); call("DELETE", "/api/v1/connectors/docs-que-hook")
 print("queuing=1")
 PY
 ```
@@ -845,19 +845,19 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 def call(m, p, b=None):
     req = urllib.request.Request(f"http://127.0.0.1:{api_port}{p}", data=None if b is None else json.dumps(b).encode(), method=m, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.load(r) if r.status != 204 else None
-assert call("POST", "/api/v5/connectors", {"name": "docs-inf-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
-assert call("POST", "/api/v5/actions", {"name": "docs-inf-act", "type": "webhook", "connector": "docs-inf-hook", "parameters": {"path": "/inf"}})[0] == 201
-_, rule = call("POST", "/api/v5/rules", {"name": "docs-inf-rule", "sql": 'SELECT * FROM "docs/cnt/inf"', "actions": ["docs-inf-act"]})
+assert call("POST", "/api/v1/connectors", {"name": "docs-inf-hook", "type": "webhook", "url": f"http://127.0.0.1:{srv.server_address[1]}"})[0] == 201
+assert call("POST", "/api/v1/actions", {"name": "docs-inf-act", "type": "webhook", "connector": "docs-inf-hook", "parameters": {"path": "/inf"}})[0] == 201
+_, rule = call("POST", "/api/v1/rules", {"name": "docs-inf-rule", "sql": 'SELECT * FROM "docs/cnt/inf"', "actions": ["docs-inf-act"]})
 s = socket.create_connection(("127.0.0.1", mqtt_port), timeout=5)
 cid = b"docs-inf-pub"
 s.sendall(bytes([0x10, 12 + len(cid)]) + b"\x00\x04MQTT\x04\x02\x00\x3c" + struct.pack(">H", len(cid)) + cid)
 assert s.recv(4) == b"\x20\x02\x00\x00"
 s.sendall(bytes([0x30, 2 + 12 + 7]) + struct.pack(">H", 12) + b"docs/cnt/inf" + b'{"n":1}')
 assert entered.wait(5)
-got = call("GET", "/api/v5/actions/docs-inf-act/metrics")[1]["metrics"]["inflight"]
+got = call("GET", "/api/v1/actions/docs-inf-act/metrics")[1]["metrics"]["inflight"]
 assert got == 1, got
 release.set()
-s.close(); call("DELETE", f"/api/v5/rules/{rule['id']}"); call("DELETE", "/api/v5/actions/docs-inf-act"); call("DELETE", "/api/v5/connectors/docs-inf-hook"); srv.shutdown()
+s.close(); call("DELETE", f"/api/v1/rules/{rule['id']}"); call("DELETE", "/api/v1/actions/docs-inf-act"); call("DELETE", "/api/v1/connectors/docs-inf-hook"); srv.shutdown()
 print("inflight=1")
 PY
 ```
@@ -868,7 +868,7 @@ inflight=1
 
 The broker does not measure a retry count, so the answer has no `retried` field.
 
-`PUT /api/v5/actions/{id}/metrics/reset` sets every counter to zero. A restart also starts every counter at zero.
+`PUT /api/v1/actions/{id}/metrics/reset` sets every counter to zero. A restart also starts every counter at zero.
 
 This example creates a `webhook` action with non-default options, sends two rows through a rule, reads the counters and resets them.
 
@@ -881,7 +881,7 @@ mqtt_port = int(os.environ.get("MQTT_PORT", "1883"))
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{api_port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{api_port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -921,10 +921,10 @@ def connect(client_id):
     sock.sendall(packet(0x10, b"\x00\x04MQTT\x04\x02\x00\x3c" + field(client_id)))
     assert sock.recv(4) == b"\x20\x02\x00\x00"
     return sock
-status, _ = call("POST", "/api/v5/connectors", {
+status, _ = call("POST", "/api/v1/connectors", {
     "name": "docs-ro-hook", "type": "webhook", "url": f"http://127.0.0.1:{port}"})
 assert status == 201, status
-status, _ = call("POST", "/api/v5/actions", {
+status, _ = call("POST", "/api/v1/actions", {
     "name": "docs-ro-action", "type": "webhook", "connector": "docs-ro-hook",
     "parameters": {"path": "/docs"},
     "resource_opts": {
@@ -933,7 +933,7 @@ status, _ = call("POST", "/api/v5/actions", {
         "request_ttl": "30s", "query_mode": "async",
         "health_check_interval": "1h"}})
 assert status == 201, status
-status, rule = call("POST", "/api/v5/rules", {
+status, rule = call("POST", "/api/v1/rules", {
     "name": "docs-ro-rule", "sql": 'SELECT * FROM "docs/ro/in"',
     "actions": ["docs-ro-action"]})
 assert status == 201, status
@@ -948,17 +948,17 @@ deadline = time.time() + 5
 while len(hits) < 2 and time.time() < deadline:
     time.sleep(0.01)
 assert len(hits) == 2, hits
-status, metrics = call("GET", "/api/v5/actions/docs-ro-action/metrics")
+status, metrics = call("GET", "/api/v1/actions/docs-ro-action/metrics")
 assert status == 200 and metrics["metrics"]["matched"] == 2, metrics
 assert metrics["metrics"]["success"] == 2, metrics
 assert "retried" not in metrics["metrics"], metrics
-status, _ = call("PUT", "/api/v5/actions/docs-ro-action/metrics/reset", {})
+status, _ = call("PUT", "/api/v1/actions/docs-ro-action/metrics/reset", {})
 assert status == 204, status
-status, metrics = call("GET", "/api/v5/actions/docs-ro-action/metrics")
+status, metrics = call("GET", "/api/v1/actions/docs-ro-action/metrics")
 assert status == 200 and metrics["metrics"]["matched"] == 0, metrics
-call("DELETE", f"/api/v5/rules/{rule_id}")
-call("DELETE", "/api/v5/actions/docs-ro-action")
-call("DELETE", "/api/v5/connectors/docs-ro-hook")
+call("DELETE", f"/api/v1/rules/{rule_id}")
+call("DELETE", "/api/v1/actions/docs-ro-action")
+call("DELETE", "/api/v1/connectors/docs-ro-hook")
 server.shutdown()
 print("matched=2 success=2 reset=0")
 PY

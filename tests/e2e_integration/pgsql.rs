@@ -23,7 +23,7 @@ async fn mv01_pgsql_action_delivers_engine_rows_to_connector_settings() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-pg",
             "type": "postgres",
@@ -40,7 +40,7 @@ async fn mv01_pgsql_action_delivers_engine_rows_to_connector_settings() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "name": id,
                 "type": "pgsql",
@@ -55,7 +55,7 @@ async fn mv01_pgsql_action_delivers_engine_rows_to_connector_settings() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             serde_json::json!({
                 "id": rule_id,
                 "sql": format!("SELECT * FROM \"mv01/in/{suffix}\""),
@@ -97,7 +97,7 @@ async fn mv01_pgsql_action_delivers_engine_rows_to_connector_settings() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/actions/mv01-pg-{suffix}/metrics"),
+            &format!("/api/v1/actions/mv01-pg-{suffix}/metrics"),
             serde_json::Value::Null,
         )
         .await;
@@ -149,7 +149,7 @@ async fn mv01_pgsql_action_update_swaps_statement_and_refusal_keeps_old() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-pg-up",
             "type": "postgres",
@@ -164,7 +164,7 @@ async fn mv01_pgsql_action_update_swaps_statement_and_refusal_keeps_old() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-pg-up",
             "type": "pgsql",
@@ -177,7 +177,7 @@ async fn mv01_pgsql_action_update_swaps_statement_and_refusal_keeps_old() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv01-pg-up-rule",
             "sql": "SELECT * FROM \"mv01/in/up\"",
@@ -198,7 +198,7 @@ async fn mv01_pgsql_action_update_swaps_statement_and_refusal_keeps_old() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/actions/mv01-pg-up",
+        "/api/v1/actions/mv01-pg-up",
         serde_json::json!({
             "name": "mv01-pg-up",
             "type": "pgsql",
@@ -227,7 +227,7 @@ async fn mv01_pgsql_action_update_swaps_statement_and_refusal_keeps_old() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/actions/mv01-pg-up",
+        "/api/v1/actions/mv01-pg-up",
         serde_json::json!({
             "name": "mv01-pg-up",
             "type": "pgsql",
@@ -324,7 +324,7 @@ async fn mv01_pgsql_action_disable_enable_delete() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-pg-life",
             "type": "postgres",
@@ -339,7 +339,7 @@ async fn mv01_pgsql_action_disable_enable_delete() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-pg-life",
             "type": "pgsql",
@@ -352,7 +352,7 @@ async fn mv01_pgsql_action_disable_enable_delete() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv01-pg-life-rule",
             "sql": "SELECT * FROM \"mv01/in/life\"",
@@ -371,7 +371,7 @@ async fn mv01_pgsql_action_disable_enable_delete() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/actions/mv01-pg-life/enable/false",
+        "/api/v1/actions/mv01-pg-life/enable/false",
         serde_json::Value::Null,
     )
     .await;
@@ -390,7 +390,7 @@ async fn mv01_pgsql_action_disable_enable_delete() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/actions/mv01-pg-life/enable/true",
+        "/api/v1/actions/mv01-pg-life/enable/true",
         serde_json::Value::Null,
     )
     .await;
@@ -404,7 +404,7 @@ async fn mv01_pgsql_action_disable_enable_delete() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/mv01-pg-life-rule",
+        "/api/v1/rules/mv01-pg-life-rule",
         serde_json::Value::Null,
     )
     .await;
@@ -412,7 +412,7 @@ async fn mv01_pgsql_action_disable_enable_delete() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/mv01-pg-life",
+        "/api/v1/actions/mv01-pg-life",
         serde_json::Value::Null,
     )
     .await;
@@ -442,7 +442,7 @@ async fn mv01_pgsql_down_server_reports_disconnected_and_delivers_when_up() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-pg-down",
             "type": "postgres",
@@ -458,7 +458,7 @@ async fn mv01_pgsql_down_server_reports_disconnected_and_delivers_when_up() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-pg-down",
             "type": "pgsql",
@@ -472,7 +472,7 @@ async fn mv01_pgsql_down_server_reports_disconnected_and_delivers_when_up() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv01-pg-down-rule",
             "sql": "SELECT * FROM \"mv01/in/pgdown\"",
@@ -523,7 +523,7 @@ async fn mv01_pgsql_action_survives_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-pg-restart",
             "type": "postgres",
@@ -538,7 +538,7 @@ async fn mv01_pgsql_action_survives_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-pg-restart",
             "type": "pgsql",
@@ -551,7 +551,7 @@ async fn mv01_pgsql_action_survives_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv01-pg-restart-rule",
             "sql": "SELECT * FROM \"mv01/in/pgrestart\"",
@@ -571,7 +571,7 @@ async fn mv01_pgsql_action_survives_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/mv01-pg-restart",
+        "/api/v1/actions/mv01-pg-restart",
         serde_json::Value::Null,
     )
     .await;
@@ -617,7 +617,7 @@ async fn mv01_pgsql_refused_connector_update_keeps_old_and_leaks_nothing() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-pg-refuse",
             "type": "postgres",
@@ -632,7 +632,7 @@ async fn mv01_pgsql_refused_connector_update_keeps_old_and_leaks_nothing() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-pg-refuse",
             "type": "pgsql",
@@ -645,7 +645,7 @@ async fn mv01_pgsql_refused_connector_update_keeps_old_and_leaks_nothing() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv01-pg-refuse-rule",
             "sql": "SELECT * FROM \"mv01/in/pgrefuse\"",
@@ -669,7 +669,7 @@ async fn mv01_pgsql_refused_connector_update_keeps_old_and_leaks_nothing() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/connectors/mv01-pg-refuse",
+        "/api/v1/connectors/mv01-pg-refuse",
         serde_json::json!({
             "name": "mv01-pg-refuse",
             "type": "postgres",
@@ -739,7 +739,7 @@ async fn mv01_pgsql_connector_update_keeps_two_action_statements() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-pg-two",
             "type": "postgres",
@@ -759,7 +759,7 @@ async fn mv01_pgsql_connector_update_keeps_two_action_statements() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "name": id,
                 "type": "pgsql",
@@ -772,7 +772,7 @@ async fn mv01_pgsql_connector_update_keeps_two_action_statements() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             serde_json::json!({
                 "id": format!("{id}-rule"),
                 "sql": format!("SELECT * FROM \"mv01/in/two/{id}\""),
@@ -808,7 +808,7 @@ async fn mv01_pgsql_connector_update_keeps_two_action_statements() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/connectors/mv01-pg-two",
+        "/api/v1/connectors/mv01-pg-two",
         serde_json::json!({
             "name": "mv01-pg-two",
             "type": "postgres",
@@ -872,7 +872,7 @@ async fn mv01_pgsql_failed_boot_wiring_reports_error_and_alarm() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-pg-boot",
             "type": "postgres",
@@ -887,7 +887,7 @@ async fn mv01_pgsql_failed_boot_wiring_reports_error_and_alarm() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-pg-boot",
             "type": "pgsql",
@@ -902,7 +902,7 @@ async fn mv01_pgsql_failed_boot_wiring_reports_error_and_alarm() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/mv01-pg-boot",
+        "/api/v1/actions/mv01-pg-boot",
         serde_json::Value::Null,
     )
     .await;
@@ -916,7 +916,7 @@ async fn mv01_pgsql_failed_boot_wiring_reports_error_and_alarm() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/alarms",
+        "/api/v1/alarms",
         serde_json::Value::Null,
     )
     .await;
@@ -964,7 +964,7 @@ async fn mv01_pgsql_special_password_and_database_reach_driver() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-pg-special",
             "type": "postgres",
@@ -979,7 +979,7 @@ async fn mv01_pgsql_special_password_and_database_reach_driver() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-pg-special",
             "type": "pgsql",
@@ -992,7 +992,7 @@ async fn mv01_pgsql_special_password_and_database_reach_driver() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv01-pg-special-rule",
             "sql": "SELECT * FROM \"mv01/in/special\"",
@@ -1020,7 +1020,7 @@ async fn mv01_pgsql_tls_verify_is_applied_or_refused() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-pg-tls",
             "type": "postgres",
@@ -1036,7 +1036,7 @@ async fn mv01_pgsql_tls_verify_is_applied_or_refused() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-pg-tls",
             "type": "pgsql",
@@ -1050,7 +1050,7 @@ async fn mv01_pgsql_tls_verify_is_applied_or_refused() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/connectors/mv01-pg-tls",
+        "/api/v1/connectors/mv01-pg-tls",
         serde_json::json!({
             "name": "mv01-pg-tls",
             "type": "postgres",
@@ -1072,7 +1072,7 @@ async fn mv01_pgsql_tls_verify_is_applied_or_refused() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/connectors/mv01-pg-tls",
+        "/api/v1/connectors/mv01-pg-tls",
         serde_json::json!({
             "name": "mv01-pg-tls",
             "type": "postgres",
@@ -1088,7 +1088,7 @@ async fn mv01_pgsql_tls_verify_is_applied_or_refused() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-pg-tls-peer",
             "type": "pgsql",
@@ -1132,7 +1132,7 @@ async fn mv01_pgsql_secret_password_reaches_driver() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-pg-secret",
             "type": "postgres",
@@ -1147,7 +1147,7 @@ async fn mv01_pgsql_secret_password_reaches_driver() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-pg-secret",
             "type": "pgsql",
@@ -1160,7 +1160,7 @@ async fn mv01_pgsql_secret_password_reaches_driver() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv01-pg-secret-rule",
             "sql": "SELECT * FROM \"mv01/in/secret\"",

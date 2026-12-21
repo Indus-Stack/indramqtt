@@ -62,7 +62,7 @@ async fn tr_019_auto_subscribe_shared_topic_placeholder() {
     let client = build_client();
 
     let put_res = client
-        .put(format!("{base_url}/api/v5/mqtt/auto_subscribe"))
+        .put(format!("{base_url}/api/v1/mqtt/auto_subscribe"))
         .bearer_auth(&token)
         .json(&json!([
             {"topic": "$share/group/auto/${clientid}", "qos": 0}
@@ -86,7 +86,7 @@ async fn tr_019_auto_subscribe_unknown_placeholder_preserved() {
     let client = build_client();
 
     let put_res = client
-        .put(format!("{base_url}/api/v5/mqtt/auto_subscribe"))
+        .put(format!("{base_url}/api/v1/mqtt/auto_subscribe"))
         .bearer_auth(&token)
         .json(&json!([
             {"topic": "/n/${nope}", "qos": 0}

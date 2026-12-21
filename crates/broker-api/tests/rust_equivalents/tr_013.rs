@@ -144,7 +144,7 @@ async fn export_archive(
     tables: &[&str],
 ) -> (String, u64) {
     let res = client
-        .post(format!("{base_url}/api/v5/data/export"))
+        .post(format!("{base_url}/api/v1/data/export"))
         .bearer_auth(token)
         .json(&json!({"root_keys": roots, "table_sets": tables}))
         .send()
@@ -175,7 +175,7 @@ async fn stage_backup_file(state: &ApiState, filename: &str, bytes: &[u8]) {
 /// Delete a backup archive through the management API.
 async fn delete_archive(client: &reqwest::Client, base_url: &str, token: &str, filename: &str) {
     let res = client
-        .delete(format!("{base_url}/api/v5/data/files/{filename}"))
+        .delete(format!("{base_url}/api/v1/data/files/{filename}"))
         .bearer_auth(token)
         .send()
         .await
@@ -183,7 +183,7 @@ async fn delete_archive(client: &reqwest::Client, base_url: &str, token: &str, f
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
 }
 
-/// Prove that invalid Unicode escape sequences in PUT /api/v5/configs return 400 and keep config unchanged.
+/// Prove that invalid Unicode escape sequences in PUT /api/v1/configs return 400 and keep config unchanged.
 #[tokio::test]
 async fn tr_013_config_update_invalid_uescape() {
     let (base_url, state) = start_server().await;
@@ -191,7 +191,7 @@ async fn tr_013_config_update_invalid_uescape() {
     let client = build_client();
 
     let before_res = client
-        .get(format!("{base_url}/api/v5/configs?key=global_zone"))
+        .get(format!("{base_url}/api/v1/configs?key=global_zone"))
         .bearer_auth(&token)
         .send()
         .await
@@ -209,7 +209,7 @@ async fn tr_013_config_update_invalid_uescape() {
 
     for raw in bad_bodies {
         let res = client
-            .put(format!("{base_url}/api/v5/configs"))
+            .put(format!("{base_url}/api/v1/configs"))
             .bearer_auth(&token)
             .header("content-type", "application/json")
             .body(raw.to_vec())
@@ -222,7 +222,7 @@ async fn tr_013_config_update_invalid_uescape() {
     }
 
     let after_res = client
-        .get(format!("{base_url}/api/v5/configs?key=global_zone"))
+        .get(format!("{base_url}/api/v1/configs?key=global_zone"))
         .bearer_auth(&token)
         .send()
         .await
@@ -232,7 +232,7 @@ async fn tr_013_config_update_invalid_uescape() {
     assert_eq!(after, before);
 }
 
-/// Prove that an unknown field under a valid root in PUT /api/v5/configs returns 400 and names the field.
+/// Prove that an unknown field under a valid root in PUT /api/v1/configs returns 400 and names the field.
 #[tokio::test]
 async fn tr_013_config_update_unknown_field() {
     let (base_url, state) = start_server().await;
@@ -240,7 +240,7 @@ async fn tr_013_config_update_unknown_field() {
     let client = build_client();
 
     let res = client
-        .put(format!("{base_url}/api/v5/configs"))
+        .put(format!("{base_url}/api/v1/configs"))
         .bearer_auth(&token)
         .json(&json!({"global_zone": {"nofield": {"bind": "novalue"}}}))
         .send()
@@ -262,7 +262,7 @@ async fn tr_013_delete_backup() {
     let client = build_client();
 
     let export_res = client
-        .post(format!("{base_url}/api/v5/data/export"))
+        .post(format!("{base_url}/api/v1/data/export"))
         .bearer_auth(&token)
         .json(&json!({"root_keys": ["rules"], "table_sets": []}))
         .send()
@@ -275,7 +275,7 @@ async fn tr_013_delete_backup() {
         .expect("export filename is string");
 
     let del_res = client
-        .delete(format!("{base_url}/api/v5/data/files/{filename}"))
+        .delete(format!("{base_url}/api/v1/data/files/{filename}"))
         .bearer_auth(&token)
         .send()
         .await
@@ -283,7 +283,7 @@ async fn tr_013_delete_backup() {
     assert_eq!(del_res.status(), StatusCode::NO_CONTENT);
 
     let get_res = client
-        .get(format!("{base_url}/api/v5/data/files/{filename}"))
+        .get(format!("{base_url}/api/v1/data/files/{filename}"))
         .bearer_auth(&token)
         .send()
         .await
@@ -302,7 +302,7 @@ async fn tr_013_get_backup() {
     let (filename, size) = export_archive(&client, &base_url, &token, &["rules"], &[]).await;
 
     let get_res = client
-        .get(format!("{base_url}/api/v5/data/files/{filename}"))
+        .get(format!("{base_url}/api/v1/data/files/{filename}"))
         .bearer_auth(&token)
         .send()
         .await
@@ -336,7 +336,7 @@ async fn tr_013_import_ce_backup() {
     let (filename, _) = export_archive(&client, &base_url, &token, &["rules"], &[]).await;
 
     let import_res = client
-        .post(format!("{base_url}/api/v5/data/import"))
+        .post(format!("{base_url}/api/v1/data/import"))
         .bearer_auth(&token)
         .json(&json!({"filename": filename}))
         .send()
@@ -375,7 +375,7 @@ async fn tr_013_import_checks_config() {
     stage_backup_file(&state, filename, &archive).await;
 
     let import_res = client
-        .post(format!("{base_url}/api/v5/data/import"))
+        .post(format!("{base_url}/api/v1/data/import"))
         .bearer_auth(&token)
         .json(&json!({"filename": filename}))
         .send()
@@ -400,7 +400,7 @@ async fn tr_013_import_ee_backup() {
     stage_backup_file(&state, filename, &archive).await;
 
     let import_res = client
-        .post(format!("{base_url}/api/v5/data/import"))
+        .post(format!("{base_url}/api/v1/data/import"))
         .bearer_auth(&token)
         .json(&json!({"filename": filename}))
         .send()
@@ -422,7 +422,7 @@ async fn tr_013_download_api_key_without_sensitive_tables_allowed() {
         export_archive(&client, &base_url, &admin_token, &["rules"], &["banned"]).await;
 
     let res = client
-        .get(format!("{base_url}/api/v5/data/files/{filename}"))
+        .get(format!("{base_url}/api/v1/data/files/{filename}"))
         .bearer_auth(&viewer_token)
         .send()
         .await
@@ -447,7 +447,7 @@ async fn tr_013_download_global_admin_allowed() {
     stage_backup_file(&state, filename, &archive).await;
 
     let res = client
-        .get(format!("{base_url}/api/v5/data/files/{filename}"))
+        .get(format!("{base_url}/api/v1/data/files/{filename}"))
         .bearer_auth(&admin_token)
         .send()
         .await

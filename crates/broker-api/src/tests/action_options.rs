@@ -12,7 +12,7 @@ async fn action_resource_opts_apply_through_publish_and_metrics_report_them() {
     let (address, hits, receiver) = spawn_ro_counting_http_target().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "id": "ro-hook",
                 "type": "webhook",
@@ -41,15 +41,15 @@ async fn action_resource_opts_apply_through_publish_and_metrics_report_them() {
             "worker_pool_size": 16,
         },
     });
-    let (status, body) = server.post_auth("/api/v5/actions", defaults, &token).await;
+    let (status, body) = server.post_auth("/api/v1/actions", defaults, &token).await;
     assert_eq!(status, 201, "all-default resource_opts accepted: {body}");
     let (status, _) = server
-        .delete_auth("/api/v5/actions/ro-default-action", &token)
+        .delete_auth("/api/v1/actions/ro-default-action", &token)
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "ro-refused-action",
                 "type": "webhook",
@@ -69,13 +69,13 @@ async fn action_resource_opts_apply_through_publish_and_metrics_report_them() {
         "the refusal names the field: {body}"
     );
     let (status, _) = server
-        .get_auth("/api/v5/actions/ro-refused-action", &token)
+        .get_auth("/api/v1/actions/ro-refused-action", &token)
         .await;
     assert_eq!(status, 404, "a refused write stores nothing");
     // A real publish drives the batch and the counters.
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "ro-batch-action",
                 "type": "webhook",
@@ -94,7 +94,7 @@ async fn action_resource_opts_apply_through_publish_and_metrics_report_them() {
     assert_eq!(status, 201);
     let (status, rule_body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "ro-batch-rule",
                 "sql": "SELECT * FROM \"ro/in\"",
@@ -147,7 +147,7 @@ async fn action_resource_opts_apply_through_publish_and_metrics_report_them() {
         "the batch reached the HTTP target"
     );
     let (status, body) = server
-        .get_auth("/api/v5/actions/ro-batch-action/metrics", &token)
+        .get_auth("/api/v1/actions/ro-batch-action/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["matched"], json!(2));
@@ -162,14 +162,14 @@ async fn action_resource_opts_apply_through_publish_and_metrics_report_them() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/actions/ro-batch-action/metrics/reset",
+            "/api/v1/actions/ro-batch-action/metrics/reset",
             Some(json!({})),
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/actions/ro-batch-action/metrics", &token)
+        .get_auth("/api/v1/actions/ro-batch-action/metrics", &token)
         .await;
     assert_eq!(status, 200);
     for counter in [
@@ -192,15 +192,15 @@ async fn action_resource_opts_apply_through_publish_and_metrics_report_them() {
         );
     }
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/ro-batch-action", &token)
+        .delete_auth("/api/v1/actions/ro-batch-action", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/ro-hook", &token)
+        .delete_auth("/api/v1/connectors/ro-hook", &token)
         .await;
     assert_eq!(status, 204);
     receiver.abort();
@@ -220,7 +220,7 @@ async fn check_one_refused_resource_opt(
     let name = format!("ro-refused-{field}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": name,
                 "type": "webhook",
@@ -237,12 +237,12 @@ async fn check_one_refused_resource_opt(
         "the refusal names {field}: {body}"
     );
     let (status, _) = server
-        .get_auth(&format!("/api/v5/actions/{name}"), token)
+        .get_auth(&format!("/api/v1/actions/{name}"), token)
         .await;
     assert_eq!(status, 404, "a refused create stores nothing: {field}");
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/ro-refusal-action",
+            "/api/v1/actions/ro-refusal-action",
             json!({
                 "name": "ro-refusal-action",
                 "type": "webhook",
@@ -259,7 +259,7 @@ async fn check_one_refused_resource_opt(
         "the update refusal names {field}: {body}"
     );
     let (status, body) = server
-        .get_auth("/api/v5/actions/ro-refusal-action", token)
+        .get_auth("/api/v1/actions/ro-refusal-action", token)
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(
@@ -284,7 +284,7 @@ async fn action_resource_opts_refusals_name_the_field_and_keep_the_old_action() 
     let token = server.login_as_admin().await;
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "ro-refusal-hook", "type": "webhook", "url": "http://1.2.3.4:9"}),
             &token,
         )
@@ -292,7 +292,7 @@ async fn action_resource_opts_refusals_name_the_field_and_keep_the_old_action() 
     assert_eq!(status, 201, "connector create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "ro-refusal-action",
                 "type": "webhook",
@@ -321,11 +321,11 @@ async fn action_resource_opts_refusals_name_the_field_and_keep_the_old_action() 
         check_one_refused_resource_opt(&server, &token, field, opts).await;
     }
     let (status, _) = server
-        .delete_auth("/api/v5/actions/ro-refusal-action", &token)
+        .delete_auth("/api/v1/actions/ro-refusal-action", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/ro-refusal-hook", &token)
+        .delete_auth("/api/v1/connectors/ro-refusal-hook", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -345,7 +345,7 @@ async fn action_health_probe_reports_a_closed_target() {
     drop(listener);
     let (status, body) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"name": "ro-health-hook", "type": "webhook", "url": format!("http://{address}")}),
                 &token,
             )
@@ -353,7 +353,7 @@ async fn action_health_probe_reports_a_closed_target() {
     assert_eq!(status, 201, "connector create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "ro-health-action",
                 "type": "webhook",
@@ -368,7 +368,7 @@ async fn action_health_probe_reports_a_closed_target() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
         let (status, body) = server
-            .get_auth("/api/v5/actions/ro-health-action", &token)
+            .get_auth("/api/v1/actions/ro-health-action", &token)
             .await;
         assert_eq!(status, 200, "{body}");
         if body["status"] == json!("disconnected") {
@@ -387,11 +387,11 @@ async fn action_health_probe_reports_a_closed_target() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     let (status, _) = server
-        .delete_auth("/api/v5/actions/ro-health-action", &token)
+        .delete_auth("/api/v1/actions/ro-health-action", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/ro-health-hook", &token)
+        .delete_auth("/api/v1/connectors/ro-health-hook", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -405,7 +405,7 @@ async fn action_batch_time_larger_than_request_ttl_is_refused() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "sb25-refusal-hook", "type": "webhook", "url": "http://1.2.3.4:9"}),
             &token,
         )
@@ -413,7 +413,7 @@ async fn action_batch_time_larger_than_request_ttl_is_refused() {
     assert_eq!(status, 201, "connector create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "sb25-refused-action",
                 "type": "webhook",
@@ -436,12 +436,12 @@ async fn action_batch_time_larger_than_request_ttl_is_refused() {
         "the refusal names the field: {body}"
     );
     let (status, _) = server
-        .get_auth("/api/v5/actions/sb25-refused-action", &token)
+        .get_auth("/api/v1/actions/sb25-refused-action", &token)
         .await;
     assert_eq!(status, 404, "a refused write stores nothing");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "sb25-equal-action",
                 "type": "webhook",
@@ -454,11 +454,11 @@ async fn action_batch_time_larger_than_request_ttl_is_refused() {
         .await;
     assert_eq!(status, 201, "an equal pair stays accepted: {body}");
     let (status, _) = server
-        .delete_auth("/api/v5/actions/sb25-equal-action", &token)
+        .delete_auth("/api/v1/actions/sb25-equal-action", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/sb25-refusal-hook", &token)
+        .delete_auth("/api/v1/connectors/sb25-refusal-hook", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -474,7 +474,7 @@ async fn action_update_drains_waiting_rows_with_no_loss() {
     let (address, hits, receiver) = spawn_ro_counting_http_target().await;
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "sb25-update-hook",
                 "type": "webhook",
@@ -497,12 +497,12 @@ async fn action_update_drains_waiting_rows_with_no_loss() {
         },
     });
     let (status, body) = server
-        .post_auth("/api/v5/actions", action.clone(), &token)
+        .post_auth("/api/v1/actions", action.clone(), &token)
         .await;
     assert_eq!(status, 201, "action create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "sb25-update-rule",
                 "sql": "SELECT * FROM \"sb25/in/update\"",
@@ -523,18 +523,18 @@ async fn action_update_drains_waiting_rows_with_no_loss() {
         )
         .await;
     let (status, body) = server
-        .get_auth("/api/v5/actions/sb25-update-action/metrics", &token)
+        .get_auth("/api/v1/actions/sb25-update-action/metrics", &token)
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["metrics"]["queuing"], json!(1), "{body}");
     let mut updated = action.clone();
     updated["parameters"] = json!({"path": "/after"});
     let (status, body) = server
-        .put_auth("/api/v5/actions/sb25-update-action", updated, &token)
+        .put_auth("/api/v1/actions/sb25-update-action", updated, &token)
         .await;
     assert_eq!(status, 200, "action update: {body}");
     let (status, body) = server
-        .get_auth("/api/v5/actions/sb25-update-action/metrics", &token)
+        .get_auth("/api/v1/actions/sb25-update-action/metrics", &token)
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["metrics"]["success"], json!(1), "{body}");
@@ -551,15 +551,15 @@ async fn action_update_drains_waiting_rows_with_no_loss() {
         "the waiting row reached the old target"
     );
     let (status, _) = server
-        .delete_auth("/api/v5/rules/sb25-update-rule", &token)
+        .delete_auth("/api/v1/rules/sb25-update-rule", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/sb25-update-action", &token)
+        .delete_auth("/api/v1/actions/sb25-update-action", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/sb25-update-hook", &token)
+        .delete_auth("/api/v1/connectors/sb25-update-hook", &token)
         .await;
     assert_eq!(status, 204);
     receiver.abort();
@@ -580,7 +580,7 @@ async fn action_health_reason_hides_the_probe_target() {
     drop(listener);
     let (status, body) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"name": "sb25-health-hook", "type": "webhook", "url": format!("http://{address}")}),
                 &token,
             )
@@ -588,7 +588,7 @@ async fn action_health_reason_hides_the_probe_target() {
     assert_eq!(status, 201, "connector create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "sb25-health-action",
                 "type": "webhook",
@@ -603,7 +603,7 @@ async fn action_health_reason_hides_the_probe_target() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
         let (status, body) = server
-            .get_auth("/api/v5/actions/sb25-health-action", &token)
+            .get_auth("/api/v1/actions/sb25-health-action", &token)
             .await;
         assert_eq!(status, 200, "{body}");
         if body["status"] == json!("disconnected") {
@@ -622,11 +622,11 @@ async fn action_health_reason_hides_the_probe_target() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     let (status, _) = server
-        .delete_auth("/api/v5/actions/sb25-health-action", &token)
+        .delete_auth("/api/v1/actions/sb25-health-action", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/sb25-health-hook", &token)
+        .delete_auth("/api/v1/connectors/sb25-health-hook", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -700,7 +700,7 @@ async fn action_slow_target_runs_concurrent_driver_calls() {
     });
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "sb25-slow-hook",
                 "type": "webhook",
@@ -712,7 +712,7 @@ async fn action_slow_target_runs_concurrent_driver_calls() {
     assert_eq!(status, 201, "connector create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "sb25-slow-action",
                 "type": "webhook",
@@ -732,7 +732,7 @@ async fn action_slow_target_runs_concurrent_driver_calls() {
     assert_eq!(status, 201, "action create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "sb25-slow-rule",
                 "sql": "SELECT * FROM \"sb25/in/slow\"",
@@ -770,7 +770,7 @@ async fn action_slow_target_runs_concurrent_driver_calls() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let (status, body) = server
-            .get_auth("/api/v5/actions/sb25-slow-action/metrics", &token)
+            .get_auth("/api/v1/actions/sb25-slow-action/metrics", &token)
             .await;
         assert_eq!(status, 200, "{body}");
         if body["metrics"]["success"] == json!(10) {
@@ -788,15 +788,15 @@ async fn action_slow_target_runs_concurrent_driver_calls() {
         "the target saw ten driver calls"
     );
     let (status, _) = server
-        .delete_auth("/api/v5/rules/sb25-slow-rule", &token)
+        .delete_auth("/api/v1/rules/sb25-slow-rule", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/sb25-slow-action", &token)
+        .delete_auth("/api/v1/actions/sb25-slow-action", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/sb25-slow-hook", &token)
+        .delete_auth("/api/v1/connectors/sb25-slow-hook", &token)
         .await;
     assert_eq!(status, 204);
     receiver.abort();
@@ -819,7 +819,7 @@ async fn action_health_probe_resolves_the_endpoint_alias() {
     let reference = format!("env:{variable}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ro-endpoint-hook",
                 "type": "webhook",
@@ -831,7 +831,7 @@ async fn action_health_probe_resolves_the_endpoint_alias() {
     assert_eq!(status, 201, "connector create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "ro-endpoint-action",
                 "type": "webhook",
@@ -845,7 +845,7 @@ async fn action_health_probe_resolves_the_endpoint_alias() {
     assert_eq!(status, 201, "action create: {body}");
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     let (status, body) = server
-        .get_auth("/api/v5/actions/ro-endpoint-action", &token)
+        .get_auth("/api/v1/actions/ro-endpoint-action", &token)
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(
@@ -854,11 +854,11 @@ async fn action_health_probe_resolves_the_endpoint_alias() {
         "the endpoint alias resolves before the probe: {body}"
     );
     let (status, _) = server
-        .delete_auth("/api/v5/actions/ro-endpoint-action", &token)
+        .delete_auth("/api/v1/actions/ro-endpoint-action", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/ro-endpoint-hook", &token)
+        .delete_auth("/api/v1/connectors/ro-endpoint-hook", &token)
         .await;
     assert_eq!(status, 204);
     std::env::remove_var(&variable);
@@ -896,7 +896,7 @@ async fn rule_action_metrics_sync_and_async_success_and_failure() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "tr102-hook",
                 "type": "webhook",
@@ -924,7 +924,7 @@ async fn rule_action_metrics_sync_and_async_success_and_failure() {
         let batch_size = if mode == "async" { 2 } else { 1 };
         let (status, body) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({
                     "name": name,
                     "type": "webhook",
@@ -944,7 +944,7 @@ async fn rule_action_metrics_sync_and_async_success_and_failure() {
 
         let (status, body) = server
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({
                     "name": name,
                     "sql": format!("SELECT * FROM \"{topic}\""),
@@ -971,7 +971,7 @@ async fn rule_action_metrics_sync_and_async_success_and_failure() {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             let (status, body) = server
-                .get_auth(&format!("/api/v5/rules/{name}/metrics"), &token)
+                .get_auth(&format!("/api/v1/rules/{name}/metrics"), &token)
                 .await;
             assert_eq!(status, 200, "metrics {name}: {body}");
             let m = &body["metrics"];
@@ -1001,16 +1001,16 @@ async fn rule_action_metrics_sync_and_async_success_and_failure() {
 
     for (name, _, _, _, _) in cases {
         let (status, _) = server
-            .delete_auth(&format!("/api/v5/rules/{name}"), &token)
+            .delete_auth(&format!("/api/v1/rules/{name}"), &token)
             .await;
         assert_eq!(status, 204);
         let (status, _) = server
-            .delete_auth(&format!("/api/v5/actions/{name}"), &token)
+            .delete_auth(&format!("/api/v1/actions/{name}"), &token)
             .await;
         assert_eq!(status, 204);
     }
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/tr102-hook", &token)
+        .delete_auth("/api/v1/connectors/tr102-hook", &token)
         .await;
     assert_eq!(status, 204);
     receiver.abort();
@@ -1025,7 +1025,7 @@ async fn rule_action_metrics_discarded_and_reset() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "tr102-disc-hook",
                 "type": "webhook",
@@ -1041,7 +1041,7 @@ async fn rule_action_metrics_discarded_and_reset() {
     // 1. Disabled action skip increments actions.discarded without actions.total.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "tr102-disabled-act",
                 "type": "webhook",
@@ -1056,7 +1056,7 @@ async fn rule_action_metrics_discarded_and_reset() {
     assert_eq!(status, 201, "{body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "tr102-disabled-rule",
                 "sql": "SELECT * FROM \"tr102/disc/disabled\"",
@@ -1076,7 +1076,7 @@ async fn rule_action_metrics_discarded_and_reset() {
         )
         .await;
     let (status, body) = server
-        .get_auth("/api/v5/rules/tr102-disabled-rule/metrics", &token)
+        .get_auth("/api/v1/rules/tr102-disabled-rule/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["actions.discarded"], json!(1));
@@ -1087,14 +1087,14 @@ async fn rule_action_metrics_discarded_and_reset() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/rules/tr102-disabled-rule/metrics/reset",
+            "/api/v1/rules/tr102-disabled-rule/metrics/reset",
             Some(json!({})),
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/rules/tr102-disabled-rule/metrics", &token)
+        .get_auth("/api/v1/rules/tr102-disabled-rule/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["actions.discarded"], json!(0));
@@ -1102,7 +1102,7 @@ async fn rule_action_metrics_discarded_and_reset() {
     // 2. Enqueue-time overflow increments actions.discarded.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "tr102-overflow-act",
                 "type": "webhook",
@@ -1119,7 +1119,7 @@ async fn rule_action_metrics_discarded_and_reset() {
     assert_eq!(status, 201, "{body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "tr102-overflow-rule",
                 "sql": "SELECT * FROM \"tr102/disc/overflow\"",
@@ -1139,7 +1139,7 @@ async fn rule_action_metrics_discarded_and_reset() {
         )
         .await;
     let (status, body) = server
-        .get_auth("/api/v5/rules/tr102-overflow-rule/metrics", &token)
+        .get_auth("/api/v1/rules/tr102-overflow-rule/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["actions.total"], json!(1));
@@ -1150,7 +1150,7 @@ async fn rule_action_metrics_discarded_and_reset() {
     // 3. Enqueue-time TTL expiry increments actions.discarded.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "tr102-ttl-act",
                 "type": "webhook",
@@ -1167,7 +1167,7 @@ async fn rule_action_metrics_discarded_and_reset() {
     assert_eq!(status, 201, "{body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "tr102-ttl-rule",
                 "sql": "SELECT * FROM \"tr102/disc/ttl\"",
@@ -1187,7 +1187,7 @@ async fn rule_action_metrics_discarded_and_reset() {
         )
         .await;
     let (status, body) = server
-        .get_auth("/api/v5/rules/tr102-ttl-rule/metrics", &token)
+        .get_auth("/api/v1/rules/tr102-ttl-rule/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["actions.total"], json!(1));
@@ -1198,7 +1198,7 @@ async fn rule_action_metrics_discarded_and_reset() {
     // 4. Buffer overflow eviction and pre-flush discard increment actions.discarded.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "tr102-evict-act",
                 "type": "webhook",
@@ -1218,7 +1218,7 @@ async fn rule_action_metrics_discarded_and_reset() {
     assert_eq!(status, 201, "{body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "tr102-evict-rule",
                 "sql": "SELECT * FROM \"tr102/disc/evict\"",
@@ -1242,7 +1242,7 @@ async fn rule_action_metrics_discarded_and_reset() {
             .await;
     }
     let (status, body) = server
-        .get_auth("/api/v5/rules/tr102-evict-rule/metrics", &token)
+        .get_auth("/api/v1/rules/tr102-evict-rule/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["actions.total"], json!(3));
@@ -1261,7 +1261,7 @@ async fn rule_action_metrics_discarded_and_reset() {
         .expect("evict sink")
         .discard_buffered();
     let (status, body) = server
-        .get_auth("/api/v5/rules/tr102-evict-rule/metrics", &token)
+        .get_auth("/api/v1/rules/tr102-evict-rule/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["actions.success"], json!(0));
@@ -1275,7 +1275,7 @@ async fn rule_action_metrics_discarded_and_reset() {
         "tr102-evict-rule",
     ] {
         let (status, _) = server
-            .delete_auth(&format!("/api/v5/rules/{r}"), &token)
+            .delete_auth(&format!("/api/v1/rules/{r}"), &token)
             .await;
         assert_eq!(status, 204);
     }
@@ -1286,12 +1286,12 @@ async fn rule_action_metrics_discarded_and_reset() {
         "tr102-evict-act",
     ] {
         let (status, _) = server
-            .delete_auth(&format!("/api/v5/actions/{a}"), &token)
+            .delete_auth(&format!("/api/v1/actions/{a}"), &token)
             .await;
         assert_eq!(status, 204);
     }
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/tr102-disc-hook", &token)
+        .delete_auth("/api/v1/connectors/tr102-disc-hook", &token)
         .await;
     assert_eq!(status, 204);
 }

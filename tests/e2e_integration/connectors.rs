@@ -15,7 +15,7 @@ async fn mv01_webhook_action_sinks_route_independently_and_stop_on_delete() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-webhook",
             "type": "webhook",
@@ -28,7 +28,7 @@ async fn mv01_webhook_action_sinks_route_independently_and_stop_on_delete() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "name": id,
                 "type": "webhook",
@@ -47,7 +47,7 @@ async fn mv01_webhook_action_sinks_route_independently_and_stop_on_delete() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv01-rule",
             "sql": "SELECT * FROM \"mv01/in/1\"",
@@ -80,7 +80,7 @@ async fn mv01_webhook_action_sinks_route_independently_and_stop_on_delete() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/mv01-a",
+        "/api/v1/actions/mv01-a",
         serde_json::Value::Null,
     )
     .await;
@@ -89,7 +89,7 @@ async fn mv01_webhook_action_sinks_route_independently_and_stop_on_delete() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/rules/mv01-rule",
+        "/api/v1/rules/mv01-rule",
         serde_json::json!({
             "sql": "SELECT * FROM \"mv01/in/1\"",
             "actions": ["mv01-b"],
@@ -101,7 +101,7 @@ async fn mv01_webhook_action_sinks_route_independently_and_stop_on_delete() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/mv01-a",
+        "/api/v1/actions/mv01-a",
         serde_json::Value::Null,
     )
     .await;
@@ -123,7 +123,7 @@ async fn mv01_webhook_action_sinks_route_independently_and_stop_on_delete() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/mv01-a",
+        "/api/v1/actions/mv01-a",
         serde_json::Value::Null,
     )
     .await;
@@ -146,7 +146,7 @@ async fn alias_action_create_routes_to_canonical_kind() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "alias-webhook",
             "type": "webhook",
@@ -160,7 +160,7 @@ async fn alias_action_create_routes_to_canonical_kind() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "alias-rest",
             "type": "rest",
@@ -175,7 +175,7 @@ async fn alias_action_create_routes_to_canonical_kind() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "alias-logger",
             "type": "logger",
@@ -187,7 +187,7 @@ async fn alias_action_create_routes_to_canonical_kind() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/alias-rest",
+        "/api/v1/actions/alias-rest",
         serde_json::Value::Null,
     )
     .await;
@@ -195,7 +195,7 @@ async fn alias_action_create_routes_to_canonical_kind() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/alias-logger",
+        "/api/v1/actions/alias-logger",
         serde_json::Value::Null,
     )
     .await;
@@ -203,7 +203,7 @@ async fn alias_action_create_routes_to_canonical_kind() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/connectors/alias-webhook",
+        "/api/v1/connectors/alias-webhook",
         serde_json::Value::Null,
     )
     .await;
@@ -323,7 +323,7 @@ async fn mn05_every_section3_alias_routes_through_http() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "name": name,
                 "type": alias,
@@ -348,7 +348,7 @@ async fn mn05_every_section3_alias_routes_through_http() {
             let (status, _) = mv00_api(
                 &kernel,
                 reqwest::Method::DELETE,
-                &format!("/api/v5/actions/{name}"),
+                &format!("/api/v1/actions/{name}"),
                 serde_json::Value::Null,
             )
             .await;
@@ -390,7 +390,7 @@ async fn mn05_every_section3_alias_routes_through_http() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "name": format!("mn05-alias-neg-{alias}"),
                 "type": alias,
@@ -408,7 +408,7 @@ async fn mn05_every_section3_alias_routes_through_http() {
     kernel.finish().await;
 }
 
-/// A `file:` or `env:` target on `POST /api/v5/connectors` resolves to its
+/// A `file:` or `env:` target on `POST /api/v1/connectors` resolves to its
 /// real URL when the reference is readable, or answers 400 naming the field
 /// when it is not.
 #[tokio::test]
@@ -428,7 +428,7 @@ async fn file_env_connector_target_resolves_or_refusals() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mn05-file-url",
             "type": "webhook",
@@ -442,7 +442,7 @@ async fn file_env_connector_target_resolves_or_refusals() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mn05-file-missing",
             "type": "webhook",
@@ -460,7 +460,7 @@ async fn file_env_connector_target_resolves_or_refusals() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mn05-env-url",
             "type": "webhook",
@@ -474,7 +474,7 @@ async fn file_env_connector_target_resolves_or_refusals() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mn05-env-missing",
             "type": "webhook",
@@ -491,7 +491,7 @@ async fn file_env_connector_target_resolves_or_refusals() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/connectors/mn05-file-url",
+        "/api/v1/connectors/mn05-file-url",
         serde_json::Value::Null,
     )
     .await;
@@ -499,7 +499,7 @@ async fn file_env_connector_target_resolves_or_refusals() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/connectors/mn05-env-url",
+        "/api/v1/connectors/mn05-env-url",
         serde_json::Value::Null,
     )
     .await;
@@ -509,7 +509,7 @@ async fn file_env_connector_target_resolves_or_refusals() {
     kernel.finish().await;
 }
 
-/// A `file:` or `env:` target on `POST /api/v5/connectors_probe` resolves to
+/// A `file:` or `env:` target on `POST /api/v1/connectors_probe` resolves to
 /// its real URL and is dialled (no `127.0.0.1:80` fallback). An unresolvable
 /// reference is refused with 400 that names the field.
 #[tokio::test]
@@ -530,7 +530,7 @@ async fn file_env_connector_probe_target_resolves() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors_probe",
+        "/api/v1/connectors_probe",
         serde_json::json!({
             "type": "webhook",
             "url": file_ref,
@@ -552,7 +552,7 @@ async fn file_env_connector_probe_target_resolves() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors_probe",
+        "/api/v1/connectors_probe",
         serde_json::json!({
             "type": "webhook",
             "url": "env:MN05_PROBE_URL",
@@ -574,7 +574,7 @@ async fn file_env_connector_probe_target_resolves() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors_probe",
+        "/api/v1/connectors_probe",
         serde_json::json!({
             "type": "webhook",
             "url": "env:MN05_PROBE_DEFINITELY_UNSET",
@@ -591,7 +591,7 @@ async fn file_env_connector_probe_target_resolves() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors_probe",
+        "/api/v1/connectors_probe",
         serde_json::json!({
             "type": "webhook",
             "url": "file:/definitely/not/here-mn05",
@@ -623,7 +623,7 @@ async fn mn05_bigquery_bad_key_refused_through_api() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mn05-bq-probe",
             "type": "gcp_pubsub",
@@ -636,7 +636,7 @@ async fn mn05_bigquery_bad_key_refused_through_api() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/connectors/mn05-bq-probe",
+        "/api/v1/connectors/mn05-bq-probe",
         serde_json::Value::Null,
     )
     .await;
@@ -657,7 +657,7 @@ async fn mn05_bigquery_bad_key_refused_through_api() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "name": format!("mn05-bq-bad-{leaf}"),
                 "type": "gcp_pubsub",
@@ -715,7 +715,7 @@ async fn mn05_bigquery_bad_key_refused_through_api() {
             let (status, body) = mv00_api(
                 &kernel,
                 reqwest::Method::POST,
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 serde_json::json!({
                     "name": connector,
                     "type": "bigquery",
@@ -731,7 +731,7 @@ async fn mn05_bigquery_bad_key_refused_through_api() {
             let (status, body) = mv00_api(
                 &kernel,
                 reqwest::Method::POST,
-                "/api/v5/actions",
+                "/api/v1/actions",
                 serde_json::json!({
                     "name": format!("mn05-bq-act-{leaf}"),
                     "type": "bigquery",
@@ -758,7 +758,7 @@ async fn mn05_bigquery_bad_key_refused_through_api() {
             let (status, _) = mv00_api(
                 &kernel,
                 reqwest::Method::DELETE,
-                &format!("/api/v5/connectors/{connector}"),
+                &format!("/api/v1/connectors/{connector}"),
                 serde_json::Value::Null,
             )
             .await;
@@ -783,7 +783,7 @@ async fn mn05_probe_uses_configured_health_timeout() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             serde_json::json!({
                 "type": "webhook",
                 "url": "http://127.0.0.1:1",
@@ -840,7 +840,7 @@ async fn mn05_probe_uses_configured_health_timeout() {
     assert!(queue_full, "accept queue must fill and stall new connects");
     let hang_url = format!("http://{hang_addr}");
 
-    for path in ["/api/v5/connectors_probe", "/api/v5/actions_probe"] {
+    for path in ["/api/v1/connectors_probe", "/api/v1/actions_probe"] {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
@@ -918,7 +918,7 @@ async fn mv01_http_action_dangling_connector_stores_disconnected_and_recovers() 
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-late",
             "type": "webhook",
@@ -937,7 +937,7 @@ async fn mv01_http_action_dangling_connector_stores_disconnected_and_recovers() 
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-late-link",
             "type": "webhook",
@@ -949,7 +949,7 @@ async fn mv01_http_action_dangling_connector_stores_disconnected_and_recovers() 
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/mv01-late",
+        "/api/v1/actions/mv01-late",
         serde_json::Value::Null,
     )
     .await;
@@ -962,7 +962,7 @@ async fn mv01_http_action_dangling_connector_stores_disconnected_and_recovers() 
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv01-late-rule",
             "sql": "SELECT * FROM \"mv01/in/late\"",
@@ -1000,7 +1000,7 @@ async fn mv01_webhook_action_disable_stops_delivery_and_toggle_restores() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-onoff",
             "type": "webhook",
@@ -1012,7 +1012,7 @@ async fn mv01_webhook_action_disable_stops_delivery_and_toggle_restores() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-onoff-action",
             "type": "webhook",
@@ -1025,7 +1025,7 @@ async fn mv01_webhook_action_disable_stops_delivery_and_toggle_restores() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv01-onoff-rule",
             "sql": "SELECT * FROM \"mv01/in/onoff\"",
@@ -1051,7 +1051,7 @@ async fn mv01_webhook_action_disable_stops_delivery_and_toggle_restores() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/actions/mv01-onoff-action/enable/false",
+        "/api/v1/actions/mv01-onoff-action/enable/false",
         serde_json::Value::Null,
     )
     .await;
@@ -1059,7 +1059,7 @@ async fn mv01_webhook_action_disable_stops_delivery_and_toggle_restores() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/mv01-onoff-action",
+        "/api/v1/actions/mv01-onoff-action",
         serde_json::Value::Null,
     )
     .await;
@@ -1080,7 +1080,7 @@ async fn mv01_webhook_action_disable_stops_delivery_and_toggle_restores() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/actions/mv01-onoff-action/enable/true",
+        "/api/v1/actions/mv01-onoff-action/enable/true",
         serde_json::Value::Null,
     )
     .await;
@@ -1115,7 +1115,7 @@ async fn mv01_connector_update_dependent_build_failure_refuses_and_keeps_deliver
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-break",
             "type": "webhook",
@@ -1127,7 +1127,7 @@ async fn mv01_connector_update_dependent_build_failure_refuses_and_keeps_deliver
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-break-action",
             "type": "webhook",
@@ -1140,7 +1140,7 @@ async fn mv01_connector_update_dependent_build_failure_refuses_and_keeps_deliver
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv01-break-rule",
             "sql": "SELECT * FROM \"mv01/in/break\"",
@@ -1167,7 +1167,7 @@ async fn mv01_connector_update_dependent_build_failure_refuses_and_keeps_deliver
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::PUT,
-        "/api/v5/connectors/mv01-break",
+        "/api/v1/connectors/mv01-break",
         serde_json::json!({
             "name": "mv01-break",
             "type": "webhook",
@@ -1199,7 +1199,7 @@ async fn mv01_connector_update_dependent_build_failure_refuses_and_keeps_deliver
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/mv01-break-action",
+        "/api/v1/actions/mv01-break-action",
         serde_json::Value::Null,
     )
     .await;
@@ -1225,7 +1225,7 @@ async fn mv01_webhook_action_sink_survives_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv01-restart",
             "type": "webhook",
@@ -1237,7 +1237,7 @@ async fn mv01_webhook_action_sink_survives_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv01-restart-action",
             "type": "webhook",
@@ -1250,7 +1250,7 @@ async fn mv01_webhook_action_sink_survives_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv01-restart-rule",
             "sql": "SELECT * FROM \"mv01/in/restart\"",
@@ -1277,7 +1277,7 @@ async fn mv01_webhook_action_sink_survives_restart() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/mv01-restart-action",
+        "/api/v1/actions/mv01-restart-action",
         serde_json::Value::Null,
     )
     .await;
@@ -1306,11 +1306,11 @@ async fn mv01_webhook_action_sink_survives_restart() {
 async fn mn14_connector_aliases_mongo_and_es() {
     let kernel = spawn_kernel("").await;
 
-    // Sending POST /api/v5/connectors with type `mongo` returns 201 and stores `mongodb`.
+    // Sending POST /api/v1/connectors with type `mongo` returns 201 and stores `mongodb`.
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mn14-mongo",
             "type": "mongo",
@@ -1325,18 +1325,18 @@ async fn mn14_connector_aliases_mongo_and_es() {
     let (status, get_body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/connectors/mn14-mongo",
+        "/api/v1/connectors/mn14-mongo",
         serde_json::Value::Null,
     )
     .await;
     assert_eq!(status, 200, "mongo connector get: {get_body}");
     assert_eq!(get_body["type"], "mongodb", "stored type: {get_body}");
 
-    // Sending POST /api/v5/connectors with type `es` returns 201 and stores `elasticsearch`.
+    // Sending POST /api/v1/connectors with type `es` returns 201 and stores `elasticsearch`.
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mn14-es",
             "type": "es",
@@ -1350,7 +1350,7 @@ async fn mn14_connector_aliases_mongo_and_es() {
     let (status, get_body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/connectors/mn14-es",
+        "/api/v1/connectors/mn14-es",
         serde_json::Value::Null,
     )
     .await;
@@ -1376,7 +1376,7 @@ async fn mn06_v1_pending_kind_is_refused() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             serde_json::json!({
                 "id": id,
                 "kind": kind,

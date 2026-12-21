@@ -16,7 +16,7 @@ async fn client_authz_cache_read_clear_round_trip() {
     assert_eq!(mqtt_packet_type(&connack), 2);
     assert_eq!(connack[3], 0);
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-01-cache-1/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-01-cache-1/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
@@ -47,7 +47,7 @@ async fn client_authz_cache_read_clear_round_trip() {
 
     // Read-hit shape: each decision present with per-entry fields.
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-01-cache-1/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-01-cache-1/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     let entries = body.as_array().expect("cache is a bare list");
@@ -60,7 +60,7 @@ async fn client_authz_cache_read_clear_round_trip() {
     assert_eq!(subscribe["result"], json!("allow"));
     assert!(subscribe["updated_time"].is_number());
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-01-cache-2/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-01-cache-2/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     let entries = body.as_array().expect("cache is a bare list");
@@ -99,7 +99,7 @@ async fn client_authz_cache_read_clear_round_trip() {
     assert_eq!(&suback[4..], &[0x80]);
     let (status, body) = server
         .get_auth(
-            "/api/v5/clients/w2-01-cache-deny/authorization/cache",
+            "/api/v1/clients/w2-01-cache-deny/authorization/cache",
             &token,
         )
         .await;
@@ -113,7 +113,7 @@ async fn client_authz_cache_read_clear_round_trip() {
     // Unknown query keys are ignored, not a 400.
     let (status, body) = server
         .get_auth(
-            "/api/v5/clients/w2-01-cache-1/authorization/cache?unknown_param=1",
+            "/api/v1/clients/w2-01-cache-1/authorization/cache?unknown_param=1",
             &token,
         )
         .await;
@@ -123,28 +123,28 @@ async fn client_authz_cache_read_clear_round_trip() {
     // Clear evicts; the next read is empty. Clearing again still
     // succeeds (204).
     let (status, _) = server
-        .delete_auth("/api/v5/clients/w2-01-cache-1/authorization/cache", &token)
+        .delete_auth("/api/v1/clients/w2-01-cache-1/authorization/cache", &token)
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-01-cache-1/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-01-cache-1/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     let (status, _) = server
-        .delete_auth("/api/v5/clients/w2-01-cache-1/authorization/cache", &token)
+        .delete_auth("/api/v1/clients/w2-01-cache-1/authorization/cache", &token)
         .await;
     assert_eq!(status, 204);
 
     // Unknown client ids are 404 with the documented error shape.
     let (status, body) = server
-        .get_auth("/api/v5/clients/no-such-client/authorization/cache", &token)
+        .get_auth("/api/v1/clients/no-such-client/authorization/cache", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("CLIENTID_NOT_FOUND"));
     assert!(body["message"].is_string());
     let (status, body) = server
-        .delete_auth("/api/v5/clients/no-such-client/authorization/cache", &token)
+        .delete_auth("/api/v1/clients/no-such-client/authorization/cache", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("CLIENTID_NOT_FOUND"));
@@ -176,7 +176,7 @@ async fn client_authz_cache_ttl_filter_round_trip() {
     // Fresh entry reads as a list with one entry.
     let (status, body) = server
         .get_auth(
-            "/api/v5/clients/w2-01-cache-ttl/authorization/cache",
+            "/api/v1/clients/w2-01-cache-ttl/authorization/cache",
             &token,
         )
         .await;
@@ -192,7 +192,7 @@ async fn client_authz_cache_ttl_filter_round_trip() {
     // Short TTL keeps the wait small. Long wait avoids timing luck.
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/settings",
+            "/api/v1/authorization/settings",
             json!({
                 "no_match": "deny",
                 "deny_action": "ignore",
@@ -212,7 +212,7 @@ async fn client_authz_cache_ttl_filter_round_trip() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let (status, body) = server
         .get_auth(
-            "/api/v5/clients/w2-01-cache-ttl/authorization/cache",
+            "/api/v1/clients/w2-01-cache-ttl/authorization/cache",
             &token,
         )
         .await;
@@ -247,7 +247,7 @@ async fn client_authz_cache_latest_decision_round_trip() {
     assert_eq!(&suback[4..], &[0]);
     let (status, body) = server
         .get_auth(
-            "/api/v5/clients/w2-01-cache-latest/authorization/cache",
+            "/api/v1/clients/w2-01-cache-latest/authorization/cache",
             &token,
         )
         .await;
@@ -277,7 +277,7 @@ async fn authz_global_cache_clear_round_trip() {
 
     // Empty global clear still succeeds (204) before any activity.
     let (status, _) = server
-        .delete_auth("/api/v5/authorization/cache", &token)
+        .delete_auth("/api/v1/authorization/cache", &token)
         .await;
     assert_eq!(status, 204);
 
@@ -314,28 +314,28 @@ async fn authz_global_cache_clear_round_trip() {
 
     // Both per-client caches hold their decision.
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-13-cache-1/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-13-cache-1/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().expect("cache is a list").len(), 1);
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-13-cache-2/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-13-cache-2/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().expect("cache is a list").len(), 1);
 
     // Global clear evicts every entry on this node.
     let (status, _) = server
-        .delete_auth("/api/v5/authorization/cache", &token)
+        .delete_auth("/api/v1/authorization/cache", &token)
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-13-cache-1/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-13-cache-1/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-13-cache-2/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-13-cache-2/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
@@ -349,7 +349,7 @@ async fn authz_global_cache_clear_round_trip() {
     let delivery = subscriber.recv_msg().await.expect("delivery");
     assert_eq!(mqtt_packet_type(&delivery), 3);
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-13-cache-2/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-13-cache-2/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().expect("cache is a list").len(), 1);
@@ -358,7 +358,7 @@ async fn authz_global_cache_clear_round_trip() {
     let (status, _) = server
         .send(
             "DELETE",
-            "/api/v5/authorization/cache?unknown_param=1",
+            "/api/v1/authorization/cache?unknown_param=1",
             None,
             Some(&token),
         )
@@ -383,7 +383,7 @@ async fn authz_node_cache_config_reset_round_trip() {
 
     // Defaults read back with the documented fields.
     let (status, body) = server
-        .get_auth("/api/v5/authorization/node_cache", &token)
+        .get_auth("/api/v1/authorization/node_cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
@@ -395,7 +395,7 @@ async fn authz_node_cache_config_reset_round_trip() {
 
     // Unknown query keys are ignored on the read, not a 400.
     let (status, body) = server
-        .get_auth("/api/v5/authorization/node_cache?unknown_param=1", &token)
+        .get_auth("/api/v1/authorization/node_cache?unknown_param=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["max_count"], json!(50_000));
@@ -403,7 +403,7 @@ async fn authz_node_cache_config_reset_round_trip() {
     // Full valid replace through the broker.
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/node_cache",
+            "/api/v1/authorization/node_cache",
             json!({
                 "enable": true,
                 "cache_ttl": "30s",
@@ -417,7 +417,7 @@ async fn authz_node_cache_config_reset_round_trip() {
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/authorization/node_cache", &token)
+        .get_auth("/api/v1/authorization/node_cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["cache_ttl"], json!("30s"));
@@ -435,14 +435,14 @@ async fn authz_node_cache_config_reset_round_trip() {
         json!({"enable": true, "bogus": 1}),
     ] {
         let (status, body) = server
-            .put_auth("/api/v5/authorization/node_cache", bad, &token)
+            .put_auth("/api/v1/authorization/node_cache", bad, &token)
             .await;
         assert_eq!(status, 400);
         assert_eq!(body["code"], json!("BAD_REQUEST"));
         assert!(body["message"].is_string());
     }
     let (status, body) = server
-        .get_auth("/api/v5/authorization/node_cache", &token)
+        .get_auth("/api/v1/authorization/node_cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["cache_ttl"], json!("30s"));
@@ -450,7 +450,7 @@ async fn authz_node_cache_config_reset_round_trip() {
 
     // Resetting empty still succeeds (204).
     let (status, _) = server
-        .post_auth("/api/v5/authorization/node_cache/reset", json!({}), &token)
+        .post_auth("/api/v1/authorization/node_cache/reset", json!({}), &token)
         .await;
     assert_eq!(status, 204);
 
@@ -487,28 +487,28 @@ async fn authz_node_cache_config_reset_round_trip() {
 
     // Both per-client caches hold their node-cached decision.
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-14-cache-1/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-14-cache-1/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().expect("cache is a list").len(), 1);
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-14-cache-2/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-14-cache-2/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().expect("cache is a list").len(), 1);
 
     // Node reset evicts every entry on this node.
     let (status, _) = server
-        .post_auth("/api/v5/authorization/node_cache/reset", json!({}), &token)
+        .post_auth("/api/v1/authorization/node_cache/reset", json!({}), &token)
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-14-cache-1/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-14-cache-1/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-14-cache-2/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-14-cache-2/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
@@ -521,7 +521,7 @@ async fn authz_node_cache_config_reset_round_trip() {
     let delivery = subscriber.recv_msg().await.expect("delivery");
     assert_eq!(mqtt_packet_type(&delivery), 3);
     let (status, body) = server
-        .get_auth("/api/v5/clients/w2-14-cache-2/authorization/cache", &token)
+        .get_auth("/api/v1/clients/w2-14-cache-2/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().expect("cache is a list").len(), 1);
@@ -529,13 +529,13 @@ async fn authz_node_cache_config_reset_round_trip() {
     // Resetting again still succeeds, and unknown query keys are
     // ignored, not a 400.
     let (status, _) = server
-        .post_auth("/api/v5/authorization/node_cache/reset", json!({}), &token)
+        .post_auth("/api/v1/authorization/node_cache/reset", json!({}), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/authorization/node_cache/reset?unknown_param=1",
+            "/api/v1/authorization/node_cache/reset?unknown_param=1",
             Some(json!({})),
             Some(&token),
         )
@@ -555,7 +555,7 @@ async fn authz_node_cache_policy_survives_restart() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/node_cache",
+            "/api/v1/authorization/node_cache",
             json!({
                 "enable": true,
                 "cache_ttl": "30s",
@@ -574,14 +574,14 @@ async fn authz_node_cache_policy_survives_restart() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, body) = server
-        .get_auth("/api/v5/authorization/node_cache", &token)
+        .get_auth("/api/v1/authorization/node_cache", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["cache_ttl"], json!("30s"));
@@ -608,7 +608,7 @@ async fn authz_node_cache_status_reports_live_counters() {
     // Empty node reads as zero entries and zero counters with the
     // live bounds, never an error.
     let (status, body) = server
-        .get_auth("/api/v5/authorization/node_cache/status", &token)
+        .get_auth("/api/v1/authorization/node_cache/status", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enabled"], json!(true));
@@ -657,7 +657,7 @@ async fn authz_node_cache_status_reports_live_counters() {
     // Two new decisions moved the miss/insert counters and the entry
     // count; every counter field is numeric.
     let (status, body) = server
-        .get_auth("/api/v5/authorization/node_cache/status", &token)
+        .get_auth("/api/v1/authorization/node_cache/status", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enabled"], json!(true));
@@ -675,7 +675,7 @@ async fn authz_node_cache_status_reports_live_counters() {
     let delivery = subscriber.recv_msg().await.expect("delivery");
     assert_eq!(mqtt_packet_type(&delivery), 3);
     let (status, body) = server
-        .get_auth("/api/v5/authorization/node_cache/status", &token)
+        .get_auth("/api/v1/authorization/node_cache/status", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["hits"]["value"], json!(1));
@@ -686,7 +686,7 @@ async fn authz_node_cache_status_reports_live_counters() {
     // Unknown query keys are ignored, not a 400.
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/node_cache/status?unknown_param=1",
+            "/api/v1/authorization/node_cache/status?unknown_param=1",
             &token,
         )
         .await;
@@ -700,7 +700,7 @@ async fn banned_create_list_clear_round_trip() {
     let token = server.login_as_admin().await;
 
     // Empty store reads as an empty page, not an error.
-    let (status, body) = server.get_auth("/api/v5/banned", &token).await;
+    let (status, body) = server.get_auth("/api/v1/banned", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
     assert_eq!(body["meta"]["count"], json!(0));
@@ -709,7 +709,7 @@ async fn banned_create_list_clear_round_trip() {
     // Create one entry.
     let (status, created) = server
         .post_auth(
-            "/api/v5/banned",
+            "/api/v1/banned",
             json!({"as": "clientid", "who": "w1-01-c1", "reason": "round trip"}),
             &token,
         )
@@ -719,7 +719,7 @@ async fn banned_create_list_clear_round_trip() {
     assert_eq!(created["data"][0]["who"], json!("w1-01-c1"));
 
     // Listing now carries the entry plus paging metadata.
-    let (status, body) = server.get_auth("/api/v5/banned", &token).await;
+    let (status, body) = server.get_auth("/api/v1/banned", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(1));
     assert_eq!(body["data"][0]["who"], json!("w1-01-c1"));
@@ -727,17 +727,17 @@ async fn banned_create_list_clear_round_trip() {
 
     // Unknown query keys do not break the list call.
     let (status, body) = server
-        .get_auth("/api/v5/banned?unknown_param=1", &token)
+        .get_auth("/api/v1/banned?unknown_param=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["meta"]["count"], json!(1));
 
     // Clearing drops everything; the next list is empty again.
     let (status, _) = server
-        .delete_auth("/api/v5/banned?unknown_param=1", &token)
+        .delete_auth("/api/v1/banned?unknown_param=1", &token)
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/banned", &token).await;
+    let (status, body) = server.get_auth("/api/v1/banned", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
     assert_eq!(body["meta"]["count"], json!(0));
@@ -756,14 +756,14 @@ async fn banned_malformed_create_is_bad_request() {
         json!({"as": "clientid", "who": ""}),
         json!({"as": "peerhost", "who": "not-an-ip"}),
     ] {
-        let (status, body) = server.post_auth("/api/v5/banned", bad, &token).await;
+        let (status, body) = server.post_auth("/api/v1/banned", bad, &token).await;
         assert_eq!(status, 400);
         assert_eq!(body["code"], json!("BAD_REQUEST"));
         assert!(body["message"].is_string());
     }
 
     // Nothing above may have stored anything.
-    let (status, body) = server.get_auth("/api/v5/banned", &token).await;
+    let (status, body) = server.get_auth("/api/v1/banned", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
 }
@@ -776,7 +776,7 @@ async fn banned_duplicate_create_reports_conflict() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/banned",
+            "/api/v1/banned",
             json!({"as": "username", "who": "w1-01-dup"}),
             &token,
         )
@@ -784,7 +784,7 @@ async fn banned_duplicate_create_reports_conflict() {
     assert_eq!(status, 200);
     let (status, body) = server
         .post_auth(
-            "/api/v5/banned",
+            "/api/v1/banned",
             json!({"as": "username", "who": "w1-01-dup"}),
             &token,
         )
@@ -802,7 +802,7 @@ async fn banned_delete_one_present_absent_and_bad_kind() {
     // Create one entry through the store.
     let (status, _) = server
         .post_auth(
-            "/api/v5/banned",
+            "/api/v1/banned",
             json!({"as": "clientid", "who": "w1-02-del", "reason": "delete one"}),
             &token,
         )
@@ -811,18 +811,18 @@ async fn banned_delete_one_present_absent_and_bad_kind() {
 
     // Deleting it by kind/value reports no-content success.
     let (status, _) = server
-        .delete_auth("/api/v5/banned/clientid/w1-02-del", &token)
+        .delete_auth("/api/v1/banned/clientid/w1-02-del", &token)
         .await;
     assert_eq!(status, 204);
 
     // It is gone from the list afterwards.
-    let (status, body) = server.get_auth("/api/v5/banned", &token).await;
+    let (status, body) = server.get_auth("/api/v1/banned", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
 
     // Deleting it again reports not-found, not success.
     let (status, body) = server
-        .delete_auth("/api/v5/banned/clientid/w1-02-del", &token)
+        .delete_auth("/api/v1/banned/clientid/w1-02-del", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
@@ -830,7 +830,7 @@ async fn banned_delete_one_present_absent_and_bad_kind() {
 
     // An unknown kind is a client error with the documented shape.
     let (status, body) = server
-        .delete_auth("/api/v5/banned/not-a-kind/w1-02-del", &token)
+        .delete_auth("/api/v1/banned/not-a-kind/w1-02-del", &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -847,7 +847,7 @@ async fn authz_sources_mask_secrets_on_read_and_keep_them_on_marker_put() {
     // in this build; it carries the secret in its config.
     let (status, answer) = server
         .put_auth(
-            "/api/v5/authorization/sources/built_in_database",
+            "/api/v1/authorization/sources/built_in_database",
             json!({"type": "built_in_database", "enable": true,
                        "config": {"password": SECRET, "token": SECRET}}),
             &token,
@@ -866,13 +866,13 @@ async fn authz_sources_mask_secrets_on_read_and_keep_them_on_marker_put() {
         })
         .expect("seed mysql source");
     let (status, listed) = server
-        .get_auth("/api/v5/authorization/sources", &token)
+        .get_auth("/api/v1/authorization/sources", &token)
         .await;
     assert_eq!(status, 200);
     assert!(!listed.to_string().contains(SECRET), "list shows a secret");
     assert!(listed.to_string().contains("******"));
     for kind in ["built_in_database", "mysql"] {
-        let path = format!("/api/v5/authorization/sources/{kind}");
+        let path = format!("/api/v1/authorization/sources/{kind}");
         let (status, shown) = server.get_auth(&path, &token).await;
         assert_eq!(status, 200, "{kind}");
         assert!(!shown.to_string().contains(SECRET), "{kind} shows a secret");
@@ -880,13 +880,13 @@ async fn authz_sources_mask_secrets_on_read_and_keep_them_on_marker_put() {
     let raw = || serde_json::to_string(&state.config.snapshot().authz_sources).unwrap();
     let before = raw();
     let (_, shown) = server
-        .get_auth("/api/v5/authorization/sources/built_in_database", &token)
+        .get_auth("/api/v1/authorization/sources/built_in_database", &token)
         .await;
     let mut put = shown.clone();
     put.as_object_mut().unwrap().remove("metrics");
     let (status, answer) = server
         .put_auth(
-            "/api/v5/authorization/sources/built_in_database",
+            "/api/v1/authorization/sources/built_in_database",
             put,
             &token,
         )
@@ -908,7 +908,7 @@ async fn removed_authchain_authz_routes_return_404() {
     // `GET /authorization/sources` is intentionally absent here: it
     // was re-added on the real source registry by W2-17 (C04-08), so
     // it answers 200 and is covered by the registry round-trip tests.
-    for (method, path) in [("GET", "/api/v5/authentication/x")] {
+    for (method, path) in [("GET", "/api/v1/authentication/x")] {
         let (status, _) = server
                 .request_raw(&format!(
                     "{method} {path} HTTP/1.0\r\nHost: test\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
@@ -933,7 +933,7 @@ async fn authz_sources_list_create_clear_round_trip() {
     // Default registry: only the built-in database source, empty
     // collection shape (sources list), never an error.
     let (status, body) = server
-        .get_auth("/api/v5/authorization/sources", &token)
+        .get_auth("/api/v1/authorization/sources", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -945,7 +945,7 @@ async fn authz_sources_list_create_clear_round_trip() {
     // anything is stored (AZ-02).
     let (status, refused) = server
         .post_auth(
-            "/api/v5/authorization/sources",
+            "/api/v1/authorization/sources",
             json!({"type": "file", "config": {"path": "/etc/authz/rules.conf"}}),
             &token,
         )
@@ -966,7 +966,7 @@ async fn authz_sources_list_create_clear_round_trip() {
 
     // List again: the entry is present in stored order.
     let (status, body) = server
-        .get_auth("/api/v5/authorization/sources", &token)
+        .get_auth("/api/v1/authorization/sources", &token)
         .await;
     assert_eq!(status, 200);
     let types: Vec<_> = body["sources"]
@@ -982,7 +982,7 @@ async fn authz_sources_list_create_clear_round_trip() {
     // a silent merge.
     let (status, body) = server
         .post_auth(
-            "/api/v5/authorization/sources",
+            "/api/v1/authorization/sources",
             json!({"type": "file"}),
             &token,
         )
@@ -996,7 +996,7 @@ async fn authz_sources_list_create_clear_round_trip() {
     // Unknown source types are 404 with the documented shape.
     let (status, body) = server
         .post_auth(
-            "/api/v5/authorization/sources",
+            "/api/v1/authorization/sources",
             json!({"type": "nowhere"}),
             &token,
         )
@@ -1007,7 +1007,7 @@ async fn authz_sources_list_create_clear_round_trip() {
     // The catch-all clear reports success even with rules present.
     let (status, _) = server
         .post_auth(
-            "/api/v5/authorization/sources/built_in_database/rules",
+            "/api/v1/authorization/sources/built_in_database/rules",
             json!({"action": "publish", "topic": "w217/#", "permission": "deny"}),
             &token,
         )
@@ -1015,7 +1015,7 @@ async fn authz_sources_list_create_clear_round_trip() {
     assert_eq!(status, 201);
     let (status, _) = server
         .delete_auth(
-            "/api/v5/authorization/sources/built_in_database/rules",
+            "/api/v1/authorization/sources/built_in_database/rules",
             &token,
         )
         .await;
@@ -1023,7 +1023,7 @@ async fn authz_sources_list_create_clear_round_trip() {
     // Clearing again still succeeds.
     let (status, _) = server
         .delete_auth(
-            "/api/v5/authorization/sources/built_in_database/rules",
+            "/api/v1/authorization/sources/built_in_database/rules",
             &token,
         )
         .await;
@@ -1055,14 +1055,14 @@ async fn authz_sources_survive_restart() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, body) = server
-        .get_auth("/api/v5/authorization/sources", &token)
+        .get_auth("/api/v1/authorization/sources", &token)
         .await;
     assert_eq!(status, 200);
     let types: Vec<_> = body["sources"]
@@ -1094,7 +1094,7 @@ async fn authz_user_replace_order_delete_round_trip() {
     // Seed one user rule, then replace the whole set and read back.
     let (status, _) = server
             .post_auth(
-                "/api/v5/authorization/sources/built_in_database/rules/users",
+                "/api/v1/authorization/sources/built_in_database/rules/users",
                 json!({"username": "w222-http", "topic": "w222/http/old/#", "permission": "allow", "action": "publish"}),
                 &token,
             )
@@ -1102,7 +1102,7 @@ async fn authz_user_replace_order_delete_round_trip() {
     assert_eq!(status, 204);
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/users/w222-http",
+            "/api/v1/authorization/sources/built_in_database/rules/users/w222-http",
             json!({"rules": [
                 {"topic": "w222/http/a/#", "permission": "allow", "action": "publish"},
                 {"topic": "w222/http/b/#", "permission": "deny", "action": "subscribe"},
@@ -1113,7 +1113,7 @@ async fn authz_user_replace_order_delete_round_trip() {
     assert_eq!(status, 204);
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/users/w222-http",
+            "/api/v1/authorization/sources/built_in_database/rules/users/w222-http",
             &token,
         )
         .await;
@@ -1135,7 +1135,7 @@ async fn authz_user_replace_order_delete_round_trip() {
     // A bad replace applies nothing: the stored set is unchanged.
     let (status, body) = server
         .put_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/users/w222-http",
+            "/api/v1/authorization/sources/built_in_database/rules/users/w222-http",
             json!({"rules": [
                 {"topic": "w222/http/ok/#", "permission": "allow", "action": "publish"},
                 {"topic": "", "permission": "allow", "action": "publish"},
@@ -1147,7 +1147,7 @@ async fn authz_user_replace_order_delete_round_trip() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/users/w222-http",
+            "/api/v1/authorization/sources/built_in_database/rules/users/w222-http",
             &token,
         )
         .await;
@@ -1167,7 +1167,7 @@ async fn authz_user_replace_order_delete_round_trip() {
         .expect("seed the stored source");
     let (status, body) = server
         .put_auth(
-            "/api/v5/authorization/sources/order",
+            "/api/v1/authorization/sources/order",
             json!([{"type": "built_in_database"}, {"type": "nowhere"}]),
             &token,
         )
@@ -1175,7 +1175,7 @@ async fn authz_user_replace_order_delete_round_trip() {
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, body) = server
-        .get_auth("/api/v5/authorization/sources", &token)
+        .get_auth("/api/v1/authorization/sources", &token)
         .await;
     assert_eq!(status, 200);
     let types: Vec<_> = body["sources"]
@@ -1189,14 +1189,14 @@ async fn authz_user_replace_order_delete_round_trip() {
     // A valid order swaps the evaluation order and reads back swapped.
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/sources/order",
+            "/api/v1/authorization/sources/order",
             json!([{"type": "file"}, {"type": "built_in_database"}]),
             &token,
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/authorization/sources", &token)
+        .get_auth("/api/v1/authorization/sources", &token)
         .await;
     assert_eq!(status, 200);
     let types: Vec<_> = body["sources"]
@@ -1209,16 +1209,16 @@ async fn authz_user_replace_order_delete_round_trip() {
 
     // Delete the second source, then an unknown type is 404.
     let (status, _) = server
-        .delete_auth("/api/v5/authorization/sources/file", &token)
+        .delete_auth("/api/v1/authorization/sources/file", &token)
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/authorization/sources", &token)
+        .get_auth("/api/v1/authorization/sources", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["sources"].as_array().expect("sources list").len(), 1);
     let (status, body) = server
-        .delete_auth("/api/v5/authorization/sources/nowhere", &token)
+        .delete_auth("/api/v1/authorization/sources/nowhere", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
@@ -1226,7 +1226,7 @@ async fn authz_user_replace_order_delete_round_trip() {
     // Deleting the last live source is refused instead of leaving
     // authorization open.
     let (status, body) = server
-        .delete_auth("/api/v5/authorization/sources/built_in_database", &token)
+        .delete_auth("/api/v1/authorization/sources/built_in_database", &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -1242,7 +1242,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     // Empty index reads as an empty page, never an error.
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients",
+            "/api/v1/authorization/sources/built_in_database/rules/clients",
             &token,
         )
         .await;
@@ -1253,7 +1253,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     // Create one rule. Success is 204 with no body.
     let (status, _) = server
             .post_auth(
-                "/api/v5/authorization/sources/built_in_database/rules/clients",
+                "/api/v1/authorization/sources/built_in_database/rules/clients",
                 json!({"clientid": "mv09b-c1", "topic": "mv09b/c1/#", "permission": "allow", "action": "publish"}),
                 &token,
             )
@@ -1263,7 +1263,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     // Duplicate scope is rejected, never merged.
     let (status, body) = server
             .post_auth(
-                "/api/v5/authorization/sources/built_in_database/rules/clients",
+                "/api/v1/authorization/sources/built_in_database/rules/clients",
                 json!({"clientid": "mv09b-c1", "topic": "mv09b/c1/#", "permission": "deny", "action": "publish"}),
                 &token,
             )
@@ -1282,7 +1282,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     ] {
         let (status, body) = server
             .post_auth(
-                "/api/v5/authorization/sources/built_in_database/rules/clients",
+                "/api/v1/authorization/sources/built_in_database/rules/clients",
                 bad,
                 &token,
             )
@@ -1295,7 +1295,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     for (id, topic) in [("mv09b-c2", "mv09b/c2/#"), ("mv09b-c3", "mv09b/c3/#")] {
         let (status, _) = server
             .post_auth(
-                "/api/v5/authorization/sources/built_in_database/rules/clients",
+                "/api/v1/authorization/sources/built_in_database/rules/clients",
                 json!({"clientid": id, "topic": topic, "permission": "allow", "action": "publish"}),
                 &token,
             )
@@ -1304,7 +1304,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     }
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients?page=2&limit=1",
+            "/api/v1/authorization/sources/built_in_database/rules/clients?page=2&limit=1",
             &token,
         )
         .await;
@@ -1315,7 +1315,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     // Detail read carries the key plus the rule set.
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients/mv09b-c1",
+            "/api/v1/authorization/sources/built_in_database/rules/clients/mv09b-c1",
             &token,
         )
         .await;
@@ -1326,7 +1326,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     // Unknown ids read as 404 with the documented shape.
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients/mv09b-missing",
+            "/api/v1/authorization/sources/built_in_database/rules/clients/mv09b-missing",
             &token,
         )
         .await;
@@ -1337,7 +1337,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     // the narrow topic.
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients/mv09b-ord",
+            "/api/v1/authorization/sources/built_in_database/rules/clients/mv09b-ord",
             json!({"rules": [
                 {"topic": "mv09b/order/#", "permission": "allow", "action": "publish"},
                 {"topic": "mv09b/order/secret/#", "permission": "deny", "action": "publish"},
@@ -1360,7 +1360,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     let puback = client.recv_msg().await.expect("puback");
     assert_eq!(mqtt_packet_type(&puback), 4);
     let (status, body) = server
-        .get_auth("/api/v5/clients/mv09b-ord/authorization/cache", &token)
+        .get_auth("/api/v1/clients/mv09b-ord/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     let entries = body.as_array().expect("cache is a bare list");
@@ -1372,7 +1372,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     // Reversed order denies the same probe.
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients/mv09b-ord",
+            "/api/v1/authorization/sources/built_in_database/rules/clients/mv09b-ord",
             json!({"rules": [
                 {"topic": "mv09b/order/secret/#", "permission": "deny", "action": "publish"},
                 {"topic": "mv09b/order/#", "permission": "allow", "action": "publish"},
@@ -1395,7 +1395,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     let puback = client.recv_msg().await.expect("puback");
     assert_eq!(mqtt_packet_type(&puback), 4);
     let (status, body) = server
-        .get_auth("/api/v5/clients/mv09b-ord/authorization/cache", &token)
+        .get_auth("/api/v1/clients/mv09b-ord/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     let entries = body.as_array().expect("cache is a bare list");
@@ -1407,7 +1407,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     // Replace drops omitted rules, it never merges.
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients/mv09b-ord",
+            "/api/v1/authorization/sources/built_in_database/rules/clients/mv09b-ord",
             json!({"rules": [
                 {"topic": "mv09b/order/kept/#", "permission": "allow", "action": "publish"},
             ]}),
@@ -1417,7 +1417,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     assert_eq!(status, 204);
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients/mv09b-ord",
+            "/api/v1/authorization/sources/built_in_database/rules/clients/mv09b-ord",
             &token,
         )
         .await;
@@ -1428,7 +1428,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     // A refused replace keeps the active policy.
     let (status, body) = server
         .put_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients/mv09b-ord",
+            "/api/v1/authorization/sources/built_in_database/rules/clients/mv09b-ord",
             json!({"rules": [
                 {"topic": "mv09b/order/ok/#", "permission": "allow", "action": "publish"},
                 {"topic": "", "permission": "allow", "action": "publish"},
@@ -1440,7 +1440,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients/mv09b-ord",
+            "/api/v1/authorization/sources/built_in_database/rules/clients/mv09b-ord",
             &token,
         )
         .await;
@@ -1460,7 +1460,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     let puback = client.recv_msg().await.expect("puback");
     assert_eq!(mqtt_packet_type(&puback), 4);
     let (status, body) = server
-        .get_auth("/api/v5/clients/mv09b-ord/authorization/cache", &token)
+        .get_auth("/api/v1/clients/mv09b-ord/authorization/cache", &token)
         .await;
     assert_eq!(status, 200);
     let entries = body.as_array().expect("cache is a bare list");
@@ -1472,7 +1472,7 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     // Duplicate scope inside one batch is rejected and keeps policy.
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients/mv09b-ord",
+            "/api/v1/authorization/sources/built_in_database/rules/clients/mv09b-ord",
             json!({"rules": [
                 {"topic": "mv09b/order/dup/#", "permission": "allow", "action": "publish"},
                 {"topic": "mv09b/order/dup/#", "permission": "deny", "action": "publish"},
@@ -1485,14 +1485,14 @@ async fn mv09b_client_rules_http_round_trip_order_replace_refused() {
     // Delete removes every rule for the id. A second delete is 404.
     let (status, _) = server
         .delete_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients/mv09b-ord",
+            "/api/v1/authorization/sources/built_in_database/rules/clients/mv09b-ord",
             &token,
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
         .delete_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients/mv09b-ord",
+            "/api/v1/authorization/sources/built_in_database/rules/clients/mv09b-ord",
             &token,
         )
         .await;
@@ -1509,7 +1509,7 @@ async fn mv09b_changed_client_rule_applies_without_reconnect() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/settings",
+            "/api/v1/authorization/settings",
             json!({"no_match": "allow", "deny_action": "ignore"}),
             &token,
         )
@@ -1536,7 +1536,7 @@ async fn mv09b_changed_client_rule_applies_without_reconnect() {
     // connection is refused without a reconnect.
     let (status, _) = server
             .post_auth(
-                "/api/v5/authorization/sources/built_in_database/rules/clients",
+                "/api/v1/authorization/sources/built_in_database/rules/clients",
                 json!({"clientid": "mv09b-noreconn", "topic": "mv09b/noreconn/#", "permission": "deny", "action": "subscribe"}),
                 &token,
             )
@@ -1553,7 +1553,7 @@ async fn mv09b_changed_client_rule_applies_without_reconnect() {
     // connection succeeds again, still without a reconnect.
     let (status, _) = server
         .delete_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/clients/mv09b-noreconn",
+            "/api/v1/authorization/sources/built_in_database/rules/clients/mv09b-noreconn",
             &token,
         )
         .await;
@@ -1583,7 +1583,7 @@ async fn authz_catch_all_rules_round_trip() {
     // Empty reads as an empty collection, never an error; not paged.
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/all",
+            "/api/v1/authorization/sources/built_in_database/rules/all",
             &token,
         )
         .await;
@@ -1593,7 +1593,7 @@ async fn authz_catch_all_rules_round_trip() {
     // Replace with two rules; success is 204 with no body.
     let (status, _) = server
         .post_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/all",
+            "/api/v1/authorization/sources/built_in_database/rules/all",
             json!({"rules": [
                 {"topic": "w218/http/alpha/#", "permission": "allow", "action": "publish"},
                 {"topic": "w218/http/beta/#", "permission": "deny", "action": "subscribe"},
@@ -1606,7 +1606,7 @@ async fn authz_catch_all_rules_round_trip() {
     // Read back: both entries with the documented per-rule fields.
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/all",
+            "/api/v1/authorization/sources/built_in_database/rules/all",
             &token,
         )
         .await;
@@ -1631,7 +1631,7 @@ async fn authz_catch_all_rules_round_trip() {
     // An invalid replace is a client error and applies nothing.
     let (status, body) = server
         .post_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/all",
+            "/api/v1/authorization/sources/built_in_database/rules/all",
             json!({"rules": [
                 {"topic": "w218/http/ok/#", "permission": "allow", "action": "publish"},
                 {"topic": "", "permission": "allow", "action": "publish"},
@@ -1643,7 +1643,7 @@ async fn authz_catch_all_rules_round_trip() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/all",
+            "/api/v1/authorization/sources/built_in_database/rules/all",
             &token,
         )
         .await;
@@ -1654,14 +1654,14 @@ async fn authz_catch_all_rules_round_trip() {
     // still succeeds.
     let (status, _) = server
         .delete_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/all",
+            "/api/v1/authorization/sources/built_in_database/rules/all",
             &token,
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/all",
+            "/api/v1/authorization/sources/built_in_database/rules/all",
             &token,
         )
         .await;
@@ -1669,7 +1669,7 @@ async fn authz_catch_all_rules_round_trip() {
     assert_eq!(body["rules"], json!([]));
     let (status, _) = server
         .delete_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/all",
+            "/api/v1/authorization/sources/built_in_database/rules/all",
             &token,
         )
         .await;
@@ -1691,7 +1691,7 @@ async fn authz_settings_round_trip_rejection_and_restart() {
 
     // Defaults read back with the documented fields.
     let (status, body) = server
-        .get_auth("/api/v5/authorization/settings", &token)
+        .get_auth("/api/v1/authorization/settings", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["no_match"], json!("deny"));
@@ -1707,7 +1707,7 @@ async fn authz_settings_round_trip_rejection_and_restart() {
     // with the stored settings.
     let (status, answered) = server
         .put_auth(
-            "/api/v5/authorization/settings",
+            "/api/v1/authorization/settings",
             json!({
                 "no_match": "allow",
                 "deny_action": "disconnect",
@@ -1729,7 +1729,7 @@ async fn authz_settings_round_trip_rejection_and_restart() {
     assert_eq!(answered["cache"]["max_size"], json!(64));
     assert_eq!(answered["cache"]["excludes"], json!(["nocache/#"]));
     let (status, body) = server
-        .get_auth("/api/v5/authorization/settings", &token)
+        .get_auth("/api/v1/authorization/settings", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, answered, "the write answers what the read reports");
@@ -1769,14 +1769,14 @@ async fn authz_settings_round_trip_rejection_and_restart() {
         json!({"cache": {"max_size": 64, "bogus": true}}),
     ] {
         let (status, body) = server
-            .put_auth("/api/v5/authorization/settings", bad, &token)
+            .put_auth("/api/v1/authorization/settings", bad, &token)
             .await;
         assert_eq!(status, 400);
         assert_eq!(body["code"], json!("BAD_REQUEST"));
         assert!(body["message"].is_string());
     }
     let (status, body) = server
-        .get_auth("/api/v5/authorization/settings", &token)
+        .get_auth("/api/v1/authorization/settings", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body, answered, "failed writes must not apply");
@@ -1784,7 +1784,7 @@ async fn authz_settings_round_trip_rejection_and_restart() {
     // Partial bodies replace: missing fields reset to defaults.
     let (status, answered) = server
         .put_auth(
-            "/api/v5/authorization/settings",
+            "/api/v1/authorization/settings",
             json!({"no_match": "deny"}),
             &token,
         )
@@ -1802,7 +1802,7 @@ async fn authz_settings_round_trip_rejection_and_restart() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/settings",
+            "/api/v1/authorization/settings",
             json!({
                 "no_match": "allow",
                 "deny_action": "disconnect",
@@ -1825,14 +1825,14 @@ async fn authz_settings_round_trip_rejection_and_restart() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, body) = server
-        .get_auth("/api/v5/authorization/settings", &token)
+        .get_auth("/api/v1/authorization/settings", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["no_match"], json!("allow"));
@@ -1849,11 +1849,11 @@ async fn df18_unapplied_config_knobs_refused_with_bad_request() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
 
-    // 1. PUT /api/v5/authorization/settings refuses include_mountpoint = true
+    // 1. PUT /api/v1/authorization/settings refuses include_mountpoint = true
     // while ignore_backend_failures = true remains accepted.
     let (status, body) = server
         .put_auth(
-            "/api/v5/authorization/settings",
+            "/api/v1/authorization/settings",
             json!({"include_mountpoint": true}),
             &token,
         )
@@ -1866,7 +1866,7 @@ async fn df18_unapplied_config_knobs_refused_with_bad_request() {
 
     let (status, body) = server
         .put_auth(
-            "/api/v5/authorization/settings",
+            "/api/v1/authorization/settings",
             json!({"ignore_backend_failures": true}),
             &token,
         )
@@ -1877,10 +1877,10 @@ async fn df18_unapplied_config_knobs_refused_with_bad_request() {
     );
     assert_eq!(body["ignore_backend_failures"], json!(true));
 
-    // 2. PUT /api/v5/rule_engine refuses limit_selects_in_namespace = false.
+    // 2. PUT /api/v1/rule_engine refuses limit_selects_in_namespace = false.
     let (status, body) = server
         .put_auth(
-            "/api/v5/rule_engine",
+            "/api/v1/rule_engine",
             json!({"limit_selects_in_namespace": false}),
             &token,
         )
@@ -1891,7 +1891,7 @@ async fn df18_unapplied_config_knobs_refused_with_bad_request() {
     );
     assert_eq!(body["code"], json!("BAD_REQUEST"));
 
-    // 3. PUT /api/v5/sso/{backend} refuses enable=true, omitted enable, and null enable
+    // 3. PUT /api/v1/sso/{backend} refuses enable=true, omitted enable, and null enable
     // across all backend names, while explicit enable=false succeeds.
     for backend in ["ldap", "oidc", "saml", "custom-sso"] {
         for bad in [
@@ -1900,7 +1900,7 @@ async fn df18_unapplied_config_knobs_refused_with_bad_request() {
             json!({"enable": null}),
         ] {
             let (status, body) = server
-                .put_auth(&format!("/api/v5/sso/{backend}"), bad.clone(), &token)
+                .put_auth(&format!("/api/v1/sso/{backend}"), bad.clone(), &token)
                 .await;
             assert_eq!(
                 status, 400,
@@ -1910,7 +1910,7 @@ async fn df18_unapplied_config_knobs_refused_with_bad_request() {
         }
         let (status, body) = server
             .put_auth(
-                &format!("/api/v5/sso/{backend}"),
+                &format!("/api/v1/sso/{backend}"),
                 json!({"enable": false}),
                 &token,
             )
@@ -1922,21 +1922,21 @@ async fn df18_unapplied_config_knobs_refused_with_bad_request() {
         assert_eq!(body["enable"], json!(false));
     }
 
-    // 4. PUT /api/v5/prometheus refuses push_gateway.enable = true (both shapes).
+    // 4. PUT /api/v1/prometheus refuses push_gateway.enable = true (both shapes).
     for bad in [
         json!({"push_gateway": {"enable": true}}),
         json!({"enable": true}),
     ] {
         let (status, body) = server
-            .put_auth("/api/v5/prometheus", bad.clone(), &token)
+            .put_auth("/api/v1/prometheus", bad.clone(), &token)
             .await;
         assert_eq!(status, 400, "prometheus {bad} must be refused: {body}");
         assert_eq!(body["code"], json!("BAD_REQUEST"));
     }
 
-    // 5. PUT /api/v5/mt/ns/{ns}/config rejects unknown top-level keys (only {"limits"} or {} allowed).
+    // 5. PUT /api/v1/mt/ns/{ns}/config rejects unknown top-level keys (only {"limits"} or {} allowed).
     let (status, _) = server
-        .post_auth("/api/v5/mt/ns/df18-ns", json!({}), &token)
+        .post_auth("/api/v1/mt/ns/df18-ns", json!({}), &token)
         .await;
     assert_eq!(status, 204);
 
@@ -1946,31 +1946,31 @@ async fn df18_unapplied_config_knobs_refused_with_bad_request() {
         json!({"limits": {"max_sessions": 5}, "extra": true}),
     ] {
         let (status, body) = server
-            .put_auth("/api/v5/mt/ns/df18-ns/config", bad.clone(), &token)
+            .put_auth("/api/v1/mt/ns/df18-ns/config", bad.clone(), &token)
             .await;
         assert_eq!(status, 400, "mt ns config {bad} must be refused: {body}");
         assert_eq!(body["code"], json!("BAD_REQUEST"));
     }
 
     let (status, body) = server
-        .put_auth("/api/v5/mt/ns/df18-ns/config", json!({}), &token)
+        .put_auth("/api/v1/mt/ns/df18-ns/config", json!({}), &token)
         .await;
     assert_eq!(status, 200, "empty ns config must succeed: {body}");
 
     let (status, body) = server
         .put_auth(
-            "/api/v5/mt/ns/df18-ns/config",
+            "/api/v1/mt/ns/df18-ns/config",
             json!({"limits": {"max_sessions": 5}}),
             &token,
         )
         .await;
     assert_eq!(status, 200, "limits-only ns config must succeed: {body}");
 
-    // 6. PUT /api/v5/authorization/node_cache rejects max_count == 0 and max_count > 100_000 (no clamping).
+    // 6. PUT /api/v1/authorization/node_cache rejects max_count == 0 and max_count > 100_000 (no clamping).
     for bad_max in [0usize, 100_001usize] {
         let (status, body) = server
             .put_auth(
-                "/api/v5/authorization/node_cache",
+                "/api/v1/authorization/node_cache",
                 json!({"enable": true, "max_count": bad_max}),
                 &token,
             )
@@ -1994,7 +1994,7 @@ async fn df18_authz_node_cache_hits_evicts_and_invalidates_across_mutations() {
     // Configure a tight node cache (max_count = 2, TTL = 60s) via HTTP.
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/node_cache",
+            "/api/v1/authorization/node_cache",
             json!({
                 "enable": true,
                 "max_count": 2,
@@ -2081,7 +2081,7 @@ async fn df18_authz_node_cache_hits_evicts_and_invalidates_across_mutations() {
     state.auth.set_superusers(vec!["df18-super".to_string()]);
     assert!(state.authz_node_cache.is_empty());
 
-    // PUT /api/v5/authorization/settings invalidates the cache.
+    // PUT /api/v1/authorization/settings invalidates the cache.
     state
         .auth
         .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_ok)
@@ -2090,7 +2090,7 @@ async fn df18_authz_node_cache_hits_evicts_and_invalidates_across_mutations() {
     assert_eq!(state.authz_node_cache.len(), 1);
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/settings",
+            "/api/v1/authorization/settings",
             json!({"no_match": "deny"}),
             &token,
         )
@@ -2098,7 +2098,7 @@ async fn df18_authz_node_cache_hits_evicts_and_invalidates_across_mutations() {
     assert_eq!(status, 200);
     assert!(state.authz_node_cache.is_empty());
 
-    // POST /api/v5/authorization/node_cache/reset invalidates the cache.
+    // POST /api/v1/authorization/node_cache/reset invalidates the cache.
     state
         .auth
         .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_ok)
@@ -2106,12 +2106,12 @@ async fn df18_authz_node_cache_hits_evicts_and_invalidates_across_mutations() {
         .expect("repopulate");
     assert_eq!(state.authz_node_cache.len(), 1);
     let (status, _) = server
-        .post_auth("/api/v5/authorization/node_cache/reset", json!({}), &token)
+        .post_auth("/api/v1/authorization/node_cache/reset", json!({}), &token)
         .await;
     assert_eq!(status, 204);
     assert!(state.authz_node_cache.is_empty());
 
-    // DELETE /api/v5/authorization/cache invalidates the cache.
+    // DELETE /api/v1/authorization/cache invalidates the cache.
     state
         .auth
         .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_ok)
@@ -2119,12 +2119,12 @@ async fn df18_authz_node_cache_hits_evicts_and_invalidates_across_mutations() {
         .expect("repopulate");
     assert_eq!(state.authz_node_cache.len(), 1);
     let (status, _) = server
-        .delete_auth("/api/v5/authorization/cache", &token)
+        .delete_auth("/api/v1/authorization/cache", &token)
         .await;
     assert_eq!(status, 204);
     assert!(state.authz_node_cache.is_empty());
 
-    // PUT /api/v5/authorization/node_cache invalidates the cache and respects enable = false.
+    // PUT /api/v1/authorization/node_cache invalidates the cache and respects enable = false.
     state
         .auth
         .authorize_publish_in_tenant_as("default", "c1", Some("u1"), &topic_ok)
@@ -2133,7 +2133,7 @@ async fn df18_authz_node_cache_hits_evicts_and_invalidates_across_mutations() {
     assert_eq!(state.authz_node_cache.len(), 1);
     let (status, _) = server
         .put_auth(
-            "/api/v5/authorization/node_cache",
+            "/api/v1/authorization/node_cache",
             json!({"enable": false, "max_count": 2, "cache_ttl": "60s"}),
             &token,
         )
@@ -2159,7 +2159,7 @@ async fn df15_ssrf_defaults_enabled_for_all_connectors_on_create_and_update() {
     // 1. POST webhook to 169.254.169.254 rejected by default.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "webhook",
                 "name": "ssrf-http",
@@ -2252,7 +2252,7 @@ async fn df15_ssrf_defaults_enabled_for_all_connectors_on_create_and_update() {
     ];
     for payload in ssrf_cases {
         let (status, body) = server
-            .post_auth("/api/v5/connectors", payload.clone(), &token)
+            .post_auth("/api/v1/connectors", payload.clone(), &token)
             .await;
         assert_eq!(
             status, 400,
@@ -2268,7 +2268,7 @@ async fn df15_ssrf_defaults_enabled_for_all_connectors_on_create_and_update() {
     // 3. PUT refuses metadata targets in broker, parameters.broker, iot_hub_name, and hub_name.
     let (status, created_mqtt) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "mqtt",
                 "name": "ssrf-mqtt-put",
@@ -2297,7 +2297,7 @@ async fn df15_ssrf_defaults_enabled_for_all_connectors_on_create_and_update() {
     ] {
         let (status, body) = server
             .put_auth(
-                &format!("/api/v5/connectors/{mqtt_id}"),
+                &format!("/api/v1/connectors/{mqtt_id}"),
                 payload.clone(),
                 &token,
             )
@@ -2316,7 +2316,7 @@ async fn df15_ssrf_defaults_enabled_for_all_connectors_on_create_and_update() {
     // 4. PUT enforces SSRF on iot_hub_name, hub_name, and unchanged targets.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "webhook",
                 "name": "ssrf-put-check",
@@ -2342,7 +2342,7 @@ async fn df15_ssrf_defaults_enabled_for_all_connectors_on_create_and_update() {
     ] {
         let (status, body) = server
             .put_auth(
-                "/api/v5/connectors/webhook:ssrf-put-check",
+                "/api/v1/connectors/webhook:ssrf-put-check",
                 payload.clone(),
                 &token,
             )
@@ -2360,7 +2360,7 @@ async fn df15_ssrf_defaults_enabled_for_all_connectors_on_create_and_update() {
 
     let (status, _) = server
         .put_auth(
-            "/api/v5/rule_engine",
+            "/api/v1/rule_engine",
             json!({
                 "ssrf": {
                     "enable": true,
@@ -2376,7 +2376,7 @@ async fn df15_ssrf_defaults_enabled_for_all_connectors_on_create_and_update() {
 
     let (status, body) = server
         .put_auth(
-            "/api/v5/connectors/webhook:ssrf-put-check",
+            "/api/v1/connectors/webhook:ssrf-put-check",
             json!({
                 "type": "webhook",
                 "name": "ssrf-put-check",
@@ -2389,7 +2389,7 @@ async fn df15_ssrf_defaults_enabled_for_all_connectors_on_create_and_update() {
     assert_eq!(status, 400, "unchanged target rejected on PUT: {body}");
 
     // 5. UI schema defaults: ssl.verify=verify_peer and mssql trust_server_certificate=false.
-    let (status, schemas_body) = server.get_auth("/api/v5/schemas/connectors", &token).await;
+    let (status, schemas_body) = server.get_auth("/api/v1/schemas/connectors", &token).await;
     assert_eq!(status, 200);
     let schemas: serde_json::Value = serde_json::from_str(
         schemas_body

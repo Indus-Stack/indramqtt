@@ -31,7 +31,7 @@ async fn start_server() -> (String, ApiState) {
 /// Log in with the default administrator, change the password, and return a token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -41,7 +41,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -50,7 +50,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -79,7 +79,7 @@ async fn tr_016_restore_failure_keeps_existing_records() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "tr016-keep-rule",
@@ -95,7 +95,7 @@ async fn tr_016_restore_failure_keeps_existing_records() {
 
     let garbage = base64::engine::general_purpose::STANDARD.encode(b"not gzip data");
     let upload_res = client
-        .post(format!("{base_url}/api/v5/data/files"))
+        .post(format!("{base_url}/api/v1/data/files"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "filename": "tr016-corrupt.tar.gz",
@@ -107,7 +107,7 @@ async fn tr_016_restore_failure_keeps_existing_records() {
     assert_eq!(upload_res.status(), StatusCode::NO_CONTENT);
 
     let import_res = client
-        .post(format!("{base_url}/api/v5/data/import"))
+        .post(format!("{base_url}/api/v1/data/import"))
         .bearer_auth(&admin_token)
         .json(&json!({"filename": "tr016-corrupt.tar.gz"}))
         .send()
@@ -116,7 +116,7 @@ async fn tr_016_restore_failure_keeps_existing_records() {
     assert_eq!(import_res.status(), StatusCode::BAD_REQUEST);
 
     let check_res = client
-        .get(format!("{base_url}/api/v5/rules/{rule_id}"))
+        .get(format!("{base_url}/api/v1/rules/{rule_id}"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -172,7 +172,7 @@ async fn tr_016_symlink_member_rejected() {
     let payload = base64::engine::general_purpose::STANDARD.encode(gz_bytes);
 
     let upload_res = client
-        .post(format!("{base_url}/api/v5/data/files"))
+        .post(format!("{base_url}/api/v1/data/files"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "filename": "tr016-symlink.tar.gz",
@@ -184,7 +184,7 @@ async fn tr_016_symlink_member_rejected() {
     assert_eq!(upload_res.status(), StatusCode::NO_CONTENT);
 
     let import_res = client
-        .post(format!("{base_url}/api/v5/data/import"))
+        .post(format!("{base_url}/api/v1/data/import"))
         .bearer_auth(&admin_token)
         .json(&json!({"filename": "tr016-symlink.tar.gz"}))
         .send()
@@ -240,7 +240,7 @@ async fn tr_016_tar_outside_backup_dir() {
     let payload = base64::engine::general_purpose::STANDARD.encode(gz_bytes);
 
     let upload_res = client
-        .post(format!("{base_url}/api/v5/data/files"))
+        .post(format!("{base_url}/api/v1/data/files"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "filename": "tr016-outside.tar.gz",
@@ -252,7 +252,7 @@ async fn tr_016_tar_outside_backup_dir() {
     assert_eq!(upload_res.status(), StatusCode::NO_CONTENT);
 
     let import_res = client
-        .post(format!("{base_url}/api/v5/data/import"))
+        .post(format!("{base_url}/api/v1/data/import"))
         .bearer_auth(&admin_token)
         .json(&json!({"filename": "tr016-outside.tar.gz"}))
         .send()
@@ -277,7 +277,7 @@ async fn tr_016_unsafe_backup_name() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let upload_res = client
-        .post(format!("{base_url}/api/v5/data/files"))
+        .post(format!("{base_url}/api/v1/data/files"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "filename": "...tar.gz",
@@ -305,7 +305,7 @@ async fn tr_016_namespaced_user_api_checks() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "username": "tr016-ns-user",
@@ -334,7 +334,7 @@ async fn tr_016_prometheus_auth_api() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let res = client
-        .get(format!("{base_url}/api/v5/prometheus/auth"))
+        .get(format!("{base_url}/api/v1/prometheus/auth"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -365,7 +365,7 @@ async fn tr_016_prometheus_stats_accept_header() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let bad_res = client
-        .get(format!("{base_url}/api/v5/prometheus/stats"))
+        .get(format!("{base_url}/api/v1/prometheus/stats"))
         .header(reqwest::header::ACCEPT, "application/json")
         .bearer_auth(&admin_token)
         .send()
@@ -380,7 +380,7 @@ async fn tr_016_prometheus_stats_accept_header() {
     );
 
     let ok_res = client
-        .get(format!("{base_url}/api/v5/prometheus/stats"))
+        .get(format!("{base_url}/api/v1/prometheus/stats"))
         .header(reqwest::header::ACCEPT, "text/plain")
         .bearer_auth(&admin_token)
         .send()
@@ -412,7 +412,7 @@ async fn tr_016_prometheus_auth_accept_header() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let bad_res = client
-        .get(format!("{base_url}/api/v5/prometheus/auth"))
+        .get(format!("{base_url}/api/v1/prometheus/auth"))
         .header(reqwest::header::ACCEPT, "application/json")
         .bearer_auth(&admin_token)
         .send()
@@ -427,7 +427,7 @@ async fn tr_016_prometheus_auth_accept_header() {
     );
 
     let ok_res = client
-        .get(format!("{base_url}/api/v5/prometheus/auth"))
+        .get(format!("{base_url}/api/v1/prometheus/auth"))
         .header(reqwest::header::ACCEPT, "text/plain")
         .bearer_auth(&admin_token)
         .send()
@@ -460,7 +460,7 @@ async fn tr_016_prometheus_auth_api_aggregated() {
 
     let res = client
         .get(format!(
-            "{base_url}/api/v5/prometheus/auth?mode=all_nodes_aggregated"
+            "{base_url}/api/v1/prometheus/auth?mode=all_nodes_aggregated"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -499,7 +499,7 @@ async fn tr_016_client_connected_false_success() {
 
     let res = client
         .get(format!(
-            "{base_url}/api/v5/clients/tr016-disconnected-client"
+            "{base_url}/api/v1/clients/tr016-disconnected-client"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -525,7 +525,7 @@ async fn tr_016_client_connected_null_success() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let res = client
-        .get(format!("{base_url}/api/v5/clients/tr016-missing-client"))
+        .get(format!("{base_url}/api/v1/clients/tr016-missing-client"))
         .bearer_auth(&admin_token)
         .send()
         .await

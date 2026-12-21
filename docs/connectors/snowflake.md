@@ -103,7 +103,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -115,7 +115,7 @@ body = json.dumps({"name": "docs-sf-1", "type": "snowflake",
                    "private_key": "not-a-key",
                    "server": "http://127.0.0.1:9"}).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/connectors", data=body, method="POST",
+    f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 try:
     with urllib.request.urlopen(req, timeout=5) as res:
@@ -292,7 +292,7 @@ api_port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{api_port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{api_port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -374,22 +374,22 @@ v1_config = {
     "max_backoff_ms": 2000,
 }
 
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "snow-v1", "kind": "snowflake", "config": v1_config})
 assert s1 == 201 and b1["kind"] == "snowflake", (s1, b1)
 
-s2, b2 = call("POST", "/api/v5/connectors",
+s2, b2 = call("POST", "/api/v1/connectors",
               {"name": "snow-v5", "type": "snowflake",
                **{**common, "table": "TELEMETRY_DOCS"}})
 assert s2 == 201 and b2["type"] == "snowflake", (s2, b2)
 
-s3, b3 = call("POST", "/api/v5/connectors",
+s3, b3 = call("POST", "/api/v1/connectors",
               {"name": "snow-bad", "type": "snowflake",
                **{k: v for k, v in common.items() if k != "private_key_pem"},
                "table": "TELEMETRY_DOCS"})
 assert s3 == 400 and "private_key_pem" in json.dumps(b3), (s3, b3)
 
-s4, b4 = call("POST", "/api/v1/rules",
+s4, b4 = call("POST", "/api/v1/direct/rules",
               {"name": "snow-rule", "topic_filter": "docs/snow/in",
                "actions": [{"type": "forwardconnector",
                             "connector_id": "snow-v1"}]})

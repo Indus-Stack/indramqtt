@@ -61,7 +61,7 @@ async fn tr_075_mssql_create_with_invalid_password() {
     let client = http_client();
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "mssql",
@@ -164,7 +164,7 @@ async fn tr_075_mssql_update_invalid_sql_template_rejected() {
     let client = http_client();
 
     let create_conn = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "mssql",
@@ -181,7 +181,7 @@ async fn tr_075_mssql_update_invalid_sql_template_rejected() {
 
     let valid_sql = "UPDATE t_mqtt_msg SET payload = $5 WHERE topic = $2";
     let create_action = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "mssql",
@@ -205,7 +205,7 @@ async fn tr_075_mssql_update_invalid_sql_template_rejected() {
 
     for (idx, bad_sql) in invalid_templates.iter().enumerate() {
         let put_res = client
-            .put(format!("{base_url}/api/v5/actions/mssql:tr075-upd-act"))
+            .put(format!("{base_url}/api/v1/actions/mssql:tr075-upd-act"))
             .bearer_auth(&token)
             .json(&json!({
                 "type": "mssql",
@@ -220,11 +220,11 @@ async fn tr_075_mssql_update_invalid_sql_template_rejected() {
         assert_eq!(
             put_res.status(),
             StatusCode::BAD_REQUEST,
-            "PUT /api/v5/actions must reject invalid UPDATE SQL template #{idx}: {bad_sql:?}"
+            "PUT /api/v1/actions must reject invalid UPDATE SQL template #{idx}: {bad_sql:?}"
         );
 
         let v1_res = client
-            .post(format!("{base_url}/api/v1/connectors"))
+            .post(format!("{base_url}/api/v1/direct/connectors"))
             .bearer_auth(&token)
             .json(&json!({
                 "id": format!("tr075-bad-upd-{idx}"),
@@ -251,13 +251,13 @@ async fn tr_075_mssql_update_invalid_sql_template_rejected() {
         assert_eq!(
             v1_res.status(),
             StatusCode::BAD_REQUEST,
-            "POST /api/v1/connectors must reject invalid UPDATE SQL template #{idx}: {bad_sql:?}"
+            "POST /api/v1/direct/connectors must reject invalid UPDATE SQL template #{idx}: {bad_sql:?}"
         );
     }
 
     // Stored action keeps its original valid SQL template after rejected updates.
     let get_res = client
-        .get(format!("{base_url}/api/v5/actions/mssql:tr075-upd-act"))
+        .get(format!("{base_url}/api/v1/actions/mssql:tr075-upd-act"))
         .bearer_auth(&token)
         .send()
         .await

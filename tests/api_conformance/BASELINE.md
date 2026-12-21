@@ -8,7 +8,7 @@ number to improve against. No broker code was changed for this baseline.
 ## How it was produced
 
 - Spec: the reference specification.0 OpenAPI, fetched live from the reference container
-  `test container` (`POST /api/v5/login` with the disposable test password
+  `test container` (`POST /api/v1/login` with the disposable test password
   documented in `team/parity/REFERENCE.md`, then `GET /api-docs/swagger.json`;
   296 paths). The spec file lives outside the repo and is passed by path only:
   run with `--spec <path-to-openapi.json>`.
@@ -20,14 +20,14 @@ number to improve against. No broker code was changed for this baseline.
   edge `mqtt_port 11883 kernel_port 28883`.
   Reached from the run host as API `100.104.51.36:13484`, MQTT
   `100.104.51.36:13483`.
-- Stack prep before the run: `POST /api/v5/users/admin/change_pwd`
+- Stack prep before the run: `POST /api/v1/users/admin/change_pwd`
   `{old_pwd: public, new_pwd: Adm1n-test-pass!}` (admin self-change; the
   checker refuses to run while `must_change_password` is true). The
   `POST /login` case in `cases/users.json` uses that stack password, which
   matches the value already used by the repo's own e2e tests.
 - Command (from the repo root):
   `python -m tests.api_conformance --spec <openapi.json> --base
-  http://100.104.51.36:13484/api/v5 --user admin --password Adm1n-test-pass!
+  http://100.104.51.36:13484/api/v1 --user admin --password Adm1n-test-pass!
   --allow-mutations --cases tests/api_conformance/cases --exclude-tags
   "Plugins,AI Completion,A2A Registry" --mqtt 100.104.51.36:13483
   --report tests/api_conformance/baseline-2026-09-19.json`

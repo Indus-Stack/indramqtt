@@ -286,7 +286,7 @@ pub(crate) async fn try_spawn_kernel_with_env(
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
     let ssrf_res = http
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({ "ssrf": { "allow_cidrs": ["127.0.0.1/32"] } }))
         .send()
@@ -302,7 +302,7 @@ pub(crate) async fn try_spawn_kernel_with_env(
             let _ = std::fs::remove_dir_all(&config_dir);
             return Err(BootFailure {
                 exited: false,
-                message: format!("PUT /api/v5/rule_engine failed ({status}): {text}"),
+                message: format!("PUT /api/v1/rule_engine failed ({status}): {text}"),
             });
         }
         Err(err) => {
@@ -312,7 +312,7 @@ pub(crate) async fn try_spawn_kernel_with_env(
             let _ = std::fs::remove_dir_all(&config_dir);
             return Err(BootFailure {
                 exited: false,
-                message: format!("PUT /api/v5/rule_engine failed: {err}"),
+                message: format!("PUT /api/v1/rule_engine failed: {err}"),
             });
         }
     }

@@ -195,7 +195,7 @@ async fn will_published_on_abort_not_on_success() {
     let (head, _) = recv(&mut kick_sock).await;
     assert_eq!(head & 0xF0, 0xF0, "server continue");
     let kick_res = http
-        .delete(format!("{base}/api/v5/clients/client-will-kick"))
+        .delete(format!("{base}/api/v1/clients/client-will-kick"))
         .bearer_auth(API_KEY)
         .send()
         .await

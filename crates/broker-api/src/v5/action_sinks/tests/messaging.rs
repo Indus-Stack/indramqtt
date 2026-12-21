@@ -814,7 +814,7 @@ async fn cx04_operator_http_api_kafka_sasl_tls_compression_and_partitions() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .put_auth(
-            "/api/v5/rule_engine",
+            "/api/v1/rule_engine",
             serde_json::json!({"ssrf": {"enable": false}}),
             &token,
         )
@@ -824,7 +824,7 @@ async fn cx04_operator_http_api_kafka_sasl_tls_compression_and_partitions() {
     // Half-configured SASL (mechanism without username/password) -> HTTP 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "kafka",
                 "name": "cx04-half-sasl",
@@ -839,7 +839,7 @@ async fn cx04_operator_http_api_kafka_sasl_tls_compression_and_partitions() {
     // Half-configured mTLS (certfile without keyfile) -> HTTP 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "kafka",
                 "name": "cx04-half-mtls",
@@ -854,7 +854,7 @@ async fn cx04_operator_http_api_kafka_sasl_tls_compression_and_partitions() {
     // Valid SASL + TLS/mTLS connector -> HTTP 201.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "kafka",
                 "name": "cx04-kafka-sec",
@@ -883,7 +883,7 @@ async fn cx04_operator_http_api_kafka_sasl_tls_compression_and_partitions() {
     // Reject partitions: 0 -> HTTP 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "type": "kafka",
                 "name": "cx04-bad-part",
@@ -898,7 +898,7 @@ async fn cx04_operator_http_api_kafka_sasl_tls_compression_and_partitions() {
     // Reject unknown compression -> HTTP 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "type": "kafka",
                 "name": "cx04-bad-comp",
@@ -913,7 +913,7 @@ async fn cx04_operator_http_api_kafka_sasl_tls_compression_and_partitions() {
     // Valid action with compression=snappy and default partitions (None) -> HTTP 201.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "type": "kafka",
                 "name": "cx04-good-act",
@@ -940,7 +940,7 @@ async fn cx04_operator_http_api_confluent_compression_and_partitions() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .put_auth(
-            "/api/v5/rule_engine",
+            "/api/v1/rule_engine",
             serde_json::json!({"ssrf": {"enable": false}}),
             &token,
         )
@@ -949,7 +949,7 @@ async fn cx04_operator_http_api_confluent_compression_and_partitions() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "confluent",
                 "name": "cx04-cf-conn",
@@ -964,7 +964,7 @@ async fn cx04_operator_http_api_confluent_compression_and_partitions() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "type": "confluent",
                 "name": "cx04-cf-bad-part",
@@ -978,7 +978,7 @@ async fn cx04_operator_http_api_confluent_compression_and_partitions() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "type": "confluent",
                 "name": "cx04-cf-bad-comp",
@@ -995,7 +995,7 @@ async fn cx04_operator_http_api_confluent_compression_and_partitions() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "type": "confluent",
                 "name": "cx04-cf-good",
@@ -1084,7 +1084,7 @@ async fn cx05_operator_http_api_redis_tls_and_multi_server() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .put_auth(
-            "/api/v5/rule_engine",
+            "/api/v1/rule_engine",
             serde_json::json!({"ssrf": {"enable": false}}),
             &token,
         )
@@ -1094,7 +1094,7 @@ async fn cx05_operator_http_api_redis_tls_and_multi_server() {
     // Valid ssl.enable: true -> 201.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "redis",
                 "name": "cx05-redis-tls",
@@ -1109,7 +1109,7 @@ async fn cx05_operator_http_api_redis_tls_and_multi_server() {
     // Conflicting redis:// + ssl.enable: true -> 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "redis",
                 "name": "cx05-redis-conflict",
@@ -1127,7 +1127,7 @@ async fn cx05_operator_http_api_redis_tls_and_multi_server() {
     // Conflicting rediss:// + ssl.enable: false -> 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "redis",
                 "name": "cx05-rediss-conflict",
@@ -1145,7 +1145,7 @@ async fn cx05_operator_http_api_redis_tls_and_multi_server() {
     // Custom PEM field -> 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "redis",
                 "name": "cx05-redis-pem",
@@ -1160,7 +1160,7 @@ async fn cx05_operator_http_api_redis_tls_and_multi_server() {
     // Multi-server string -> 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "redis",
                 "name": "cx05-redis-multi",
@@ -1178,7 +1178,7 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .put_auth(
-            "/api/v5/rule_engine",
+            "/api/v1/rule_engine",
             serde_json::json!({"ssrf": {"enable": false}}),
             &token,
         )
@@ -1196,7 +1196,7 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
     // 1. Valid mqtts:// + ssl on mqtt_bridge -> 201
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "mqtt_bridge",
                 "name": "cx06-mb-tls",
@@ -1218,7 +1218,7 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
     // 2. Valid mqtts:// + ssl on sparkplug_b -> 201
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "sparkplug_b",
                 "name": "cx06-spb-tls",
@@ -1239,7 +1239,7 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
     // 3. Conflicting mqtt:// + ssl.enable: true -> 400 BAD_REQUEST
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "mqtt_bridge",
                 "name": "cx06-mb-conflict1",
@@ -1255,7 +1255,7 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
     // 4. Conflicting mqtts:// + ssl.enable: false -> 400 BAD_REQUEST
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "mqtt_bridge",
                 "name": "cx06-mb-conflict2",
@@ -1271,7 +1271,7 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
     // 5. Half-configured mTLS (certfile without keyfile) -> 400 BAD_REQUEST
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "mqtt_bridge",
                 "name": "cx06-mb-half-mtls",
@@ -1287,7 +1287,7 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
     // 6. Conflicting mqtt:// + ssl.enable: true on sparkplug_b -> 400 BAD_REQUEST
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "sparkplug_b",
                 "name": "cx06-spb-conflict",
@@ -1306,7 +1306,7 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
     // 7. Missing file: secret ref -> 400 BAD_REQUEST
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "mqtt_bridge",
                 "name": "cx06-mb-bad-secret",
@@ -1319,10 +1319,10 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
     assert_eq!(status, 400, "missing file: secret ref must 400: {body}");
     assert_eq!(body["code"], "BAD_REQUEST");
 
-    // 8. POST /api/v5/actions for mqtt_bridge and sparkplug_b with mqtts:// connectors -> 201
+    // 8. POST /api/v1/actions for mqtt_bridge and sparkplug_b with mqtts:// connectors -> 201
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "type": "mqtt_bridge",
                 "name": "cx06-act-mb",
@@ -1339,7 +1339,7 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "type": "sparkplug_b",
                 "name": "cx06-act-spb",
@@ -1354,10 +1354,10 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
         "sparkplug_b action with mqtts connector must 201: {body}"
     );
 
-    // 9. POST /api/v5/sources for mqtt with mqtts:// connector -> 201
+    // 9. POST /api/v1/sources for mqtt with mqtts:// connector -> 201
     let (status, body) = server
         .post_auth(
-            "/api/v5/sources",
+            "/api/v1/sources",
             serde_json::json!({
                 "type": "mqtt",
                 "name": "cx06-src-tls",
@@ -1372,10 +1372,10 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
         "mqtt source with mqtts connector must 201: {body}"
     );
 
-    // 10. POST /api/v5/sources with half-configured mTLS -> 400 BAD_REQUEST
+    // 10. POST /api/v1/sources with half-configured mTLS -> 400 BAD_REQUEST
     let (status, body) = server
         .post_auth(
-            "/api/v5/sources",
+            "/api/v1/sources",
             serde_json::json!({
                 "type": "mqtt",
                 "name": "cx06-src-bad-mtls",

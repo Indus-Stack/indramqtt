@@ -1,4 +1,4 @@
-//! Tests for `/api/v5/schema_validations` HTTP API.
+//! Tests for `/api/v1/schema_validations` HTTP API.
 
 use std::sync::Arc;
 
@@ -40,7 +40,7 @@ async fn test_schema_validations_feature_enabled() {
     let (base, _state, token) = start_server().await;
     let client = reqwest::Client::new();
     let res = client
-        .get(format!("{base}/api/v5/features"))
+        .get(format!("{base}/api/v1/features"))
         .bearer_auth(&token)
         .send()
         .await
@@ -55,7 +55,7 @@ async fn test_schema_validations_feature_enabled() {
 async fn test_schema_validations_api_lifecycle() {
     let (base, _state, token) = start_server().await;
     let client = reqwest::Client::new();
-    let url = format!("{base}/api/v5/schema_validations");
+    let url = format!("{base}/api/v1/schema_validations");
 
     // Clear state
     broker_api::v5::schema_validation::SchemaValidationStore::global().clear();
