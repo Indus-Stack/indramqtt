@@ -33,6 +33,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY tests ./tests
+COPY docs/_inventory/openapi.json ./docs/_inventory/openapi.json
 
 # The image contains all connector kinds.
 RUN cargo build --release --locked -p broker-node --features full --bin indramqtt --bin indra
