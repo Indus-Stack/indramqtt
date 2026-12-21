@@ -11,7 +11,7 @@ async fn removed_s3_tables_kind_is_refused_everywhere_and_stores_nothing() {
         let id = format!("removed-{index}");
         let (status, body) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"id": id, "type": kind, "config": {}}),
                 &token,
             )
@@ -26,7 +26,7 @@ async fn removed_s3_tables_kind_is_refused_everywhere_and_stores_nothing() {
 
         let (status, body) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"id": id, "type": kind, "enable": true}),
                 &token,
             )
@@ -41,7 +41,7 @@ async fn removed_s3_tables_kind_is_refused_everywhere_and_stores_nothing() {
 
         let (status, body) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"id": id, "type": kind, "enable": true}),
                 &token,
             )
@@ -56,7 +56,7 @@ async fn removed_s3_tables_kind_is_refused_everywhere_and_stores_nothing() {
 
         let (status, body) = server
             .post_auth(
-                "/api/v5/connectors_probe",
+                "/api/v1/connectors_probe",
                 json!({"type": kind, "config": {}}),
                 &token,
             )
@@ -67,7 +67,7 @@ async fn removed_s3_tables_kind_is_refused_everywhere_and_stores_nothing() {
 
         let (status, body) = server
             .post_auth(
-                "/api/v5/actions_probe",
+                "/api/v1/actions_probe",
                 json!({"type": kind, "config": {}}),
                 &token,
             )
@@ -78,7 +78,7 @@ async fn removed_s3_tables_kind_is_refused_everywhere_and_stores_nothing() {
 
         let (status, body) = server
             .post_auth(
-                "/api/v5/sources_probe",
+                "/api/v1/sources_probe",
                 json!({"type": kind, "config": {}}),
                 &token,
             )
@@ -89,7 +89,7 @@ async fn removed_s3_tables_kind_is_refused_everywhere_and_stores_nothing() {
 
         let (status, body) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": id, "kind": kind, "config": {}}),
                 &token,
             )
@@ -98,13 +98,13 @@ async fn removed_s3_tables_kind_is_refused_everywhere_and_stores_nothing() {
         assert_eq!(body["error"], json!(message), "{kind} v1 connector create");
     }
 
-    let (status, connectors) = server.get_auth("/api/v5/connectors", &token).await;
+    let (status, connectors) = server.get_auth("/api/v1/connectors", &token).await;
     assert_eq!(status, 200);
     assert_eq!(connectors, json!([]));
-    let (status, actions) = server.get_auth("/api/v5/actions", &token).await;
+    let (status, actions) = server.get_auth("/api/v1/actions", &token).await;
     assert_eq!(status, 200);
     assert_eq!(actions, json!([]));
-    let (status, sources) = server.get_auth("/api/v5/sources", &token).await;
+    let (status, sources) = server.get_auth("/api/v1/sources", &token).await;
     assert_eq!(status, 200);
     assert_eq!(sources, json!([]));
     let (status, schema) = server.get_auth("/schemas/connectors", &token).await;
@@ -126,7 +126,7 @@ async fn removed_s3_tables_kind_is_refused_everywhere_and_stores_nothing() {
         status, 404,
         "direct request for a removed schema is unknown"
     );
-    let (status, action_types) = server.get_auth("/api/v5/action_types", &token).await;
+    let (status, action_types) = server.get_auth("/api/v1/action_types", &token).await;
     assert_eq!(status, 200);
     let action_types = action_types.as_array().expect("action type list");
     assert!(!action_types
@@ -135,7 +135,7 @@ async fn removed_s3_tables_kind_is_refused_everywhere_and_stores_nothing() {
     assert!(!action_types
         .iter()
         .any(|kind| kind.as_str() == Some("s3_tables")));
-    let (status, source_types) = server.get_auth("/api/v5/source_types", &token).await;
+    let (status, source_types) = server.get_auth("/api/v1/source_types", &token).await;
     assert_eq!(status, 200);
     let source_types = source_types.as_array().expect("source type list");
     assert!(!source_types
@@ -157,7 +157,7 @@ async fn removed_update_is_refused_and_keeps_the_old_connector_and_action() {
         let connector_id = format!("keep-conn-{index}");
         let (status, _) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"id": connector_id, "type": "console"}),
                 &token,
             )
@@ -165,7 +165,7 @@ async fn removed_update_is_refused_and_keeps_the_old_connector_and_action() {
         assert_eq!(status, 201, "{kind} connector seed");
         let (status, body) = server
             .put_auth(
-                &format!("/api/v5/connectors/{connector_id}"),
+                &format!("/api/v1/connectors/{connector_id}"),
                 json!({"id": connector_id, "type": kind}),
                 &token,
             )
@@ -178,7 +178,7 @@ async fn removed_update_is_refused_and_keeps_the_old_connector_and_action() {
         );
         assert_eq!(body["message"], json!(message), "{kind} connector update");
         let (status, stored) = server
-            .get_auth(&format!("/api/v5/connectors/{connector_id}"), &token)
+            .get_auth(&format!("/api/v1/connectors/{connector_id}"), &token)
             .await;
         assert_eq!(status, 200, "{kind} connector still readable");
         assert_eq!(
@@ -190,7 +190,7 @@ async fn removed_update_is_refused_and_keeps_the_old_connector_and_action() {
         let action_id = format!("keep-act-{index}");
         let (status, _) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"id": action_id, "type": "console"}),
                 &token,
             )
@@ -198,7 +198,7 @@ async fn removed_update_is_refused_and_keeps_the_old_connector_and_action() {
         assert_eq!(status, 201, "{kind} action seed");
         let (status, body) = server
             .put_auth(
-                &format!("/api/v5/actions/{action_id}"),
+                &format!("/api/v1/actions/{action_id}"),
                 json!({"id": action_id, "type": kind}),
                 &token,
             )
@@ -207,17 +207,17 @@ async fn removed_update_is_refused_and_keeps_the_old_connector_and_action() {
         assert_eq!(body["code"], json!("BAD_REQUEST"), "{kind} action update");
         assert_eq!(body["message"], json!(message), "{kind} action update");
         let (status, stored) = server
-            .get_auth(&format!("/api/v5/actions/{action_id}"), &token)
+            .get_auth(&format!("/api/v1/actions/{action_id}"), &token)
             .await;
         assert_eq!(status, 200, "{kind} action still readable");
         assert_eq!(stored["type"], json!("console"), "{kind} action unchanged");
 
         let (status, _) = server
-            .delete_auth(&format!("/api/v5/connectors/{connector_id}"), &token)
+            .delete_auth(&format!("/api/v1/connectors/{connector_id}"), &token)
             .await;
         assert_eq!(status, 204, "{kind} connector cleanup");
         let (status, _) = server
-            .delete_auth(&format!("/api/v5/actions/{action_id}"), &token)
+            .delete_auth(&format!("/api/v1/actions/{action_id}"), &token)
             .await;
         assert_eq!(status, 204, "{kind} action cleanup");
     }
@@ -313,13 +313,13 @@ async fn strict_registry_commit_refuses_removed_kind_through_reload() {
         .expect_err("commit must refuse removed action");
     assert!(err.to_string().contains("s3_tables"), "got: {err}");
     // Nothing is stored.
-    let (status, connectors) = server.get_auth("/api/v5/connectors", &token).await;
+    let (status, connectors) = server.get_auth("/api/v1/connectors", &token).await;
     assert_eq!(status, 200);
     assert_eq!(connectors, json!([]));
-    let (status, actions) = server.get_auth("/api/v5/actions", &token).await;
+    let (status, actions) = server.get_auth("/api/v1/actions", &token).await;
     assert_eq!(status, 200);
     assert_eq!(actions, json!([]));
-    let (status, sources) = server.get_auth("/api/v5/sources", &token).await;
+    let (status, sources) = server.get_auth("/api/v1/sources", &token).await;
     assert_eq!(status, 200);
     assert_eq!(sources, json!([]));
 }
@@ -334,7 +334,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
     // Create of a pending kind stores nothing.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"id": "pending-conn", "type": "rocketmq", "servers": "127.0.0.1:9876"}),
             &token,
         )
@@ -346,7 +346,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
     // Seed one record of each ready kind.
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"id": "pending-keep-conn", "type": "webhook",
                        "url": "http://1.2.3.4:9"}),
             &token,
@@ -355,7 +355,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"id": "pending-keep-action", "type": "console"}),
             &token,
         )
@@ -363,7 +363,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
     assert_eq!(status, 201);
     let (status, _) = server
             .post_auth(
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({"id": "pending-keep-source", "type": "mqtt", "connector": "mqtt:up", "parameters": {"topic": "in/pending-keep-source"}}),
                 &token,
             )
@@ -374,7 +374,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
     // old record.
     let (status, body) = server
         .put_auth(
-            "/api/v5/connectors/pending-keep-conn",
+            "/api/v1/connectors/pending-keep-conn",
             json!({"type": "rocketmq", "servers": "127.0.0.1:9876"}),
             &token,
         )
@@ -383,7 +383,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     assert_eq!(body["message"], json!(message));
     let (status, body) = server
-        .get_auth("/api/v5/connectors/pending-keep-conn", &token)
+        .get_auth("/api/v1/connectors/pending-keep-conn", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["type"], json!("webhook"));
@@ -391,7 +391,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
 
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/pending-keep-action",
+            "/api/v1/actions/pending-keep-action",
             json!({"type": "rocketmq"}),
             &token,
         )
@@ -400,14 +400,14 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     assert_eq!(body["message"], json!(message));
     let (status, body) = server
-        .get_auth("/api/v5/actions/pending-keep-action", &token)
+        .get_auth("/api/v1/actions/pending-keep-action", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["type"], json!("console"));
 
     let (status, body) = server
         .put_auth(
-            "/api/v5/sources/pending-keep-source",
+            "/api/v1/sources/pending-keep-source",
             json!({"type": "rocketmq"}),
             &token,
         )
@@ -416,15 +416,15 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     assert_eq!(body["message"], json!(message));
     let (status, body) = server
-        .get_auth("/api/v5/sources/pending-keep-source", &token)
+        .get_auth("/api/v1/sources/pending-keep-source", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["type"], json!("mqtt"));
 
     // Create of a pending action and source also stores nothing.
     for (path, id) in [
-        ("/api/v5/actions", "pending-action"),
-        ("/api/v5/sources", "pending-source"),
+        ("/api/v1/actions", "pending-action"),
+        ("/api/v1/sources", "pending-source"),
     ] {
         let (status, body) = server
             .post_auth(path, json!({"id": id, "type": "rocketmq"}), &token)
@@ -436,9 +436,9 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
 
     // Probes of the pending kind answer 400 TEST_FAILED before a dial.
     for path in [
-        "/api/v5/connectors_probe",
-        "/api/v5/actions_probe",
-        "/api/v5/sources_probe",
+        "/api/v1/connectors_probe",
+        "/api/v1/actions_probe",
+        "/api/v1/sources_probe",
     ] {
         let (status, body) = server
             .post_auth(path, json!({"type": "rocketmq"}), &token)
@@ -448,7 +448,7 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
         assert_eq!(body["message"], json!(message), "{path}");
     }
 
-    let (status, connectors) = server.get_auth("/api/v5/connectors", &token).await;
+    let (status, connectors) = server.get_auth("/api/v1/connectors", &token).await;
     assert_eq!(status, 200);
     for row in connectors.as_array().expect("connector list") {
         assert_ne!(
@@ -457,25 +457,25 @@ async fn pending_kind_is_refused_everywhere_and_updates_keep_old_records() {
             "pending connector not stored"
         );
     }
-    let (status, actions) = server.get_auth("/api/v5/actions", &token).await;
+    let (status, actions) = server.get_auth("/api/v1/actions", &token).await;
     assert_eq!(status, 200);
     for row in actions.as_array().expect("action list") {
         assert_ne!(row["type"], json!("rocketmq"), "pending action not stored");
     }
-    let (status, sources) = server.get_auth("/api/v5/sources", &token).await;
+    let (status, sources) = server.get_auth("/api/v1/sources", &token).await;
     assert_eq!(status, 200);
     for row in sources.as_array().expect("source list") {
         assert_ne!(row["type"], json!("rocketmq"), "pending source not stored");
     }
 
     let _ = server
-        .delete_auth("/api/v5/sources/pending-keep-source", &token)
+        .delete_auth("/api/v1/sources/pending-keep-source", &token)
         .await;
     let _ = server
-        .delete_auth("/api/v5/actions/pending-keep-action", &token)
+        .delete_auth("/api/v1/actions/pending-keep-action", &token)
         .await;
     let _ = server
-        .delete_auth("/api/v5/connectors/pending-keep-conn", &token)
+        .delete_auth("/api/v1/connectors/pending-keep-conn", &token)
         .await;
 }
 
@@ -487,7 +487,7 @@ async fn sb27_state_window_is_refused_at_create_through_the_api() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "sb27-state",
                 "name": "sb27-state",
@@ -515,7 +515,7 @@ async fn test_kind_is_available_only_when_the_test_switch_is_on() {
     broker_config::set_test_kinds_enabled(false);
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "test-kind-off", "type": "test"}),
             &token,
         )
@@ -526,14 +526,14 @@ async fn test_kind_is_available_only_when_the_test_switch_is_on() {
     broker_config::set_test_kinds_enabled(true);
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "test-kind-on", "type": "test"}),
             &token,
         )
         .await;
     assert_eq!(status, 201, "a test build admits the test kind: {body}");
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/test-kind-on", &token)
+        .delete_auth("/api/v1/connectors/test-kind-on", &token)
         .await;
     assert_eq!(status, 204);
     broker_config::set_test_kinds_enabled(false);
@@ -572,7 +572,7 @@ async fn schema_and_type_listings_hide_every_non_ready_kind() {
         );
     }
 
-    let (status, action_types) = server.get_auth("/api/v5/action_types", &token).await;
+    let (status, action_types) = server.get_auth("/api/v1/action_types", &token).await;
     assert_eq!(status, 200);
     let action_kinds: Vec<&str> = action_types
         .as_array()
@@ -591,7 +591,7 @@ async fn schema_and_type_listings_hide_every_non_ready_kind() {
         "action_types lists the documented ready kind pgsql: {action_kinds:?}"
     );
 
-    let (status, source_types) = server.get_auth("/api/v5/source_types", &token).await;
+    let (status, source_types) = server.get_auth("/api/v1/source_types", &token).await;
     assert_eq!(status, 200);
     let source_kinds: Vec<&str> = source_types
         .as_array()
@@ -744,7 +744,7 @@ connector_id = "legacy-good"
     let token = server.login_as_admin().await;
     let reason = "connector type s3_tables is not available in this broker";
 
-    let (status, connectors) = server.get_auth("/api/v5/connectors", &token).await;
+    let (status, connectors) = server.get_auth("/api/v1/connectors", &token).await;
     assert_eq!(status, 200);
     let s3 = connectors
         .as_array()
@@ -763,7 +763,7 @@ connector_id = "legacy-good"
         "working sibling connector stays listed"
     );
 
-    let (status, actions) = server.get_auth("/api/v5/actions", &token).await;
+    let (status, actions) = server.get_auth("/api/v1/actions", &token).await;
     assert_eq!(status, 200);
     let action = actions
         .as_array()
@@ -774,11 +774,11 @@ connector_id = "legacy-good"
     assert_eq!(action["status"], json!("disconnected"));
     assert_eq!(action["status_reason"], json!(reason));
 
-    let (status, rule) = server.get_auth("/api/v5/rules/legacy-rule", &token).await;
+    let (status, rule) = server.get_auth("/api/v1/rules/legacy-rule", &token).await;
     assert_eq!(status, 200);
     assert_eq!(rule["enable"], json!(true));
 
-    let (status, alarms) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, alarms) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     let names: Vec<&str> = alarms["data"]
         .as_array()
@@ -807,54 +807,54 @@ connector_id = "legacy-good"
         .await;
 
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/legacy-s3t/metrics", &token)
+        .get_auth("/api/v1/actions/legacy-s3t/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["total"], json!(1));
     assert_eq!(metrics["metrics"]["failed"], json!(1));
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/legacy-good/metrics", &token)
+        .get_auth("/api/v1/actions/legacy-good/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["total"], json!(1));
     assert_eq!(metrics["metrics"]["success"], json!(1));
     let (status, metrics) = server
-        .get_auth("/api/v5/rules/legacy-rule/metrics", &token)
+        .get_auth("/api/v1/rules/legacy-rule/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["actions.failed"], json!(1));
     assert_eq!(metrics["metrics"]["actions.success"], json!(1));
 
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/legacy-s3t", &token)
+        .delete_auth("/api/v1/connectors/legacy-s3t", &token)
         .await;
     assert_eq!(status, 400, "connector is still referenced by the rule");
     let (status, _) = server
-        .delete_auth("/api/v5/actions/legacy-s3t", &token)
+        .delete_auth("/api/v1/actions/legacy-s3t", &token)
         .await;
     assert_eq!(status, 400, "action is still referenced by the rule");
     let (status, _) = server
-        .delete_auth("/api/v5/rules/legacy-rule", &token)
+        .delete_auth("/api/v1/rules/legacy-rule", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/legacy-s3t", &token)
+        .delete_auth("/api/v1/actions/legacy-s3t", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/legacy-s3t", &token)
+        .delete_auth("/api/v1/connectors/legacy-s3t", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/legacy-good", &token)
+        .delete_auth("/api/v1/actions/legacy-good", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/legacy-good", &token)
+        .delete_auth("/api/v1/connectors/legacy-good", &token)
         .await;
     assert_eq!(status, 204);
 
-    let (status, alarms) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, alarms) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     let names: Vec<&str> = alarms["data"]
         .as_array()
@@ -933,7 +933,7 @@ connector_id = "pending-good"
     let token = server.login_as_admin().await;
     let reason = "connector type oci_streaming is not available in this broker";
 
-    let (status, connectors) = server.get_auth("/api/v5/connectors", &token).await;
+    let (status, connectors) = server.get_auth("/api/v1/connectors", &token).await;
     assert_eq!(status, 200);
     let pending_connector = connectors
         .as_array()
@@ -952,7 +952,7 @@ connector_id = "pending-good"
         "working sibling connector stays listed"
     );
 
-    let (status, actions) = server.get_auth("/api/v5/actions", &token).await;
+    let (status, actions) = server.get_auth("/api/v1/actions", &token).await;
     assert_eq!(status, 200);
     let pending_action = actions
         .as_array()
@@ -963,11 +963,11 @@ connector_id = "pending-good"
     assert_eq!(pending_action["status"], json!("disconnected"));
     assert_eq!(pending_action["status_reason"], json!(reason));
 
-    let (status, rule) = server.get_auth("/api/v5/rules/pending-rule", &token).await;
+    let (status, rule) = server.get_auth("/api/v1/rules/pending-rule", &token).await;
     assert_eq!(status, 200);
     assert_eq!(rule["enable"], json!(true));
 
-    let (status, alarms) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, alarms) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     let names: Vec<&str> = alarms["data"]
         .as_array()
@@ -987,7 +987,7 @@ connector_id = "pending-good"
     // The management publish entry drives the stored rule.
     let (status, _) = server
         .post_auth(
-            "/api/v5/publish",
+            "/api/v1/publish",
             json!({"topic": "pending/device", "payload": "{\"v\":1}", "qos": 1}),
             &token,
         )
@@ -995,19 +995,19 @@ connector_id = "pending-good"
     assert_eq!(status, 202, "no subscriber: accepted for the rule path");
 
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/pending-oci/metrics", &token)
+        .get_auth("/api/v1/actions/pending-oci/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["total"], json!(1));
     assert_eq!(metrics["metrics"]["failed"], json!(1));
     let (status, metrics) = server
-        .get_auth("/api/v5/actions/pending-good/metrics", &token)
+        .get_auth("/api/v1/actions/pending-good/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["total"], json!(1));
     assert_eq!(metrics["metrics"]["success"], json!(1));
     let (status, metrics) = server
-        .get_auth("/api/v5/rules/pending-rule/metrics", &token)
+        .get_auth("/api/v1/rules/pending-rule/metrics", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(metrics["metrics"]["actions.failed"], json!(1));
@@ -1026,7 +1026,7 @@ async fn mn24_v1_aliases_and_accepted_family_tickets_through_api() {
         let id = format!("mn24-db-{index}");
         let (status, body) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"id": id, "type": alias, "config": {}}),
                 &token,
             )
@@ -1037,7 +1037,7 @@ async fn mn24_v1_aliases_and_accepted_family_tickets_through_api() {
 
         let (status, body) = server
             .post_auth(
-                "/api/v5/connectors_probe",
+                "/api/v1/connectors_probe",
                 json!({"type": alias, "config": {}}),
                 &token,
             )
@@ -1051,7 +1051,7 @@ async fn mn24_v1_aliases_and_accepted_family_tickets_through_api() {
         );
     }
 
-    let (status, connectors) = server.get_auth("/api/v5/connectors", &token).await;
+    let (status, connectors) = server.get_auth("/api/v1/connectors", &token).await;
     assert_eq!(status, 200);
     assert_eq!(connectors.as_array().expect("connector list").len(), 0);
 
@@ -1064,7 +1064,7 @@ async fn mn24_v1_aliases_and_accepted_family_tickets_through_api() {
     ] {
         let (status, body) = server
             .post_auth(
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 json!({"id": format!("v1-{alias}"), "kind": alias, "config": {}}),
                 &token,
             )
@@ -1102,7 +1102,7 @@ async fn cx01_snowflake_aggregated_refused() {
     let token = server.login_as_admin().await;
     let (s1, b1) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"id": "sf-agg", "type": "snowflake_aggregated", "config": {}}),
             &token,
         )
@@ -1110,7 +1110,7 @@ async fn cx01_snowflake_aggregated_refused() {
     assert_eq!(s1, 400, "v5 connector: {b1}");
     let (s2, b2) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "sf-agg-act", "type": "snowflake_aggregated", "connector": "sf-agg"}),
             &token,
         )

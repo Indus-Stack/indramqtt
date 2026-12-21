@@ -38,7 +38,7 @@ flowchart TD
 
 > **Note:** JWT checks see only JWT-shaped passwords. Three base64url parts with dots between them enter JWT checks. Other passwords keep the existing credential paths.
 
-> **Note:** Dashboard operators log in with SCRAM through `POST /api/v5/login/challenge` and `POST /api/v5/login/verify`. MQTT clients cannot use SCRAM. See [Management users](./management-access.md).
+> **Note:** Dashboard operators log in with SCRAM through `POST /api/v1/login/challenge` and `POST /api/v1/login/verify`. MQTT clients cannot use SCRAM. See [Management users](./management-access.md).
 
 ## Minimal example
 
@@ -112,7 +112,7 @@ List the authenticator chain through the management API.
 
 ```sh no-test
 # Needs a running broker with an operator key. The docs test never starts one.
-curl -sf http://127.0.0.1:18083/api/v5/authentication -H "Authorization: Bearer $INDRA_API_KEY"
+curl -sf http://127.0.0.1:18083/api/v1/authentication -H "Authorization: Bearer $INDRA_API_KEY"
 ```
 
 ## Limits

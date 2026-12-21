@@ -35,7 +35,7 @@ async fn ro01_greptimedb_defaults_server() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "ro01-greptime-conn",
             "type": "greptimedb",
@@ -48,7 +48,7 @@ async fn ro01_greptimedb_defaults_server() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/connectors/ro01-greptime-conn",
+        "/api/v1/connectors/ro01-greptime-conn",
         serde_json::Value::Null,
     )
     .await;
@@ -56,7 +56,7 @@ async fn ro01_greptimedb_defaults_server() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-greptime-action",
             "type": "greptimedb",
@@ -69,7 +69,7 @@ async fn ro01_greptimedb_defaults_server() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-greptime-rule",
             "sql": "SELECT * FROM \"ro01/greptime\"",
@@ -96,7 +96,7 @@ async fn ro01_greptimedb_defaults_server() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/ro01-greptime-rule",
+        "/api/v1/rules/ro01-greptime-rule",
         serde_json::Value::Null,
     )
     .await;
@@ -104,7 +104,7 @@ async fn ro01_greptimedb_defaults_server() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/ro01-greptime-action",
+        "/api/v1/actions/ro01-greptime-action",
         serde_json::Value::Null,
     )
     .await;
@@ -112,7 +112,7 @@ async fn ro01_greptimedb_defaults_server() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/connectors/ro01-greptime-conn",
+        "/api/v1/connectors/ro01-greptime-conn",
         serde_json::Value::Null,
     )
     .await;
@@ -130,7 +130,7 @@ async fn mn05_greptimedb_bare_host_gains_8086() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mn05-greptime-bare-conn",
             "type": "greptimedb",
@@ -144,7 +144,7 @@ async fn mn05_greptimedb_bare_host_gains_8086() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mn05-greptime-bare-action",
             "type": "greptimedb",
@@ -157,7 +157,7 @@ async fn mn05_greptimedb_bare_host_gains_8086() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mn05-greptime-bare-rule",
             "sql": "SELECT * FROM \"mn05/greptime-bare\"",
@@ -184,7 +184,7 @@ async fn mn05_greptimedb_bare_host_gains_8086() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/mn05-greptime-bare-rule",
+        "/api/v1/rules/mn05-greptime-bare-rule",
         serde_json::Value::Null,
     )
     .await;
@@ -192,7 +192,7 @@ async fn mn05_greptimedb_bare_host_gains_8086() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/mn05-greptime-bare-action",
+        "/api/v1/actions/mn05-greptime-bare-action",
         serde_json::Value::Null,
     )
     .await;
@@ -200,7 +200,7 @@ async fn mn05_greptimedb_bare_host_gains_8086() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/connectors/mn05-greptime-bare-conn",
+        "/api/v1/connectors/mn05-greptime-bare-conn",
         serde_json::Value::Null,
     )
     .await;
@@ -222,7 +222,7 @@ async fn ro01_datalayers_defaults_server() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "ro01-datalayers-conn",
             "type": "datalayers",
@@ -235,7 +235,7 @@ async fn ro01_datalayers_defaults_server() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/connectors/ro01-datalayers-conn",
+        "/api/v1/connectors/ro01-datalayers-conn",
         serde_json::Value::Null,
     )
     .await;
@@ -243,7 +243,7 @@ async fn ro01_datalayers_defaults_server() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "ro01-datalayers-action",
             "type": "datalayers",
@@ -256,7 +256,7 @@ async fn ro01_datalayers_defaults_server() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "ro01-datalayers-rule",
             "sql": "SELECT * FROM \"ro01/datalayers\"",
@@ -283,7 +283,7 @@ async fn ro01_datalayers_defaults_server() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/rules/ro01-datalayers-rule",
+        "/api/v1/rules/ro01-datalayers-rule",
         serde_json::Value::Null,
     )
     .await;
@@ -291,7 +291,7 @@ async fn ro01_datalayers_defaults_server() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/actions/ro01-datalayers-action",
+        "/api/v1/actions/ro01-datalayers-action",
         serde_json::Value::Null,
     )
     .await;
@@ -299,7 +299,7 @@ async fn ro01_datalayers_defaults_server() {
     let (status, _) = mv00_api(
         &kernel,
         reqwest::Method::DELETE,
-        "/api/v5/connectors/ro01-datalayers-conn",
+        "/api/v1/connectors/ro01-datalayers-conn",
         serde_json::Value::Null,
     )
     .await;

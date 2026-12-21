@@ -1,5 +1,5 @@
 {
-  "action": "Start the broker with a custom bucket list and read `GET /api/v5/prometheus`.",
+  "action": "Start the broker with a custom bucket list and read `GET /api/v1/prometheus`.",
   "config": "[prometheus]\nlatency_buckets = \"5ms, 50ms\"\n",
   "item": "prometheus.latency_buckets",
   "kind": "setting",

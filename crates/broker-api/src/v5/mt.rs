@@ -850,7 +850,7 @@ pub async fn list_ns(State(state): State<ApiState>, Query(query): Query<NsListQu
     let mut headers = HeaderMap::new();
     if has_next {
         if let Some(last) = items.last() {
-            next_link("/api/v5/mt/ns_list", "last_ns", last, limit, &mut headers);
+            next_link("/api/v1/mt/ns_list", "last_ns", last, limit, &mut headers);
         }
     }
     (StatusCode::OK, headers, Json(items)).into_response()
@@ -879,7 +879,7 @@ pub async fn list_managed_ns(
     if has_next {
         if let Some(last) = items.last() {
             next_link(
-                "/api/v5/mt/managed_ns_list",
+                "/api/v1/mt/managed_ns_list",
                 "last_ns",
                 last,
                 limit,
@@ -924,7 +924,7 @@ pub async fn list_ns_details(
             if let Some(name) = last.get("name").and_then(|v| v.as_str()) {
                 let owned = name.to_string();
                 next_link(
-                    "/api/v5/mt/ns_list_details",
+                    "/api/v1/mt/ns_list_details",
                     "last_ns",
                     &owned,
                     limit,
@@ -974,7 +974,7 @@ pub async fn list_managed_ns_details(
             if let Some(name) = last.get("name").and_then(|v| v.as_str()) {
                 let owned = name.to_string();
                 next_link(
-                    "/api/v5/mt/managed_ns_list_details",
+                    "/api/v1/mt/managed_ns_list_details",
                     "last_ns",
                     &owned,
                     limit,
@@ -1031,7 +1031,7 @@ pub async fn ns_client_list(
     let mut headers = HeaderMap::new();
     if has_next {
         if let Some(last) = items.last() {
-            let base = format!("/api/v5/mt/ns/{ns}/client_list");
+            let base = format!("/api/v1/mt/ns/{ns}/client_list");
             next_link(&base, "last_clientid", last, limit, &mut headers);
         }
     }
@@ -1592,7 +1592,7 @@ mod mt_tests {
         let viewer = viewer_token(&state.inner);
         // No token fails.
         let (status, body) = server
-            .send("GET", "/api/v5/mt/managed_ns_list", None, None)
+            .send("GET", "/api/v1/mt/managed_ns_list", None, None)
             .await;
         assert_eq!(status, 401);
         assert_eq!(body["code"], serde_json::json!("UNAUTHORIZED"));
@@ -1601,7 +1601,7 @@ mod mt_tests {
             let (status, _) = server
                 .send(
                     "POST",
-                    &format!("/api/v5/mt/ns/{ns}"),
+                    &format!("/api/v1/mt/ns/{ns}"),
                     Some(serde_json::json!({})),
                     Some(&admin),
                 )
@@ -1612,7 +1612,7 @@ mod mt_tests {
         let (status, body) = server
             .send(
                 "POST",
-                "/api/v5/mt/ns/tm02-alpha",
+                "/api/v1/mt/ns/tm02-alpha",
                 Some(serde_json::json!({})),
                 Some(&admin),
             )
@@ -1621,7 +1621,7 @@ mod mt_tests {
         assert_eq!(body["code"], serde_json::json!("CONFLICT"));
         // List shows both.
         let (status, body) = server
-            .send("GET", "/api/v5/mt/managed_ns_list", None, Some(&admin))
+            .send("GET", "/api/v1/mt/managed_ns_list", None, Some(&admin))
             .await;
         assert_eq!(status, 200);
         assert!(body
@@ -1634,7 +1634,7 @@ mod mt_tests {
             .contains(&serde_json::json!("tm02-beta")));
         // The full list carries the default tenant too.
         let (status, body) = server
-            .send("GET", "/api/v5/mt/ns_list", None, Some(&admin))
+            .send("GET", "/api/v1/mt/ns_list", None, Some(&admin))
             .await;
         assert_eq!(status, 200);
         assert!(body
@@ -1646,7 +1646,7 @@ mod mt_tests {
             let (status, _) = server
                 .send(
                     "GET",
-                    &format!("/api/v5/mt/ns/{ns}/config"),
+                    &format!("/api/v1/mt/ns/{ns}/config"),
                     None,
                     Some(&admin),
                 )
@@ -1655,19 +1655,19 @@ mod mt_tests {
         }
         // An unknown tenant misses with the documented shape.
         let (status, body) = server
-            .send("GET", "/api/v5/mt/ns/tm02-ghost/config", None, Some(&admin))
+            .send("GET", "/api/v1/mt/ns/tm02-ghost/config", None, Some(&admin))
             .await;
         assert_eq!(status, 404);
         assert_eq!(body["code"], serde_json::json!("NOT_FOUND"));
         // A viewer reads but cannot write.
         let (status, _) = server
-            .send("GET", "/api/v5/mt/managed_ns_list", None, Some(&viewer))
+            .send("GET", "/api/v1/mt/managed_ns_list", None, Some(&viewer))
             .await;
         assert_eq!(status, 200);
         let (status, body) = server
             .send(
                 "POST",
-                "/api/v5/mt/ns/tm02-viewer-try",
+                "/api/v1/mt/ns/tm02-viewer-try",
                 Some(serde_json::json!({})),
                 Some(&viewer),
             )
@@ -1676,11 +1676,11 @@ mod mt_tests {
         assert_eq!(body["code"], serde_json::json!("FORBIDDEN"));
         // Delete removes one and keeps the other.
         let (status, _) = server
-            .send("DELETE", "/api/v5/mt/ns/tm02-alpha", None, Some(&admin))
+            .send("DELETE", "/api/v1/mt/ns/tm02-alpha", None, Some(&admin))
             .await;
         assert_eq!(status, 204);
         let (status, body) = server
-            .send("GET", "/api/v5/mt/managed_ns_list", None, Some(&admin))
+            .send("GET", "/api/v1/mt/managed_ns_list", None, Some(&admin))
             .await;
         assert_eq!(status, 200);
         let items = body.as_array().expect("list is an array");
@@ -1688,7 +1688,7 @@ mod mt_tests {
         assert!(items.contains(&serde_json::json!("tm02-beta")));
         // The deleted tenant misses now.
         let (status, body) = server
-            .send("GET", "/api/v5/mt/ns/tm02-alpha/config", None, Some(&admin))
+            .send("GET", "/api/v1/mt/ns/tm02-alpha/config", None, Some(&admin))
             .await;
         assert_eq!(status, 404);
         assert_eq!(body["code"], serde_json::json!("NOT_FOUND"));
@@ -1704,7 +1704,7 @@ mod mt_tests {
             let (status, _) = server
                 .send(
                     "POST",
-                    &format!("/api/v5/mt/ns/{ns}"),
+                    &format!("/api/v1/mt/ns/{ns}"),
                     Some(serde_json::json!({})),
                     Some(&admin),
                 )
@@ -1793,7 +1793,7 @@ mod mt_tests {
             let (status, _) = server
                 .send(
                     "POST",
-                    &format!("/api/v5/mt/ns/{ns}"),
+                    &format!("/api/v1/mt/ns/{ns}"),
                     Some(serde_json::json!({})),
                     Some(&admin),
                 )
@@ -1814,7 +1814,7 @@ mod mt_tests {
             let (status, body) = server
                 .send(
                     "GET",
-                    &format!("/api/v5/mt/ns/{ns}/client_count"),
+                    &format!("/api/v1/mt/ns/{ns}/client_count"),
                     None,
                     Some(&admin),
                 )
@@ -1826,7 +1826,7 @@ mod mt_tests {
         let (status, body) = server
             .send(
                 "GET",
-                "/api/v5/mt/ns/tm02-iso-a/client_list?limit=100",
+                "/api/v1/mt/ns/tm02-iso-a/client_list?limit=100",
                 None,
                 Some(&admin),
             )
@@ -1866,7 +1866,7 @@ mod mt_tests {
         let (status, body) = server
             .send(
                 "GET",
-                "/api/v5/mt/ns/tm02-iso-a/metrics",
+                "/api/v1/mt/ns/tm02-iso-a/metrics",
                 None,
                 Some(&admin),
             )
@@ -1888,7 +1888,7 @@ mod mt_tests {
         let (status, body) = server
             .send(
                 "PUT",
-                "/api/v5/mt/ns/tm02-iso-a/config",
+                "/api/v1/mt/ns/tm02-iso-a/config",
                 Some(config.clone()),
                 Some(&admin),
             )
@@ -1899,7 +1899,7 @@ mod mt_tests {
         let (status, body) = server
             .send(
                 "POST",
-                "/api/v5/mt/bulk_export_ns_configs",
+                "/api/v1/mt/bulk_export_ns_configs",
                 Some(serde_json::json!({"namespaces": ["tm02-iso-a"]})),
                 Some(&admin),
             )
@@ -1910,7 +1910,7 @@ mod mt_tests {
         let (status, _) = server
             .send(
                 "POST",
-                "/api/v5/mt/bulk_import_configs",
+                "/api/v1/mt/bulk_import_configs",
                 Some(serde_json::json!([
                     {"ns": "tm02-iso-c", "config": {"limits": {"max_sessions": 3}}}
                 ])),
@@ -1921,7 +1921,7 @@ mod mt_tests {
         let (status, body) = server
             .send(
                 "GET",
-                "/api/v5/mt/managed_ns_list_details?limit=100",
+                "/api/v1/mt/managed_ns_list_details?limit=100",
                 None,
                 Some(&admin),
             )
@@ -1936,7 +1936,7 @@ mod mt_tests {
         let (status, _) = server
             .send(
                 "POST",
-                "/api/v5/mt/ns/tm02-iso-a/kick_all_clients",
+                "/api/v1/mt/ns/tm02-iso-a/kick_all_clients",
                 Some(serde_json::json!({})),
                 Some(&admin),
             )
@@ -1945,7 +1945,7 @@ mod mt_tests {
         let (status, body) = server
             .send(
                 "GET",
-                "/api/v5/mt/ns/tm02-iso-a/client_count",
+                "/api/v1/mt/ns/tm02-iso-a/client_count",
                 None,
                 Some(&admin),
             )
@@ -1955,7 +1955,7 @@ mod mt_tests {
         let (status, body) = server
             .send(
                 "GET",
-                "/api/v5/mt/ns/tm02-iso-b/client_count",
+                "/api/v1/mt/ns/tm02-iso-b/client_count",
                 None,
                 Some(&admin),
             )
@@ -1966,14 +1966,14 @@ mod mt_tests {
         let (status, _) = server
             .send(
                 "DELETE",
-                "/api/v5/mt/bulk_delete_ns",
+                "/api/v1/mt/bulk_delete_ns",
                 Some(serde_json::json!({"nss": ["tm02-iso-c"]})),
                 Some(&admin),
             )
             .await;
         assert_eq!(status, 204);
         let (status, body) = server
-            .send("GET", "/api/v5/mt/ns/tm02-iso-c/config", None, Some(&admin))
+            .send("GET", "/api/v1/mt/ns/tm02-iso-c/config", None, Some(&admin))
             .await;
         assert_eq!(status, 404);
         assert_eq!(body["code"], serde_json::json!("NOT_FOUND"));
@@ -2067,7 +2067,7 @@ mod mt_tests {
         let (status, _) = server
             .send(
                 "POST",
-                "/api/v5/mt/ns/t-purge",
+                "/api/v1/mt/ns/t-purge",
                 Some(serde_json::json!({})),
                 Some(&admin),
             )
@@ -2076,7 +2076,7 @@ mod mt_tests {
         let (status, _) = server
             .send(
                 "PUT",
-                "/api/v5/mt/ns/t-purge/config",
+                "/api/v1/mt/ns/t-purge/config",
                 Some(serde_json::json!({ "limits": { "max_retained": 5 } })),
                 Some(&admin),
             )
@@ -2097,7 +2097,7 @@ mod mt_tests {
             .expect("retained stores");
         assert_eq!(state.inner.retained.retained_cap_for_tenant("t-purge"), 5);
         let (status, _) = server
-            .send("DELETE", "/api/v5/mt/ns/t-purge", None, Some(&admin))
+            .send("DELETE", "/api/v1/mt/ns/t-purge", None, Some(&admin))
             .await;
         assert_eq!(status, 204);
         assert!(state
@@ -2114,7 +2114,7 @@ mod mt_tests {
         let (status, _) = server
             .send(
                 "POST",
-                "/api/v5/mt/ns/t-purge",
+                "/api/v1/mt/ns/t-purge",
                 Some(serde_json::json!({})),
                 Some(&admin),
             )
@@ -2142,7 +2142,7 @@ mod mt_tests {
         let (status, _) = server
             .send(
                 "POST",
-                "/api/v5/mt/ns/t-ext",
+                "/api/v1/mt/ns/t-ext",
                 Some(serde_json::json!({})),
                 Some(&admin),
             )
@@ -2152,7 +2152,7 @@ mod mt_tests {
             let (status, body) = server
                 .send(
                     "PUT",
-                    "/api/v5/mt/ns/t-ext/config",
+                    "/api/v1/mt/ns/t-ext/config",
                     Some(serde_json::json!({ key: { "url": "http://127.0.0.1:9" } })),
                     Some(&admin),
                 )
@@ -2161,7 +2161,7 @@ mod mt_tests {
             assert_eq!(body["code"], serde_json::json!("BAD_REQUEST"));
         }
         let (status, stored) = server
-            .send("GET", "/api/v5/mt/ns/t-ext/config", None, Some(&admin))
+            .send("GET", "/api/v1/mt/ns/t-ext/config", None, Some(&admin))
             .await;
         assert_eq!(status, 200);
         assert_eq!(
@@ -2182,7 +2182,7 @@ mod mt_tests {
         let (status, _) = server
             .send(
                 "POST",
-                "/api/v5/mt/ns/t-bulk-ok",
+                "/api/v1/mt/ns/t-bulk-ok",
                 Some(serde_json::json!({})),
                 Some(&admin),
             )
@@ -2193,7 +2193,7 @@ mod mt_tests {
         let (status, body) = server
             .send(
                 "POST",
-                "/api/v5/mt/bulk_import_configs",
+                "/api/v1/mt/bulk_import_configs",
                 Some(serde_json::json!([
                     {"ns": "t-bulk-ok", "config": {"ldap": {"url": "http://127.0.0.1:9"}}},
                     {"ns": "t-bulk-new", "config": {"session": {"max_sessions": 3}}}
@@ -2204,12 +2204,12 @@ mod mt_tests {
         assert_eq!(status, 400, "bulk with an external key is refused");
         assert_eq!(body["code"], serde_json::json!("BAD_REQUEST"));
         let (status, stored) = server
-            .send("GET", "/api/v5/mt/ns/t-bulk-ok/config", None, Some(&admin))
+            .send("GET", "/api/v1/mt/ns/t-bulk-ok/config", None, Some(&admin))
             .await;
         assert_eq!(status, 200);
         assert_eq!(stored, serde_json::json!({}), "refused bulk stores nothing");
         let (status, _) = server
-            .send("GET", "/api/v5/mt/ns/t-bulk-new/config", None, Some(&admin))
+            .send("GET", "/api/v1/mt/ns/t-bulk-new/config", None, Some(&admin))
             .await;
         assert_eq!(status, 404, "innocent bulk entries stay out too");
         // The map import refuses the same keys, also on a dry run.
@@ -2217,7 +2217,7 @@ mod mt_tests {
             let (status, body) = server
                 .send(
                     "POST",
-                    "/api/v5/mt/bulk_import_ns_configs",
+                    "/api/v1/mt/bulk_import_ns_configs",
                     Some(serde_json::json!({
                         "configs": {
                             "t-bulk-ok": {"webhook": {"url": "http://127.0.0.1:9"}},
@@ -2234,7 +2234,7 @@ mod mt_tests {
         let (status, _) = server
             .send(
                 "GET",
-                "/api/v5/mt/ns/t-bulk-map-new/config",
+                "/api/v1/mt/ns/t-bulk-map-new/config",
                 None,
                 Some(&admin),
             )
@@ -2258,7 +2258,7 @@ mod mt_tests {
         let (status, _) = server
             .send(
                 "POST",
-                "/api/v5/mt/ns/t-keep",
+                "/api/v1/mt/ns/t-keep",
                 Some(serde_json::json!({})),
                 Some(&admin),
             )
@@ -2268,7 +2268,7 @@ mod mt_tests {
         let (status, _) = server
             .send(
                 "POST",
-                "/api/v5/mt/bulk_import_configs",
+                "/api/v1/mt/bulk_import_configs",
                 Some(serde_json::json!([
                     {"ns": "t-keep", "config": {"ldap": {"url": "http://127.0.0.1:9"}}}
                 ])),
@@ -2279,7 +2279,7 @@ mod mt_tests {
         let (status, _) = server
             .send(
                 "POST",
-                "/api/v5/mt/bulk_import_ns_configs",
+                "/api/v1/mt/bulk_import_ns_configs",
                 Some(serde_json::json!({
                     "configs": {"t-keep": {"jwks": {"url": "http://127.0.0.1:9"}}},
                     "dry_run": false
@@ -2290,7 +2290,7 @@ mod mt_tests {
         assert_eq!(status, 400);
         // The stored config is unchanged before the restart.
         let (status, stored) = server
-            .send("GET", "/api/v5/mt/ns/t-keep/config", None, Some(&admin))
+            .send("GET", "/api/v1/mt/ns/t-keep/config", None, Some(&admin))
             .await;
         assert_eq!(status, 200);
         assert_eq!(stored, serde_json::json!({}));
@@ -2304,7 +2304,7 @@ mod mt_tests {
         let (server, live) = TestServer::start_with_state(state).await;
         let admin = admin_token(&live.inner);
         let (status, stored) = server
-            .send("GET", "/api/v5/mt/ns/t-keep/config", None, Some(&admin))
+            .send("GET", "/api/v1/mt/ns/t-keep/config", None, Some(&admin))
             .await;
         assert_eq!(status, 200);
         assert_eq!(

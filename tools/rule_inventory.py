@@ -194,11 +194,11 @@ def extract_actions(lib_text: str, functions_text: str) -> list[dict]:
         elif variant == "Log":
             actions.append({"name": "log", "variant": variant, "api_surface": "/api/v1/rules", "note": "Structured log line action"})
         elif variant == "ForwardConnector":
-            actions.append({"name": "forward_connector", "variant": variant, "api_surface": "/api/v1/rules,/api/v5/rules", "note": "Forward to stored action or connector"})
+            actions.append({"name": "forward_connector", "variant": variant, "api_surface": "/api/v1/rules,/api/v1/rules", "note": "Forward to stored action or connector"})
         elif variant == "RepublishFn":
-            actions.append({"name": "republish", "variant": variant, "api_surface": "/api/v5/rules", "note": "Built-in republish function action"})
+            actions.append({"name": "republish", "variant": variant, "api_surface": "/api/v1/rules", "note": "Built-in republish function action"})
         elif variant == "Console":
-            actions.append({"name": "console", "variant": variant, "api_surface": "/api/v5/rules", "note": "Built-in console function action"})
+            actions.append({"name": "console", "variant": variant, "api_surface": "/api/v1/rules", "note": "Built-in console function action"})
         else:
             actions.append({"name": variant.lower(), "variant": variant, "api_surface": "unknown", "note": ""})
     # Verify functions.rs matches console & republish

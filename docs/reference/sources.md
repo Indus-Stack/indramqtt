@@ -27,7 +27,7 @@ update or a delete starts another one.
 
 ## Supported source kinds
 
-`GET /api/v5/source_types` lists the source kinds with a working ingress.
+`GET /api/v1/source_types` lists the source kinds with a working ingress.
 
 | kind | ingress | reference path |
 | --- | --- | --- |
@@ -127,7 +127,7 @@ base = f"http://127.0.0.1:{os.environ['API_PORT']}"
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"{base}/api/v5/rule_engine",
+        f"{base}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -145,17 +145,17 @@ def call(method, path, body=None):
         return response.status, (json.loads(raw) if raw else None)
 
 try:
-    status, connector = call("POST", "/api/v5/connectors", {
+    status, connector = call("POST", "/api/v1/connectors", {
         "name": "remote-mqtt", "type": "mqtt",
         "server": f"127.0.0.1:{srv_port}"})
     assert status == 201, (status, connector)
-    status, source = call("POST", "/api/v5/sources", {
+    status, source = call("POST", "/api/v1/sources", {
         "name": "remote-topic", "type": "mqtt", "connector": "remote-mqtt",
         "parameters": {"topic": "factory/+/state", "qos": 1}})
     assert status == 201, (status, source)
     deadline = time.time() + 20
     while time.time() < deadline:
-        status, source = call("GET", "/api/v5/sources/remote-topic")
+        status, source = call("GET", "/api/v1/sources/remote-topic")
         assert status == 200, (status, source)
         if source["status"] == "connected":
             break
@@ -177,14 +177,14 @@ A disconnected source also carries `status_reason`, for example
 
 ## Lifecycle
 
-- `PUT /api/v5/sources/{id}` replaces the source. The old consumer stops
+- `PUT /api/v1/sources/{id}` replaces the source. The old consumer stops
   before the new one starts, so one remote message has one local delivery.
-- `DELETE /api/v5/sources/{id}` stops the consumer and removes the record.
-- `PUT /api/v5/sources/{id}/enable/{enable}` and
-  `POST /api/v5/sources/{id}/{operation}` (`start`, `stop`) gate ingress.
+- `DELETE /api/v1/sources/{id}` stops the consumer and removes the record.
+- `PUT /api/v1/sources/{id}/enable/{enable}` and
+  `POST /api/v1/sources/{id}/{operation}` (`start`, `stop`) gate ingress.
 - A broker restart keeps the stored source and connector. The runtime starts
   the consumer again and reports the real state.
-- `POST /api/v5/sources_probe` validates the body and dials a supplied
+- `POST /api/v1/sources_probe` validates the body and dials a supplied
   `server` target. It refuses a kind without a runtime.
 
 ## Limits

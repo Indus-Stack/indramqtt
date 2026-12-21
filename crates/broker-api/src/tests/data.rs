@@ -11,7 +11,7 @@ async fn data_export_round_trip_serves_live_tables() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/banned",
+            "/api/v1/banned",
             json!({"as": "clientid", "who": "w5-26-live", "reason": "export check"}),
             &token,
         )
@@ -28,7 +28,7 @@ async fn data_export_round_trip_serves_live_tables() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/export",
+            "/api/v1/data/export",
             json!({"root_keys": ["rules"], "table_sets": ["banned", "builtin_authn"]}),
             &token,
         )
@@ -228,7 +228,7 @@ async fn tm01_two_tenants_persist_across_reload_restart_and_export() {
     // The export file carries both tenants without secrets.
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/export",
+            "/api/v1/data/export",
             json!({"root_keys": ["mqtt_users"], "table_sets": ["builtin_authn", "builtin_authz"]}),
             &token,
         )
@@ -288,7 +288,7 @@ async fn data_export_rejects_unknown_and_malformed() {
         json!("malformed"),
         json!([123]),
     ] {
-        let (status, body) = server.post_auth("/api/v5/data/export", bad, &token).await;
+        let (status, body) = server.post_auth("/api/v1/data/export", bad, &token).await;
         assert_eq!(status, 400);
         assert_eq!(body["code"], json!("BAD_REQUEST"));
         assert!(body["message"].is_string());
@@ -298,7 +298,7 @@ async fn data_export_rejects_unknown_and_malformed() {
     // Broken JSON bytes are client errors with the same shape.
     // Send the body as an argument so braces need no escape.
     let raw = format!(
-            "POST /api/v5/data/export HTTP/1.0\r\nHost: test\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 7\r\nConnection: close\r\n\r\n{}",
+            "POST /api/v1/data/export HTTP/1.0\r\nHost: test\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 7\r\nConnection: close\r\n\r\n{}",
             "{{oops!"
         );
     let (status, text) = server.request_raw(&raw).await;
@@ -316,7 +316,7 @@ async fn data_export_answers_documented_fields() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/export",
+            "/api/v1/data/export",
             json!({"root_keys": ["rules"], "table_sets": ["banned"]}),
             &token,
         )
@@ -342,7 +342,7 @@ async fn data_export_files_survive_restart() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/export",
+            "/api/v1/data/export",
             json!({"root_keys": ["rules"], "table_sets": ["banned"]}),
             &token,
         )
@@ -361,7 +361,7 @@ async fn data_export_files_survive_restart() {
     assert!(dir.join("backup").join(&filename).is_file());
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
@@ -369,7 +369,7 @@ async fn data_export_files_survive_restart() {
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/export",
+            "/api/v1/data/export",
             json!({"root_keys": ["rules"], "table_sets": ["banned"]}),
             &token,
         )
@@ -414,7 +414,7 @@ async fn data_export_enforces_bounds_through_api() {
     write_dummy("backup-big-001.tar.gz", big, 10);
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/export",
+            "/api/v1/data/export",
             json!({"root_keys": ["rules"], "table_sets": ["banned"]}),
             &token,
         )
@@ -455,7 +455,7 @@ async fn data_export_keeps_ban_store_usable() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/banned",
+            "/api/v1/banned",
             json!({"as": "clientid", "who": "w5-26-probe", "reason": "export check"}),
             &token,
         )
@@ -463,7 +463,7 @@ async fn data_export_keeps_ban_store_usable() {
     assert_eq!(status, 200);
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/export",
+            "/api/v1/data/export",
             json!({"root_keys": ["rules"], "table_sets": ["banned"]}),
             &token,
         )
@@ -473,7 +473,7 @@ async fn data_export_keeps_ban_store_usable() {
         .as_str()
         .expect("export names file")
         .to_string();
-    let (status, body) = server.get_auth("/api/v5/banned", &token).await;
+    let (status, body) = server.get_auth("/api/v1/banned", &token).await;
     assert_eq!(status, 200);
     let data = body["data"].as_array().expect("ban list reads");
     assert!(data
@@ -489,13 +489,13 @@ async fn data_export_keeps_ban_store_usable() {
     assert!(banned.1.contains("w5-26-probe"));
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/export",
+            "/api/v1/data/export",
             json!({"root_keys": ["rules"], "table_sets": ["banned"]}),
             &token,
         )
         .await;
     assert_eq!(status, 200);
-    let (status, body) = server.get_auth("/api/v5/banned", &token).await;
+    let (status, body) = server.get_auth("/api/v1/banned", &token).await;
     assert_eq!(status, 200);
     let data = body["data"].as_array().expect("ban list reads");
     assert!(data
@@ -515,7 +515,7 @@ async fn data_files_round_trip_through_api() {
     let registry = Arc::new(ConfigRegistry::load(&dir).expect("fresh data dir loads defaults"));
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
-    let (status, body) = server.get_auth("/api/v5/data/files", &token).await;
+    let (status, body) = server.get_auth("/api/v1/data/files", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
     assert_eq!(body["meta"]["count"], json!(0));
@@ -524,14 +524,14 @@ async fn data_files_round_trip_through_api() {
     let content = base64::engine::general_purpose::STANDARD.encode(b"w5-27 round-trip bytes");
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({"filename": "w5-27-roundtrip.tar.gz", "content": content}),
             &token,
         )
         .await;
     assert_eq!(status, 204);
     assert!(dir.join("backup").join("w5-27-roundtrip.tar.gz").is_file());
-    let (status, body) = server.get_auth("/api/v5/data/files", &token).await;
+    let (status, body) = server.get_auth("/api/v1/data/files", &token).await;
     assert_eq!(status, 200);
     let data = body["data"].as_array().expect("file list reads");
     assert_eq!(data.len(), 1);
@@ -541,7 +541,7 @@ async fn data_files_round_trip_through_api() {
     assert!(data[0]["node"].as_str().is_some());
     assert_eq!(body["meta"]["count"], json!(1));
     let (status, body) = server
-        .get_auth("/api/v5/data/files?page=1&limit=1", &token)
+        .get_auth("/api/v1/data/files?page=1&limit=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["data"].as_array().expect("page reads").len(), 1);
@@ -549,7 +549,7 @@ async fn data_files_round_trip_through_api() {
     assert_eq!(body["meta"]["limit"], json!(1));
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({"filename": "w5-27-roundtrip.tar.gz", "content": content}),
             &token,
         )
@@ -557,15 +557,15 @@ async fn data_files_round_trip_through_api() {
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("ALREADY_EXISTS"));
     let (status, _) = server
-        .delete_auth("/api/v5/data/files/w5-27-roundtrip.tar.gz", &token)
+        .delete_auth("/api/v1/data/files/w5-27-roundtrip.tar.gz", &token)
         .await;
     assert_eq!(status, 204);
     assert!(!dir.join("backup").join("w5-27-roundtrip.tar.gz").is_file());
-    let (status, body) = server.get_auth("/api/v5/data/files", &token).await;
+    let (status, body) = server.get_auth("/api/v1/data/files", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
     let (status, body) = server
-        .delete_auth("/api/v5/data/files/w5-27-roundtrip.tar.gz", &token)
+        .delete_auth("/api/v1/data/files/w5-27-roundtrip.tar.gz", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
@@ -589,7 +589,7 @@ async fn data_files_reject_malformed_uploads() {
         json!({"filename": "w5-27-bad.tar.gz"}),
         json!({"content": good}),
     ] {
-        let (status, body) = server.post_auth("/api/v5/data/files", bad, &token).await;
+        let (status, body) = server.post_auth("/api/v1/data/files", bad, &token).await;
         assert_eq!(status, 400);
         assert_eq!(body["code"], json!("BAD_REQUEST"));
     }
@@ -607,7 +607,7 @@ async fn data_files_paging_honours_limit() {
         let content = base64::engine::general_purpose::STANDARD.encode(format!("bytes for {name}"));
         let (status, _) = server
             .post_auth(
-                "/api/v5/data/files",
+                "/api/v1/data/files",
                 json!({"filename": name, "content": content}),
                 &token,
             )
@@ -615,13 +615,13 @@ async fn data_files_paging_honours_limit() {
         assert_eq!(status, 204);
     }
     let (status, body) = server
-        .get_auth("/api/v5/data/files?page=1&limit=2", &token)
+        .get_auth("/api/v1/data/files?page=1&limit=2", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["data"].as_array().expect("page reads").len(), 2);
     assert_eq!(body["meta"]["count"], json!(3));
     let (status, body) = server
-        .get_auth("/api/v5/data/files?page=2&limit=2", &token)
+        .get_auth("/api/v1/data/files?page=2&limit=2", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["data"].as_array().expect("page reads").len(), 1);
@@ -642,7 +642,7 @@ async fn data_files_survive_restart() {
     let content = base64::engine::general_purpose::STANDARD.encode(b"w5-27 restart bytes");
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({"filename": "w5-27-restart.tar.gz", "content": content}),
             &token,
         )
@@ -656,13 +656,13 @@ async fn data_files_survive_restart() {
     // The admin password persisted, so log in with the changed password.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, body) = server.get_auth("/api/v5/data/files", &token).await;
+    let (status, body) = server.get_auth("/api/v1/data/files", &token).await;
     assert_eq!(status, 200);
     let data = body["data"].as_array().expect("file list reads");
     assert!(data

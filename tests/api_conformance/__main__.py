@@ -617,8 +617,8 @@ def build_parser():
         description="Validate a running IndraMQTT kernel against the API spec.")
     ap.add_argument("--spec", default=os.environ.get("IM_OPENAPI_SPEC"),
                     help="path to openapi.json (or env IM_OPENAPI_SPEC)")
-    ap.add_argument("--base", default="http://127.0.0.1:18083/api/v5",
-                    help="kernel base URL including /api/v5")
+    ap.add_argument("--base", default="http://127.0.0.1:18083/api/v1",
+                    help="kernel base URL including /api/v1")
     ap.add_argument("--user", default="admin")
     ap.add_argument("--password", default=None)
     ap.add_argument("--api-key", default=None)

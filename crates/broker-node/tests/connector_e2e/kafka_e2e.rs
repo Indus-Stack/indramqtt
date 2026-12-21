@@ -500,7 +500,7 @@ async fn kafka_forward_through_broker() {
     let (bad_status, bad_body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ce2-kafka-bad-acks-fwd", "kind": "kafka", "config": bad}),
         )
         .await;
@@ -876,7 +876,7 @@ async fn kafka_acks_rejected_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ce2-kafka-bad-acks", "kind": "kafka", "config": config}),
         )
         .await;
@@ -901,11 +901,11 @@ async fn kafka_duplicate_through_broker() {
         "bootstrap_hosts": "127.0.0.1:1",
     });
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body.clone())
+        .api(reqwest::Method::POST, "/api/v1/connectors", body.clone())
         .await;
     assert_eq!(status, 201, "v5 connector creates: {answer}");
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", body)
         .await;
     assert_eq!(status, 400, "v5 duplicate fails: {answer}");
     assert_eq!(
@@ -932,7 +932,7 @@ async fn kafka_unknown_nomatch_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::GET,
-            "/api/v5/connectors/ce2-kafka-no-such-connector",
+            "/api/v1/connectors/ce2-kafka-no-such-connector",
             Value::Null,
         )
         .await;
@@ -1002,7 +1002,7 @@ async fn kafka_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-kafka-restart",
                 "type": "kafka",
@@ -1014,7 +1014,7 @@ async fn kafka_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "ce2-kafka-restart-act",
                 "type": "kafka",
@@ -1032,7 +1032,7 @@ async fn kafka_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "ce2-kafka-restart-rule",
                 "name": "ce2-kafka-restart-rule",
@@ -1272,7 +1272,7 @@ async fn pv06_source_types_and_probe_errors() {
     let broker = TestBroker::start("").await;
 
     let (status, types) = broker
-        .api(reqwest::Method::GET, "/api/v5/source_types", json!({}))
+        .api(reqwest::Method::GET, "/api/v1/source_types", json!({}))
         .await;
     assert_eq!(status, 200, "source_types returns 200: {types}");
     let arr = types.as_array().expect("source_types is array");
@@ -1286,7 +1286,7 @@ async fn pv06_source_types_and_probe_errors() {
         let (st, body) = broker
             .api(
                 reqwest::Method::POST,
-                "/api/v5/sources",
+                "/api/v1/sources",
                 json!({
                     "name": format!("bad-{unsupported}"),
                     "type": unsupported,
@@ -1307,7 +1307,7 @@ async fn pv06_source_types_and_probe_errors() {
         let (st_p, body_p) = broker
             .api(
                 reqwest::Method::POST,
-                "/api/v5/sources_probe",
+                "/api/v1/sources_probe",
                 json!({"type": unsupported, "parameters": {"topic": "t1"}}),
             )
             .await;
@@ -1318,7 +1318,7 @@ async fn pv06_source_types_and_probe_errors() {
     let (st_cp, body_cp) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "kafka_consumer", "name": "kbad", "bootstrap_hosts": "bad_host:9999"}),
         )
         .await;
@@ -1332,7 +1332,7 @@ async fn pv06_source_types_and_probe_errors() {
     let (st_sp, body_sp) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/sources_probe",
+            "/api/v1/sources_probe",
             json!({
                 "type": "kafka_consumer",
                 "bootstrap_hosts": format!("127.0.0.1:{closed_port}"),
@@ -1360,7 +1360,7 @@ async fn pv06_kafka_source_topic_uniqueness_and_group_id() {
     let (st_c, body_c) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "kafka_consumer",
                 "name": "pv06-conn",
@@ -1374,7 +1374,7 @@ async fn pv06_kafka_source_topic_uniqueness_and_group_id() {
     let (st_s1, body_s1) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/sources",
+            "/api/v1/sources",
             json!({
                 "name": "pv06-src-1",
                 "type": "kafka_consumer",
@@ -1394,7 +1394,7 @@ async fn pv06_kafka_source_topic_uniqueness_and_group_id() {
     let (st_s2, body_s2) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/sources",
+            "/api/v1/sources",
             json!({
                 "name": "pv06-src-2",
                 "type": "kafka_consumer",
@@ -1410,7 +1410,7 @@ async fn pv06_kafka_source_topic_uniqueness_and_group_id() {
     let (st_dup, body_dup) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/sources",
+            "/api/v1/sources",
             json!({
                 "name": "pv06-src-dup",
                 "type": "kafka_consumer",
@@ -1447,7 +1447,7 @@ async fn pv06_kafka_source_delivery_headers_template_offset_and_disable() {
     let (st_cp, _) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "kafka_consumer", "name": "pv06-p", "bootstrap_hosts": bootstrap}),
         )
         .await;
@@ -1456,7 +1456,7 @@ async fn pv06_kafka_source_delivery_headers_template_offset_and_disable() {
     let (st_sp, _) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/sources_probe",
+            "/api/v1/sources_probe",
             json!({
                 "type": "kafka_consumer",
                 "bootstrap_hosts": bootstrap,
@@ -1469,7 +1469,7 @@ async fn pv06_kafka_source_delivery_headers_template_offset_and_disable() {
     let (st_c, body_c) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "kafka_consumer",
                 "name": "pv06-live-conn",
@@ -1482,7 +1482,7 @@ async fn pv06_kafka_source_delivery_headers_template_offset_and_disable() {
     let (st_s, body_s) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/sources",
+            "/api/v1/sources",
             json!({
                 "name": "pv06-live-src",
                 "type": "kafka_consumer",
@@ -1504,7 +1504,7 @@ async fn pv06_kafka_source_delivery_headers_template_offset_and_disable() {
         let (st, info) = broker
             .api(
                 reqwest::Method::GET,
-                "/api/v5/sources/pv06-live-src",
+                "/api/v1/sources/pv06-live-src",
                 json!({}),
             )
             .await;
@@ -1582,7 +1582,7 @@ async fn pv06_kafka_source_delivery_headers_template_offset_and_disable() {
         let (st_m, m) = broker
             .api(
                 reqwest::Method::GET,
-                "/api/v5/sources/pv06-live-src/metrics",
+                "/api/v1/sources/pv06-live-src/metrics",
                 json!({}),
             )
             .await;
@@ -1605,7 +1605,7 @@ async fn pv06_kafka_source_delivery_headers_template_offset_and_disable() {
     let (st_dis, _) = broker
         .api(
             reqwest::Method::PUT,
-            "/api/v5/sources/pv06-live-src",
+            "/api/v1/sources/pv06-live-src",
             json!({
                 "type": "kafka_consumer",
                 "connector": "pv06-live-conn",
@@ -1626,7 +1626,7 @@ async fn pv06_kafka_source_delivery_headers_template_offset_and_disable() {
         let (_, info) = broker
             .api(
                 reqwest::Method::GET,
-                "/api/v5/sources/pv06-live-src",
+                "/api/v1/sources/pv06-live-src",
                 json!({}),
             )
             .await;
@@ -1664,7 +1664,7 @@ async fn pv06_kafka_source_delivery_headers_template_offset_and_disable() {
     let (st_en, _) = broker
         .api(
             reqwest::Method::PUT,
-            "/api/v5/sources/pv06-live-src",
+            "/api/v1/sources/pv06-live-src",
             json!({
                 "type": "kafka_consumer",
                 "connector": "pv06-live-conn",

@@ -63,12 +63,12 @@ async fn tr_032_trace_json_formatter() {
     });
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/trace"))
+        .post(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .json(&payload)
         .send()
         .await
-        .expect("send POST /api/v5/trace");
+        .expect("send POST /api/v1/trace");
 
     assert_eq!(create_res.status(), StatusCode::OK);
     let created: Value = create_res.json().await.expect("parse create response");
@@ -76,11 +76,11 @@ async fn tr_032_trace_json_formatter() {
     assert_eq!(created["formatter"], json!("json"));
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/trace"))
+        .get(format!("{base_url}/api/v1/trace"))
         .bearer_auth(&token)
         .send()
         .await
-        .expect("send GET /api/v5/trace");
+        .expect("send GET /api/v1/trace");
 
     assert_eq!(list_res.status(), StatusCode::OK);
     let traces: Value = list_res.json().await.expect("parse list response");
@@ -88,6 +88,6 @@ async fn tr_032_trace_json_formatter() {
     let entry = entries
         .iter()
         .find(|item| item["name"] == json!("tr-032-json-trace"))
-        .expect("created trace appears in GET /api/v5/trace");
+        .expect("created trace appears in GET /api/v1/trace");
     assert_eq!(entry["formatter"], json!("json"));
 }

@@ -8,13 +8,13 @@ async fn removed_schema_registry_routes_return_404() {
     // per-validation metrics sub-route stays removed.
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    let (status, body) = server.get_auth("/api/v5/schema_validations", &token).await;
+    let (status, body) = server.get_auth("/api/v1/schema_validations", &token).await;
     assert_eq!(
         status, 200,
         "honest route GET /schema_validations must be 200"
     );
     assert_eq!(body, json!([]));
-    for path in ["/api/v5/schema_validations/validation/x/metrics"] {
+    for path in ["/api/v1/schema_validations/validation/x/metrics"] {
         let (status, _) = server.get_auth(path, &token).await;
         assert_eq!(status, 404, "removed route {path} must be 404");
     }
@@ -28,19 +28,19 @@ async fn schema_registry_list_create_delete_round_trip() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
     // Empty registry returns an empty page.
-    let (status, body) = server.get_auth("/api/v5/schema_registry", &token).await;
+    let (status, body) = server.get_auth("/api/v1/schema_registry", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     assert_eq!(body.as_array().map(Vec::len), Some(0));
     // Unknown query keys are ignored.
     let (status, _) = server
-        .get_auth("/api/v5/schema_registry?unknown=param", &token)
+        .get_auth("/api/v1/schema_registry?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
     // Bad kind fails with the documented shape.
     let (status, body) = server
         .post_auth(
-            "/api/v5/schema_registry",
+            "/api/v1/schema_registry",
             json!({
                 "name": "bad-kind",
                 "type": "nope",
@@ -54,7 +54,7 @@ async fn schema_registry_list_create_delete_round_trip() {
     // Bad shape fails with the documented shape.
     let (status, body) = server
         .post_auth(
-            "/api/v5/schema_registry",
+            "/api/v1/schema_registry",
             json!({
                 "name": "bad-shape",
                 "type": "json",
@@ -68,7 +68,7 @@ async fn schema_registry_list_create_delete_round_trip() {
     // Create one schema.
     let (status, body) = server
         .post_auth(
-            "/api/v5/schema_registry",
+            "/api/v1/schema_registry",
             json!({
                 "name": "w3-37-schema",
                 "type": "json",
@@ -82,7 +82,7 @@ async fn schema_registry_list_create_delete_round_trip() {
     assert_eq!(body["name"], json!("w3-37-schema"));
     assert_eq!(body["type"], json!("json"));
     // List shows it with paging metadata.
-    let (status, body) = server.get_auth("/api/v5/schema_registry", &token).await;
+    let (status, body) = server.get_auth("/api/v1/schema_registry", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
     let names: Vec<String> = body
@@ -95,7 +95,7 @@ async fn schema_registry_list_create_delete_round_trip() {
     // Duplicate create fails cleanly.
     let (status, body) = server
         .post_auth(
-            "/api/v5/schema_registry",
+            "/api/v1/schema_registry",
             json!({
                 "name": "w3-37-schema",
                 "type": "json",
@@ -108,16 +108,16 @@ async fn schema_registry_list_create_delete_round_trip() {
     assert_eq!(body["code"], json!("ALREADY_EXISTS"));
     // Delete works. Second delete is 404.
     let (status, _) = server
-        .delete_auth("/api/v5/schema_registry/w3-37-schema", &token)
+        .delete_auth("/api/v1/schema_registry/w3-37-schema", &token)
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .delete_auth("/api/v5/schema_registry/w3-37-schema", &token)
+        .delete_auth("/api/v1/schema_registry/w3-37-schema", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     // Store is empty again.
-    let (status, body) = server.get_auth("/api/v5/schema_registry", &token).await;
+    let (status, body) = server.get_auth("/api/v1/schema_registry", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(0));
 }
@@ -132,7 +132,7 @@ async fn schema_registry_survives_restart() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/schema_registry",
+            "/api/v1/schema_registry",
             json!({
                 "name": "restart-schema",
                 "type": "avro",
@@ -152,13 +152,13 @@ async fn schema_registry_survives_restart() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, body) = server.get_auth("/api/v5/schema_registry", &token).await;
+    let (status, body) = server.get_auth("/api/v1/schema_registry", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(1));
     let names: Vec<String> = body
@@ -180,7 +180,7 @@ async fn ap05_schema_registry_source_field_and_single_read() {
     let token = server.login_as_admin().await;
     let (status, created) = server
         .post_auth(
-            "/api/v5/schema_registry",
+            "/api/v1/schema_registry",
             json!({
                 "name": "ap05-schema",
                 "type": "json",
@@ -192,17 +192,17 @@ async fn ap05_schema_registry_source_field_and_single_read() {
     assert_eq!(status, 201);
     assert_eq!(created["source"], json!("{\"type\":\"object\"}"));
     let (status, read) = server
-        .get_auth("/api/v5/schema_registry/ap05-schema", &token)
+        .get_auth("/api/v1/schema_registry/ap05-schema", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(read, created);
     let (status, missing) = server
-        .get_auth("/api/v5/schema_registry/no-such", &token)
+        .get_auth("/api/v1/schema_registry/no-such", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(missing["code"], json!("NOT_FOUND"));
     let (status, _) = server
-        .delete_auth("/api/v5/schema_registry/ap05-schema", &token)
+        .delete_auth("/api/v1/schema_registry/ap05-schema", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -223,12 +223,12 @@ async fn schema_registry_put_and_bundle_lifecycle() {
         }
     });
     let (status, created) = server
-        .post_auth("/api/v5/schema_registry", body, &token)
+        .post_auth("/api/v1/schema_registry", body, &token)
         .await;
     assert_eq!(status, 201);
     assert_eq!(created["name"], json!("test_schema_put"));
 
-    // 2. Update the schema via PUT /api/v5/schema_registry/:name
+    // 2. Update the schema via PUT /api/v1/schema_registry/:name
     let updated_body = json!({
         "name": "test_schema_put",
         "type": "avro",
@@ -240,7 +240,7 @@ async fn schema_registry_put_and_bundle_lifecycle() {
     });
     let (status, updated) = server
         .put_auth(
-            "/api/v5/schema_registry/test_schema_put",
+            "/api/v1/schema_registry/test_schema_put",
             updated_body,
             &token,
         )
@@ -260,7 +260,7 @@ async fn schema_registry_put_and_bundle_lifecycle() {
     });
     let (status, _) = server
         .put_auth(
-            "/api/v5/schema_registry/nonexistent_schema",
+            "/api/v1/schema_registry/nonexistent_schema",
             dummy_body,
             &token,
         )
@@ -380,7 +380,7 @@ async fn test_protobuf_bundle_multipart_crud_and_error_handling() {
     let (status, res) = post_multipart(
         &server,
         "POST",
-        "/api/v5/schema_registry_protobuf/bundle",
+        "/api/v1/schema_registry_protobuf/bundle",
         &token,
         &[
             ("name", "sensor_proto"),
@@ -396,7 +396,7 @@ async fn test_protobuf_bundle_multipart_crud_and_error_handling() {
     let (status, res) = post_multipart(
         &server,
         "POST",
-        "/api/v5/schema_registry_protobuf/bundle",
+        "/api/v1/schema_registry_protobuf/bundle",
         &token,
         &[
             ("name", "sensor_proto"),
@@ -412,7 +412,7 @@ async fn test_protobuf_bundle_multipart_crud_and_error_handling() {
     let (status, res) = post_multipart(
         &server,
         "POST",
-        "/api/v5/schema_registry_protobuf/bundle",
+        "/api/v1/schema_registry_protobuf/bundle",
         &token,
         &[("name", "empty_proto"), ("root_proto_file", "sensor.proto")],
         &[("bundle", "bundle.tar.gz", b"")],
@@ -425,7 +425,7 @@ async fn test_protobuf_bundle_multipart_crud_and_error_handling() {
     let (status, res) = post_multipart(
         &server,
         "POST",
-        "/api/v5/schema_registry_protobuf/bundle",
+        "/api/v1/schema_registry_protobuf/bundle",
         &token,
         &[("name", "no_root_proto")],
         &[("bundle", "bundle.tar.gz", &bundle_gz)],
@@ -438,7 +438,7 @@ async fn test_protobuf_bundle_multipart_crud_and_error_handling() {
     let (status, res) = post_multipart(
         &server,
         "POST",
-        "/api/v5/schema_registry_protobuf/bundle",
+        "/api/v1/schema_registry_protobuf/bundle",
         &token,
         &[
             ("name", "multi_root_proto"),
@@ -455,7 +455,7 @@ async fn test_protobuf_bundle_multipart_crud_and_error_handling() {
     let (status, res) = post_multipart(
         &server,
         "POST",
-        "/api/v5/schema_registry_protobuf/bundle",
+        "/api/v1/schema_registry_protobuf/bundle",
         &token,
         &[
             ("name", "traversal_file"),
@@ -474,7 +474,7 @@ async fn test_protobuf_bundle_multipart_crud_and_error_handling() {
     let (status, res) = post_multipart(
         &server,
         "POST",
-        "/api/v5/schema_registry_protobuf/bundle",
+        "/api/v1/schema_registry_protobuf/bundle",
         &token,
         &[
             ("name", "traversal_import"),
@@ -493,7 +493,7 @@ async fn test_protobuf_bundle_multipart_crud_and_error_handling() {
     let (status, res) = post_multipart(
         &server,
         "POST",
-        "/api/v5/schema_registry_protobuf/bundle",
+        "/api/v1/schema_registry_protobuf/bundle",
         &token,
         &[
             ("name", "missing_import"),
@@ -511,7 +511,7 @@ async fn test_protobuf_bundle_multipart_crud_and_error_handling() {
     let (status, res) = post_multipart(
         &server,
         "POST",
-        "/api/v5/schema_registry_protobuf/bundle",
+        "/api/v1/schema_registry_protobuf/bundle",
         &token,
         &[
             ("name", "invalid_syntax"),
@@ -529,7 +529,7 @@ async fn test_protobuf_bundle_multipart_crud_and_error_handling() {
     let (status, res) = post_multipart(
         &server,
         "PUT",
-        "/api/v5/schema_registry_protobuf/bundle",
+        "/api/v1/schema_registry_protobuf/bundle",
         &token,
         &[
             ("name", "sensor_proto"),
@@ -545,7 +545,7 @@ async fn test_protobuf_bundle_multipart_crud_and_error_handling() {
     let (status, res) = post_multipart(
         &server,
         "PUT",
-        "/api/v5/schema_registry_protobuf/bundle",
+        "/api/v1/schema_registry_protobuf/bundle",
         &token,
         &[
             ("name", "unknown_bundle"),

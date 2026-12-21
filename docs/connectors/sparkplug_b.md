@@ -82,7 +82,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -96,7 +96,7 @@ body = json.dumps({
     "mqtt_url": "mqtt://127.0.0.1:1883",
 }).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/connectors",
+    f"http://127.0.0.1:{port}/api/v1/connectors",
     data=body,
     method="POST",
     headers=headers,
@@ -105,7 +105,7 @@ with urllib.request.urlopen(req, timeout=5) as res:
     assert res.status == 201
 
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/connectors",
+    f"http://127.0.0.1:{port}/api/v1/connectors",
     headers={"Authorization": f"Bearer {key}"},
 )
 with urllib.request.urlopen(req, timeout=5) as res:
@@ -138,7 +138,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -153,7 +153,7 @@ body = json.dumps({
     "client_id": "spb-client-1",
 }).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/connectors",
+    f"http://127.0.0.1:{port}/api/v1/connectors",
     data=body,
     method="POST",
     headers=headers,
@@ -162,7 +162,7 @@ with urllib.request.urlopen(req, timeout=5) as res:
     assert res.status == 201
 
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/connectors",
+    f"http://127.0.0.1:{port}/api/v1/connectors",
     headers={"Authorization": f"Bearer {key}"},
 )
 with urllib.request.urlopen(req, timeout=5) as res:
@@ -195,7 +195,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -209,7 +209,7 @@ conn_body = json.dumps({
     "mqtt_url": "mqtt://127.0.0.1:1883",
 }).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/connectors",
+    f"http://127.0.0.1:{port}/api/v1/connectors",
     data=conn_body,
     method="POST",
     headers=headers,
@@ -224,7 +224,7 @@ act_body = json.dumps({
     "parameters": {"topic_prefix": "spBv1.0/plant1"},
 }).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/actions",
+    f"http://127.0.0.1:{port}/api/v1/actions",
     data=act_body,
     method="POST",
     headers=headers,
@@ -233,7 +233,7 @@ with urllib.request.urlopen(req, timeout=5) as res:
     assert res.status == 201
 
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/actions",
+    f"http://127.0.0.1:{port}/api/v1/actions",
     headers={"Authorization": f"Bearer {key}"},
 )
 with urllib.request.urlopen(req, timeout=5) as res:
@@ -280,7 +280,7 @@ body = json.dumps({"id": "spb-1", "kind": "sparkplug_b",
                               "batch_size": 50,
                               "linger_ms": 25}}).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
+    f"http://127.0.0.1:{port}/api/v1/direct/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 with urllib.request.urlopen(req, timeout=5) as res:
     assert res.status == 201

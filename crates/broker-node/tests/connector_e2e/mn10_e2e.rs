@@ -23,7 +23,7 @@ async fn mn10_influxdb_field_string_doubles_backslashes_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "influxdb",
                 "name": "mn10-esc",
@@ -40,7 +40,7 @@ async fn mn10_influxdb_field_string_doubles_backslashes_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "type": "influxdb",
                 "name": "mn10-esc-act",
@@ -54,7 +54,7 @@ async fn mn10_influxdb_field_string_doubles_backslashes_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "mn10-esc-rule",
                 "name": "mn10-esc-rule",
@@ -98,7 +98,7 @@ async fn mn10_influxdb_measurement_escapes_specials_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "influxdb",
                 "name": "mn10-meas-conn",
@@ -115,7 +115,7 @@ async fn mn10_influxdb_measurement_escapes_specials_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "type": "influxdb",
                 "name": "mn10-meas-act",
@@ -131,7 +131,7 @@ async fn mn10_influxdb_measurement_escapes_specials_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "mn10-meas-rule",
                 "name": "mn10-meas-rule",
@@ -175,7 +175,7 @@ async fn mn10_http_action_topic_percent_encodes_path_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "type": "http",
                 "name": "mn10-http",
@@ -188,7 +188,7 @@ async fn mn10_http_action_topic_percent_encodes_path_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "type": "http",
                 "name": "mn10-http-act",
@@ -205,7 +205,7 @@ async fn mn10_http_action_topic_percent_encodes_path_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "mn10-http-rule",
                 "name": "mn10-http-rule",

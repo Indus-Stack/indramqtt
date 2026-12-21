@@ -30,7 +30,7 @@ async fn start_server() -> (String, ApiState) {
 /// Log in with the default administrator and return a bearer token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -40,7 +40,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -49,7 +49,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -78,7 +78,7 @@ async fn tr_020_banned_add_delete() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/banned"))
+        .post(format!("{base_url}/api/v1/banned"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "as": "clientid",
@@ -97,7 +97,7 @@ async fn tr_020_banned_add_delete() {
     assert_eq!(created["data"][0]["until"], json!("infinity"));
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/banned"))
+        .get(format!("{base_url}/api/v1/banned"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -110,7 +110,7 @@ async fn tr_020_banned_add_delete() {
     assert_eq!(list_body["data"][0]["until"], json!("infinity"));
 
     let dup_res = client
-        .post(format!("{base_url}/api/v5/banned"))
+        .post(format!("{base_url}/api/v1/banned"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "as": "clientid",
@@ -128,7 +128,7 @@ async fn tr_020_banned_add_delete() {
 
     let del_res = client
         .delete(format!(
-            "{base_url}/api/v5/banned/clientid/tr-020-banned-id"
+            "{base_url}/api/v1/banned/clientid/tr-020-banned-id"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -137,7 +137,7 @@ async fn tr_020_banned_add_delete() {
     assert_eq!(del_res.status(), StatusCode::NO_CONTENT);
 
     let empty_res = client
-        .get(format!("{base_url}/api/v5/banned"))
+        .get(format!("{base_url}/api/v1/banned"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -164,7 +164,7 @@ async fn tr_020_banned_unused() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let live_res = client
-        .post(format!("{base_url}/api/v5/banned"))
+        .post(format!("{base_url}/api/v1/banned"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "as": "clientid",
@@ -179,7 +179,7 @@ async fn tr_020_banned_unused() {
     assert_eq!(live_res.status(), StatusCode::OK);
 
     let expired_res = client
-        .post(format!("{base_url}/api/v5/banned"))
+        .post(format!("{base_url}/api/v1/banned"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "as": "clientid",
@@ -194,7 +194,7 @@ async fn tr_020_banned_unused() {
     assert_eq!(expired_res.status(), StatusCode::OK);
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/banned"))
+        .get(format!("{base_url}/api/v1/banned"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -207,7 +207,7 @@ async fn tr_020_banned_unused() {
     assert_eq!(list_body["data"][0]["until"], json!("infinity"));
 
     let del_live = client
-        .delete(format!("{base_url}/api/v5/banned/clientid/tr-020-live-id"))
+        .delete(format!("{base_url}/api/v1/banned/clientid/tr-020-live-id"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -216,7 +216,7 @@ async fn tr_020_banned_unused() {
 
     let del_expired = client
         .delete(format!(
-            "{base_url}/api/v5/banned/clientid/tr-020-expired-id"
+            "{base_url}/api/v1/banned/clientid/tr-020-expired-id"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -227,7 +227,7 @@ async fn tr_020_banned_unused() {
     assert_eq!(del_body["code"], json!("NOT_FOUND"));
 
     let empty_res = client
-        .get(format!("{base_url}/api/v5/banned"))
+        .get(format!("{base_url}/api/v1/banned"))
         .bearer_auth(&admin_token)
         .send()
         .await

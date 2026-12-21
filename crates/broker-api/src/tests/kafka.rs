@@ -516,7 +516,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "kafka", "name": "mv03a-kafka", "bootstrap_hosts": bootstrap}),
             &token,
         )
@@ -524,7 +524,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
     assert_eq!(status, 201);
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "kafka", "name": "mv03a-kafka-sasl",
                        "bootstrap_hosts": bootstrap,
                        "authentication": {"mechanism": "plain", "username": "u", "password": "p"}}),
@@ -534,7 +534,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
     assert_eq!(status, 201, "valid SASL PLAIN is accepted: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "kafka", "name": "mv03a-kafka-bad-sasl",
                        "bootstrap_hosts": bootstrap,
                        "authentication": {"mechanism": "gssapi", "username": "u", "password": "p"}}),
@@ -551,7 +551,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
     );
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "kafka", "name": "mv03a-kafka-act",
                        "connector": "mv03a-kafka",
                        "resource_opts": {"health_check_interval": "1s"},
@@ -568,7 +568,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03a-kafka-rule", "name": "mv03a-kafka-rule",
                        "sql": "SELECT * FROM \"mv03a/kafka\"", "actions": ["mv03a-kafka-act"]}),
             &token,
@@ -617,7 +617,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
 
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03a-kafka-act",
+            "/api/v1/actions/mv03a-kafka-act",
             json!({"type": "kafka", "name": "mv03a-kafka-act",
                        "connector": "mv03a-kafka",
                        "parameters": {"topic": "events2",
@@ -638,7 +638,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
 
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv03a-kafka-act",
+            "/api/v1/actions/mv03a-kafka-act",
             json!({"type": "kafka", "name": "mv03a-kafka-act",
                        "connector": "mv03a-kafka",
                        "parameters": {"topic": "events2", "partition_strategy": "bogus"}}),
@@ -660,7 +660,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
     // broker is down; it reads back connected after the restart.
     for _ in 0..400 {
         let (status, action) = server
-            .get_auth("/api/v5/actions/mv03a-kafka-act", &token)
+            .get_auth("/api/v1/actions/mv03a-kafka-act", &token)
             .await;
         assert_eq!(status, 200);
         if action["status"] == json!("disconnected") {
@@ -669,7 +669,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, action) = server
-        .get_auth("/api/v5/actions/mv03a-kafka-act", &token)
+        .get_auth("/api/v1/actions/mv03a-kafka-act", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -684,7 +684,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
     let fake = Mv03aKafkaFake::start_on(down_port, false).await;
     for _ in 0..400 {
         let (status, action) = server
-            .get_auth("/api/v5/actions/mv03a-kafka-act", &token)
+            .get_auth("/api/v1/actions/mv03a-kafka-act", &token)
             .await;
         assert_eq!(status, 200);
         if action["status"] == json!("connected") {
@@ -693,7 +693,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, action) = server
-        .get_auth("/api/v5/actions/mv03a-kafka-act", &token)
+        .get_auth("/api/v1/actions/mv03a-kafka-act", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -717,7 +717,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
     // A connector update through the production entry keeps delivery.
     let (status, _) = server
         .put_auth(
-            "/api/v5/connectors/mv03a-kafka",
+            "/api/v1/connectors/mv03a-kafka",
             json!({"type": "kafka", "name": "mv03a-kafka",
                        "bootstrap_hosts": format!("127.0.0.1:{}", fake.port)}),
             &token,
@@ -735,7 +735,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
     // The restart keeps the changed password. Use it.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
@@ -743,7 +743,7 @@ async fn mv03a_kafka_delivers_keyed_records_and_counts_a_broker_refusal() {
     assert_eq!(body["must_change_password"], json!(false));
     let token = body["token"].as_str().expect("login token").to_string();
     let (status, _) = server
-        .get_auth("/api/v5/connectors/mv03a-kafka", &token)
+        .get_auth("/api/v1/connectors/mv03a-kafka", &token)
         .await;
     assert_eq!(status, 200, "stored connector survives the restart");
     let fake = Mv03aKafkaFake::start_on(restart_port, false).await;
@@ -774,7 +774,7 @@ async fn mv03a_confluent_delivers_through_sasl_to_the_proxy() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "confluent", "name": "mv03a-cf",
                        "bootstrap_hosts": bootstrap, "api_key": "k", "api_secret": "s",
                        "ssl": {"enable": false}}),
@@ -784,7 +784,7 @@ async fn mv03a_confluent_delivers_through_sasl_to_the_proxy() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "confluent", "name": "mv03a-cf-act",
                        "connector": "mv03a-cf",
                        "resource_opts": {"health_check_interval": "1s"},
@@ -797,7 +797,7 @@ async fn mv03a_confluent_delivers_through_sasl_to_the_proxy() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03a-cf-rule", "name": "mv03a-cf-rule",
                        "sql": "SELECT * FROM \"mv03a/confluent\"", "actions": ["mv03a-cf-act"]}),
             &token,
@@ -836,7 +836,7 @@ async fn mv03a_confluent_delivers_through_sasl_to_the_proxy() {
 
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03a-cf-act",
+            "/api/v1/actions/mv03a-cf-act",
             json!({"type": "confluent", "name": "mv03a-cf-act",
                        "connector": "mv03a-cf",
                        "parameters": {"topic": "events2", "partition_strategy": "random"}}),
@@ -860,7 +860,7 @@ async fn mv03a_confluent_delivers_through_sasl_to_the_proxy() {
 
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv03a-cf-act",
+            "/api/v1/actions/mv03a-cf-act",
             json!({"type": "confluent", "name": "mv03a-cf-act",
                        "connector": "mv03a-cf",
                        "parameters": {"topic": "events2", "partition_strategy": "bogus"}}),
@@ -886,7 +886,7 @@ async fn mv03a_confluent_delivers_through_sasl_to_the_proxy() {
     drop(fake);
     for _ in 0..400 {
         let (status, action) = server
-            .get_auth("/api/v5/actions/mv03a-cf-act", &token)
+            .get_auth("/api/v1/actions/mv03a-cf-act", &token)
             .await;
         assert_eq!(status, 200);
         if action["status"] == json!("disconnected") {
@@ -895,7 +895,7 @@ async fn mv03a_confluent_delivers_through_sasl_to_the_proxy() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, action) = server
-        .get_auth("/api/v5/actions/mv03a-cf-act", &token)
+        .get_auth("/api/v1/actions/mv03a-cf-act", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -916,7 +916,7 @@ async fn mv03a_confluent_delivers_through_sasl_to_the_proxy() {
     let fake = Mv03aKafkaFake::start_on(down_port, true).await;
     for _ in 0..400 {
         let (status, action) = server
-            .get_auth("/api/v5/actions/mv03a-cf-act", &token)
+            .get_auth("/api/v1/actions/mv03a-cf-act", &token)
             .await;
         assert_eq!(status, 200);
         if action["status"] == json!("connected") {
@@ -925,7 +925,7 @@ async fn mv03a_confluent_delivers_through_sasl_to_the_proxy() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (status, action) = server
-        .get_auth("/api/v5/actions/mv03a-cf-act", &token)
+        .get_auth("/api/v1/actions/mv03a-cf-act", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -960,7 +960,7 @@ async fn mv03a_confluent_delivers_through_sasl_to_the_proxy() {
     // A connector update through the production entry keeps delivery.
     let (status, _) = server
         .put_auth(
-            "/api/v5/connectors/mv03a-cf",
+            "/api/v1/connectors/mv03a-cf",
             json!({"type": "confluent", "name": "mv03a-cf",
                        "bootstrap_hosts": format!("127.0.0.1:{}", fake.port),
                        "api_key": "k", "api_secret": "s",
@@ -980,14 +980,14 @@ async fn mv03a_confluent_delivers_through_sasl_to_the_proxy() {
     // The restart keeps the changed password. Use it.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["must_change_password"], json!(false));
     let token = body["token"].as_str().expect("login token").to_string();
-    let (status, _) = server.get_auth("/api/v5/connectors/mv03a-cf", &token).await;
+    let (status, _) = server.get_auth("/api/v1/connectors/mv03a-cf", &token).await;
     assert_eq!(status, 200, "stored connector survives the restart");
     let fake = Mv03aKafkaFake::start_on(restart_port, true).await;
     mv02b_publish(

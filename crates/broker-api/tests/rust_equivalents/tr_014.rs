@@ -57,7 +57,7 @@ fn mint_admin_key(state: &ApiState) -> String {
 /// Log in as the default dashboard administrator and return a Bearer token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -67,7 +67,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -76,7 +76,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -97,7 +97,7 @@ async fn tr_014_list_files_viewer_allowed() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_user_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "username": "tr014-viewer",
@@ -110,7 +110,7 @@ async fn tr_014_list_files_viewer_allowed() {
     assert_eq!(create_user_res.status(), StatusCode::OK);
 
     let viewer_login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({
             "username": "tr014-viewer",
             "password": "Viewer-test-pass-1!"
@@ -123,7 +123,7 @@ async fn tr_014_list_files_viewer_allowed() {
     let viewer_token = viewer_body["token"].as_str().expect("viewer token");
 
     let export_res = client
-        .post(format!("{base_url}/api/v5/data/export"))
+        .post(format!("{base_url}/api/v1/data/export"))
         .bearer_auth(&admin_token)
         .json(&json!({"root_keys": ["rules"], "table_sets": []}))
         .send()
@@ -137,7 +137,7 @@ async fn tr_014_list_files_viewer_allowed() {
         .to_string();
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/data/files"))
+        .get(format!("{base_url}/api/v1/data/files"))
         .bearer_auth(viewer_token)
         .send()
         .await
@@ -153,7 +153,7 @@ async fn tr_014_list_files_viewer_allowed() {
     );
 
     let del_res = client
-        .delete(format!("{base_url}/api/v5/data/files/{filename}"))
+        .delete(format!("{base_url}/api/v1/data/files/{filename}"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -169,7 +169,7 @@ async fn tr_014_api_legacy_record_shows_unset_sentinel() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({"name": "tr014-unset-key"}))
         .send()
@@ -178,7 +178,7 @@ async fn tr_014_api_legacy_record_shows_unset_sentinel() {
     assert_eq!(create_res.status(), StatusCode::OK);
 
     let read_res = client
-        .get(format!("{base_url}/api/v5/api_key/tr014-unset-key"))
+        .get(format!("{base_url}/api/v1/api_key/tr014-unset-key"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -196,7 +196,7 @@ async fn tr_014_api_update_scopes() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({"name": "tr014-update-key"}))
         .send()
@@ -210,7 +210,7 @@ async fn tr_014_api_update_scopes() {
         .to_string();
 
     let put_scoped_res = client
-        .put(format!("{base_url}/api/v5/api_key/tr014-update-key"))
+        .put(format!("{base_url}/api/v1/api_key/tr014-update-key"))
         .bearer_auth(&admin_token)
         .json(&json!({"scopes": ["connections"]}))
         .send()
@@ -221,7 +221,7 @@ async fn tr_014_api_update_scopes() {
     assert_eq!(updated_scoped["scopes"], json!(["connections"]));
 
     let put_empty_res = client
-        .put(format!("{base_url}/api/v5/api_key/tr014-update-key"))
+        .put(format!("{base_url}/api/v1/api_key/tr014-update-key"))
         .bearer_auth(&admin_token)
         .json(&json!({"scopes": []}))
         .send()
@@ -232,7 +232,7 @@ async fn tr_014_api_update_scopes() {
     assert_eq!(updated_empty["scopes"], json!([]));
 
     let denied_res = client
-        .get(format!("{base_url}/api/v5/clients"))
+        .get(format!("{base_url}/api/v1/clients"))
         .bearer_auth(&api_secret)
         .send()
         .await
@@ -250,7 +250,7 @@ async fn tr_014_authorize_empty_scopes() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({"name": "tr014-empty-key", "scopes": []}))
         .send()
@@ -263,7 +263,7 @@ async fn tr_014_authorize_empty_scopes() {
         .expect("api_secret")
         .to_string();
 
-    for path in ["/api/v5/clients", "/api/v5/alarms"] {
+    for path in ["/api/v1/clients", "/api/v1/alarms"] {
         let res = client
             .get(format!("{base_url}{path}"))
             .bearer_auth(&api_secret)
@@ -283,11 +283,11 @@ async fn tr_014_authorize_no_scopes() {
     let client = build_client();
     let api_secret = mint_admin_key(&state);
 
-    // Register a durable subscriber so POST /api/v5/publish returns 200.
+    // Register a durable subscriber so POST /api/v1/publish returns 200.
     state.sessions.get_or_create("tr014-pub-client", false);
     let sub_res = client
         .post(format!(
-            "{base_url}/api/v5/clients/tr014-pub-client/subscribe"
+            "{base_url}/api/v1/clients/tr014-pub-client/subscribe"
         ))
         .bearer_auth(&api_secret)
         .json(&json!({"topic": "tr014-pub", "qos": 1}))
@@ -297,7 +297,7 @@ async fn tr_014_authorize_no_scopes() {
     assert_eq!(sub_res.status(), StatusCode::OK);
 
     let clients_res = client
-        .get(format!("{base_url}/api/v5/clients"))
+        .get(format!("{base_url}/api/v1/clients"))
         .bearer_auth(&api_secret)
         .send()
         .await
@@ -305,7 +305,7 @@ async fn tr_014_authorize_no_scopes() {
     assert_eq!(clients_res.status(), StatusCode::OK);
 
     let alarms_res = client
-        .get(format!("{base_url}/api/v5/alarms"))
+        .get(format!("{base_url}/api/v1/alarms"))
         .bearer_auth(&api_secret)
         .send()
         .await
@@ -313,7 +313,7 @@ async fn tr_014_authorize_no_scopes() {
     assert_eq!(alarms_res.status(), StatusCode::OK);
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&api_secret)
         .json(&json!({
             "topic": "tr014-pub",
@@ -334,7 +334,7 @@ async fn tr_014_authorize_with_scopes() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({"name": "tr014-conn-key", "scopes": ["connections"]}))
         .send()
@@ -348,7 +348,7 @@ async fn tr_014_authorize_with_scopes() {
         .to_string();
 
     let clients_res = client
-        .get(format!("{base_url}/api/v5/clients"))
+        .get(format!("{base_url}/api/v1/clients"))
         .bearer_auth(&api_secret)
         .send()
         .await
@@ -356,7 +356,7 @@ async fn tr_014_authorize_with_scopes() {
     assert_eq!(clients_res.status(), StatusCode::OK);
 
     let alarms_res = client
-        .get(format!("{base_url}/api/v5/alarms"))
+        .get(format!("{base_url}/api/v1/alarms"))
         .bearer_auth(&api_secret)
         .send()
         .await
@@ -366,7 +366,7 @@ async fn tr_014_authorize_with_scopes() {
     assert_eq!(alarms_body["code"], json!("FORBIDDEN"));
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&api_secret)
         .json(&json!({
             "topic": "tr014-pub",

@@ -298,8 +298,8 @@ async fn metrics(base: &str, path: &str) -> serde_json::Value {
 async fn wait_for_no_connections(base: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let stats = metrics(base, "/api/v5/stats").await;
-        let gauges = metrics(base, "/api/v5/metrics").await;
+        let stats = metrics(base, "/api/v1/stats").await;
+        let gauges = metrics(base, "/api/v1/metrics").await;
         if stats[0]["connections.count"] == serde_json::json!(0)
             && gauges["client.connected"] == serde_json::json!(0)
         {
@@ -420,7 +420,7 @@ fn df41_zero_listeners_refuses_boot_before_the_control_planes() {
     );
 }
 
-/// DF-41 namespace API: `POST` and `DELETE /api/v5/mt/ns/{ns}` answer 400
+/// DF-41 namespace API: `POST` and `DELETE /api/v1/mt/ns/{ns}` answer 400
 /// for every reserved name in any ASCII casing, while the default tenant
 /// and a hierarchical id stay valid.
 #[tokio::test]
@@ -454,7 +454,7 @@ async fn df41_namespace_api_refuses_reserved_names_in_both_casings() {
     let client = reqwest::Client::new();
     for name in RESERVED {
         let created = client
-            .post(format!("{base}/api/v5/mt/ns/{name}"))
+            .post(format!("{base}/api/v1/mt/ns/{name}"))
             .bearer_auth(&token)
             .send()
             .await
@@ -462,10 +462,10 @@ async fn df41_namespace_api_refuses_reserved_names_in_both_casings() {
         assert_eq!(
             created.status(),
             reqwest::StatusCode::BAD_REQUEST,
-            "POST /api/v5/mt/ns/{name} must answer 400"
+            "POST /api/v1/mt/ns/{name} must answer 400"
         );
         let deleted = client
-            .delete(format!("{base}/api/v5/mt/ns/{name}"))
+            .delete(format!("{base}/api/v1/mt/ns/{name}"))
             .bearer_auth(&token)
             .send()
             .await
@@ -473,7 +473,7 @@ async fn df41_namespace_api_refuses_reserved_names_in_both_casings() {
         assert_eq!(
             deleted.status(),
             reqwest::StatusCode::BAD_REQUEST,
-            "DELETE /api/v5/mt/ns/{name} must answer 400"
+            "DELETE /api/v1/mt/ns/{name} must answer 400"
         );
         assert!(
             !broker_auth::is_valid_tenant_id(name),
@@ -489,14 +489,14 @@ async fn df41_namespace_api_refuses_reserved_names_in_both_casings() {
     assert!(broker_auth::is_valid_tenant_id("dev-1/alice"));
 
     let ok = client
-        .post(format!("{base}/api/v5/mt/ns/tenant-ok"))
+        .post(format!("{base}/api/v1/mt/ns/tenant-ok"))
         .bearer_auth(&token)
         .send()
         .await
         .expect("POST a valid namespace");
     assert_eq!(ok.status(), reqwest::StatusCode::NO_CONTENT);
     let removed = client
-        .delete(format!("{base}/api/v5/mt/ns/tenant-ok"))
+        .delete(format!("{base}/api/v1/mt/ns/tenant-ok"))
         .bearer_auth(&token)
         .send()
         .await
@@ -514,7 +514,7 @@ async fn df41_reserved_usernames_refuse_connect_across_protocol_levels() {
     let kernel = boot("reserved-user", extra_toml).await;
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
-    let before = metrics(&base, "/api/v5/metrics").await;
+    let before = metrics(&base, "/api/v1/metrics").await;
     let baseline = before["packets.connack.auth_error"]
         .as_u64()
         .expect("auth_error is numeric");
@@ -549,7 +549,7 @@ async fn df41_reserved_usernames_refuse_connect_across_protocol_levels() {
 
     wait_for_no_connections(&base).await;
 
-    let after = metrics(&base, "/api/v5/metrics").await;
+    let after = metrics(&base, "/api/v1/metrics").await;
     let auth_errors = after["packets.connack.auth_error"]
         .as_u64()
         .expect("auth_error is numeric");
@@ -564,14 +564,14 @@ async fn df41_reserved_usernames_refuse_connect_across_protocol_levels() {
         "a refused CONNECT leaves no live client"
     );
 
-    let stats = metrics(&base, "/api/v5/stats").await;
+    let stats = metrics(&base, "/api/v1/stats").await;
     assert_eq!(
         stats[0]["connections.count"],
         serde_json::json!(0),
         "a refused CONNECT leaves no connection"
     );
 
-    let count = metrics(&base, "/api/v5/sessions_count").await;
+    let count = metrics(&base, "/api/v1/sessions_count").await;
     assert_eq!(
         count,
         serde_json::json!("0"),

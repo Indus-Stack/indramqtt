@@ -31,7 +31,7 @@ async fn start_server() -> (String, ApiState) {
 /// Log in with the default administrator, change the password, and return a token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -41,7 +41,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -50,7 +50,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -70,12 +70,12 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
 #[test]
 fn tr_015_classify_handler() {
     assert_eq!(
-        access_for_path("/api/v5/clients"),
+        access_for_path("/api/v1/clients"),
         PathAccess::Scope("connections")
     );
-    assert_eq!(access_for_path("/api/v5/status"), PathAccess::Anonymous);
+    assert_eq!(access_for_path("/api/v1/status"), PathAccess::Anonymous);
     assert_eq!(
-        access_for_path("/api/v5/no_such_path_xyz"),
+        access_for_path("/api/v1/no_such_path_xyz"),
         PathAccess::Closed
     );
 }
@@ -87,23 +87,23 @@ fn tr_015_classify_handler() {
 #[test]
 fn tr_015_handler_scopes() {
     assert_eq!(
-        access_for_path("/api/v5/clients"),
+        access_for_path("/api/v1/clients"),
         PathAccess::Scope("connections")
     );
     assert_eq!(
-        access_for_path("/api/v5/publish"),
+        access_for_path("/api/v1/publish"),
         PathAccess::Scope("publish")
     );
     assert_eq!(
-        access_for_path("/api/v5/no_such_api_module_xyz"),
+        access_for_path("/api/v1/no_such_api_module_xyz"),
         PathAccess::Closed
     );
 }
 
 /// Prove that API keys cannot manage API keys.
 ///
-/// An API key request to `/api/v5/api_key` fails with 403 login-only.
-/// A scoped API key request to `/api/v5/api_key/some-key` fails with 403 forbidden.
+/// An API key request to `/api/v1/api_key` fails with 403 login-only.
+/// A scoped API key request to `/api/v1/api_key/some-key` fails with 403 forbidden.
 #[tokio::test]
 async fn tr_015_handler_scopes_login_only() {
     let (base_url, _state) = start_server().await;
@@ -114,7 +114,7 @@ async fn tr_015_handler_scopes_login_only() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "tr015-scoped-key",
@@ -130,7 +130,7 @@ async fn tr_015_handler_scopes_login_only() {
     let secret = key_body["api_secret"].as_str().expect("api_secret");
 
     let login_only_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .basic_auth(key_id, Some(secret))
         .json(&json!({
             "name": "tr015-nested-key",
@@ -148,7 +148,7 @@ async fn tr_015_handler_scopes_login_only() {
     );
 
     let role_only_res = client
-        .get(format!("{base_url}/api/v5/api_key/some-key"))
+        .get(format!("{base_url}/api/v1/api_key/some-key"))
         .basic_auth(key_id, Some(secret))
         .send()
         .await
@@ -167,9 +167,9 @@ async fn tr_015_handler_scopes_login_only() {
 /// Status paths need no credentials and no scope.
 #[test]
 fn tr_015_public_handlers_are_unscoped() {
-    assert_eq!(access_for_path("/api/v5/status"), PathAccess::Anonymous);
+    assert_eq!(access_for_path("/api/v1/status"), PathAccess::Anonymous);
     assert_ne!(
-        access_for_path("/api/v5/status"),
+        access_for_path("/api/v1/status"),
         PathAccess::Scope("connections")
     );
 }
@@ -186,7 +186,7 @@ async fn tr_015_validate_scopes() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let ok_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "tr015-valid-scopes",
@@ -199,7 +199,7 @@ async fn tr_015_validate_scopes() {
     assert_eq!(ok_res.status(), StatusCode::OK);
 
     let bad_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "tr015-unknown-scope",
@@ -224,7 +224,7 @@ async fn tr_015_validate_scopes_bad_input() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let str_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "tr015-bad-str",
@@ -237,7 +237,7 @@ async fn tr_015_validate_scopes_bad_input() {
     assert_eq!(str_res.status(), StatusCode::BAD_REQUEST);
 
     let num_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "tr015-bad-num",

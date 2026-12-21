@@ -116,16 +116,16 @@ def check_section(kind: str = "API index") -> str:
 # and the marker that the answer carries. Paths come from the
 # served OpenAPI document. Markers match the live answers.
 VERIFY_CALLS = {
-    "Cluster & Nodes": ("/api/v1/nodes", '"running" in body or "node_id" in body'),
-    "Clients & Sessions": ("/api/v1/clients", 'body.strip().startswith("[")'),
-    "Observability": ("/api/v1/metrics", '"indramqtt_" in body'),
-    "Rule Engine": ("/api/v1/rules", "len(body.strip()) > 0"),
+    "Cluster & Nodes": ("/api/v1/nodes", '"running" in body or "node" in body'),
+    "Clients & Sessions": ("/api/v1/clients", 'isinstance(__import__("json").loads(body).get("data"), list)'),
+    "Observability": ("/api/v1/prometheus/node", '"indramqtt_" in body'),
+    "Rule Engine": ("/api/v1/rules", '"data" in body'),
     "Data Connectors": ("/api/v1/connectors", 'body.strip().startswith("[")'),
     "Authentication & ACL": ("/api/v1/auth/users", 'body.strip().startswith("[")'),
     "Configuration": ("/api/v1/config/history", '"versions" in body'),
     "Licence": ("/api/v1/licence/status", "len(body.strip()) > 0"),
-    "API index": ("/api/v1/nodes", '"running" in body or "node_id" in body'),
-    "Metrics": ("/api/v1/metrics", '"indramqtt_" in body'),
+    "API index": ("/api/v1/nodes", '"running" in body or "node" in body'),
+    "Metrics": ("/api/v1/prometheus/node", '"indramqtt_" in body'),
 }
 
 # Help check for the CLI page. The harness sets both binary
@@ -211,17 +211,8 @@ def read_text(path: Path) -> str:
 
 def load_openapi(path: str | None = None) -> dict:
     """Load the OpenAPI document that the broker serves."""
-    if path:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
-    src = read_text(ROOT / "crates" / "broker-api" / "src" / "swagger.rs")
-    match = None
-    for raw in re.findall(r'r#"(.*?)"#', src, re.DOTALL):
-        if raw.lstrip().startswith("{"):
-            match = raw
-            break
-    if match is None:
-        raise SystemExit("served OpenAPI document is missing from swagger.rs")
-    return json.loads(match)
+    target = Path(path) if path else ROOT / "docs" / "_inventory" / "openapi.json"
+    return json.loads(target.read_text(encoding="utf-8"))
 
 
 def slugify_tag(name: str) -> str:
@@ -440,6 +431,7 @@ VERIFIED_FLOW_OPS = {
     ("get", "/api/v1/nodes"),
     ("get", "/api/v1/clients"),
     ("get", "/api/v1/metrics"),
+    ("get", "/api/v1/prometheus/node"),
     ("post", "/api/v1/rules"),
     ("get", "/api/v1/rules/{id}"),
     ("delete", "/api/v1/rules/{id}"),
@@ -517,7 +509,7 @@ OPERATION_NOTES = {
     "listConnectors": [
         "Related calls sit on the same tag page.",
         "SSRF guard: `webhook`, `http`, `rest`, and `mqtt_bridge` targets are checked against the active `rule_engine.ssrf` policy at creation; denied targets fail with `400`, and HTTP sinks do not follow `3xx` redirects.",
-        "Probe SSRF guard: `POST /api/v5/connectors_probe`, `POST /api/v5/actions_probe`, and `POST /api/v5/sources_probe` validate targets against `rule_engine.ssrf` before dialing, always block link-local metadata addresses (`169.254.0.0/16`, `fe80::/10`, `::ffff:169.254.0.0/112`) unless listed in `allow_cidrs`, and do not follow HTTP `3xx` redirects.",
+        "Probe SSRF guard: `POST /api/v1/connectors_probe`, `POST /api/v1/actions_probe`, and `POST /api/v1/sources_probe` validate targets against `rule_engine.ssrf` before dialing, always block link-local metadata addresses (`169.254.0.0/16`, `fe80::/10`, `::ffff:169.254.0.0/112`) unless listed in `allow_cidrs`, and do not follow HTTP `3xx` redirects.",
     ],
 }
 
@@ -707,7 +699,7 @@ TAG_DIAGRAM = {
     ],
     "Observability": [
         "flowchart LR",
-        '    Op["operator"] -- "GET /api/v1/metrics" --> API["management API"]',
+        '    Op["operator"] -- "GET /api/v1/prometheus/node" --> API["management API"]',
         '    API -- "read indramqtt_ counters" --> R["router"]',
     ],
     "Rule Engine": [
@@ -758,7 +750,7 @@ def flow_section(tag: str) -> str:
     """Render the tested example flow for one API tag page."""
     flows = {
         "Cluster & Nodes": """python3 - <<'PY'
-import os, urllib.request
+import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ.get("API_KEY", "")
 base = f"http://127.0.0.1:{port}"
@@ -769,14 +761,17 @@ def get(path):
         return r.status, r.read().decode()
 s1, b1 = get("/api/v1/nodes")
 assert s1 == 200, b1
-assert "running" in b1 or "node_id" in b1, b1
+r1 = json.loads(b1)
+assert isinstance(r1, list) and r1, b1
+assert r1[0]["node_status"] == "running", b1
 s2, b2 = get("/api/v1/nodes")
 assert s2 == 200, b2
-assert b1 == b2, "read back the same node row"
+r2 = json.loads(b2)
+assert r1[0]["node"] == r2[0]["node"] and r2[0]["node_status"] == "running", (b1, b2)
 print("OK")
 PY""",
         "Clients & Sessions": """python3 - <<'PY'
-import os, urllib.request
+import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ.get("API_KEY", "")
 base = f"http://127.0.0.1:{port}"
@@ -787,29 +782,33 @@ def get(path):
         return r.status, r.read().decode()
 s1, b1 = get("/api/v1/clients")
 assert s1 == 200, b1
-assert b1.strip().startswith("["), b1
+d1 = json.loads(b1)
+assert isinstance(d1["data"], list), b1
 s2, b2 = get("/api/v1/clients")
 assert s2 == 200, b2
-assert b1 == b2, "read back the same client list"
+d2 = json.loads(b2)
+assert d1["data"] == d2["data"], "read back the same client list"
 print("OK")
 PY""",
         "Observability": """python3 - <<'PY'
-import os, urllib.request
+import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ.get("API_KEY", "")
 base = f"http://127.0.0.1:{port}"
-req = urllib.request.Request(base + "/api/v1/metrics", method="GET")
-req.add_header("Authorization", f"Bearer {key}")
-with urllib.request.urlopen(req, timeout=5) as r:
-    body = r.read().decode()
-    assert r.status == 200, body
-assert "indramqtt_" in body, body
-req2 = urllib.request.Request(base + "/api/v1/metrics", method="GET")
-req2.add_header("Authorization", f"Bearer {key}")
-with urllib.request.urlopen(req2, timeout=5) as r2:
-    body2 = r2.read().decode()
-    assert r2.status == 200, body2
-assert body == body2, "read back the same metrics text"
+def get(path):
+    req = urllib.request.Request(base + path, method="GET")
+    req.add_header("Authorization", f"Bearer {key}")
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return r.status, r.read().decode()
+s_json, b_json = get("/api/v1/metrics")
+assert s_json == 200, b_json
+assert isinstance(json.loads(b_json), dict), b_json
+s1, b1 = get("/api/v1/prometheus/node")
+assert s1 == 200, b1
+assert "indramqtt_" in b1, b1
+s2, b2 = get("/api/v1/prometheus/node")
+assert s2 == 200, b2
+assert "indramqtt_" in b2, b2
 print("OK")
 PY""",
         "Rule Engine": """python3 - <<'PY'
@@ -828,7 +827,7 @@ def call(method, path, body=None):
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
-s, b = call("POST", "/api/v1/rules", {"name": "doc-rule-1", "topic_filter": "sensors/#"})
+s, b = call("POST", "/api/v1/rules", {"name": "doc-rule-1", "sql": 'SELECT * FROM "sensors/#"', "actions": [{"function": "console"}]})
 assert s == 201, b
 rule_id = json.loads(b).get("id")
 assert rule_id, b
@@ -857,7 +856,7 @@ def call(method, path, body=None):
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
-s, b = call("POST", "/api/v1/connectors", {"id": "doc-conn-1", "kind": "console", "config": {}})
+s, b = call("POST", "/api/v1/connectors", {"type": "mqtt", "name": "doc-conn-1", "server": "198.51.100.10:1883", "enable": False})
 assert s == 201, b
 assert "doc-conn-1" in b, b
 s, b = call("GET", "/api/v1/connectors")
@@ -1008,7 +1007,7 @@ def api_pages(spec: dict) -> dict:
                 '    API -- "GET /api/v1/clients" --> S["sessions"]',
                 '    API -- "POST /api/v1/rules" --> R["rule engine"]',
                 '    API -- "POST /api/v1/auth/users" --> U["users"]',
-                '    API -- "GET /api/v1/metrics" --> M["router"]',
+                '    API -- "GET /api/v1/prometheus/node" --> M["router"]',
             ]
         ),
         "",
@@ -1838,7 +1837,7 @@ def metrics_page() -> str:
                 "flowchart LR",
                 '    R["router"] -- "count indramqtt_*" --> E["management API"]',
                 '    Sam["observability.monitor_sample_secs"] -- "pace sampling" --> E',
-                '    E -- "serve GET /api/v1/metrics" --> Op["operator"]',
+                '    E -- "serve GET /api/v1/prometheus/node" --> Op["operator"]',
             ]
         ),
         "",

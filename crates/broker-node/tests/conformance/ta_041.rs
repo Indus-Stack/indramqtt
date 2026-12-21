@@ -65,7 +65,7 @@ async fn ta_041_will_authorization_success() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
     let res = http
-        .put(format!("{base}/api/v5/authorization/settings"))
+        .put(format!("{base}/api/v1/authorization/settings"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "no_match": "deny",
@@ -78,7 +78,7 @@ async fn ta_041_will_authorization_success() {
 
     let res = http
         .post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules/all"
+            "{base}/api/v1/authorization/sources/built_in_database/rules/all"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({

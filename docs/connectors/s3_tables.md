@@ -89,11 +89,11 @@ body = {
     "access_key_id": "AKID",
     "secret_access_key": "secret",
 }
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "s3t-v1", "kind": "s3tables", "config": body})
 assert s1 == 400, (s1, b1)
 assert "s3_tables" in json.dumps(b1), (s1, b1)
-s2, b2 = call("POST", "/api/v5/connectors",
+s2, b2 = call("POST", "/api/v1/connectors",
               {"name": "s3t-v5", "type": "s3_tables", **body})
 assert s2 == 400, (s2, b2)
 assert "s3_tables" in json.dumps(b2), (s2, b2)
@@ -108,7 +108,7 @@ refused
 ## Limits
 
 - `POST /api/v1/connectors` with `s3_tables`, `s3tables` or `iceberg` answers 400. The message names `s3_tables`.
-- `POST /api/v5/connectors` with `s3_tables` or `s3tables` answers 400. The message names `s3_tables`.
+- `POST /api/v1/connectors` with `s3_tables` or `s3tables` answers 400. The message names `s3_tables`.
 - Nothing is stored. No rows leave the broker through this name.
 - A stored record from an earlier version is kept and reads `disconnected`.
 - No feature build enables this path.

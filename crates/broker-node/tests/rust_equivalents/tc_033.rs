@@ -127,7 +127,7 @@ const TEST_PUB_PACKET_ID: u16 = 7;
 const HTTP_OK: u16 = 200;
 
 /// HTTP status code when the broker removes a clean-session client.
-/// Reason: `GET /api/v5/clients/:clientid` returns 404 when the client does not exist.
+/// Reason: `GET /api/v1/clients/:clientid` returns 404 when the client does not exist.
 const HTTP_NOT_FOUND: u16 = 404;
 
 #[derive(Clone, Copy)]
@@ -857,7 +857,7 @@ async fn tc_033_connection_closed_error_detected() {
 
     let sock = connect_plain(&kernel, client_id).await;
     let (status_before, body_before) =
-        api_get(kernel.api_port, &format!("/api/v5/clients/{client_id}")).await;
+        api_get(kernel.api_port, &format!("/api/v1/clients/{client_id}")).await;
     assert_eq!(
         status_before, HTTP_OK,
         "connected client visible: {body_before}"
@@ -874,7 +874,7 @@ async fn tc_033_connection_closed_error_detected() {
     let mut last_body = String::new();
     while std::time::Instant::now() < deadline {
         let (status, body) =
-            api_get(kernel.api_port, &format!("/api/v5/clients/{client_id}")).await;
+            api_get(kernel.api_port, &format!("/api/v1/clients/{client_id}")).await;
         last_status = status;
         last_body = body;
         if status == HTTP_NOT_FOUND {
@@ -890,7 +890,7 @@ async fn tc_033_connection_closed_error_detected() {
     // Confirm a fresh connection with the same client id succeeds after cleanup.
     let sock2 = connect_plain(&kernel, client_id).await;
     let (status_after, body_after) =
-        api_get(kernel.api_port, &format!("/api/v5/clients/{client_id}")).await;
+        api_get(kernel.api_port, &format!("/api/v1/clients/{client_id}")).await;
     assert_eq!(
         status_after, HTTP_OK,
         "reconnected client visible: {body_after}"
@@ -919,7 +919,7 @@ async fn tc_033_tls_handshake_rejects_missing_and_untrusted_client_cert() {
     let missing_outcome = try_tls_mqtt_connect(&kernel, "tc-033-no-cert", None).await;
     assert_tls_rejected(missing_outcome, "missing client certificate");
     let (missing_status, missing_body) =
-        api_get(kernel.api_port, "/api/v5/clients/tc-033-no-cert").await;
+        api_get(kernel.api_port, "/api/v1/clients/tc-033-no-cert").await;
     assert_eq!(
         missing_status, HTTP_NOT_FOUND,
         "rejected no-cert peer must not leave a session: {missing_body}"
@@ -932,7 +932,7 @@ async fn tc_033_tls_handshake_rejects_missing_and_untrusted_client_cert() {
         try_tls_mqtt_connect(&kernel, "tc-033-rogue-cert", Some(&materials.rogue_client)).await;
     assert_tls_rejected(rogue_outcome, "untrusted-CA client certificate");
     let (rogue_status, rogue_body) =
-        api_get(kernel.api_port, "/api/v5/clients/tc-033-rogue-cert").await;
+        api_get(kernel.api_port, "/api/v1/clients/tc-033-rogue-cert").await;
     assert_eq!(
         rogue_status, HTTP_NOT_FOUND,
         "rejected untrusted-CA peer must not leave a session: {rogue_body}"
@@ -945,7 +945,7 @@ async fn tc_033_tls_handshake_rejects_missing_and_untrusted_client_cert() {
     )
     .await;
     let (valid_status, valid_body) =
-        api_get(kernel.api_port, "/api/v5/clients/tc-033-valid-client").await;
+        api_get(kernel.api_port, "/api/v1/clients/tc-033-valid-client").await;
     assert_eq!(
         valid_status, HTTP_OK,
         "valid mTLS client visible: {valid_body}"
@@ -1040,7 +1040,7 @@ async fn tc_033_tls_handshake_corrupt_record_and_timeout_close() {
 
     // Part C: valid TLS connection succeeds after error and timeout handling.
     let valid = connect_tls(&kernel, "tc-033-tls-recovered", None).await;
-    let (status, body) = api_get(kernel.api_port, "/api/v5/clients/tc-033-tls-recovered").await;
+    let (status, body) = api_get(kernel.api_port, "/api/v1/clients/tc-033-tls-recovered").await;
     assert_eq!(status, HTTP_OK, "recovered TLS client visible: {body}");
     let value = parse_json(&body, "recovered TLS client");
     assert_eq!(value["connected"], true, "recovered TLS client connected");
@@ -1065,7 +1065,7 @@ async fn tc_033_tls_peer_cert_fields() {
     let plain_id = "tc-033-plain-no-tls";
     let plain_sock = connect_plain(&kernel, plain_id).await;
     let (plain_status, plain_body) =
-        api_get(kernel.api_port, &format!("/api/v5/clients/{plain_id}")).await;
+        api_get(kernel.api_port, &format!("/api/v1/clients/{plain_id}")).await;
     assert_eq!(
         plain_status, HTTP_OK,
         "plain client show succeeds: {plain_body}"
@@ -1092,7 +1092,7 @@ async fn tc_033_tls_peer_cert_fields() {
     let tls_id = "tc-033-mtls-cn-client";
     let tls_sock = connect_tls(&kernel, tls_id, Some(&materials.valid_client)).await;
     let (tls_status, tls_body) =
-        api_get(kernel.api_port, &format!("/api/v5/clients/{tls_id}")).await;
+        api_get(kernel.api_port, &format!("/api/v1/clients/{tls_id}")).await;
     assert_eq!(tls_status, HTTP_OK, "mTLS client show succeeds: {tls_body}");
     let tls_json = parse_json(&tls_body, "mTLS client");
     assert_eq!(tls_json["connected"], true, "mTLS client connected");
@@ -1125,7 +1125,7 @@ async fn tc_033_tls_peer_cert_completion() {
     let expected_kx_group = format!("{:?}", kx_group.name());
     let expected_pqc = broker_config::is_pqc_kx_group(kx_group.name());
 
-    let (status, body) = api_get(kernel.api_port, &format!("/api/v5/clients/{client_id}")).await;
+    let (status, body) = api_get(kernel.api_port, &format!("/api/v1/clients/{client_id}")).await;
     assert_eq!(status, HTTP_OK, "client show succeeds: {body}");
     let value = parse_json(&body, "TLS client detail");
     assert_eq!(value["connected"], true, "TLS client connected: {value}");
@@ -1169,7 +1169,7 @@ async fn tc_033_internal_pubsub_path() {
         "SUBACK grants QoS 1 for both topics"
     );
 
-    // Path 1: management CLI publish routes through /api/v5/publish to subscriber.
+    // Path 1: management CLI publish routes through /api/v1/publish to subscriber.
     let Ok(cmd_res) = tokio::time::timeout(
         STEP,
         tokio::process::Command::new(indra_binary())
@@ -1256,7 +1256,7 @@ async fn tc_033_get_conn_info() {
     let client_id = "tc-033-info-client";
 
     let sock = connect_plain(&kernel, client_id).await;
-    let (status, body) = api_get(kernel.api_port, &format!("/api/v5/clients/{client_id}")).await;
+    let (status, body) = api_get(kernel.api_port, &format!("/api/v1/clients/{client_id}")).await;
     assert_eq!(status, HTTP_OK, "client show succeeds: {body}");
     let value = parse_json(&body, "client detail");
     assert_eq!(

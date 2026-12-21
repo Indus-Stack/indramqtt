@@ -61,7 +61,7 @@ async fn ta_032_connect_disconnect_tracks_tenant_presence() {
 
     let res_a = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients?tenant=ta32-ns-a"))
+        http.get(format!("{base}/api/v1/clients?tenant=ta32-ns-a"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -76,7 +76,7 @@ async fn ta_032_connect_disconnect_tracks_tenant_presence() {
 
     let res_b = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients?tenant=ta32-ns-b"))
+        http.get(format!("{base}/api/v1/clients?tenant=ta32-ns-b"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -91,7 +91,7 @@ async fn ta_032_connect_disconnect_tracks_tenant_presence() {
 
     let res_unk = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients?tenant=ta32-unknown"))
+        http.get(format!("{base}/api/v1/clients?tenant=ta32-unknown"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -113,7 +113,7 @@ async fn ta_032_connect_disconnect_tracks_tenant_presence() {
 
     let res_a_after = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients?tenant=ta32-ns-a"))
+        http.get(format!("{base}/api/v1/clients?tenant=ta32-ns-a"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -130,7 +130,7 @@ async fn ta_032_connect_disconnect_tracks_tenant_presence() {
 
     let res_b_after = tokio::time::timeout(
         STEP,
-        http.get(format!("{base}/api/v5/clients?tenant=ta32-ns-b"))
+        http.get(format!("{base}/api/v1/clients?tenant=ta32-ns-b"))
             .bearer_auth(API_KEY)
             .send(),
     )

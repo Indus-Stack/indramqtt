@@ -53,7 +53,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 def post(body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        f"http://127.0.0.1:{port}/api/v1/connectors", data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=5) as res:
@@ -84,7 +84,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 def post(body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        f"http://127.0.0.1:{port}/api/v1/connectors", data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=5) as res:
@@ -115,7 +115,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 def post(body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        f"http://127.0.0.1:{port}/api/v1/connectors", data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=5) as res:
@@ -146,7 +146,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 def post(body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        f"http://127.0.0.1:{port}/api/v1/connectors", data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=5) as res:
@@ -176,7 +176,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 def post(body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        f"http://127.0.0.1:{port}/api/v1/connectors", data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=5) as res:
@@ -206,7 +206,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 def post(body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        f"http://127.0.0.1:{port}/api/v1/connectors", data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=5) as res:
@@ -236,7 +236,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -245,7 +245,7 @@ urllib.request.urlopen(
 ).read()
 def post(body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        f"http://127.0.0.1:{port}/api/v1/connectors", data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=5) as res:
@@ -276,7 +276,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 def post(body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        f"http://127.0.0.1:{port}/api/v1/connectors", data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=5) as res:
@@ -307,7 +307,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 def post(body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        f"http://127.0.0.1:{port}/api/v1/connectors", data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=5) as res:
@@ -338,7 +338,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 def post(body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        f"http://127.0.0.1:{port}/api/v1/connectors", data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=5) as res:
@@ -408,7 +408,7 @@ body = json.dumps({"name": "ts-sink-1", "type": "timestream",
                    "access_key_id": "AKID", "secret_access_key": "SECRET",
                    "measures": {"temperature": "DOUBLE"}}).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/connectors", data=body, method="POST",
+    f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 try:
     with urllib.request.urlopen(req, timeout=5) as res:
@@ -577,7 +577,7 @@ api_port = int(os.environ.get("API_PORT", "18083"))
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{api_port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{api_port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -626,26 +626,26 @@ full = {
     "timeout_ms": 5000,
 }
 
-status, created = call("POST", "/api/v1/connectors",
+status, created = call("POST", "/api/v1/direct/connectors",
                        {"id": "tim-v1", "kind": "timestream", "config": full})
 assert status == 201 and created["kind"] == "timestream", (status, created)
 
-status, created = call("POST", "/api/v1/connectors",
+status, created = call("POST", "/api/v1/direct/connectors",
                        {"id": "tim-bad", "kind": "timestream",
                         "config": {**full, "database_name": ""}})
 assert status == 400 and "database_name" in json.dumps(created), (status, created)
 
-status, created = call("POST", "/api/v5/connectors",
+status, created = call("POST", "/api/v1/connectors",
                        {"name": "tim-v5", "type": "timestream", **common})
 assert status == 201 and created["type"] == "timestream", (status, created)
 assert created["status"] == "connected", created
 
-status, created = call("POST", "/api/v5/connectors",
+status, created = call("POST", "/api/v1/connectors",
                        {"name": "tim-v5-bad", "type": "timestream",
                         **{**common, "endpoint": "ftp://example.com"}})
 assert status == 400 and "endpoint" in json.dumps(created), (status, created)
 
-status, rule = call("POST", "/api/v1/rules",
+status, rule = call("POST", "/api/v1/direct/rules",
                     {"name": "tim-rule", "topic_filter": "docs/tim/in",
                      "actions": [{"type": "forwardconnector",
                                   "connector_id": "tim-v1"}]})

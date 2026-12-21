@@ -72,7 +72,7 @@ fn transformation_body(
     })
 }
 
-/// Prove CRUD operations and duplicate rejection on `/api/v5/message_transformations`.
+/// Prove CRUD operations and duplicate rejection on `/api/v1/message_transformations`.
 #[tokio::test]
 async fn tr_028_t_crud() {
     let (base_url, state) = start_server().await;
@@ -81,7 +81,7 @@ async fn tr_028_t_crud() {
 
     let create_body = transformation_body("tr-028-crud", "sensors/#", true, "v1:${payload}");
     let create_res = client
-        .post(format!("{base_url}/api/v5/message_transformations"))
+        .post(format!("{base_url}/api/v1/message_transformations"))
         .bearer_auth(&token)
         .json(&create_body)
         .send()
@@ -94,7 +94,7 @@ async fn tr_028_t_crud() {
     assert_eq!(created["operations"][0]["value"], "v1:${payload}");
 
     let dup_res = client
-        .post(format!("{base_url}/api/v5/message_transformations"))
+        .post(format!("{base_url}/api/v1/message_transformations"))
         .bearer_auth(&token)
         .json(&create_body)
         .send()
@@ -105,7 +105,7 @@ async fn tr_028_t_crud() {
     assert_eq!(dup_err["code"], "ALREADY_EXISTS");
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/message_transformations"))
+        .get(format!("{base_url}/api/v1/message_transformations"))
         .bearer_auth(&token)
         .send()
         .await
@@ -118,7 +118,7 @@ async fn tr_028_t_crud() {
 
     let update_body = transformation_body("tr-028-crud", "sensors/+", true, "v2:${payload}");
     let update_res = client
-        .put(format!("{base_url}/api/v5/message_transformations"))
+        .put(format!("{base_url}/api/v1/message_transformations"))
         .bearer_auth(&token)
         .json(&update_body)
         .send()
@@ -131,7 +131,7 @@ async fn tr_028_t_crud() {
 
     let get_res = client
         .get(format!(
-            "{base_url}/api/v5/message_transformations/transformation/tr-028-crud"
+            "{base_url}/api/v1/message_transformations/transformation/tr-028-crud"
         ))
         .bearer_auth(&token)
         .send()
@@ -143,7 +143,7 @@ async fn tr_028_t_crud() {
 
     let del_res = client
         .delete(format!(
-            "{base_url}/api/v5/message_transformations/transformation/tr-028-crud"
+            "{base_url}/api/v1/message_transformations/transformation/tr-028-crud"
         ))
         .bearer_auth(&token)
         .send()
@@ -162,7 +162,7 @@ async fn tr_028_t_delete_then_disable() {
     for name in ["tr-028-del-first", "tr-028-del-second"] {
         let body = transformation_body(name, "events/#", true, "${payload}");
         let res = client
-            .post(format!("{base_url}/api/v5/message_transformations"))
+            .post(format!("{base_url}/api/v1/message_transformations"))
             .bearer_auth(&token)
             .json(&body)
             .send()
@@ -173,7 +173,7 @@ async fn tr_028_t_delete_then_disable() {
 
     let del_res = client
         .delete(format!(
-            "{base_url}/api/v5/message_transformations/transformation/tr-028-del-first"
+            "{base_url}/api/v1/message_transformations/transformation/tr-028-del-first"
         ))
         .bearer_auth(&token)
         .send()
@@ -183,7 +183,7 @@ async fn tr_028_t_delete_then_disable() {
 
     let disable_res = client
         .post(format!(
-            "{base_url}/api/v5/message_transformations/transformation/tr-028-del-second/enable/false"
+            "{base_url}/api/v1/message_transformations/transformation/tr-028-del-second/enable/false"
         ))
         .bearer_auth(&token)
         .send()
@@ -192,7 +192,7 @@ async fn tr_028_t_delete_then_disable() {
     assert_eq!(disable_res.status(), StatusCode::NO_CONTENT);
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/message_transformations"))
+        .get(format!("{base_url}/api/v1/message_transformations"))
         .bearer_auth(&token)
         .send()
         .await
@@ -206,7 +206,7 @@ async fn tr_028_t_delete_then_disable() {
 
     let missing_res = client
         .get(format!(
-            "{base_url}/api/v5/message_transformations/transformation/tr-028-del-first"
+            "{base_url}/api/v1/message_transformations/transformation/tr-028-del-first"
         ))
         .bearer_auth(&token)
         .send()
@@ -224,7 +224,7 @@ async fn tr_028_t_enable_disable_via_api_endpoint() {
 
     let body = transformation_body("tr-028-flip", "devices/#", true, "${payload}");
     let create_res = client
-        .post(format!("{base_url}/api/v5/message_transformations"))
+        .post(format!("{base_url}/api/v1/message_transformations"))
         .bearer_auth(&token)
         .json(&body)
         .send()
@@ -234,7 +234,7 @@ async fn tr_028_t_enable_disable_via_api_endpoint() {
 
     let disable_res = client
         .post(format!(
-            "{base_url}/api/v5/message_transformations/transformation/tr-028-flip/enable/false"
+            "{base_url}/api/v1/message_transformations/transformation/tr-028-flip/enable/false"
         ))
         .bearer_auth(&token)
         .send()
@@ -244,7 +244,7 @@ async fn tr_028_t_enable_disable_via_api_endpoint() {
 
     let after_disable: serde_json::Value = client
         .get(format!(
-            "{base_url}/api/v5/message_transformations/transformation/tr-028-flip"
+            "{base_url}/api/v1/message_transformations/transformation/tr-028-flip"
         ))
         .bearer_auth(&token)
         .send()
@@ -257,7 +257,7 @@ async fn tr_028_t_enable_disable_via_api_endpoint() {
 
     let enable_res = client
         .post(format!(
-            "{base_url}/api/v5/message_transformations/transformation/tr-028-flip/enable/true"
+            "{base_url}/api/v1/message_transformations/transformation/tr-028-flip/enable/true"
         ))
         .bearer_auth(&token)
         .send()
@@ -267,7 +267,7 @@ async fn tr_028_t_enable_disable_via_api_endpoint() {
 
     let after_enable: serde_json::Value = client
         .get(format!(
-            "{base_url}/api/v5/message_transformations/transformation/tr-028-flip"
+            "{base_url}/api/v1/message_transformations/transformation/tr-028-flip"
         ))
         .bearer_auth(&token)
         .send()
@@ -280,7 +280,7 @@ async fn tr_028_t_enable_disable_via_api_endpoint() {
 
     let unknown_res = client
         .post(format!(
-            "{base_url}/api/v5/message_transformations/transformation/tr-028-unknown/enable/false"
+            "{base_url}/api/v1/message_transformations/transformation/tr-028-unknown/enable/false"
         ))
         .bearer_auth(&token)
         .send()
@@ -300,7 +300,7 @@ async fn tr_028_t_enable_disable_via_update() {
 
     let create_body = transformation_body("tr-028-upd", "alerts/#", true, "${payload}");
     let create_res = client
-        .post(format!("{base_url}/api/v5/message_transformations"))
+        .post(format!("{base_url}/api/v1/message_transformations"))
         .bearer_auth(&token)
         .json(&create_body)
         .send()
@@ -310,7 +310,7 @@ async fn tr_028_t_enable_disable_via_update() {
 
     let disable_body = transformation_body("tr-028-upd", "alerts/#", false, "${payload}");
     let disable_res = client
-        .put(format!("{base_url}/api/v5/message_transformations"))
+        .put(format!("{base_url}/api/v1/message_transformations"))
         .bearer_auth(&token)
         .json(&disable_body)
         .send()
@@ -322,7 +322,7 @@ async fn tr_028_t_enable_disable_via_update() {
 
     let enable_body = transformation_body("tr-028-upd", "alerts/#", true, "${payload}");
     let enable_res = client
-        .put(format!("{base_url}/api/v5/message_transformations"))
+        .put(format!("{base_url}/api/v1/message_transformations"))
         .bearer_auth(&token)
         .json(&enable_body)
         .send()
@@ -344,7 +344,7 @@ async fn tr_028_t_many_transformations_order() {
         let name = format!("tr-028-many-{i:02}");
         let body = transformation_body(&name, "many/#", true, "${payload}");
         let res = client
-            .post(format!("{base_url}/api/v5/message_transformations"))
+            .post(format!("{base_url}/api/v1/message_transformations"))
             .bearer_auth(&token)
             .json(&body)
             .send()
@@ -354,7 +354,7 @@ async fn tr_028_t_many_transformations_order() {
     }
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/message_transformations"))
+        .get(format!("{base_url}/api/v1/message_transformations"))
         .bearer_auth(&token)
         .send()
         .await
@@ -378,7 +378,7 @@ async fn tr_028_t_metrics() {
 
     let body = transformation_body("tr-028-metrics", "telemetry/#", true, "${payload}");
     let create_res = client
-        .post(format!("{base_url}/api/v5/message_transformations"))
+        .post(format!("{base_url}/api/v1/message_transformations"))
         .bearer_auth(&token)
         .json(&body)
         .send()
@@ -388,7 +388,7 @@ async fn tr_028_t_metrics() {
 
     let metrics_res = client
         .get(format!(
-            "{base_url}/api/v5/message_transformations/transformation/tr-028-metrics/metrics"
+            "{base_url}/api/v1/message_transformations/transformation/tr-028-metrics/metrics"
         ))
         .bearer_auth(&token)
         .send()
@@ -403,7 +403,7 @@ async fn tr_028_t_metrics() {
 
     let reset_res = client
         .post(format!(
-            "{base_url}/api/v5/message_transformations/transformation/tr-028-metrics/metrics/reset"
+            "{base_url}/api/v1/message_transformations/transformation/tr-028-metrics/metrics/reset"
         ))
         .bearer_auth(&token)
         .send()
@@ -413,7 +413,7 @@ async fn tr_028_t_metrics() {
 
     let unknown_res = client
         .get(format!(
-            "{base_url}/api/v5/message_transformations/transformation/tr-028-missing/metrics"
+            "{base_url}/api/v1/message_transformations/transformation/tr-028-missing/metrics"
         ))
         .bearer_auth(&token)
         .send()
@@ -434,7 +434,7 @@ async fn tr_028_t_reorder() {
     for name in ["tr-028-ord-a", "tr-028-ord-b", "tr-028-ord-c"] {
         let body = transformation_body(name, "order/#", true, "${payload}");
         let res = client
-            .post(format!("{base_url}/api/v5/message_transformations"))
+            .post(format!("{base_url}/api/v1/message_transformations"))
             .bearer_auth(&token)
             .json(&body)
             .send()
@@ -444,7 +444,7 @@ async fn tr_028_t_reorder() {
     }
 
     let reorder_res = client
-        .post(format!("{base_url}/api/v5/message_transformations/reorder"))
+        .post(format!("{base_url}/api/v1/message_transformations/reorder"))
         .bearer_auth(&token)
         .json(&json!({ "order": ["tr-028-ord-c", "tr-028-ord-a", "tr-028-ord-b"] }))
         .send()
@@ -453,7 +453,7 @@ async fn tr_028_t_reorder() {
     assert_eq!(reorder_res.status(), StatusCode::NO_CONTENT);
 
     let list_res = client
-        .get(format!("{base_url}/api/v5/message_transformations"))
+        .get(format!("{base_url}/api/v1/message_transformations"))
         .bearer_auth(&token)
         .send()
         .await
@@ -469,7 +469,7 @@ async fn tr_028_t_reorder() {
     assert_eq!(names, vec!["tr-028-ord-c", "tr-028-ord-a", "tr-028-ord-b"]);
 
     let unknown_res = client
-        .post(format!("{base_url}/api/v5/message_transformations/reorder"))
+        .post(format!("{base_url}/api/v1/message_transformations/reorder"))
         .bearer_auth(&token)
         .json(&json!({ "order": ["tr-028-ord-c", "tr-028-ord-a", "tr-028-unknown"] }))
         .send()
@@ -480,7 +480,7 @@ async fn tr_028_t_reorder() {
     assert_eq!(unknown_err["code"], "BAD_REQUEST");
 
     let dup_res = client
-        .post(format!("{base_url}/api/v5/message_transformations/reorder"))
+        .post(format!("{base_url}/api/v1/message_transformations/reorder"))
         .bearer_auth(&token)
         .json(&json!({ "order": ["tr-028-ord-c", "tr-028-ord-c", "tr-028-ord-a"] }))
         .send()

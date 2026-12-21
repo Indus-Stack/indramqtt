@@ -35,7 +35,7 @@ async fn jwt_reauth_preserves_connection_and_clears_cache() {
     let http = reqwest::Client::new();
     let before = http
         .get(format!(
-            "{base}/api/v5/clients/client-reauth-jwt/authorization/cache"
+            "{base}/api/v1/clients/client-reauth-jwt/authorization/cache"
         ))
         .bearer_auth(API_KEY)
         .send()
@@ -68,7 +68,7 @@ async fn jwt_reauth_preserves_connection_and_clears_cache() {
 
     let after = http
         .get(format!(
-            "{base}/api/v5/clients/client-reauth-jwt/authorization/cache"
+            "{base}/api/v1/clients/client-reauth-jwt/authorization/cache"
         ))
         .bearer_auth(API_KEY)
         .send()
@@ -336,7 +336,7 @@ async fn admin_acls_survive_empty_credential_acl_refused_bind_and_disconnect() {
         "admin deny rule survives reauth with empty acl"
     );
 
-    // 4. Disconnect and verify admin rule is still present in /api/v5/auth/acls.
+    // 4. Disconnect and verify admin rule is still present in /api/v1/auth/acls.
     drop(sock);
     let acls_text = http
         .get(format!("{base}/api/v1/auth/acls"))

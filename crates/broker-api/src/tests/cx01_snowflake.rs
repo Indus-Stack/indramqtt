@@ -83,7 +83,7 @@ async fn cx01_snowflake_v2_operator_api_end_to_end_and_validation() {
     // 1. Create connector with pre-minted jwt and verify masking on GET.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "sf-jwt",
                 "type": "snowflake",
@@ -98,7 +98,7 @@ async fn cx01_snowflake_v2_operator_api_end_to_end_and_validation() {
         .await;
     assert_eq!(status, 201, "create sf-jwt: {body}");
 
-    let (status, listed) = server.get_auth("/api/v5/connectors", &token).await;
+    let (status, listed) = server.get_auth("/api/v1/connectors", &token).await;
     assert_eq!(status, 200);
     let sf_doc = listed
         .as_array()
@@ -111,7 +111,7 @@ async fn cx01_snowflake_v2_operator_api_end_to_end_and_validation() {
     // 2. Create action (channel omitted -> defaults to indra-sf-jwt) and rule, then publish.
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "sf-act",
                 "type": "snowflake",
@@ -129,7 +129,7 @@ async fn cx01_snowflake_v2_operator_api_end_to_end_and_validation() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "sf-rule",
                 "sql": "SELECT temp FROM \"cx01/in\"",
@@ -142,7 +142,7 @@ async fn cx01_snowflake_v2_operator_api_end_to_end_and_validation() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/publish",
+            "/api/v1/publish",
             json!({"topic": "cx01/in", "payload": "{\"temp\":42}", "qos": 0, "retain": false}),
             &token,
         )
@@ -216,7 +216,7 @@ async fn cx01_snowflake_v2_operator_api_end_to_end_and_validation() {
         ),
     ] {
         let (st, resp) = server
-            .post_auth("/api/v5/connectors", bad_conn, &token)
+            .post_auth("/api/v1/connectors", bad_conn, &token)
             .await;
         assert_eq!(st, 400, "{label} must return 400: {resp}");
     }
@@ -224,7 +224,7 @@ async fn cx01_snowflake_v2_operator_api_end_to_end_and_validation() {
     // Missing pipe on action -> 400.
     let (st, resp) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "bad-no-pipe",
                 "type": "snowflake",

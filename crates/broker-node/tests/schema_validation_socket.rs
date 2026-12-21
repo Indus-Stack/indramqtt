@@ -215,7 +215,7 @@ async fn test_schema_validation_socket_flow() {
     let token = API_KEY;
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
 
-    // 1. Management client registers JSON schema "sensor-schema" via POST /api/v5/schema_registry
+    // 1. Management client registers JSON schema "sensor-schema" via POST /api/v1/schema_registry
     let schema_json = serde_json::json!({
         "type": "object",
         "properties": {
@@ -226,7 +226,7 @@ async fn test_schema_validation_socket_flow() {
     let reg_resp = tokio::time::timeout(
         STEP_TIMEOUT,
         client
-            .post(format!("{base}/api/v5/schema_registry"))
+            .post(format!("{base}/api/v1/schema_registry"))
             .bearer_auth(token)
             .json(&serde_json::json!({
                 "name": "sensor-schema",
@@ -241,11 +241,11 @@ async fn test_schema_validation_socket_flow() {
     .expect("schema registry request send");
     assert_eq!(reg_resp.status(), reqwest::StatusCode::CREATED);
 
-    // 2. Management client sends POST /api/v5/schema_validations
+    // 2. Management client sends POST /api/v1/schema_validations
     let val_resp = tokio::time::timeout(
         STEP_TIMEOUT,
         client
-            .post(format!("{base}/api/v5/schema_validations"))
+            .post(format!("{base}/api/v1/schema_validations"))
             .bearer_auth(token)
             .json(&serde_json::json!({
                 "name": "val-temp",
@@ -266,12 +266,12 @@ async fn test_schema_validation_socket_flow() {
     .expect("validation create send");
     assert_eq!(val_resp.status(), reqwest::StatusCode::CREATED);
 
-    // 3. GET /api/v5/schema_validations/validation/val-temp returns 200 with JSON array
+    // 3. GET /api/v1/schema_validations/validation/val-temp returns 200 with JSON array
     let get_resp = tokio::time::timeout(
         STEP_TIMEOUT,
         client
             .get(format!(
-                "{base}/api/v5/schema_validations/validation/val-temp"
+                "{base}/api/v1/schema_validations/validation/val-temp"
             ))
             .bearer_auth(token)
             .send(),
@@ -405,7 +405,7 @@ async fn test_schema_validation_socket_flow() {
     // 9. Check metrics on validation: matched=2, succeeded=1, failed=1
     let metrics_resp = client
         .get(format!(
-            "{base}/api/v5/schema_validations/validation/val-temp/metrics"
+            "{base}/api/v1/schema_validations/validation/val-temp/metrics"
         ))
         .bearer_auth(token)
         .send()
@@ -419,7 +419,7 @@ async fn test_schema_validation_socket_flow() {
 
     // 10. Check global metrics: messages.validation_succeeded and validation_failed increased by 1
     let global_m = client
-        .get(format!("{base}/api/v5/metrics"))
+        .get(format!("{base}/api/v1/metrics"))
         .bearer_auth(token)
         .send()
         .await
@@ -438,9 +438,9 @@ async fn test_schema_validation_socket_flow() {
             >= 1
     );
 
-    // 11. PUT /api/v5/schema_validations with failure_action: "disconnect"
+    // 11. PUT /api/v1/schema_validations with failure_action: "disconnect"
     let put_resp = client
-        .put(format!("{base}/api/v5/schema_validations"))
+        .put(format!("{base}/api/v1/schema_validations"))
         .bearer_auth(token)
         .json(&serde_json::json!({
             "name": "val-temp",
@@ -516,10 +516,10 @@ async fn test_schema_validation_socket_flow() {
         .expect("read after disconnect");
     assert_eq!(n_after, 0, "socket must be closed");
 
-    // 13. DELETE /api/v5/schema_validations/validation/val-temp returns 204
+    // 13. DELETE /api/v1/schema_validations/validation/val-temp returns 204
     let del_resp = client
         .delete(format!(
-            "{base}/api/v5/schema_validations/validation/val-temp"
+            "{base}/api/v1/schema_validations/validation/val-temp"
         ))
         .bearer_auth(token)
         .send()

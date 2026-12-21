@@ -34,7 +34,7 @@ async fn lf01_duplicate_v1_create_keeps_live_sink() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({
                 "id": "lf01-dup",
                 "kind": "webhook",
@@ -89,7 +89,7 @@ async fn lf01_influxdb_field_string_escaping_through_broker() {
     let (status, rule_body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({
                 "name": "lf01-influx-field-rule",
                 "topic_filter": "lf01/influx/field",

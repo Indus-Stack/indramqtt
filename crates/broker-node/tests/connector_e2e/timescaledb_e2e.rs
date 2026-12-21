@@ -253,7 +253,7 @@ async fn assert_v1_rejected(broker: &TestBroker, id: &str, config: Value, expect
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({
                 "id": id,
                 "kind": "timescaledb",
@@ -771,7 +771,7 @@ async fn timescaledb_retry_on_connection_error_through_broker() {
     broker.finish().await;
 }
 
-/// Case 8: rejects duplicate connector creation via `/api/v5/connectors`.
+/// Case 8: rejects duplicate connector creation via `/api/v1/connectors`.
 ///
 /// Needs no server.
 #[tokio::test]
@@ -786,12 +786,12 @@ async fn timescaledb_duplicate_through_broker() {
         "password": "qualpass1",
     });
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body.clone())
+        .api(reqwest::Method::POST, "/api/v1/connectors", body.clone())
         .await;
     assert_eq!(status, 201, "first create succeeds: {answer}");
 
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", body)
         .await;
     assert_eq!(status, 400, "duplicate create fails: {answer}");
     assert_eq!(
@@ -847,7 +847,7 @@ async fn timescaledb_unmatched_topic_through_broker() {
     broker.finish().await;
 }
 
-/// Case 10: persists `/api/v5` connector, action, and rule across an orderly restart.
+/// Case 10: persists `/api/v1` connector, action, and rule across an orderly restart.
 #[tokio::test]
 #[ignore = "defect: no v5 timescaledb arm in crates/broker-api/src/v5/action_sinks.rs (action_owned_kind) or v5/rules.rs; kept untouched per CE2-22 Not in scope"]
 async fn timescaledb_persist_across_restart_through_broker() {
@@ -863,7 +863,7 @@ async fn timescaledb_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-timescaledb-restart",
                 "type": "timescaledb",
@@ -879,7 +879,7 @@ async fn timescaledb_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "ce2-timescaledb-restart-act",
                 "type": "timescaledb",
@@ -893,7 +893,7 @@ async fn timescaledb_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "ce2-timescaledb-restart-rule",
                 "name": "ce2-timescaledb-restart-rule",

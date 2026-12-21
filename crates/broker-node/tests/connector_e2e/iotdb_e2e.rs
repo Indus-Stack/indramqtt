@@ -475,7 +475,7 @@ async fn iotdb_data_types_through_broker() {
     let (v5_status, v5_body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "iotdb-types-bad", "type": "iotdb", "endpoint": &endpoint,
                 "username": &username, "password": &password, "device": &bad_device,
@@ -618,7 +618,7 @@ async fn iotdb_linger_api_through_broker() {
     let (v5_status, v5_body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "iotdb-linger-api", "type": "iotdb", "endpoint": "http://127.0.0.1:18080",
                 "username": "root", "password": "root",
@@ -631,7 +631,7 @@ async fn iotdb_linger_api_through_broker() {
     let (get_status, get_body) = broker
         .api(
             reqwest::Method::GET,
-            "/api/v5/connectors/iotdb-linger-api",
+            "/api/v1/connectors/iotdb-linger-api",
             Value::Null,
         )
         .await;
@@ -647,7 +647,7 @@ async fn iotdb_backoff_api_through_broker() {
     let (v5_status, v5_body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "iotdb-backoff-api", "type": "iotdb", "endpoint": "http://127.0.0.1:18080",
                 "username": "root", "password": "root",
@@ -660,7 +660,7 @@ async fn iotdb_backoff_api_through_broker() {
     let (get_status, get_body) = broker
         .api(
             reqwest::Method::GET,
-            "/api/v5/connectors/iotdb-backoff-api",
+            "/api/v1/connectors/iotdb-backoff-api",
             Value::Null,
         )
         .await;
@@ -727,7 +727,7 @@ async fn iotdb_timeout_through_broker() {
     let (v5_status, v5_body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "iotdb-timeout-v5",
                 "type": "iotdb",
@@ -745,7 +745,7 @@ async fn iotdb_timeout_through_broker() {
     let (get_status, get_body) = broker
         .api(
             reqwest::Method::GET,
-            "/api/v5/connectors/iotdb-timeout-v5",
+            "/api/v1/connectors/iotdb-timeout-v5",
             Value::Null,
         )
         .await;
@@ -767,11 +767,11 @@ async fn iotdb_duplicate_through_broker() {
         "measurements": ["reading"], "types": ["int64"],
     });
     let (s1, a1) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body.clone())
+        .api(reqwest::Method::POST, "/api/v1/connectors", body.clone())
         .await;
     assert_eq!(s1, 201, "v5 connector creates: {a1}");
     let (s2, a2) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", body)
         .await;
     assert_eq!(s2, 400, "v5 duplicate fails: {a2}");
     assert_eq!(
@@ -791,7 +791,7 @@ async fn iotdb_persist_across_restart_through_broker() {
     let device = format!("{database}.restart");
     let mut broker = TestBroker::start("").await;
     let (status, body) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", json!({
+        .api(reqwest::Method::POST, "/api/v1/connectors", json!({
             "name": "iotdb-restart", "type": "iotdb", "endpoint": &endpoint,
             "username": &username, "password": &password, "device": &device,
             "measurements": ["restart_value"], "types": ["int64"], "is_aligned": false, "batch_size": 1,

@@ -111,7 +111,7 @@ body = json.dumps({"id": "gcp-pubsub-1", "kind": "gcp_pubsub",
                               "initial_backoff_ms": 10,
                               "max_backoff_ms": 100}}).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
+    f"http://127.0.0.1:{port}/api/v1/direct/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 try:
     with urllib.request.urlopen(req, timeout=5) as res:
@@ -172,4 +172,4 @@ A later release applies these fields.
 
 ### v5 API retry settings not applied
 
-The `/api/v5` API accepts, stores, and returns `max_retries`, `initial_backoff_ms`, and `max_backoff_ms`. The live `/api/v5` sink uses fixed values: 3 retries, 100 ms initial backoff, and 2000 ms max backoff. The v1 sink applies the configured values. The fixed values are in `crates/broker-api/src/v5/rules.rs:6827-6829` (connector sink config) and `crates/broker-api/src/v5/action_sinks.rs:8071-8077` (action sink).
+The `/api/v1` API accepts, stores, and returns `max_retries`, `initial_backoff_ms`, and `max_backoff_ms`. The live `/api/v1` sink uses fixed values: 3 retries, 100 ms initial backoff, and 2000 ms max backoff. The v1 sink applies the configured values. The fixed values are in `crates/broker-api/src/v5/rules.rs:6827-6829` (connector sink config) and `crates/broker-api/src/v5/action_sinks.rs:8071-8077` (action sink).

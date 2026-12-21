@@ -58,7 +58,7 @@ async fn tr_041_client_detail_omits_ip_address_without_bound_socket() {
         .expect("build reqwest client");
 
     let res = client
-        .get(format!("{base_url}/api/v5/clients/tr-041-unbound-session"))
+        .get(format!("{base_url}/api/v1/clients/tr-041-unbound-session"))
         .bearer_auth(&token)
         .send()
         .await

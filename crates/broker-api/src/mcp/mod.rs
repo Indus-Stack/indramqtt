@@ -308,7 +308,7 @@ pub async fn post_mcp(
     // each call, so no tool escapes its own scope here.
     if let Some(grant) = caller.grant.clone() {
         let monitoring = key_decision(&grant, "/mcp");
-        let publishing = key_decision(&grant, "/api/v5/publish");
+        let publishing = key_decision(&grant, "/api/v1/publish");
         if monitoring != KeyDecision::Allowed && publishing != KeyDecision::Allowed {
             match monitoring {
                 KeyDecision::Allowed => {}
@@ -585,7 +585,7 @@ fn subscribe_collect_def() -> ToolDef {
     ToolDef {
         name: SUBSCRIBE_COLLECT_TOOL.to_string(),
         method: "POST",
-        path: "/api/v5/publish",
+        path: "/api/v1/publish",
         summary: SUBSCRIBE_COLLECT_SUMMARY,
         read_only: false,
         destructive: false,
@@ -612,7 +612,7 @@ fn list_toolsets_def() -> ToolDef {
     ToolDef {
         name: catalog::LIST_TOOLSETS_TOOL.to_string(),
         method: "GET",
-        path: "/api/v5/status",
+        path: "/api/v1/status",
         summary: "List the MCP toolsets with their tool counts.",
         read_only: true,
         destructive: false,
@@ -1324,21 +1324,21 @@ mod tests {
 
     #[test]
     fn destructive_marks_delete_and_stop_kick_purge_reset() {
-        assert!(catalog::is_destructive("DELETE", "/api/v5/banned"));
+        assert!(catalog::is_destructive("DELETE", "/api/v1/banned"));
         assert!(catalog::is_destructive(
             "POST",
-            "/api/v5/clients/kickout/bulk"
+            "/api/v1/clients/kickout/bulk"
         ));
         assert!(catalog::is_destructive(
             "POST",
-            "/api/v5/listeners/:id/stop"
+            "/api/v1/listeners/:id/stop"
         ));
         assert!(catalog::is_destructive(
             "PUT",
-            "/api/v5/rules/:id/metrics/reset"
+            "/api/v1/rules/:id/metrics/reset"
         ));
-        assert!(!catalog::is_destructive("GET", "/api/v5/metrics"));
-        assert!(!catalog::is_destructive("POST", "/api/v5/publish"));
+        assert!(!catalog::is_destructive("GET", "/api/v1/metrics"));
+        assert!(!catalog::is_destructive("POST", "/api/v1/publish"));
     }
 
     #[test]
@@ -1379,10 +1379,10 @@ mod tests {
     #[test]
     fn tool_request_encodes_path_parameters() {
         let tool = ToolDef {
-            name: "delete_api_v5_rules_by_id".to_string(),
+            name: "delete_api_v1_rules_by_id".to_string(),
             method: "DELETE",
-            path: "/api/v5/rules/:id",
-            summary: "DELETE /api/v5/rules/:id",
+            path: "/api/v1/rules/:id",
+            summary: "DELETE /api/v1/rules/:id",
             read_only: false,
             destructive: true,
             toolset: "rules",
@@ -1390,15 +1390,15 @@ mod tests {
         let args: serde_json::Map<String, Value> =
             serde_json::from_value(serde_json::json!({"id": "a/b"})).expect("map");
         let request = tool_request(&tool, &args).expect("request builds");
-        assert_eq!(request.uri().to_string(), "/api/v5/rules/a%2Fb");
+        assert_eq!(request.uri().to_string(), "/api/v1/rules/a%2Fb");
         let args: serde_json::Map<String, Value> =
             serde_json::from_value(serde_json::json!({"id": "a?b=c"})).expect("map");
         let request = tool_request(&tool, &args).expect("request builds");
-        assert_eq!(request.uri().to_string(), "/api/v5/rules/a%3Fb%3Dc");
+        assert_eq!(request.uri().to_string(), "/api/v1/rules/a%3Fb%3Dc");
         let args: serde_json::Map<String, Value> =
             serde_json::from_value(serde_json::json!({"id": "a#b"})).expect("map");
         let request = tool_request(&tool, &args).expect("request builds");
-        assert_eq!(request.uri().to_string(), "/api/v5/rules/a%23b");
+        assert_eq!(request.uri().to_string(), "/api/v1/rules/a%23b");
         let wild = ToolDef {
             name: "get_assets_all_path".to_string(),
             method: "GET",
@@ -1437,28 +1437,28 @@ mod tests {
 
     #[test]
     fn toolset_mapping_covers_core_groups() {
-        assert_eq!(catalog::toolset_for("/api/v5/status"), "status");
-        assert_eq!(catalog::toolset_for("/api/v5/clients"), "clients");
+        assert_eq!(catalog::toolset_for("/api/v1/status"), "status");
+        assert_eq!(catalog::toolset_for("/api/v1/clients"), "clients");
         assert_eq!(
-            catalog::toolset_for("/api/v5/subscriptions"),
+            catalog::toolset_for("/api/v1/subscriptions"),
             "subscriptions"
         );
-        assert_eq!(catalog::toolset_for("/api/v5/topics"), "topics");
-        assert_eq!(catalog::toolset_for("/api/v5/publish"), "publish");
-        assert_eq!(catalog::toolset_for("/api/v5/metrics"), "metrics");
-        assert_eq!(catalog::toolset_for("/api/v5/rules"), "rules");
-        assert_eq!(catalog::toolset_for("/api/v5/connectors"), "connectors");
+        assert_eq!(catalog::toolset_for("/api/v1/topics"), "topics");
+        assert_eq!(catalog::toolset_for("/api/v1/publish"), "publish");
+        assert_eq!(catalog::toolset_for("/api/v1/metrics"), "metrics");
+        assert_eq!(catalog::toolset_for("/api/v1/rules"), "rules");
+        assert_eq!(catalog::toolset_for("/api/v1/connectors"), "connectors");
         assert_eq!(
-            catalog::toolset_for("/api/v5/authentication"),
+            catalog::toolset_for("/api/v1/authentication"),
             "authentication"
         );
         assert_eq!(
-            catalog::toolset_for("/api/v5/authorization/sources"),
+            catalog::toolset_for("/api/v1/authorization/sources"),
             "authorization"
         );
-        assert_eq!(catalog::toolset_for("/api/v5/mt/ns_list"), "tenants");
-        assert_eq!(catalog::toolset_for("/api/v5/listeners"), "listeners");
-        assert_eq!(catalog::toolset_for("/api/v5/configs"), "configuration");
+        assert_eq!(catalog::toolset_for("/api/v1/mt/ns_list"), "tenants");
+        assert_eq!(catalog::toolset_for("/api/v1/listeners"), "listeners");
+        assert_eq!(catalog::toolset_for("/api/v1/configs"), "configuration");
     }
 
     /// Standalone state with one administrator key. Proofs below read
@@ -1619,7 +1619,7 @@ mod tests {
         let server = McpServer::start(state).await;
         let names = listed_names(&server.client, &token).await;
         assert!(
-            names.contains(&"post_api_v5_publish".to_string()),
+            names.contains(&"post_api_v1_publish".to_string()),
             "core set holds the publish operation"
         );
         assert!(names.contains(&SUBSCRIBE_COLLECT_TOOL.to_string()));
@@ -1685,7 +1685,7 @@ mod tests {
     async fn http_publish(client: &McpClient, token: &str, topic: &str, payload: &str) {
         let (status, _) = client
             .post(
-                "/api/v5/publish",
+                "/api/v1/publish",
                 Some(token),
                 &serde_json::json!({"topic": topic, "payload": payload}),
             )
@@ -1755,7 +1755,7 @@ mod tests {
         let (status, _) = server
             .client
             .post(
-                "/api/v5/publish",
+                "/api/v1/publish",
                 Some(&token),
                 &serde_json::json!({
                     "topic": "mcp/ret/old",
@@ -1807,7 +1807,7 @@ mod tests {
         let server = McpServer::start(state).await;
 
         let names = listed_names(&server.client, &publish_secret).await;
-        assert!(names.contains(&"post_api_v5_publish".to_string()));
+        assert!(names.contains(&"post_api_v1_publish".to_string()));
         assert!(names.contains(&SUBSCRIBE_COLLECT_TOOL.to_string()));
 
         let names = listed_names(&server.client, &viewer_secret).await;
@@ -1972,7 +1972,7 @@ mod tests {
                     "jsonrpc": "2.0",
                     "id": 4,
                     "method": "tools/call",
-                    "params": {"name": "post_api_v5_publish",
+                    "params": {"name": "post_api_v1_publish",
                                "arguments": {"body": {"topic": "mcp/ro", "payload": "x"}}}
                 }),
             )
@@ -1989,7 +1989,7 @@ mod tests {
                     "jsonrpc": "2.0",
                     "id": 5,
                     "method": "tools/call",
-                    "params": {"name": "post_api_v5_publish",
+                    "params": {"name": "post_api_v1_publish",
                                "arguments": {"body": {"topic": "mcp/ro", "payload": "x"}}}
                 }),
             )

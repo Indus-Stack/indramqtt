@@ -2,7 +2,7 @@ Conformance checker: validates a running kernel against the published management
 Spec is not in the repo; pass it by path (`--spec`) or `IM_OPENAPI_SPEC`.
 Read-only by default; mutations need a case file plus `--allow-mutations`.
 Usage:
-python -m tests.api_conformance --spec <openapi.json> --base http://127.0.0.1:18083/api/v5 --user admin --password <pw>
+python -m tests.api_conformance --spec <openapi.json> --base http://127.0.0.1:18083/api/v1 --user admin --password <pw>
 python -m tests.api_conformance --spec <openapi.json> --base URL --list [--exclude-tags "Plugins,AI Completion,A2A Registry"]
 python -m tests.api_conformance --spec <openapi.json> --base URL --allow-mutations --cases tests/api_conformance/cases --report out.json
 The checker runs every case of each operation in file order.

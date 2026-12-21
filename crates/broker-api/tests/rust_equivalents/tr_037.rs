@@ -66,7 +66,7 @@ async fn tr_037_schema_name_too_long() {
 
     let too_long_name = "a".repeat(MAX_SCHEMA_NAME_LEN + 1);
     let bad_res = client
-        .post(format!("{base_url}/api/v5/schema_registry"))
+        .post(format!("{base_url}/api/v1/schema_registry"))
         .bearer_auth(&token)
         .json(&json!({
             "name": too_long_name,
@@ -83,7 +83,7 @@ async fn tr_037_schema_name_too_long() {
 
     let max_name = "b".repeat(MAX_SCHEMA_NAME_LEN);
     let ok_res = client
-        .post(format!("{base_url}/api/v5/schema_registry"))
+        .post(format!("{base_url}/api/v1/schema_registry"))
         .bearer_auth(&token)
         .json(&json!({
             "name": max_name,
@@ -125,7 +125,7 @@ async fn tr_037_session_inflight_query_pagination() {
 
     let first_res = client
         .get(format!(
-            "{base_url}/api/v5/clients/{client_id}/inflight_messages?position=none&limit=2"
+            "{base_url}/api/v1/clients/{client_id}/inflight_messages?position=none&limit=2"
         ))
         .bearer_auth(&token)
         .send()
@@ -145,7 +145,7 @@ async fn tr_037_session_inflight_query_pagination() {
 
     let second_res = client
         .get(format!(
-            "{base_url}/api/v5/clients/{client_id}/inflight_messages?position=2&limit=2"
+            "{base_url}/api/v1/clients/{client_id}/inflight_messages?position=2&limit=2"
         ))
         .bearer_auth(&token)
         .send()

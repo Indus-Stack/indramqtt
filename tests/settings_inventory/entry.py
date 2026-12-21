@@ -342,7 +342,7 @@ def seed_admin(broker):
     )
 
 def login(broker, username, password):
-    status, body = broker.http("POST", "/api/v5/login",
+    status, body = broker.http("POST", "/api/v1/login",
                                {"username": username, "password": password}, auth=False)
     if status != 200 or not isinstance(body.get("token"), str):
         raise AssertionError("login failed; status=" + str(status))
@@ -602,10 +602,10 @@ class InventoryEntry(unittest.TestCase):
         peer = SilentPeer()
         self.addCleanup(peer.close)
         config = {**connector, "endpoint": "http://127.0.0.1:" + str(peer.port), "timeout_ms": 1}
-        endpoint = "/api/v5/connectors/" + config["name"]
+        endpoint = "/api/v1/connectors/" + config["name"]
         self.assertEqual(broker.http("PUT", endpoint, config)[0], 200)
         topic = "inventory/deadline/" + rule_id
-        self.assertEqual(broker.http("POST", "/api/v5/rules", {
+        self.assertEqual(broker.http("POST", "/api/v1/rules", {
             "id": rule_id, "sql": 'SELECT * FROM "' + topic + '"',
             "actions": [config["type"] + ":" + config["name"]]})[0], 201)
         for attempt in range(2):
@@ -638,13 +638,13 @@ class InventoryEntry(unittest.TestCase):
                 if not request:
                     time.sleep(0.02)
             self.assertTrue(request, "no HTTP request reached the silent loopback peer")
-            status, answer = broker.http("GET", "/api/v5/rules/" + rule_id + "/metrics")
+            status, answer = broker.http("GET", "/api/v1/rules/" + rule_id + "/metrics")
             self.assertEqual(status, 200)
             self.assertEqual(answer["metrics"]["matched"], 1)
             # The configured timeout ends the request, so the action counts a failure.
             failed, started = 0, time.monotonic()
             while time.monotonic() - started < 20 and not failed:
-                status, answer = broker.http("GET", "/api/v5/actions/" + config["name"] + "/metrics")
+                status, answer = broker.http("GET", "/api/v1/actions/" + config["name"] + "/metrics")
                 self.assertEqual(status, 200)
                 failed = answer["metrics"]["failed"]
                 time.sleep(0.1)
@@ -659,9 +659,9 @@ class InventoryEntry(unittest.TestCase):
         body = {"type": kind, "name": name, "connector": name, "parameters": parameters or {}, "enable": True}
         if resource_opts:
             body["resource_opts"] = resource_opts
-        status, answer = broker.http("POST", "/api/v5/actions", body)
+        status, answer = broker.http("POST", "/api/v1/actions", body)
         self.assertEqual(status, 201, answer)
-        status, rule = broker.http("POST", "/api/v5/rules", {
+        status, rule = broker.http("POST", "/api/v1/rules", {
             "id": rule_id, "sql": 'SELECT * FROM "' + topic + '"', "actions": [kind + ":" + name]})
         self.assertEqual(status, 201)
         return rule["id"]
@@ -835,10 +835,10 @@ class InventoryEntry(unittest.TestCase):
         sock, ack = b.connect("policy-client")
         self.assertEqual(ack, "0000")
         self.assertEqual(b.subscribe(sock, "inventory/probe"), "80")
-        status, _ = b.http("PUT", "/api/v5/authorization/settings",
+        status, _ = b.http("PUT", "/api/v1/authorization/settings",
                            {"no_match": "deny", "deny_action": "ignore"})
         self.assertEqual(status, 200)
-        status, _ = b.http("PUT", "/api/v5/authorization/settings", {"no_match": "invalid"})
+        status, _ = b.http("PUT", "/api/v1/authorization/settings", {"no_match": "invalid"})
         self.assertEqual(status, 400)
         self.assertEqual(b.subscribe(sock, "inventory/refused"), "80")
         saved = b.base / "saved-data"
@@ -846,10 +846,10 @@ class InventoryEntry(unittest.TestCase):
         try:
             # A failed persist keeps the old live decision: nothing is
             # applied, the old state stays enforced (D2).
-            status, _ = b.http("PUT", "/api/v5/authorization/settings",
+            status, _ = b.http("PUT", "/api/v1/authorization/settings",
                                {"no_match": "allow", "deny_action": "ignore"})
             self.assertEqual(status, 500)
-            status, current = b.http("GET", "/api/v5/authorization/settings")
+            status, current = b.http("GET", "/api/v1/authorization/settings")
             self.assertEqual(status, 200)
             self.assertEqual(current["no_match"], "deny")
             self.assertEqual(b.subscribe(sock, "inventory/failed"), "80")
@@ -864,7 +864,7 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(state["authz_settings"]["no_match"], "deny")
         b.stop()
         b.start()
-        status, current = b.http("GET", "/api/v5/authorization/settings")
+        status, current = b.http("GET", "/api/v1/authorization/settings")
         self.assertEqual(status, 200)
         self.assertEqual(current["no_match"], "deny")
         # Use an authenticated CONNECT. Anonymous fails when users exist.
@@ -898,43 +898,43 @@ class InventoryEntry(unittest.TestCase):
         b.start()
         admin = login(b, "inventoryadmin", b.admin_password)
         user_password = secrets.token_hex(20)
-        status, created = b.http("POST", "/api/v5/users",
+        status, created = b.http("POST", "/api/v1/users",
                                 {"username": "limiteduser", "password": user_password,
                                  "role": "viewer", "scopes": []}, auth=admin)
         self.assertEqual(status, 200)
         self.assertEqual(created["scopes"], [])
         token = login(b, "limiteduser", user_password)
-        status, _ = b.http("GET", "/api/v5/metrics", auth=token)
+        status, _ = b.http("GET", "/api/v1/metrics", auth=token)
         self.assertEqual(status, 403)
-        status, _ = b.http("PUT", "/api/v5/users/limiteduser",
+        status, _ = b.http("PUT", "/api/v1/users/limiteduser",
                            {"scopes": ["monitoring"]}, auth=admin)
         self.assertEqual(status, 200)
-        status, users = b.http("GET", "/api/v5/users", auth=admin)
+        status, users = b.http("GET", "/api/v1/users", auth=admin)
         self.assertEqual(status, 200)
         row = next(user for user in users if user["username"] == "limiteduser")
         self.assertEqual(row["scopes"], ["monitoring"])
         b.stop()
         b.start()
         token = login(b, "limiteduser", user_password)
-        status, _ = b.http("GET", "/api/v5/metrics", auth=token)
+        status, _ = b.http("GET", "/api/v1/metrics", auth=token)
         self.assertEqual(status, 200)
 
     def test_unsupported_authorization_source_is_refused_and_denies(self):
         # A source kind this build does not evaluate is refused at create:
         # 400 naming the kind, nothing stored, the old state stays active.
         b = self.boot()
-        status, _ = b.http("POST", "/api/v5/authorization/sources",
+        status, _ = b.http("POST", "/api/v1/authorization/sources",
                            {"type": "http", "enable": True,
                             "config": "{\"url\":\"http://127.0.0.1:1/inventory\"}"})
         self.assertEqual(status, 400, "an unsupported source kind is refused")
-        status, sources = b.http("GET", "/api/v5/authorization/sources")
+        status, sources = b.http("GET", "/api/v1/authorization/sources")
         self.assertEqual(status, 200)
         self.assertEqual([s["type"] for s in sources["sources"]], ["built_in_database"])
         # An update of the same kind is refused the same way.
-        status, _ = b.http("PUT", "/api/v5/authorization/sources/built_in_database",
+        status, _ = b.http("PUT", "/api/v1/authorization/sources/built_in_database",
                            {"enable": True})
         self.assertEqual(status, 204, "the built-in source still updates")
-        status, _ = b.http("PUT", "/api/v5/authorization/sources/http",
+        status, _ = b.http("PUT", "/api/v1/authorization/sources/http",
                            {"enable": True})
         self.assertEqual(status, 400, "an unsupported source update is refused")
 
@@ -968,14 +968,14 @@ class InventoryEntry(unittest.TestCase):
                            {"client_pattern": "other", "action": "all",
                             "topic_pattern": "other/#", "allow": True})
         self.assertEqual(status, 201)
-        status, _ = b.http("PUT", "/api/v5/authorization/settings",
+        status, _ = b.http("PUT", "/api/v1/authorization/settings",
                            {"no_match": "allow", "deny_action": "ignore"})
         self.assertEqual(status, 200)
-        status, sources = b.http("GET", "/api/v5/authorization/sources")
+        status, sources = b.http("GET", "/api/v1/authorization/sources")
         self.assertEqual(status, 200)
         self.assertEqual(sources["sources"][0]["type"], "http")
         self.assert_fields_kept(sources["sources"][0], source_config)
-        status, alarms = b.http("GET", "/api/v5/alarms")
+        status, alarms = b.http("GET", "/api/v1/alarms")
         self.assertEqual(status, 200)
         self.assertIn("unsupported_authorization_source",
                       [alarm["name"] for alarm in alarms["data"]])
@@ -1022,20 +1022,20 @@ class InventoryEntry(unittest.TestCase):
             receiver.requests.get(timeout=0.2)
         # Operator recovery: delete the unsupported source while access
         # stays denied; afterwards the built-in allow rule decides again.
-        status, _ = b.http("DELETE", "/api/v5/authorization/sources/http")
+        status, _ = b.http("DELETE", "/api/v1/authorization/sources/http")
         self.assertEqual(status, 204)
         self.assertEqual(b.subscribe(sock, "inventory/recovered"), "00")
         with self.assertRaises(queue.Empty):
             receiver.requests.get(timeout=0.2)
-        status, alarms = b.http("GET", "/api/v5/alarms")
+        status, alarms = b.http("GET", "/api/v1/alarms")
         self.assertEqual(status, 200)
         self.assertNotIn("unsupported_authorization_source",
                          [alarm["name"] for alarm in alarms["data"]])
         # Unknown kinds fail with NOT_FOUND, not the refusal.
-        status, _ = b.http("PUT", "/api/v5/authorization/sources/no-such-kind",
+        status, _ = b.http("PUT", "/api/v1/authorization/sources/no-such-kind",
                             {"enable": True})
         self.assertEqual(status, 404)
-        status, _ = b.http("POST", "/api/v5/authorization/sources",
+        status, _ = b.http("POST", "/api/v1/authorization/sources",
                             {"type": "no-such-kind", "enable": True})
         self.assertEqual(status, 404)
         # Publish follows the same chain: the allow rule matches.
@@ -1053,8 +1053,8 @@ class InventoryEntry(unittest.TestCase):
                  'expression="${username}"\n')
         (b.cfg / "indra.toml").write_text(tcfg)
         b.start()
-        self.assertEqual(b.http("POST", "/api/v5/mt/ns/alice")[0], 204)
-        self.assertEqual(b.http("POST", "/api/v5/mt/ns/bob")[0], 204)
+        self.assertEqual(b.http("POST", "/api/v1/mt/ns/alice")[0], 204)
+        self.assertEqual(b.http("POST", "/api/v1/mt/ns/bob")[0], 204)
         self.assertEqual(b.http("POST", "/api/v1/auth/users?tenant=alice",
                                 {"username": "alice", "password": b.password})[0], 201)
         self.assertEqual(b.http("POST", "/api/v1/auth/users?tenant=bob",
@@ -1085,7 +1085,7 @@ class InventoryEntry(unittest.TestCase):
                    "stat_update_interval": "1ms", "max_memory": "1B"},
                    "builtin_record_count_refresh_interval": "1ms",
                    "ignore_backend_failures": True}
-        status, _ = b.http("PUT", "/api/v5/authentication/settings", options)
+        status, _ = b.http("PUT", "/api/v1/authentication/settings", options)
         self.assertEqual(status, 204)
         status, _ = b.http("POST", "/api/v1/auth/users",
                            {"username": "audituser", "password": b.password})
@@ -1093,29 +1093,29 @@ class InventoryEntry(unittest.TestCase):
         _, ack = b.connect("cache-record", True)
         self.assertEqual(ack, "0000")
         time.sleep(0.1)
-        status, stats = b.http("GET", "/api/v5/authentication/node_cache/status")
+        status, stats = b.http("GET", "/api/v1/authentication/node_cache/status")
         self.assertEqual(status, 200)
         self.assertEqual(stats["count"], 1)
         self.assertEqual(stats["max_count"], 13)
-        status, current = b.http("GET", "/api/v5/authentication/settings")
+        status, current = b.http("GET", "/api/v1/authentication/settings")
         self.assertEqual(status, 200)
         self.assertEqual(current["node_cache"], options["node_cache"])
-        status, _ = b.http("PUT", "/api/v5/authentication/settings",
+        status, _ = b.http("PUT", "/api/v1/authentication/settings",
                            {"node_cache": {"cache_ttl": "invalid"}})
         self.assertEqual(status, 400)
-        status, kept = b.http("GET", "/api/v5/authentication/settings")
+        status, kept = b.http("GET", "/api/v1/authentication/settings")
         self.assertEqual(status, 200)
         self.assertEqual(kept, current)
         b.stop()
         b.start()
-        status, current = b.http("GET", "/api/v5/authentication/settings")
+        status, current = b.http("GET", "/api/v1/authentication/settings")
         self.assertEqual(status, 200)
         self.assertEqual(current["node_cache"], options["node_cache"])
 
     def test_authorization_cache_policy_applies_and_invalidates(self):
         b = self.boot()
         status, _ = b.http(
-            "POST", "/api/v5/authorization/sources/built_in_database/rules/all",
+            "POST", "/api/v1/authorization/sources/built_in_database/rules/all",
             {"rules": [{"topic": "inventory/cache/#", "permission": "allow", "action": "all"},
                         {"topic": "inventory/pub/#", "permission": "allow", "action": "all"},
                         {"topic": "inventory/will/#", "permission": "allow", "action": "all"},
@@ -1124,9 +1124,9 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(status, 204)
         settings = {"no_match": "deny", "deny_action": "ignore",
                     "cache": {"enable": True, "max_size": 32, "ttl": "1m", "excludes": []}}
-        status, _ = b.http("PUT", "/api/v5/authorization/settings", settings)
+        status, _ = b.http("PUT", "/api/v1/authorization/settings", settings)
         self.assertEqual(status, 200)
-        status, current = b.http("GET", "/api/v5/authorization/settings")
+        status, current = b.http("GET", "/api/v1/authorization/settings")
         self.assertEqual(status, 200)
         self.assertEqual(current["no_match"], "deny")
         self.assertEqual(current["deny_action"], "ignore")
@@ -1135,7 +1135,7 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(current["cache"]["excludes"], [])
         sock, _ = b.connect("cache-policy")
         self.assertEqual(b.subscribe(sock, "inventory/cache/one"), "00")
-        status, cached = b.http("GET", "/api/v5/clients/cache-policy/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/cache-policy/authorization/cache")
         self.assertEqual(status, 200)
         self.assertTrue(any(entry["topic"] == "inventory/cache/one"
                             and entry["result"] == "allow" for entry in cached),
@@ -1147,7 +1147,7 @@ class InventoryEntry(unittest.TestCase):
         pub, _ = b.connect("cache-pub")
         publish(b, pub, "inventory/pub/zero", b"zero")
         self.assertEqual(packet(sub), (0x30, word("inventory/pub/zero") + b"zero"))
-        status, cached = b.http("GET", "/api/v5/clients/cache-pub/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/cache-pub/authorization/cache")
         self.assertEqual(status, 200)
         self.assertTrue(any(entry["topic"] == "inventory/pub/zero"
                             and entry["result"] == "allow" for entry in cached),
@@ -1184,9 +1184,9 @@ class InventoryEntry(unittest.TestCase):
         _, ack = b.connect("cache-v4-again")
         self.assertEqual(ack, "0000")
         # Delayed publish authorizes the inner topic and delivers.
-        status, delayed_cfg = b.http("GET", "/api/v5/mqtt/delayed")
+        status, delayed_cfg = b.http("GET", "/api/v1/mqtt/delayed")
         self.assertEqual(status, 200)
-        self.assertEqual(b.http("PUT", "/api/v5/mqtt/delayed",
+        self.assertEqual(b.http("PUT", "/api/v1/mqtt/delayed",
                                 {"enable": True, "max_delayed_messages": 100})[0], 200)
         dsub, _ = b.connect("cache-delayed-sub")
         self.assertEqual(b.subscribe(dsub, "inventory/delayed-inner"), "00")
@@ -1212,55 +1212,55 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(body, word("inventory/will/one") + wpayload)
         # TTL bounds staleness: a short TTL expires the entry.
         settings["cache"]["ttl"] = "1s"
-        status, _ = b.http("PUT", "/api/v5/authorization/settings", settings)
+        status, _ = b.http("PUT", "/api/v1/authorization/settings", settings)
         self.assertEqual(status, 200)
         self.assertEqual(b.subscribe(sock, "inventory/cache/ttl-one"), "00")
-        status, cached = b.http("GET", "/api/v5/clients/cache-policy/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/cache-policy/authorization/cache")
         self.assertEqual(status, 200)
         self.assertTrue(any(entry["topic"] == "inventory/cache/ttl-one" for entry in cached))
         time.sleep(1.3)
-        status, cached = b.http("GET", "/api/v5/clients/cache-policy/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/cache-policy/authorization/cache")
         self.assertEqual(status, 200)
         self.assertFalse(any(entry["topic"] == "inventory/cache/ttl-one" for entry in cached),
                          "the TTL expired the entry")
         self.assertEqual(b.subscribe(sock, "inventory/cache/ttl-one"), "00")
         settings["cache"]["ttl"] = "1m"
-        status, _ = b.http("PUT", "/api/v5/authorization/settings", settings)
+        status, _ = b.http("PUT", "/api/v1/authorization/settings", settings)
         self.assertEqual(status, 200)
         # Max size bounds the per-client cache: oldest goes first.
         settings["cache"]["max_size"] = 1
-        status, _ = b.http("PUT", "/api/v5/authorization/settings", settings)
+        status, _ = b.http("PUT", "/api/v1/authorization/settings", settings)
         self.assertEqual(status, 200)
         self.assertEqual(b.subscribe(sock, "inventory/cache/a"), "00")
         self.assertEqual(b.subscribe(sock, "inventory/cache/b"), "00")
-        status, cached = b.http("GET", "/api/v5/clients/cache-policy/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/cache-policy/authorization/cache")
         self.assertEqual(status, 200)
         self.assertEqual(len(cached), 1)
         self.assertEqual(cached[0]["topic"], "inventory/cache/b")
         settings["cache"]["max_size"] = 32
-        status, _ = b.http("PUT", "/api/v5/authorization/settings", settings)
+        status, _ = b.http("PUT", "/api/v1/authorization/settings", settings)
         self.assertEqual(status, 200)
         # Excludes skip caching for listed topics.
         settings["cache"]["excludes"] = ["inventory/excluded/#"]
-        status, _ = b.http("PUT", "/api/v5/authorization/settings", settings)
+        status, _ = b.http("PUT", "/api/v1/authorization/settings", settings)
         self.assertEqual(status, 200)
         self.assertEqual(b.subscribe(sock, "inventory/excluded/one"), "00")
         self.assertEqual(b.subscribe(sock, "inventory/cache/kept"), "00")
-        status, cached = b.http("GET", "/api/v5/clients/cache-policy/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/cache-policy/authorization/cache")
         self.assertEqual(status, 200)
         self.assertFalse(any(entry["topic"] == "inventory/excluded/one" for entry in cached))
         self.assertTrue(any(entry["topic"] == "inventory/cache/kept" for entry in cached))
         settings["cache"]["excludes"] = []
-        status, _ = b.http("PUT", "/api/v5/authorization/settings", settings)
+        status, _ = b.http("PUT", "/api/v1/authorization/settings", settings)
         self.assertEqual(status, 200)
         # A rule change invalidates the cached decision: the next
         # operation uses the new policy, no stale allow.
         status, _ = b.http(
-            "POST", "/api/v5/authorization/sources/built_in_database/rules/all",
+            "POST", "/api/v1/authorization/sources/built_in_database/rules/all",
             {"rules": [{"topic": "inventory/other", "permission": "allow",
                         "action": "subscribe"}]})
         self.assertEqual(status, 204)
-        status, cached = b.http("GET", "/api/v5/clients/cache-policy/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/cache-policy/authorization/cache")
         self.assertEqual(status, 200)
         self.assertEqual(cached, [], "the rule change invalidated the cache")
         self.assertEqual(b.subscribe(sock, "inventory/cache/one"), "80")
@@ -1272,11 +1272,11 @@ class InventoryEntry(unittest.TestCase):
             {"client_pattern": "*", "action": "subscribe",
              "topic_pattern": "inventory/legacy/#", "allow": True})
         self.assertEqual(status, 201)
-        status, cached = b.http("GET", "/api/v5/clients/cache-policy/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/cache-policy/authorization/cache")
         self.assertEqual(status, 200)
         self.assertEqual(cached, [], "the legacy ACL create invalidated the cache")
         self.assertEqual(b.subscribe(sock, "inventory/legacy/one"), "00")
-        status, cached = b.http("GET", "/api/v5/clients/cache-policy/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/cache-policy/authorization/cache")
         self.assertEqual(status, 200)
         self.assertTrue(any(entry["topic"] == "inventory/legacy/one"
                             and entry["result"] == "allow" for entry in cached),
@@ -1287,36 +1287,36 @@ class InventoryEntry(unittest.TestCase):
                       if acl["topic_pattern"] == "inventory/legacy/#")
         status, _ = b.http("DELETE", f"/api/v1/auth/acls/{legacy}")
         self.assertEqual(status, 204)
-        status, cached = b.http("GET", "/api/v5/clients/cache-policy/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/cache-policy/authorization/cache")
         self.assertEqual(status, 200)
         self.assertEqual(cached, [], "the legacy ACL delete invalidated the cache")
         self.assertEqual(b.subscribe(sock, "inventory/legacy/one"), "80")
         # A source change invalidates: same enable still clears.
-        status, _ = b.http("PUT", "/api/v5/authorization/sources/built_in_database",
+        status, _ = b.http("PUT", "/api/v1/authorization/sources/built_in_database",
                             {"enable": True})
         self.assertEqual(status, 204)
-        status, cached = b.http("GET", "/api/v5/clients/cache-policy/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/cache-policy/authorization/cache")
         self.assertEqual(status, 200)
         self.assertEqual(cached, [], "the source change invalidated the cache")
         # A user change invalidates: a new user clears entries.
         status, _ = b.http("POST", "/api/v1/auth/users",
                             {"username": "cacheuser", "password": b.password})
         self.assertEqual(status, 201)
-        status, cached = b.http("GET", "/api/v5/clients/cache-policy/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/cache-policy/authorization/cache")
         self.assertEqual(status, 200)
         self.assertEqual(cached, [], "the user change invalidated the cache")
         # A client rule change invalidates: a new rule clears entries.
         self.assertEqual(b.subscribe(sock, "inventory/other"), "00")
-        status, _ = b.http("POST", "/api/v5/authorization/sources/built_in_database/rules/clients",
+        status, _ = b.http("POST", "/api/v1/authorization/sources/built_in_database/rules/clients",
                             {"clientid": "cache-policy", "topic": "inventory/other",
                              "permission": "allow", "action": "subscribe"})
         self.assertEqual(status, 204)
-        status, cached = b.http("GET", "/api/v5/clients/cache-policy/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/cache-policy/authorization/cache")
         self.assertEqual(status, 200)
         self.assertEqual(cached, [], "the client change invalidated the cache")
         # Existing session uses the new policy on its next operation.
         status, _ = b.http(
-            "POST", "/api/v5/authorization/sources/built_in_database/rules/all",
+            "POST", "/api/v1/authorization/sources/built_in_database/rules/all",
             {"rules": [{"topic": "inventory/other", "permission": "deny",
                         "action": "subscribe"},
                        {"topic": "inventory/pub/zero", "permission": "allow",
@@ -1328,15 +1328,15 @@ class InventoryEntry(unittest.TestCase):
         # Cache disabled stays a stored and reported policy; decisions are
         # still enforced.
         settings["cache"]["enable"] = False
-        status, _ = b.http("PUT", "/api/v5/authorization/settings", settings)
+        status, _ = b.http("PUT", "/api/v1/authorization/settings", settings)
         self.assertEqual(status, 200)
-        status, current = b.http("GET", "/api/v5/authorization/settings")
+        status, current = b.http("GET", "/api/v1/authorization/settings")
         self.assertEqual(status, 200)
         self.assertEqual(current["cache"]["enable"], False)
         self.assertEqual(b.subscribe(sock, "inventory/other"), "80")
         b.stop()
         b.start()
-        status, current = b.http("GET", "/api/v5/authorization/settings")
+        status, current = b.http("GET", "/api/v1/authorization/settings")
         self.assertEqual(status, 200)
         self.assertEqual(current["no_match"], "deny")
         self.assertEqual(current["cache"]["enable"], False)
@@ -1344,22 +1344,22 @@ class InventoryEntry(unittest.TestCase):
     def test_authorization_settings_change_clears_cache_and_denies_at_once(self):
         b = self.boot()
         status, _ = b.http(
-            "POST", "/api/v5/authorization/sources/built_in_database/rules/all",
+            "POST", "/api/v1/authorization/sources/built_in_database/rules/all",
             {"rules": [{"topic": "sa22/allow/#", "permission": "allow",
                         "action": "all"}]})
         self.assertEqual(status, 204)
-        status, _ = b.http("PUT", "/api/v5/authorization/settings",
+        status, _ = b.http("PUT", "/api/v1/authorization/settings",
                            {"no_match": "allow", "deny_action": "ignore"})
         self.assertEqual(status, 200)
         sub, _ = b.connect("sa22-sub")
         self.assertEqual(b.subscribe(sub, "sa22/other/one"), "00")
-        status, cached = b.http("GET", "/api/v5/clients/sa22-sub/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/sa22-sub/authorization/cache")
         self.assertEqual(status, 200)
         self.assertTrue(any(entry["topic"] == "sa22/other/one" for entry in cached))
-        status, _ = b.http("PUT", "/api/v5/authorization/settings",
+        status, _ = b.http("PUT", "/api/v1/authorization/settings",
                            {"no_match": "deny", "deny_action": "ignore"})
         self.assertEqual(status, 200)
-        status, cached = b.http("GET", "/api/v5/clients/sa22-sub/authorization/cache")
+        status, cached = b.http("GET", "/api/v1/clients/sa22-sub/authorization/cache")
         self.assertEqual(status, 200)
         self.assertEqual(cached, [])
         self.assertEqual(b.subscribe(sub, "sa22/other/two"), "80")
@@ -1367,11 +1367,11 @@ class InventoryEntry(unittest.TestCase):
     def test_authorization_denied_publish_will_v5_and_disconnect(self):
         b = self.boot()
         status, _ = b.http(
-            "POST", "/api/v5/authorization/sources/built_in_database/rules/all",
+            "POST", "/api/v1/authorization/sources/built_in_database/rules/all",
             {"rules": [{"topic": "sa22/allow/#", "permission": "allow",
                         "action": "all"}]})
         self.assertEqual(status, 204)
-        status, _ = b.http("PUT", "/api/v5/authorization/settings",
+        status, _ = b.http("PUT", "/api/v1/authorization/settings",
                            {"no_match": "deny", "deny_action": "ignore"})
         self.assertEqual(status, 200)
         sub, _ = b.connect("sa22-deny-sub")
@@ -1410,7 +1410,7 @@ class InventoryEntry(unittest.TestCase):
         head, body = packet(v5sub)
         self.assertEqual(head, 0x90)
         self.assertEqual(body[-1], 0x87)
-        status, _ = b.http("PUT", "/api/v5/authorization/settings",
+        status, _ = b.http("PUT", "/api/v1/authorization/settings",
                            {"no_match": "deny", "deny_action": "disconnect"})
         self.assertEqual(status, 200)
         disc, _ = b.connect("sa22-disc")
@@ -1429,11 +1429,11 @@ class InventoryEntry(unittest.TestCase):
                                     "batch_deliver_limiter": "1/s"},
                    "delivery_rate": "1/s", "max_publish_rate": "1/s",
                    "backend": {"storage_type": "disc"}}
-        status, rejected = b.http("PUT", "/api/v5/mqtt/retainer", options)
+        status, rejected = b.http("PUT", "/api/v1/mqtt/retainer", options)
         self.assertEqual(status, 400)
         self.assertEqual(rejected["code"], "UPDATE_FAILED")
         ram_options = {**options, "backend": {"storage_type": "ram"}}
-        status, _ = b.http("PUT", "/api/v5/mqtt/retainer", ram_options)
+        status, _ = b.http("PUT", "/api/v1/mqtt/retainer", ram_options)
         self.assertEqual(status, 200)
         pub, _ = b.connect("retained-publisher")
         publish(b, pub, "inventory/retained", b"retained", True)
@@ -1443,16 +1443,16 @@ class InventoryEntry(unittest.TestCase):
         head, body = packet(sub)
         self.assertEqual(head, 0x31)
         self.assertEqual(body, word("inventory/retained") + b"retained")
-        status, current = b.http("GET", "/api/v5/mqtt/retainer")
+        status, current = b.http("GET", "/api/v1/mqtt/retainer")
         self.assertEqual(status, 200)
         self.assertEqual(current["backend"]["storage_type"], "ram")
         b.stop()
         b.start()
-        status, current = b.http("GET", "/api/v5/mqtt/retainer")
+        status, current = b.http("GET", "/api/v1/mqtt/retainer")
         self.assertEqual(status, 200)
         self.assertEqual(current["backend"]["storage_type"], "ram")
         self.assertEqual(current["msg_expiry_interval"], "1ms")
-        status, messages = b.http("GET", "/api/v5/mqtt/retainer/messages")
+        status, messages = b.http("GET", "/api/v1/mqtt/retainer/messages")
         self.assertEqual(status, 200)
         self.assertEqual(messages["meta"]["count"], 0)
 
@@ -1466,19 +1466,19 @@ class InventoryEntry(unittest.TestCase):
                 "inventory_unknown": {"policy": "requested"},
                 "description": "inventory", "tags": ["audit"]}
         missing_connector = {key: value for key, value in base.items() if key != "connector"}
-        status, error = b.http("POST", "/api/v5/sources", missing_connector)
+        status, error = b.http("POST", "/api/v1/sources", missing_connector)
         self.assertEqual(status, 400)
         self.assertIn("connector", error["message"])
         missing_topic = {**base, "connector": "missing", "parameters": {}}
-        status, error = b.http("POST", "/api/v5/sources", missing_topic)
+        status, error = b.http("POST", "/api/v1/sources", missing_topic)
         self.assertEqual(status, 400)
         self.assertIn("parameters.topic", error["message"])
         config = {**base, "connector": "missing"}
-        status, created = b.http("POST", "/api/v5/sources", config)
+        status, created = b.http("POST", "/api/v1/sources", config)
         self.assertEqual(status, 201)
         self.assertEqual(created["connector"], "missing")
         self.assertNotEqual(created["status"], "connected")
-        status, source = b.http("GET", "/api/v5/sources/inventorysource")
+        status, source = b.http("GET", "/api/v1/sources/inventorysource")
         self.assertEqual(status, 200)
         self.assertEqual(source["parameters"], config["parameters"])
         self.assertEqual(source["resource_opts"], config["resource_opts"])
@@ -1486,24 +1486,24 @@ class InventoryEntry(unittest.TestCase):
         unknown_opt = {**config, "name": "inventorysourceopt",
                        "resource_opts": {**config["resource_opts"],
                                          "inventory_unknown": "requested"}}
-        status, error = b.http("POST", "/api/v5/sources", unknown_opt)
+        status, error = b.http("POST", "/api/v1/sources", unknown_opt)
         self.assertEqual(status, 400)
         self.assertIn("resource_opts.inventory_unknown", error["message"])
-        status, _ = b.http("GET", "/api/v5/sources/inventorysourceopt")
+        status, _ = b.http("GET", "/api/v1/sources/inventorysourceopt")
         self.assertEqual(status, 404)
-        status, error = b.http("PUT", "/api/v5/sources/inventorysource",
+        status, error = b.http("PUT", "/api/v1/sources/inventorysource",
                                {**config, "resource_opts": {"health_check_interval": "soon"}})
         self.assertEqual(status, 400)
         self.assertIn("not a valid duration", error["message"])
-        status, source = b.http("GET", "/api/v5/sources/inventorysource")
+        status, source = b.http("GET", "/api/v1/sources/inventorysource")
         self.assertEqual(status, 200)
         self.assertEqual(source["resource_opts"], config["resource_opts"])
-        status, _ = b.http("PUT", "/api/v5/sources/inventorysource",
+        status, _ = b.http("PUT", "/api/v1/sources/inventorysource",
                            {**config, "parameters": "invalid"})
         self.assertEqual(status, 400)
         b.stop()
         b.start()
-        status, source = b.http("GET", "/api/v5/sources/inventorysource")
+        status, source = b.http("GET", "/api/v1/sources/inventorysource")
         self.assertEqual(status, 200)
         self.assertEqual(source["connector"], "missing")
         self.assertEqual(source["parameters"], config["parameters"])
@@ -1520,44 +1520,44 @@ class InventoryEntry(unittest.TestCase):
         _, ack = b.connect("disabled-api")
         self.assertEqual(ack, "0000")
         with self.assertRaises(OSError):
-            b.http("GET", "/api/v5/listeners")
+            b.http("GET", "/api/v1/listeners")
         b.stop()
         b.start(wait_for_api=False)
         _, ack = b.connect("disabled-api-restart")
         self.assertEqual(ack, "0000")
         with self.assertRaises(OSError):
-            b.http("GET", "/api/v5/metrics")
+            b.http("GET", "/api/v1/metrics")
 
     # // AZ-01 inventory: current behaviour; owner MV-11c
     def test_metrics_settings_do_not_change_scrape_policy(self):
         b = self.boot()
-        status, _ = b.http("GET", "/api/v5/prometheus/stats", auth=False)
+        status, _ = b.http("GET", "/api/v1/prometheus/stats", auth=False)
         self.assertEqual(status, 401)
         options = {"enable_basic_auth": False, "latency_buckets": "1ms,2ms",
                    "collectors": {"mnesia": "disabled", "vm_dist": "disabled",
                                   "vm_memory": "disabled", "vm_msacc": "disabled",
                                   "vm_statistics": "disabled", "vm_system_info": "disabled"},
                    "namespaced_metrics_limiter": {"rate": "1/30s"}}
-        status, _ = b.http("PUT", "/api/v5/prometheus", options)
+        status, _ = b.http("PUT", "/api/v1/prometheus", options)
         self.assertEqual(status, 200)
-        status, _ = b.http("GET", "/api/v5/prometheus/stats", auth=False)
+        status, _ = b.http("GET", "/api/v1/prometheus/stats", auth=False)
         self.assertEqual(status, 401)
         for _ in range(3):
-            status, text = b.http("GET", "/api/v5/prometheus/namespaced_stats")
+            status, text = b.http("GET", "/api/v1/prometheus/namespaced_stats")
             self.assertEqual(status, 200)
             self.assertIn("# TYPE", text)
             self.assertNotIn("_bucket{", text)
-        status, current = b.http("GET", "/api/v5/prometheus")
+        status, current = b.http("GET", "/api/v1/prometheus")
         self.assertEqual(status, 200)
         self.assertFalse(current["enable_basic_auth"])
         self.assertEqual(current["collectors"], options["collectors"])
         self.assertEqual(current["namespaced_metrics_limiter"], options["namespaced_metrics_limiter"])
         b.stop()
         b.start()
-        status, current = b.http("GET", "/api/v5/prometheus")
+        status, current = b.http("GET", "/api/v1/prometheus")
         self.assertEqual(status, 200)
         self.assertFalse(current["enable_basic_auth"])
-        status, _ = b.http("GET", "/api/v5/prometheus/stats", auth=False)
+        status, _ = b.http("GET", "/api/v1/prometheus/stats", auth=False)
         self.assertEqual(status, 401)
 
     # // AZ-01 inventory: current behaviour; owner new: listener lifecycle
@@ -1593,27 +1593,27 @@ class InventoryEntry(unittest.TestCase):
                 if kind in ["ssl", "wss"]:
                     config["ssl_options"].update({"certfile": str(fixture / "server-cert.pem"),
                                                   "keyfile": str(fixture / "server-key.pem")})
-                status, created = b.http("POST", "/api/v5/listeners", config)
+                status, created = b.http("POST", "/api/v1/listeners", config)
                 self.assertEqual(status, 400)
                 self.assertEqual(created["code"], "BAD_REQUEST")
                 with self.assertRaises(ConnectionRefusedError):
                     socket.create_connection(("127.0.0.1", bind_port), timeout=2)
                 held_sock.close()
-                path = "/api/v5/listeners/" + identifier
+                path = "/api/v1/listeners/" + identifier
                 status, kept = b.http("GET", path)
                 self.assertEqual(status, 404)
                 identifiers.append(identifier)
         b.stop()
         b.start()
         for identifier in identifiers:
-            self.assertEqual(b.http("GET", "/api/v5/listeners/" + identifier)[0], 404)
+            self.assertEqual(b.http("GET", "/api/v1/listeners/" + identifier)[0], 404)
 
     # // AZ-01 inventory: current behaviour; owner MV-11c
     # MV-11c now applies max_offline_queue at boot; the other two legs
     # still record gaps (max_inflight_messages, keep_alive_grace).
     def test_file_session_limits_do_not_set_live_bounds(self):
         b = self.boot(extra="[session]\nmax_offline_queue=1\nmax_inflight_messages=1\nkeep_alive_grace=3.0\n")
-        status, actual = b.http("GET", "/api/v5/configs/global_zone")
+        status, actual = b.http("GET", "/api/v1/configs/global_zone")
         self.assertEqual(status, 200)
         self.assertEqual(actual["mqtt"]["max_mqueue_len"], 1)
         self.assertEqual(actual["mqtt"]["max_inflight"], 100)
@@ -1633,7 +1633,7 @@ class InventoryEntry(unittest.TestCase):
         options = {"enable": True, "delivery_rate": "1/s", "max_publish_rate": "1/s",
                    "flow_control": {"batch_read_number": 1, "batch_deliver_number": 1,
                                     "batch_deliver_limiter": "1/s"}}
-        status, _ = b.http("PUT", "/api/v5/mqtt/retainer", options)
+        status, _ = b.http("PUT", "/api/v1/mqtt/retainer", options)
         self.assertEqual(status, 200)
         pub, _ = b.connect("rate-publisher")
         start = time.monotonic()
@@ -1649,7 +1649,7 @@ class InventoryEntry(unittest.TestCase):
             received.add(body)
         self.assertEqual(received, {word("inventory/rate/" + str(i)) + bytes([i]) for i in range(3)})
         self.assertLess(time.monotonic() - start, 1.5)
-        status, current = b.http("GET", "/api/v5/mqtt/retainer")
+        status, current = b.http("GET", "/api/v1/mqtt/retainer")
         self.assertEqual(status, 200)
         for key in ["delivery_rate", "max_publish_rate", "flow_control"]:
             self.assertEqual(current[key], options[key])
@@ -1661,51 +1661,51 @@ class InventoryEntry(unittest.TestCase):
         b = self.boot()
         policy = {"enable": True, "allow_cidrs": ["192.0.2.0/24"],
                   "deny_cidrs": ["127.0.0.0/8"], "deny_hosts": ["127.0.0.1"]}
-        status, _ = b.http("PUT", "/api/v5/rule_engine", {"ssrf": policy})
+        status, _ = b.http("PUT", "/api/v1/rule_engine", {"ssrf": policy})
         self.assertEqual(status, 200)
         # BH-03: v1 webhook connector creation enforces rule_engine.ssrf and
         # rejects the denied loopback target with 400.
-        status, _ = b.http("POST", "/api/v1/connectors",
+        status, _ = b.http("POST", "/api/v1/direct/connectors",
                            {"id": "filtertarget", "kind": "webhook",
                             "config": {"url": receiver.url, "batch_size": 1,
                                        "linger_ms": 1, "max_retries": 0}})
         self.assertEqual(status, 400)
-        status, current = b.http("GET", "/api/v5/rule_engine")
+        status, current = b.http("GET", "/api/v1/rule_engine")
         self.assertEqual(status, 200)
         self.assertEqual(current["ssrf"], policy)
         b.stop()
         b.start()
-        status, current = b.http("GET", "/api/v5/rule_engine")
+        status, current = b.http("GET", "/api/v1/rule_engine")
         self.assertEqual(status, 200)
         self.assertEqual(current["ssrf"], policy)
 
     # // AZ-01 inventory: current behaviour; owner new (rule trace filter)
     def test_rule_trace_has_no_capture_while_topic_trace_captures(self):
         b = self.boot()
-        status, rule = b.http("POST", "/api/v5/rules",
+        status, rule = b.http("POST", "/api/v1/rules",
                               {"id": "inventoryrule", "sql": 'SELECT * FROM "inventory/trace"',
                                "actions": [{"function": "console"}]})
         self.assertEqual(status, 201)
         for name, kind, value in [("ruletrace", "ruleid", rule["id"]),
                                    ("topictrace", "topic", "inventory/trace")]:
-            status, _ = b.http("POST", "/api/v5/trace",
+            status, _ = b.http("POST", "/api/v1/trace",
                                {"name": name, "type": kind, kind: value,
                                 "payload_encode": "text", "formatter": "json"})
             self.assertEqual(status, 200)
         pub, _ = b.connect("trace-publisher")
         publish(b, pub, "inventory/trace", b'{"value":23}')
-        status, detail = b.http("GET", "/api/v5/trace/topictrace/log_detail")
+        status, detail = b.http("GET", "/api/v1/trace/topictrace/log_detail")
         self.assertEqual(status, 200)
         self.assertGreater(detail[0]["size"], 0)
-        status, detail = b.http("GET", "/api/v5/trace/ruletrace/log_detail")
+        status, detail = b.http("GET", "/api/v1/trace/ruletrace/log_detail")
         self.assertEqual(status, 200)
         self.assertEqual(detail[0]["size"], 0)
-        status, rules = b.http("GET", "/api/v5/rules/inventoryrule/metrics")
+        status, rules = b.http("GET", "/api/v1/rules/inventoryrule/metrics")
         self.assertEqual(status, 200)
         self.assertEqual(rules["metrics"]["matched"], 1)
         b.stop()
         b.start()
-        status, traces = b.http("GET", "/api/v5/trace")
+        status, traces = b.http("GET", "/api/v1/trace")
         self.assertEqual(status, 200)
         self.assertEqual(traces, [])
 
@@ -1716,22 +1716,22 @@ class InventoryEntry(unittest.TestCase):
         b = self.boot()
         gateway = {"enable": True, "url": receiver.url, "interval": "1ms",
                    "method": "post", "job_name": "inventory", "headers": {"X-Inventory": "audit"}}
-        status, rejected = b.http("PUT", "/api/v5/prometheus", {"push_gateway": gateway})
+        status, rejected = b.http("PUT", "/api/v1/prometheus", {"push_gateway": gateway})
         self.assertEqual(status, 400)
         self.assertEqual(rejected["code"], "BAD_REQUEST")
         disabled_gateway = {**gateway, "enable": False}
-        status, _ = b.http("PUT", "/api/v5/prometheus", {"push_gateway": disabled_gateway})
+        status, _ = b.http("PUT", "/api/v1/prometheus", {"push_gateway": disabled_gateway})
         self.assertEqual(status, 200)
         pub, _ = b.connect("push-metrics")
         publish(b, pub, "inventory/metrics", b"input")
         with self.assertRaises(queue.Empty):
             receiver.requests.get(timeout=2)
-        status, current = b.http("GET", "/api/v5/prometheus")
+        status, current = b.http("GET", "/api/v1/prometheus")
         self.assertEqual(status, 200)
         self.assertEqual(current["push_gateway"], disabled_gateway)
         b.stop()
         b.start()
-        status, current = b.http("GET", "/api/v5/prometheus")
+        status, current = b.http("GET", "/api/v1/prometheus")
         self.assertEqual(status, 200)
         self.assertEqual(current["push_gateway"], disabled_gateway)
         with self.assertRaises(queue.Empty):
@@ -1745,7 +1745,7 @@ class InventoryEntry(unittest.TestCase):
                   "payload_decoder": {"type": "json"}, "payload_encoder": {"type": "json"},
                   "log_failure": {"level": "none"}, "description": "inventory", "tags": ["audit"],
                   "inventory_unknown": {"policy": "requested"}}
-        status, _ = b.http("POST", "/api/v5/message_transformations", config)
+        status, _ = b.http("POST", "/api/v1/message_transformations", config)
         self.assertEqual(status, 201)
         sub, _ = b.connect("codec-reader")
         self.assertEqual(b.subscribe(sub, "inventory/encoded"), "00")
@@ -1754,14 +1754,14 @@ class InventoryEntry(unittest.TestCase):
         head, body = packet(sub)
         self.assertEqual(head, 0x30)
         self.assertEqual(body, word("inventory/encoded") + b"not JSON")
-        status, stored = b.http("GET", "/api/v5/message_transformations/transformation/inventorycodec")
+        status, stored = b.http("GET", "/api/v1/message_transformations/transformation/inventorycodec")
         self.assertEqual(status, 200)
         for key in ["payload_decoder", "payload_encoder", "log_failure", "description", "tags", "inventory_unknown"]:
             self.assertEqual(stored[key], config[key])
-        status, _ = b.http("PUT", "/api/v5/message_transformations",
+        status, _ = b.http("PUT", "/api/v1/message_transformations",
                            [{**config, "operations": [{"key": "not_a_field", "value": "x"}]}])
         self.assertEqual(status, 400)
-        status, kept = b.http("GET", "/api/v5/message_transformations/transformation/inventorycodec")
+        status, kept = b.http("GET", "/api/v1/message_transformations/transformation/inventorycodec")
         self.assertEqual(status, 200)
         self.assertEqual(kept, stored)
         b.stop()
@@ -1781,16 +1781,16 @@ class InventoryEntry(unittest.TestCase):
         b = self.boot()
         external = {"id": "password_based:file", "mechanism": "password_based",
                     "backend": "file", "enable": True, **opaque_security_fields(receiver.url)}
-        status, _ = b.http("POST", "/api/v5/authentication", external)
+        status, _ = b.http("POST", "/api/v1/authentication", external)
         self.assertEqual(status, 200)
         _, ack = b.connect("external-only", True)
         self.assertEqual(ack, "0004")
         builtin = {"id": "password_based:built_in_database", "mechanism": "password_based",
                    "backend": "built_in_database", "enable": True,
                    "password_hash_algorithm": {"name": "bcrypt", "salt_rounds": 12}}
-        status, _ = b.http("POST", "/api/v5/authentication", builtin)
+        status, _ = b.http("POST", "/api/v1/authentication", builtin)
         self.assertEqual(status, 200)
-        status, chain = b.http("GET", "/api/v5/authentication")
+        status, chain = b.http("GET", "/api/v1/authentication")
         self.assertEqual(status, 200)
         self.assertEqual([row["id"] for row in chain], [external["id"], builtin["id"]])
         self.assert_fields_kept(chain[0], external)
@@ -1798,7 +1798,7 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(ack, "0000")
         with self.assertRaises(queue.Empty):
             receiver.requests.get(timeout=0.2)
-        status, _ = b.http("PUT", "/api/v5/authentication/order", [{"id": external["id"]}])
+        status, _ = b.http("PUT", "/api/v1/authentication/order", [{"id": external["id"]}])
         self.assertEqual(status, 400)
         b.stop()
         b.start()
@@ -1806,7 +1806,7 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(ack, "0000")
         with self.assertRaises(queue.Empty):
             receiver.requests.get(timeout=0.2)
-        status, chain = b.http("GET", "/api/v5/authentication")
+        status, chain = b.http("GET", "/api/v1/authentication")
         self.assertEqual(status, 200)
         self.assertEqual([row["id"] for row in chain], [external["id"], builtin["id"]])
         self.assert_fields_kept(chain[0], external)
@@ -1842,20 +1842,20 @@ class InventoryEntry(unittest.TestCase):
         b = self.boot()
         config = {"as": "clientid", "who": "future-banned", "at": int(time.time()) + 86400,
                   "until": "infinity", "by": "inventory", "reason": "audit"}
-        status, _ = b.http("POST", "/api/v5/banned", config)
+        status, _ = b.http("POST", "/api/v1/banned", config)
         self.assertEqual(status, 200)
         _, ack = b.connect("future-banned")
         self.assertEqual(ack, "0005")
         _, ack = b.connect("other-client")
         self.assertEqual(ack, "0000")
-        status, _ = b.http("POST", "/api/v5/banned", {**config, "until": {}})
+        status, _ = b.http("POST", "/api/v1/banned", {**config, "until": {}})
         self.assertEqual(status, 400)
-        status, current = b.http("GET", "/api/v5/banned")
+        status, current = b.http("GET", "/api/v1/banned")
         self.assertEqual(status, 200)
         self.assertEqual(current["data"][0]["who"], config["who"])
         b.stop()
         b.start()
-        status, current = b.http("GET", "/api/v5/banned")
+        status, current = b.http("GET", "/api/v1/banned")
         self.assertEqual(status, 200)
         self.assertEqual(current["data"], [])
         _, ack = b.connect("future-banned")
@@ -1870,7 +1870,7 @@ class InventoryEntry(unittest.TestCase):
         pub, ack = b.connect("allowed-publisher")
         self.assertEqual(ack, "0000")
         entries = [{"topic": "inventory/protected", "qos": 0, "rh": 0, "rap": 0, "nl": 0}]
-        status, _ = b.http("PUT", "/api/v5/mqtt/auto_subscribe", entries)
+        status, _ = b.http("PUT", "/api/v1/mqtt/auto_subscribe", entries)
         self.assertEqual(status, 200)
         sub, ack = b.connect("denied-subscriber")
         self.assertEqual(ack, "0000")
@@ -1896,14 +1896,14 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(body, word("inventory/protected") + b"allowed payload")
         b.stop()
         b.start()
-        status, current = b.http("GET", "/api/v5/mqtt/auto_subscribe")
+        status, current = b.http("GET", "/api/v1/mqtt/auto_subscribe")
         self.assertEqual(status, 200)
         self.assertEqual(current, [])
 
     # // AZ-01 inventory: current behaviour; owner MV-01
     def test_action_parameters_build_a_console_sink(self):
         b = self.boot()
-        status, _ = b.http("POST", "/api/v5/connectors", {"type": "console", "name": "inventoryconnector"})
+        status, _ = b.http("POST", "/api/v1/connectors", {"type": "console", "name": "inventoryconnector"})
         self.assertEqual(status, 201)
         # // AZ-01 inventory: current behaviour; owner RO-01
         resource_options = {"batch_size": 17, "batch_time": "5ms", "dispatch_strategy": "per_clientid",
@@ -1915,37 +1915,37 @@ class InventoryEntry(unittest.TestCase):
                   "connector": "inventoryconnector", "parameters": {"template": "${payload}"},
                   "resource_opts": resource_options, "description": "inventory", "tags": ["audit"],
                   "fallback_actions": [], "inventory_unknown": {"policy": "requested"}}
-        status, stored = b.http("POST", "/api/v5/actions", config)
+        status, stored = b.http("POST", "/api/v1/actions", config)
         self.assertEqual(status, 201)
-        fb_status, fb_body = b.http("POST", "/api/v5/actions", {**config, "name": "inventoryaction_bad_fb", "fallback_actions": ["missingfallback"]})
+        fb_status, fb_body = b.http("POST", "/api/v1/actions", {**config, "name": "inventoryaction_bad_fb", "fallback_actions": ["missingfallback"]})
         self.assertEqual(fb_status, 400)
         self.assertEqual(fb_body.get("code"), "BAD_REQUEST")
         for key in ["connector", "parameters", "resource_opts", "description", "tags", "fallback_actions", "inventory_unknown"]:
             self.assertEqual(stored[key], config[key])
-        status, _ = b.http("POST", "/api/v5/rules",
+        status, _ = b.http("POST", "/api/v1/rules",
                            {"id": "inventoryactionrule", "sql": 'SELECT * FROM "inventory/action"',
                             "actions": ["console:inventoryaction"]})
         self.assertEqual(status, 201)
         pub, _ = b.connect("action-publisher")
         publish(b, pub, "inventory/action", b'{"value":31}')
-        status, stats = b.http("GET", "/api/v5/actions/inventoryaction/metrics")
+        status, stats = b.http("GET", "/api/v1/actions/inventoryaction/metrics")
         self.assertEqual(status, 200)
         # Action metrics also carry matched, dropped, queuing and inflight keys; check the needed ones.
         self.assert_fields_kept(stats["metrics"], {"total": 1, "success": 1, "failed": 0})
-        status, _ = b.http("PUT", "/api/v5/actions/inventoryaction", {**config, "parameters": "invalid"})
+        status, _ = b.http("PUT", "/api/v1/actions/inventoryaction", {**config, "parameters": "invalid"})
         self.assertEqual(status, 400)
-        status, kept = b.http("GET", "/api/v5/actions/inventoryaction")
+        status, kept = b.http("GET", "/api/v1/actions/inventoryaction")
         self.assertEqual(status, 200)
         self.assertEqual(kept, stored)
         b.stop()
         b.start()
         pub, _ = b.connect("action-publisher-restart")
         publish(b, pub, "inventory/action", b'{"value":32}')
-        status, stats = b.http("GET", "/api/v5/actions/inventoryaction/metrics")
+        status, stats = b.http("GET", "/api/v1/actions/inventoryaction/metrics")
         self.assertEqual(status, 200)
         # Action metrics also carry matched, dropped, queuing and inflight keys; check the needed ones.
         self.assert_fields_kept(stats["metrics"], {"total": 1, "success": 1, "failed": 0})
-        status, kept = b.http("GET", "/api/v5/actions/inventoryaction")
+        status, kept = b.http("GET", "/api/v1/actions/inventoryaction")
         self.assertEqual(status, 200)
         for key in ["id", "name", "type", "enable", "connector", "parameters", "resource_opts",
                     "description", "tags", "fallback_actions", "inventory_unknown"]:
@@ -1954,9 +1954,9 @@ class InventoryEntry(unittest.TestCase):
     # // AZ-01 inventory: current behaviour; owner MV-06a
     def test_failed_engine_save_splits_reported_policy_from_rule_dispatch(self):
         b = self.boot()
-        status, _ = b.http("PUT", "/api/v5/rule_engine", {"ignore_sys_message": False})
+        status, _ = b.http("PUT", "/api/v1/rule_engine", {"ignore_sys_message": False})
         self.assertEqual(status, 200)
-        status, _ = b.http("POST", "/api/v5/rules",
+        status, _ = b.http("POST", "/api/v1/rules",
                            {"id": "inventorysystem", "sql": 'SELECT * FROM "$SYS/inventory"',
                             "actions": [{"function": "republish", "args": {
                                 "topic": "inventory/engine-out", "payload": "engine-output",
@@ -1976,9 +1976,9 @@ class InventoryEntry(unittest.TestCase):
         saved = b.base / "saved-data"
         b.data.rename(saved)
         try:
-            status, _ = b.http("PUT", "/api/v5/rule_engine", {"ignore_sys_message": True})
+            status, _ = b.http("PUT", "/api/v1/rule_engine", {"ignore_sys_message": True})
             self.assertEqual(status, 500)
-            status, current = b.http("GET", "/api/v5/rule_engine")
+            status, current = b.http("GET", "/api/v1/rule_engine")
             self.assertEqual(status, 200)
             self.assertTrue(current["ignore_sys_message"])
             output()
@@ -1987,7 +1987,7 @@ class InventoryEntry(unittest.TestCase):
             saved.rename(b.data)
         b.stop()
         b.start()
-        status, current = b.http("GET", "/api/v5/rule_engine")
+        status, current = b.http("GET", "/api/v1/rule_engine")
         self.assertEqual(status, 200)
         self.assertFalse(current["ignore_sys_message"])
         sub, _ = b.connect("engine-reader-restart")
@@ -1998,13 +1998,13 @@ class InventoryEntry(unittest.TestCase):
     # // AZ-01 inventory: current behaviour; owner MV-10
     def test_stored_connector_boot_keeps_the_configured_node_identity(self):
         b = self.boot()
-        status, first = b.http("POST", "/api/v5/connectors",
+        status, first = b.http("POST", "/api/v1/connectors",
                                {"type": "console", "name": "identityconnector"})
         self.assertEqual(status, 201)
         self.assertEqual(first["node_status"][0]["node"].split("@")[0], "az-01-entry")
         b.stop()
         b.start()
-        status, current = b.http("GET", "/api/v5/connectors/identityconnector")
+        status, current = b.http("GET", "/api/v1/connectors/identityconnector")
         self.assertEqual(status, 200)
         self.assertEqual(current["node_status"][0]["node"].split("@")[0], "az-01-entry")
         status, loaded = b.http("GET", "/api/v1/config/explain?key=node.id")
@@ -2018,15 +2018,15 @@ class InventoryEntry(unittest.TestCase):
         self.addCleanup(old.close)
         self.addCleanup(new.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         config = {"type": "webhook", "name": "inventorywebhook", "url": old.url,
                   "method": "put", "headers": {"X-Inventory": "requested"},
                   "resource_opts": {"health_check_interval": "1ms", "health_check_timeout": "1ms",
                                     "start_after_created": False, "start_timeout": "1ms"},
                   "inventory_unknown": {"policy": "requested"}}
-        status, _ = b.http("POST", "/api/v5/connectors", config)
+        status, _ = b.http("POST", "/api/v1/connectors", config)
         self.assertEqual(status, 201)
-        status, _ = b.http("POST", "/api/v1/rules",
+        status, _ = b.http("POST", "/api/v1/direct/rules",
                            {"name": "webhookrule", "topic_filter": "inventory/webhook",
                             "actions": [{"type": "forwardconnector", "connector_id": "inventorywebhook"}]})
         self.assertEqual(status, 201)
@@ -2047,9 +2047,9 @@ class InventoryEntry(unittest.TestCase):
         saved = b.base / "saved-data"
         b.data.rename(saved)
         try:
-            status, _ = b.http("PUT", "/api/v5/connectors/inventorywebhook", {**config, "url": new.url})
+            status, _ = b.http("PUT", "/api/v1/connectors/inventorywebhook", {**config, "url": new.url})
             self.assertEqual(status, 500)
-            status, current = b.http("GET", "/api/v5/connectors/inventorywebhook")
+            status, current = b.http("GET", "/api/v1/connectors/inventorywebhook")
             self.assertEqual(status, 200)
             # A failed persist keeps the old generation live and stored.
             self.assertEqual(current["url"], old.url)
@@ -2064,7 +2064,7 @@ class InventoryEntry(unittest.TestCase):
         b.start()
         pub, _ = b.connect("webhook-publisher-restart")
         delivered(old, 43)
-        status, current = b.http("GET", "/api/v5/connectors/inventorywebhook")
+        status, current = b.http("GET", "/api/v1/connectors/inventorywebhook")
         self.assertEqual(status, 200)
         self.assertEqual(current["url"], old.url)
         self.assertEqual(current["resource_opts"], config["resource_opts"])
@@ -2073,7 +2073,7 @@ class InventoryEntry(unittest.TestCase):
     # // AZ-01 inventory: current behaviour; owner MV-11c
     def test_file_window_policy_is_accepted_while_window_entry_runs(self):
         b = self.boot(extra='[rules_engine]\nwindow_channel_depth=1\nbackpressure_policy="DropNewest"\n')
-        status, _ = b.http("POST", "/api/v5/rules",
+        status, _ = b.http("POST", "/api/v1/rules",
                            {"id": "inventorywindow", "sql": 'SELECT sum(v) AS total FROM "inventory/window" GROUP BY COUNTWINDOW(2)',
                             "actions": [{"function": "republish", "args": {
                                 "topic": "inventory/window-out", "payload": "${total}",
@@ -2109,7 +2109,7 @@ class InventoryEntry(unittest.TestCase):
         rules = [{"action": "publish", "source_topic": "inventory/rewrite/+",
                   "re": "^inventory/rewrite/(.+)$",
                   "dest_topic": "inventory/${clientid}/$1"}]
-        status, current = b.http("PUT", "/api/v5/mqtt/topic_rewrite", rules)
+        status, current = b.http("PUT", "/api/v1/mqtt/topic_rewrite", rules)
         self.assertEqual(status, 200)
         self.assertEqual(current, rules)
         sub, _ = b.connect("rewrite-reader")
@@ -2121,13 +2121,13 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(packet(sub), (0x30, word("inventory//value") + b"rewrite-payload"))
 
         delivery()
-        status, _ = b.http("PUT", "/api/v5/mqtt/topic_rewrite", [{**rules[0], "re": "["}])
+        status, _ = b.http("PUT", "/api/v1/mqtt/topic_rewrite", [{**rules[0], "re": "["}])
         self.assertEqual(status, 400)
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/topic_rewrite"), (200, rules))
+        self.assertEqual(b.http("GET", "/api/v1/mqtt/topic_rewrite"), (200, rules))
         delivery()
         b.stop()
         b.start()
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/topic_rewrite"), (200, []))
+        self.assertEqual(b.http("GET", "/api/v1/mqtt/topic_rewrite"), (200, []))
         sub, _ = b.connect("rewrite-reader-restart")
         self.assertEqual(b.subscribe(sub, "inventory/rewrite/value"), "00")
         pub, _ = b.connect("rewrite-publisher-restart")
@@ -2137,29 +2137,29 @@ class InventoryEntry(unittest.TestCase):
     # // AZ-01 inventory: current behaviour; owner MV-11c
     def test_delayed_settings_apply_live_but_reset_at_restart(self):
         b = self.boot()
-        status, original = b.http("GET", "/api/v5/mqtt/delayed")
+        status, original = b.http("GET", "/api/v1/mqtt/delayed")
         self.assertEqual(status, 200)
         chosen = {"enable": False, "max_delayed_messages": 1}
-        self.assertEqual(b.http("PUT", "/api/v5/mqtt/delayed", chosen), (200, chosen))
+        self.assertEqual(b.http("PUT", "/api/v1/mqtt/delayed", chosen), (200, chosen))
         pub, _ = b.connect("delayed-publisher")
         publish(b, pub, "$delayed/3600/inventory/delay", b"not-deferred")
-        status, waiting = b.http("GET", "/api/v5/mqtt/delayed/messages")
+        status, waiting = b.http("GET", "/api/v1/mqtt/delayed/messages")
         self.assertEqual(status, 200)
         self.assertEqual(waiting["meta"]["count"], 0)
-        status, _ = b.http("PUT", "/api/v5/mqtt/delayed", {"enable": True, "max_delayed_messages": -1})
+        status, _ = b.http("PUT", "/api/v1/mqtt/delayed", {"enable": True, "max_delayed_messages": -1})
         self.assertEqual(status, 400)
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/delayed"), (200, chosen))
+        self.assertEqual(b.http("GET", "/api/v1/mqtt/delayed"), (200, chosen))
         chosen["enable"] = True
-        self.assertEqual(b.http("PUT", "/api/v5/mqtt/delayed", chosen), (200, chosen))
+        self.assertEqual(b.http("PUT", "/api/v1/mqtt/delayed", chosen), (200, chosen))
         publish(b, pub, "$delayed/3600/inventory/delay", b"first")
         publish(b, pub, "$delayed/3600/inventory/delay", b"second")
-        status, waiting = b.http("GET", "/api/v5/mqtt/delayed/messages")
+        status, waiting = b.http("GET", "/api/v1/mqtt/delayed/messages")
         self.assertEqual(status, 200)
         self.assertEqual(waiting["meta"]["count"], 1)
         self.assertEqual(base64.b64decode(waiting["data"][0]["payload"]), b"first")
         b.stop()
         b.start()
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/delayed"), (200, original))
+        self.assertEqual(b.http("GET", "/api/v1/mqtt/delayed"), (200, original))
         sub, _ = b.connect("delayed-reader-restart")
         self.assertEqual(b.subscribe(sub, "inventory/delay"), "00")
         pub, _ = b.connect("delayed-publisher-restart")
@@ -2171,9 +2171,9 @@ class InventoryEntry(unittest.TestCase):
     # // AZ-01 inventory: current behaviour; owner MV-11c
     def test_retainer_clear_flag_does_not_stop_empty_retained_publish(self):
         b = self.boot()
-        status, original = b.http("GET", "/api/v5/mqtt/retainer")
+        status, original = b.http("GET", "/api/v1/mqtt/retainer")
         self.assertEqual(status, 200)
-        status, changed = b.http("PUT", "/api/v5/mqtt/retainer", {"stop_publish_clear_msg": True})
+        status, changed = b.http("PUT", "/api/v1/mqtt/retainer", {"stop_publish_clear_msg": True})
         self.assertEqual(status, 200)
         self.assertTrue(changed["stop_publish_clear_msg"])
         sub, _ = b.connect("retain-clear-reader")
@@ -2183,15 +2183,15 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(packet(sub), (0x30, word("inventory/clear") + b"kept"))
         publish(b, pub, "inventory/clear", b"", retain=True)
         self.assertEqual(packet(sub), (0x30, word("inventory/clear")))
-        status, messages = b.http("GET", "/api/v5/mqtt/retainer/messages")
+        status, messages = b.http("GET", "/api/v1/mqtt/retainer/messages")
         self.assertEqual(status, 200)
         self.assertEqual(messages["meta"]["count"], 0)
-        status, _ = b.http("PUT", "/api/v5/mqtt/retainer", {"stop_publish_clear_msg": "yes"})
+        status, _ = b.http("PUT", "/api/v1/mqtt/retainer", {"stop_publish_clear_msg": "yes"})
         self.assertEqual(status, 400)
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer"), (200, changed))
+        self.assertEqual(b.http("GET", "/api/v1/mqtt/retainer"), (200, changed))
         b.stop()
         b.start()
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer"), (200, changed))
+        self.assertEqual(b.http("GET", "/api/v1/mqtt/retainer"), (200, changed))
 
     # // AZ-01 inventory: current behaviour; owner MV-11c
     def test_license_timezone_is_not_applied_to_stored_history(self):
@@ -2209,18 +2209,18 @@ class InventoryEntry(unittest.TestCase):
         b.start()
 
         def history():
-            self.assertEqual(b.http("GET", "/api/v5/license/setting"), (200, settings))
-            status, rows = b.http("GET", "/api/v5/license/session_hwm_history?period=daily")
+            self.assertEqual(b.http("GET", "/api/v1/license/setting"), (200, settings))
+            status, rows = b.http("GET", "/api/v1/license/session_hwm_history?period=daily")
             self.assertEqual(status, 200)
             selected = [row for row in rows["data"] if row["high_watermark"] == 12345]
             self.assertEqual(len(selected), 1)
             self.assertEqual(selected[0]["period"], "2020-01-01")
 
         history()
-        status, _ = b.http("PUT", "/api/v5/license/setting", {"connection_low_watermark": "9%"})
+        status, _ = b.http("PUT", "/api/v1/license/setting", {"connection_low_watermark": "9%"})
         self.assertEqual(status, 400)
         history()
-        status, current = b.http("PUT", "/api/v5/license/setting", {"high_watermark_timezone": "not-a-timezone"})
+        status, current = b.http("PUT", "/api/v1/license/setting", {"high_watermark_timezone": "not-a-timezone"})
         self.assertEqual(status, 200)
         self.assertEqual(current["high_watermark_timezone"], "not-a-timezone")
         settings["high_watermark_timezone"] = "not-a-timezone"
@@ -2232,7 +2232,7 @@ class InventoryEntry(unittest.TestCase):
     # // AZ-01 inventory: current behaviour; owner MV-11b
     def test_namespace_reference_limits_are_stored_without_enforcement(self):
         b = self.boot(extra='[[tenants.rules]]\nlistener="*"\nattribute="tenant"\nexpression="inventorytenant"\n')
-        self.assertEqual(b.http("POST", "/api/v5/mt/ns/inventorytenant")[0], 204)
+        self.assertEqual(b.http("POST", "/api/v1/mt/ns/inventorytenant")[0], 204)
         # These are the reference API paths; the local-only `limits`
         # block has different readers and must not stand in for them.
         chosen = {"session": {"max_sessions": 1},
@@ -2242,7 +2242,7 @@ class InventoryEntry(unittest.TestCase):
                       "tenant": {key: {"rate": "1B/1s" if key == "bytes" else "1/1s", "burst": "0/s"}
                                  for key in ["bytes", "messages"]}}}
         chosen["inventory_unknown"] = {"policy": "requested"}
-        path = "/api/v5/mt/ns/inventorytenant/config"
+        path = "/api/v1/mt/ns/inventorytenant/config"
         status, rejected = b.http("PUT", path, chosen)
         self.assertEqual(status, 400)
         self.assertEqual(rejected["code"], "BAD_REQUEST")
@@ -2257,7 +2257,7 @@ class InventoryEntry(unittest.TestCase):
             start = time.monotonic()
             for topic in ["inventory/ns", "inventory/ns2", "inventory/ns3"]:
                 self.assertEqual(b.subscribe(sub, topic), "00")
-            status, rows = b.http("GET", "/api/v5/mt/ns/inventorytenant/client_list")
+            status, rows = b.http("GET", "/api/v1/mt/ns/inventorytenant/client_list")
             self.assertEqual(status, 200)
             self.assertEqual(len(rows), 2)
             for value in [b"one", b"two", b"three"]:
@@ -2276,7 +2276,7 @@ class InventoryEntry(unittest.TestCase):
     # // AZ-01 inventory: current behaviour; owner MV-11c
     def test_global_zone_failed_save_changes_live_alias_then_reverts(self):
         b = self.boot()
-        path = "/api/v5/configs/global_zone"
+        path = "/api/v1/configs/global_zone"
         chosen = {"mqtt": {"max_inflight": 1, "max_mqueue_len": 3, "max_topic_alias": 2}}
         status, original = b.http("PUT", path, chosen)
         self.assertEqual(status, 200)
@@ -2307,7 +2307,7 @@ class InventoryEntry(unittest.TestCase):
         pub, _ = b.connect("auto-options-publisher")
         publish(b, pub, "inventory/auto-options", b"old-retained", retain=True)
         chosen = [{"topic": "inventory/auto-options", "qos": 1, "rh": 0, "rap": 0, "nl": 1}]
-        self.assertEqual(b.http("PUT", "/api/v5/mqtt/auto_subscribe", chosen), (200, chosen))
+        self.assertEqual(b.http("PUT", "/api/v1/mqtt/auto_subscribe", chosen), (200, chosen))
         victim, ack = b.connect("auto-options-reader")
         self.assertEqual(ack, "0000")
         victim.settimeout(1.2)
@@ -2340,7 +2340,7 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(body[len(prefix) + 2:], b"retained-live")
         victim.sendall(frame(0x40, body[len(prefix):len(prefix) + 2]))
         chosen[0]["rap"] = 1
-        self.assertEqual(b.http("PUT", "/api/v5/mqtt/auto_subscribe", chosen), (200, chosen))
+        self.assertEqual(b.http("PUT", "/api/v1/mqtt/auto_subscribe", chosen), (200, chosen))
         preserve, ack = b.connect("auto-options-preserve")
         self.assertEqual(ack, "0000")
         pub.sendall(frame(0x33, prefix + b"\x00\x03" + b"retained-preserved"))
@@ -2351,18 +2351,18 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(body[:len(prefix)], prefix)
             self.assertEqual(body[len(prefix) + 2:], b"retained-preserved")
             target.sendall(frame(0x40, body[len(prefix):len(prefix) + 2]))
-        status, _ = b.http("PUT", "/api/v5/mqtt/auto_subscribe", [{**chosen[0], "rh": 3}])
+        status, _ = b.http("PUT", "/api/v1/mqtt/auto_subscribe", [{**chosen[0], "rh": 3}])
         self.assertEqual(status, 400)
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/auto_subscribe"), (200, chosen))
+        self.assertEqual(b.http("GET", "/api/v1/mqtt/auto_subscribe"), (200, chosen))
         b.stop()
         b.start()
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/auto_subscribe"), (200, []))
+        self.assertEqual(b.http("GET", "/api/v1/mqtt/auto_subscribe"), (200, []))
 
 
     # // AZ-01 inventory: current behaviour; owner MV-11c
     def test_slow_subscription_ack_mode_expiry_and_settings_restart(self):
         b = self.boot()
-        path = "/api/v5/slow_subscriptions/settings"
+        path = "/api/v1/slow_subscriptions/settings"
         status, original = b.http("GET", path)
         self.assertEqual(status, 200)
         chosen = {"enable": True, "threshold": "50ms", "top_k_num": 1,
@@ -2387,7 +2387,7 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(packet(sub), (0xd0, b""))
 
         def rows():
-            status, current = b.http("GET", "/api/v5/slow_subscriptions")
+            status, current = b.http("GET", "/api/v1/slow_subscriptions")
             self.assertEqual(status, 200)
             return current["data"]
 
@@ -2416,7 +2416,7 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(b.http("GET", path), (200, chosen))
         chosen["enable"] = False
         self.assertEqual(b.http("PUT", path, chosen), (200, chosen))
-        self.assertEqual(b.http("DELETE", "/api/v5/slow_subscriptions")[0], 204)
+        self.assertEqual(b.http("DELETE", "/api/v1/slow_subscriptions")[0], 204)
         delivery("inventory/slow-disabled", 0.1, 3)
         time.sleep(0.2)
         self.assertEqual(rows(), [])
@@ -2478,7 +2478,7 @@ class InventoryEntry(unittest.TestCase):
         b = self.boot()
         config = {"backend": "oidc", "enable": True,
                   "issuer": "http://127.0.0.1:1/inventory", "clientid": "inventory"}
-        path = "/api/v5/sso/oidc"
+        path = "/api/v1/sso/oidc"
         status, rejected = b.http("PUT", path, config)
         self.assertEqual(status, 400)
         self.assertEqual(rejected["code"], "BAD_REQUEST")
@@ -2487,23 +2487,23 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertFalse(stored["enable"])
         self.assertEqual(stored["issuer"], config["issuer"])
-        status, refusal = b.http("POST", "/api/v5/sso/login/oidc", {"username": "inventory"}, auth=False)
+        status, refusal = b.http("POST", "/api/v1/sso/login/oidc", {"username": "inventory"}, auth=False)
         self.assertEqual(status, 404)
         self.assertEqual(refusal["code"], "BACKEND_NOT_FOUND")
         self.assertEqual(b.http("PUT", path, {**config, "enable": "yes"})[0], 400)
         self.assertEqual(b.http("GET", path), (200, stored))
         schema = {"name": "inventoryproto", "type": "protobuf", "description": "Inventory schema",
                   "source": 'syntax = "proto3"; message Reading { string value = 1; }'}
-        status, proto = b.http("POST", "/api/v5/schema_registry", schema)
+        status, proto = b.http("POST", "/api/v1/schema_registry", schema)
         self.assertEqual(status, 201)
         self.assertEqual(proto["type"], "protobuf")
         self.assertEqual(proto["source"], schema["source"])
-        self.assertEqual(b.http("POST", "/api/v5/schema_registry", {**schema, "type": "unknown"})[0], 400)
-        self.assertEqual(b.http("GET", "/api/v5/schema_registry/inventoryproto"), (200, proto))
+        self.assertEqual(b.http("POST", "/api/v1/schema_registry", {**schema, "type": "unknown"})[0], 400)
+        self.assertEqual(b.http("GET", "/api/v1/schema_registry/inventoryproto"), (200, proto))
         b.stop()
         b.start()
         self.assertEqual(b.http("GET", path), (200, stored))
-        self.assertEqual(b.http("GET", "/api/v5/schema_registry/inventoryproto"), (200, proto))
+        self.assertEqual(b.http("GET", "/api/v1/schema_registry/inventoryproto"), (200, proto))
 
     # // AZ-01 inventory: current behaviour; owner MV-15
     def test_excluded_gateway_and_stream_start_from_file(self):
@@ -2657,7 +2657,7 @@ class InventoryEntry(unittest.TestCase):
                  "chain": (fixture / "server-cert.pem").read_text(),
                  "ca": (fixture / "ca-cert.pem").read_text(),
                  "key_password": secrets.token_hex(20)}
-        path = "/api/v5/certs/global/name/inventory"
+        path = "/api/v1/certs/global/name/inventory"
         self.assertEqual(b.http("POST", path, files)[0], 204)
         status, stored = b.http("GET", path)
         self.assertEqual(status, 200)
@@ -2680,7 +2680,7 @@ class InventoryEntry(unittest.TestCase):
         check_files()
         # An account key is a separate uploaded artifact. The reference
         # upload operation promises file storage, not automatic activation.
-        account = "/api/v5/certs/global/name/inventoryaccount"
+        account = "/api/v1/certs/global/name/inventoryaccount"
         self.assertEqual(b.http("POST", account, {"acc_key": files["key"]})[0], 204)
         status, account_row = b.http("GET", account)
         self.assertEqual(status, 200)
@@ -2709,12 +2709,12 @@ class InventoryEntry(unittest.TestCase):
              "payload_encode": "text", "formatter": "json", "start_at": now + 3600,
              "end_at": now + 7200}]
         for item in definitions:
-            self.assertEqual(b.http("POST", "/api/v5/trace", item)[0], 200)
+            self.assertEqual(b.http("POST", "/api/v1/trace", item)[0], 200)
         pub, _ = b.connect("format-publisher")
         publish(b, pub, "inventory/trace-format/value", b"format-payload")
 
         def contents(name):
-            status, value = b.http("GET", "/api/v5/trace/" + name + "/log")
+            status, value = b.http("GET", "/api/v1/trace/" + name + "/log")
             self.assertEqual(status, 200)
             return [row["content"] for row in value["data"]]
 
@@ -2729,20 +2729,20 @@ class InventoryEntry(unittest.TestCase):
             "publish topic=inventory/trace-format/value clientid=format-publisher payload=format-payload"])
         publish(b, pub, "inventory/trace-future", b"future-payload")
         self.assertEqual(contents("formatfuture"), [])
-        self.assertEqual(b.http("PUT", "/api/v5/trace/formathex/stop")[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/trace/formathex/stop")[0], 200)
         publish(b, pub, "inventory/trace-format/value", b"stopped-payload")
         self.assertEqual(contents("formathex"), hex_lines)
         before = {item["name"]: contents(item["name"]) for item in definitions}
-        self.assertEqual(b.http("PUT", "/api/v5/tracing", {"enable": False}), (200, {"enable": False}))
+        self.assertEqual(b.http("PUT", "/api/v1/tracing", {"enable": False}), (200, {"enable": False}))
         publish(b, pub, "inventory/trace-format/value", b"disabled-payload")
         self.assertEqual({name: contents(name) for name in before}, before)
-        self.assertEqual(b.http("PUT", "/api/v5/tracing", {"enable": "yes"})[0], 400)
-        self.assertEqual(b.http("GET", "/api/v5/tracing"), (200, {"enable": False}))
-        self.assertEqual(b.http("PUT", "/api/v5/tracing", {"enable": True})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/tracing", {"enable": "yes"})[0], 400)
+        self.assertEqual(b.http("GET", "/api/v1/tracing"), (200, {"enable": False}))
+        self.assertEqual(b.http("PUT", "/api/v1/tracing", {"enable": True})[0], 200)
         end = int(time.time()) + 3
         expiring = {"name": "formatexpiring", "type": "topic", "topic": "inventory/trace-expire",
                     "payload_encode": "text", "formatter": "json", "start_at": end - 60, "end_at": end}
-        self.assertEqual(b.http("POST", "/api/v5/trace", expiring)[0], 200)
+        self.assertEqual(b.http("POST", "/api/v1/trace", expiring)[0], 200)
         publish(b, pub, "inventory/trace-expire", b"before-expiry")
         kept = contents("formatexpiring")
         self.assertEqual(len(kept), 1)
@@ -2753,14 +2753,14 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(contents("formatexpiring"), kept)
         b.stop()
         b.start()
-        self.assertEqual(b.http("GET", "/api/v5/trace"), (200, []))
-        self.assertEqual(b.http("GET", "/api/v5/tracing"), (200, {"enable": False}))
+        self.assertEqual(b.http("GET", "/api/v1/trace"), (200, []))
+        self.assertEqual(b.http("GET", "/api/v1/tracing"), (200, {"enable": False}))
 
 
     # // AZ-01 inventory: current behaviour; owner MV-11c
     def test_global_window_one_sends_two_unacked_packets_and_queue_cap_persists(self):
         b = self.boot()
-        path = "/api/v5/configs/global_zone"
+        path = "/api/v1/configs/global_zone"
         chosen = {"mqtt": {"max_inflight": 1, "max_mqueue_len": 1, "max_topic_alias": 2}}
         status, stored = b.http("PUT", path, chosen)
         self.assertEqual(status, 200)
@@ -2787,7 +2787,7 @@ class InventoryEntry(unittest.TestCase):
         first = downlink(sub, "inventory/bounds", b"first-live")
         second = downlink(sub, "inventory/bounds", b"second-live")
         self.assertNotEqual(first, second)
-        status, details = b.http("GET", "/api/v5/clients/bounds-reader")
+        status, details = b.http("GET", "/api/v1/clients/bounds-reader")
         self.assertEqual(status, 200)
         self.assertEqual(details["inflight_max"], 1)
         # Both are already on the wire before the first PUBACK; the
@@ -2802,7 +2802,7 @@ class InventoryEntry(unittest.TestCase):
         offline.close()
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
-            status, state = b.http("GET", "/api/v5/clients/bounds-offline")
+            status, state = b.http("GET", "/api/v1/clients/bounds-offline")
             if status == 200 and not state["connected"]:
                 break
             time.sleep(0.02)
@@ -2812,7 +2812,7 @@ class InventoryEntry(unittest.TestCase):
         publish_one("inventory/offline", b"new-offline", 4)
 
         def queue_state():
-            status, queued = b.http("GET", "/api/v5/clients/bounds-offline/mqueue_messages?payload=plain")
+            status, queued = b.http("GET", "/api/v1/clients/bounds-offline/mqueue_messages?payload=plain")
             self.assertEqual(status, 200)
             self.assertEqual(queued["meta"]["count"], 1)
             self.assertEqual(queued["data"][0]["payload"], "new-offline")
@@ -2832,7 +2832,7 @@ class InventoryEntry(unittest.TestCase):
         extra = '' if not tenant else ('[[tenants.rules]]\nlistener="*"\nattribute="tenant"\nexpression="' + tenant + '"\n')
         b = self.boot(extra=extra)
         if tenant:
-            self.assertEqual(b.http("POST", "/api/v5/mt/ns/" + tenant)[0], 204)
+            self.assertEqual(b.http("POST", "/api/v1/mt/ns/" + tenant)[0], 204)
         path = "/api/v1/auth/users" + ("?tenant=" + tenant if tenant else "")
         quotas = {"max_connections": 3, "max_publish_rate": 1, "max_publish_burst": 1}
         body = {"username": "audituser", "password": b.password, "quotas": quotas}
@@ -2887,7 +2887,7 @@ class InventoryEntry(unittest.TestCase):
         peer = PgAuthenticationPeer()
         self.addCleanup(peer.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         credential = secrets.token_hex(20)
         config = {"type": "pgsql", "name": "inventorypg", "server": "127.0.0.1:" + str(peer.port),
                   "database": "inventorydb", "username": "inventoryuser", "password": credential,
@@ -2905,14 +2905,14 @@ class InventoryEntry(unittest.TestCase):
                           "secure_renegotiate": True, "server_name_indication": "localhost",
                           "verify_peer_ext_key_usage": "serverAuth",
                           "managed_certs": {"bundle_name": "inventory", "namespace": "global"}}}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
-        self.assertEqual(b.http("POST", "/api/v1/rules", {
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/direct/rules", {
             "name": "inventorypgrule", "topic_filter": "inventory/pg",
             "actions": [{"type": "forwardconnector", "connector_id": "inventorypg"}]})[0], 201)
         pub, _ = b.connect("pg-publisher")
 
         def attempt():
-            status, current = b.http("GET", "/api/v5/connectors/inventorypg")
+            status, current = b.http("GET", "/api/v1/connectors/inventorypg")
             self.assertEqual(status, 200)
             self.assert_fields_kept(current, {key: config[key] for key in [
                 "server", "database", "username", "application_name", "pool_size",
@@ -2925,8 +2925,8 @@ class InventoryEntry(unittest.TestCase):
             self.assertTrue(peer.errors.empty(), "database test peer protocol error")
 
         attempt()
-        self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorypg", {**config, "server": "127.0.0.1:notaport"})[0], 400)
-        self.assertEqual(b.http("GET", "/api/v5/connectors/inventorypg")[1]["server"], config["server"])
+        self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorypg", {**config, "server": "127.0.0.1:notaport"})[0], 400)
+        self.assertEqual(b.http("GET", "/api/v1/connectors/inventorypg")[1]["server"], config["server"])
         # One failed delivery backs the sink off for 2 s (BackoffState::failure, broker-connectors lib.rs:850).
         time.sleep(2.2)
         attempt()
@@ -2940,13 +2940,13 @@ class InventoryEntry(unittest.TestCase):
         password_file = b.base / "database-password"
         password_file.write_text(credential + "\n")
         reference = password_file.as_uri()
-        before = b.http("GET", "/api/v5/connectors/inventorypg")
-        status, error = b.http("PUT", "/api/v5/connectors/inventorypg", {**config, "password": reference})
+        before = b.http("GET", "/api/v1/connectors/inventorypg")
+        status, error = b.http("PUT", "/api/v1/connectors/inventorypg", {**config, "password": reference})
         self.assertEqual(status, 400)
         self.assertEqual(error["code"], "BAD_REQUEST")
         self.assertIn("password", error["message"])
         self.assertIn("secret reference", error["message"])
-        self.assertTrue(b.http("GET", "/api/v5/connectors/inventorypg") == before)
+        self.assertTrue(b.http("GET", "/api/v1/connectors/inventorypg") == before)
         time.sleep(2.2)
         attempt()
         b.stop()
@@ -2965,7 +2965,7 @@ class InventoryEntry(unittest.TestCase):
                   "enable": True, "failure_action": "ignore", "operations": [
                       {"key": "payload", "value": "mapped-${payload}"},
                       {"key": "topic", "value": "inventory/transformed"}]}
-        self.assertEqual(b.http("POST", "/api/v5/message_transformations", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/message_transformations", config)[0], 201)
         sub, _ = b.connect("transform-fields-reader")
         for topic in ["inventory/transform", "inventory/transformed", "inventory/unmatched"]:
             self.assertEqual(b.subscribe(sub, topic), "00")
@@ -2975,22 +2975,22 @@ class InventoryEntry(unittest.TestCase):
         publish(b, pub, "inventory/unmatched", b"filter-miss")
         self.assertEqual(packet(sub), (0x30, word("inventory/unmatched") + b"filter-miss"))
         config["enable"] = False
-        self.assertEqual(b.http("PUT", "/api/v5/message_transformations", [config])[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/message_transformations", [config])[0], 200)
         publish(b, pub, "inventory/transform", b"disabled")
         self.assertEqual(packet(sub), (0x30, word("inventory/transform") + b"disabled"))
-        status, _ = b.http("PUT", "/api/v5/message_transformations",
+        status, _ = b.http("PUT", "/api/v1/message_transformations",
                            [{**config, "operations": [{"key": "invalid", "value": "x"}]}])
         self.assertEqual(status, 400)
-        path = "/api/v5/message_transformations/transformation/inventoryfields"
+        path = "/api/v1/message_transformations/transformation/inventoryfields"
         self.assert_fields_kept(b.http("GET", path)[1], config)
         config["enable"] = True
         config["operations"] = [{"key": "topic", "value": "#"}]
-        self.assertEqual(b.http("PUT", "/api/v5/message_transformations", [config])[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/message_transformations", [config])[0], 200)
         publish(b, pub, "inventory/transform", b"ignored-bad-topic")
         self.assertEqual(packet(sub), (0x30, word("inventory/transform") + b"ignored-bad-topic"))
         for failure in ["drop", "disconnect"]:
             config["failure_action"] = failure
-            self.assertEqual(b.http("PUT", "/api/v5/message_transformations", [config])[0], 200)
+            self.assertEqual(b.http("PUT", "/api/v1/message_transformations", [config])[0], 200)
             # Even disconnect leaves the publisher alive to answer PING.
             publish(b, pub, "inventory/transform", b"shed")
             sub.settimeout(1.2)
@@ -3013,7 +3013,7 @@ class InventoryEntry(unittest.TestCase):
     def test_jq_settings_store_without_runtime_selection_and_namespace_flag_has_no_hook(self):
         # // AZ-01 inventory: current behaviour; owner MV-12a
         b = self.boot(extra='[[tenants.rules]]\nlistener="*"\nattribute="tenant"\nexpression="${username}"\n')
-        self.assertEqual(b.http("POST", "/api/v5/mt/ns/audituser")[0], 204)
+        self.assertEqual(b.http("POST", "/api/v1/mt/ns/audituser")[0], 204)
         self.assertEqual(b.http("POST", "/api/v1/auth/users",
                                {"username": "default", "password": b.password})[0], 201)
         self.assertEqual(b.http("POST", "/api/v1/auth/users?tenant=audituser",
@@ -3024,18 +3024,18 @@ class InventoryEntry(unittest.TestCase):
                                     "topic_pattern": "inventory/#", "allow": True})[0], 201)
         chosen = {"jq_function_default_timeout": "1ms", "jq_implementation_module": "jq_port",
                   "limit_selects_in_namespace": False}
-        status, rejected = b.http("PUT", "/api/v5/rule_engine", chosen)
+        status, rejected = b.http("PUT", "/api/v1/rule_engine", chosen)
         self.assertEqual(status, 400)
         self.assertEqual(rejected["code"], "BAD_REQUEST")
         chosen["limit_selects_in_namespace"] = True
-        status, stored = b.http("PUT", "/api/v5/rule_engine", chosen)
+        status, stored = b.http("PUT", "/api/v1/rule_engine", chosen)
         self.assertEqual(status, 200)
         self.assert_fields_kept(stored, chosen)
         rule = {"id": "inventoryjq", "sql": 'SELECT jq(\'.v\', payload) AS extracted FROM "inventory/jq"',
                 "actions": [{"function": "republish", "args": {
                     "topic": "inventory/jq-out", "payload": "${extracted}",
                     "qos": 0, "retain": False, "user_properties": ""}}]}
-        self.assertEqual(b.http("POST", "/api/v5/rules", rule)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/rules", rule)[0], 201)
         sub, ack = b.connect("jq-reader", True, username="default")
         self.assertEqual(ack, "0000")
         self.assertEqual(b.subscribe(sub, "inventory/jq-out"), "00")
@@ -3044,24 +3044,24 @@ class InventoryEntry(unittest.TestCase):
         publish(b, pub, "inventory/jq", b'{"v":29}')
         self.assertEqual(packet(sub), (0x30, word("inventory/jq-out") + b"[29]"))
         chosen.update(jq_function_default_timeout="2ms", jq_implementation_module="jq_nif")
-        status, stored = b.http("PUT", "/api/v5/rule_engine", chosen)
+        status, stored = b.http("PUT", "/api/v1/rule_engine", chosen)
         self.assertEqual(status, 200)
         self.assert_fields_kept(stored, chosen)
         publish(b, pub, "inventory/jq", b'{"v":31}')
         self.assertEqual(packet(sub), (0x30, word("inventory/jq-out") + b"[31]"))
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {**chosen, "jq_function_default_timeout": "invalid"})[0], 400)
-        self.assertEqual(b.http("GET", "/api/v5/rule_engine"), (200, stored))
-        status, metrics = b.http("GET", "/api/v5/rules/inventoryjq/metrics")
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {**chosen, "jq_function_default_timeout": "invalid"})[0], 400)
+        self.assertEqual(b.http("GET", "/api/v1/rule_engine"), (200, stored))
+        status, metrics = b.http("GET", "/api/v1/rules/inventoryjq/metrics")
         self.assertEqual(status, 200)
         matched = metrics["metrics"]["matched"]
         other, ack = b.connect("jq-tenant-publisher", True)
         self.assertEqual(ack, "0000")
         publish(b, other, "inventory/jq", b'{"v":37}')
         # PV-09: global rules evaluate messages published across all tenants.
-        self.assertEqual(b.http("GET", "/api/v5/rules/inventoryjq/metrics")[1]["metrics"]["matched"], matched + 1)
+        self.assertEqual(b.http("GET", "/api/v1/rules/inventoryjq/metrics")[1]["metrics"]["matched"], matched + 1)
         b.stop()
         b.start()
-        self.assertEqual(b.http("GET", "/api/v5/rule_engine"), (200, stored))
+        self.assertEqual(b.http("GET", "/api/v1/rule_engine"), (200, stored))
         sub, _ = b.connect("jq-reader-restart", True, username="default")
         self.assertEqual(b.subscribe(sub, "inventory/jq-out"), "00")
         pub, _ = b.connect("jq-publisher-restart", True, username="default")
@@ -3075,7 +3075,7 @@ class InventoryEntry(unittest.TestCase):
         peer = SilentPeer()
         self.addCleanup(peer.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         config = {"type": "pulsar", "name": "inventorydriverstream",
                   "service_url": "pulsar://127.0.0.1:" + str(peer.port),
                   "tenant": "selected_tenant", "namespace": "selected_namespace", "topic": "selected_topic",
@@ -3083,7 +3083,7 @@ class InventoryEntry(unittest.TestCase):
                   "properties": {"selected_property": "selected_value"}, "batch_size": 20,
                   "batch_bytes": 2097152, "linger_ms": 60000, "max_retries": 0,
                   "initial_backoff_ms": 7, "max_backoff_ms": 9, "timeout_ms": 1200}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         # The pulsar action needs its own topic: action_sinks.rs required_action_parameters, "pulsar" arm (line 2264).
         self.create_forwarding_action_rule(b, config, "inventorydriverstreaminitial", "inventory/driver/initial",
                                            {"pulsar_topic": "selected_topic"})
@@ -3098,22 +3098,22 @@ class InventoryEntry(unittest.TestCase):
                     # action_sinks.rs pulsar_sink_config (line 7271) needs a pulsar:// service URL.
                     selected.pop("token")
                     selected["service_url"] = "http://127.0.0.1:" + str(peer.port)
-                    before = b.http("GET", "/api/v5/connectors/inventorydriverstream")
-                    status, answer = b.http("PUT", "/api/v5/connectors/inventorydriverstream", selected)
+                    before = b.http("GET", "/api/v1/connectors/inventorydriverstream")
+                    status, answer = b.http("PUT", "/api/v1/connectors/inventorydriverstream", selected)
                     self.assertEqual(status, 400, answer)
                     self.assertIn("pulsar://", answer["message"])
-                    self.assertTrue(b.http("GET", "/api/v5/connectors/inventorydriverstream") == before)
+                    self.assertTrue(b.http("GET", "/api/v1/connectors/inventorydriverstream") == before)
                 else:
-                    status, answer = b.http("PUT", "/api/v5/connectors/inventorydriverstream", selected)
+                    status, answer = b.http("PUT", "/api/v1/connectors/inventorydriverstream", selected)
                     self.assertEqual(status, 200, (mode, answer))
-                    status, stored = b.http("GET", "/api/v5/connectors/inventorydriverstream")
+                    status, stored = b.http("GET", "/api/v1/connectors/inventorydriverstream")
                     self.assertEqual(status, 200)
                     self.assert_fields_kept(stored, selected)
-                    self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorydriverstream", {**selected, "tenant": "bad/tenant"})[0], 400)
-                    self.assertTrue(b.http("GET", "/api/v5/connectors/inventorydriverstream") == (200, stored))
+                    self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorydriverstream", {**selected, "tenant": "bad/tenant"})[0], 400)
+                    self.assertTrue(b.http("GET", "/api/v1/connectors/inventorydriverstream") == (200, stored))
                 rule_id = "inventorydriverstream" + mode + str(attempt)
                 topic = "inventory/driver/" + mode + str(attempt)
-                self.assertEqual(b.http("POST", "/api/v5/rules", {
+                self.assertEqual(b.http("POST", "/api/v1/rules", {
                     "id": rule_id, "sql": 'SELECT * FROM "' + topic + '"',
                     "actions": ["pulsar:inventorydriverstream"]})[0], 201)
                 pub, ack = b.connect("driver-stream-" + mode + str(attempt))
@@ -3121,7 +3121,7 @@ class InventoryEntry(unittest.TestCase):
                 publish(b, pub, topic, b'{"v":191}')
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
-                    status, answer = b.http("GET", "/api/v5/rules/" + rule_id + "/metrics")
+                    status, answer = b.http("GET", "/api/v1/rules/" + rule_id + "/metrics")
                     self.assertEqual(status, 200)
                     metrics = answer["metrics"]
                     if metrics["actions.total"]:
@@ -3139,14 +3139,14 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver(b'{"kind":"bigquery#tableDataInsertAllResponse"}')
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         token = secrets.token_hex(24)
         config = {"type": "bigquery", "name": "inventorywarehouse", "project_id": "audit-project",
                   "endpoint": "http://127.0.0.1:" + str(receiver.server.server_port),
                   "auth": {"type": "access_token", "token": token}, "access_token": token,
                   "batch_size": 2, "batch_bytes": 1048576, "linger_ms": 60000,
                   "max_retries": 0, "initial_backoff_ms": 7, "max_backoff_ms": 9, "timeout_ms": 1200}
-        status, result = b.http("POST", "/api/v5/connectors", config)
+        status, result = b.http("POST", "/api/v1/connectors", config)
         expected = os.environ.get("AZ01_BIGQUERY_COMPILED")
         if expected not in ("0", "1"):
             raise AssertionError("wrapper must name the binary's compiled warehouse SDK feature")
@@ -3154,7 +3154,7 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertEqual(result["code"], "BAD_REQUEST")
             self.assertTrue("needs cargo feature 'bigquery'" in result["message"])
-            self.assertEqual(b.http("GET", "/api/v5/connectors/inventorywarehouse")[0], 404)
+            self.assertEqual(b.http("GET", "/api/v1/connectors/inventorywarehouse")[0], 404)
             return
         self.assertEqual(status, 201)
         # The target and the insert flags belong to the action (build_bigquery_sink).
@@ -3163,18 +3163,18 @@ class InventoryEntry(unittest.TestCase):
             "ignore_unknown_values": False, "skip_invalid_rows": True})
         for field, value in (("dataset_id", "d"), ("table", "t"), ("template_suffix", "s"),
                              ("ignore_unknown_values", False), ("skip_invalid_rows", True)):
-            status, error = b.http("PUT", "/api/v5/connectors/inventorywarehouse", {**config, field: value})
+            status, error = b.http("PUT", "/api/v1/connectors/inventorywarehouse", {**config, field: value})
             self.assertEqual(status, 400, field)
             self.assertIn(field, error["message"])
         for attempt in range(2):
             if attempt:
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventorywarehouse")
+            status, stored = b.http("GET", "/api/v1/connectors/inventorywarehouse")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorywarehouse", {**config, "project_id": ""})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorywarehouse") == (200, stored))
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorywarehouse", {**config, "project_id": ""})[0], 400)
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorywarehouse") == (200, stored))
             pub, ack = b.connect("warehouse-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             # The connector `batch_size` is not applied (MVP-KNOWN-GAPS: bigquery): one request per row.
@@ -3279,7 +3279,7 @@ class InventoryEntry(unittest.TestCase):
                   "security_token": session, "batch_size": 1,
                   "buffer_capacity": 1, "linger_ms": 10, "timeout_ms": 1200}
         # rocketmq is pending (RM-01): create refuses with 400.
-        status, result = b.http("POST", "/api/v5/connectors", config)
+        status, result = b.http("POST", "/api/v1/connectors", config)
         self.assertEqual(status, 400)
         self.assertEqual(result["code"], "ALREADY_EXISTS")
         self.assertIn("not available in this broker", result["message"])
@@ -3287,7 +3287,7 @@ class InventoryEntry(unittest.TestCase):
     # // AZ-01 inventory: current behaviour; owner MV-03b
     def test_rsa_stream_applies_identity_key_and_bytes_but_accepts_loopback_lookalikes(self):
         b = self.boot()
-        status, result = b.http("POST", "/api/v5/connectors", {
+        status, result = b.http("POST", "/api/v1/connectors", {
             "type": "oci_streaming", "name": "inventoryrsastream",
             "endpoint": "http://127.0.0.1:5555",
             "stream_pool_id": "ocid1.streampool.oc1..audit_pool",
@@ -3299,12 +3299,12 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(result["code"], "BAD_REQUEST")
         self.assertIn("not available in this broker", result["message"])
-        self.assertEqual(b.http("GET", "/api/v5/connectors/inventoryrsastream")[0], 404)
+        self.assertEqual(b.http("GET", "/api/v1/connectors/inventoryrsastream")[0], 404)
 
     # // AZ-01 inventory: current behaviour; owner MV-02a
     def test_data_api_sdk_refuses_cluster_user_sql_and_session_settings(self):
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         access_key, secret_key = secrets.token_hex(12).upper(), secrets.token_hex(24)
         config = {"type": "redshift", "name": "inventorydataapi", "database": "audit_database", "table": "audit_table",
                   "workgroup_name": "audit_workgroup", "endpoint": "http://127.0.0.1:9", "region": "us-west-2",
@@ -3314,26 +3314,26 @@ class InventoryEntry(unittest.TestCase):
                    "session_token": secrets.token_hex(24),
                    "sql_template": "INSERT INTO $table (payload) VALUES ($5)"}
         for field, value in refused.items():
-            status, error = b.http("POST", "/api/v5/connectors", {**config, field: value})
+            status, error = b.http("POST", "/api/v1/connectors", {**config, field: value})
             self.assertEqual(status, 400, field)
             self.assertIn(field, error["message"])
-            self.assertEqual(b.http("GET", "/api/v5/connectors/inventorydataapi")[0], 404)
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+            self.assertEqual(b.http("GET", "/api/v1/connectors/inventorydataapi")[0], 404)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         for attempt in range(2):
             if attempt:
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventorydataapi")
+            status, stored = b.http("GET", "/api/v1/connectors/inventorydataapi")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
             for field, value in refused.items():
-                status, error = b.http("PUT", "/api/v5/connectors/inventorydataapi", {**config, field: value})
+                status, error = b.http("PUT", "/api/v1/connectors/inventorydataapi", {**config, field: value})
                 self.assertEqual(status, 400, field)
                 self.assertIn(field, error["message"])
-                self.assertTrue(b.http("GET", "/api/v5/connectors/inventorydataapi") == (200, stored))
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorydataapi", {
+                self.assertTrue(b.http("GET", "/api/v1/connectors/inventorydataapi") == (200, stored))
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorydataapi", {
                 **config, "database": ""})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorydataapi") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorydataapi") == (200, stored))
 
     # // AZ-01 inventory: current behaviour; owner MV-02d
     def test_table_store_applies_action_primary_key_attribute_and_measurement(self):
@@ -3378,14 +3378,14 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver(b"")
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         access_key, secret_key = secrets.token_hex(12), secrets.token_hex(24)
         # Table, measurement, tags and fields belong to the action (tablestore_builder.rs).
         config = {"type": "tablestore", "name": "inventorytablestore", "instance_name": "audit_instance",
                   "endpoint": "http://127.0.0.1:" + str(receiver.server.server_port),
                   "access_key_id": access_key, "access_key_secret": secret_key,
                   "batch_size": 20, "buffer_capacity": 1, "linger_ms": 60000, "timeout_ms": 1200}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         self.create_forwarding_action_rule(b, config, "inventorytablestorerule", "inventory/tablestore", {
             "table_name": "audit_table", "measurement": "audit_measurement",
             "tags": {"requested_pk": "${client_id}"},
@@ -3394,12 +3394,12 @@ class InventoryEntry(unittest.TestCase):
             if attempt:
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventorytablestore")
+            status, stored = b.http("GET", "/api/v1/connectors/inventorytablestore")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorytablestore", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorytablestore", {
                 **config, "endpoint": "ftp://127.0.0.1/invalid"})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorytablestore") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorytablestore") == (200, stored))
             pub, ack = b.connect("table-store-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             lower = int(time.time() * 1000) - 1000
@@ -3459,7 +3459,7 @@ class InventoryEntry(unittest.TestCase):
     # // AZ-01 inventory: current behaviour; owner MV-04
     def test_removed_table_kind_still_writes_and_replaces_codec_partition_and_deadline(self):
         b = self.boot()
-        status, result = b.http("POST", "/api/v5/connectors", {
+        status, result = b.http("POST", "/api/v1/connectors", {
             "type": "s3_tables", "name": "inventorytableobject",
             "table_bucket_arn": "arn:aws:s3tables:us-west-2:000000000000:bucket/audit-bucket",
             "namespace": "audit_namespace", "table_name": "audit_table",
@@ -3468,14 +3468,14 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(result["code"], "ALREADY_EXISTS")
         self.assertIn("not available in this broker", result["message"])
-        self.assertEqual(b.http("GET", "/api/v5/connectors/inventorytableobject")[0], 404)
+        self.assertEqual(b.http("GET", "/api/v1/connectors/inventorytableobject")[0], 404)
 
     # // AZ-01 inventory: current behaviour; owner MV-02b
     def test_time_series_http_applies_measure_dimension_precision_session_token_and_timeout(self):
         receiver = HttpReceiver(b'{"RecordsIngested":{"Total":1}}')
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         access_key, secret_key = secrets.token_hex(12).upper(), secrets.token_hex(24)
         # The connector holds the documented flat fields and the action merges them (build_timestream_sink,
         # action_sinks.rs line 4665); the session token is applied to the request.
@@ -3487,7 +3487,7 @@ class InventoryEntry(unittest.TestCase):
                   "dimensions": {"requested_dimension": "${payload.site}"}, "multi_measure_mappings": {"requested": "BIGINT"},
                   "batch_size": 20, "batch_bytes": 2097152, "linger_ms": 60000,
                   "max_retries": 0, "initial_backoff_ms": 7, "max_backoff_ms": 9, "timeout_ms": 1200}
-        status, answer = b.http("POST", "/api/v5/connectors", config)
+        status, answer = b.http("POST", "/api/v1/connectors", config)
         self.assertEqual(status, 201, answer)
         # Time precision is the action parameter `precision` (build_timestream_sink); `time_unit` is not read.
         self.create_forwarding_action_rule(b, config, "inventorytimeseriesrule", "inventory/timeseries", {"precision": "ns"})
@@ -3496,12 +3496,12 @@ class InventoryEntry(unittest.TestCase):
             if attempt:
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventorytimeseries")
+            status, stored = b.http("GET", "/api/v1/connectors/inventorytimeseries")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorytimeseries", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorytimeseries", {
                 **config, "database_name": ""})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorytimeseries") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorytimeseries") == (200, stored))
             pub, ack = b.connect("time-series-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             lower = int(time.time() * 1000) - 1000
@@ -3535,7 +3535,7 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver(b'{"UnprocessedItems":{}}')
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         access_key, secret_key = secrets.token_hex(12).upper(), secrets.token_hex(24)
         session = secrets.token_hex(24)
         config = {"type": "dynamodb", "name": "inventorydocument",
@@ -3543,7 +3543,7 @@ class InventoryEntry(unittest.TestCase):
                   "access_key_id": access_key, "secret_access_key": secret_key, "session_token": session,
                   "batch_size": 20, "batch_bytes": 2097152, "linger_ms": 60000,
                   "max_retries": 0, "initial_backoff_ms": 7, "max_backoff_ms": 9, "timeout_ms": 1200}
-        status, result = b.http("POST", "/api/v5/connectors", config)
+        status, result = b.http("POST", "/api/v1/connectors", config)
         expected = os.environ.get("AZ01_DYNAMODB_COMPILED")
         if expected not in ("0", "1"):
             raise AssertionError("wrapper must name the binary's compiled document SDK feature")
@@ -3551,7 +3551,7 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertEqual(result["code"], "BAD_REQUEST")
             self.assertTrue("needs cargo feature 'dynamodb'" in result["message"])
-            self.assertEqual(b.http("GET", "/api/v5/connectors/inventorydocument")[0], 404)
+            self.assertEqual(b.http("GET", "/api/v1/connectors/inventorydocument")[0], 404)
             return
         self.assertEqual(status, 201)
         # The table and the keys belong to the action (build_dynamodb_action_sink).
@@ -3560,7 +3560,7 @@ class InventoryEntry(unittest.TestCase):
         for field, value in (("table_name", "audit_table"), ("partition_key", "selected_pk"),
                              ("sort_key", {"name": "sk"}), ("ttl_attribute", "expires"), ("ttl_secs", 60),
                              ("attributes_mapping", {"requested": "${payload.v}"})):
-            status, error = b.http("PUT", "/api/v5/connectors/inventorydocument", {**config, field: value})
+            status, error = b.http("PUT", "/api/v1/connectors/inventorydocument", {**config, field: value})
             self.assertEqual(status, 400, field)
             self.assertIn(field, error["message"])
         partitions = ["selected_pk"]
@@ -3568,17 +3568,17 @@ class InventoryEntry(unittest.TestCase):
             if attempt:
                 b.stop()
                 b.start()
-                self.assert_fields_kept(b.http("GET", "/api/v5/connectors/inventorydocument")[1], config)
+                self.assert_fields_kept(b.http("GET", "/api/v1/connectors/inventorydocument")[1], config)
             pub, ack = b.connect("document-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             for partition in partitions:
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorydocument", config)[0], 200)
-                status, stored = b.http("GET", "/api/v5/connectors/inventorydocument")
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorydocument", config)[0], 200)
+                status, stored = b.http("GET", "/api/v1/connectors/inventorydocument")
                 self.assertEqual(status, 200)
                 self.assert_fields_kept(stored, config)
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorydocument", {
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorydocument", {
                     **config, "region": ""})[0], 400)
-                self.assertTrue(b.http("GET", "/api/v5/connectors/inventorydocument") == (200, stored))
+                self.assertTrue(b.http("GET", "/api/v1/connectors/inventorydocument") == (200, stored))
                 lower = int(time.time() * 1000) - 1000
                 publish(b, pub, "inventory/document", b'{"v":137}')
                 path, raw = receiver.requests.get(timeout=10)
@@ -3607,7 +3607,7 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver(b'{"FailedRecordCount":0,"Records":[{"SequenceNumber":"1","ShardId":"audit-shard"}]}')
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         access_key, secret_key = secrets.token_hex(12).upper(), secrets.token_hex(24)
         session = secrets.token_hex(24)
         config = {"type": "kinesis", "name": "inventorystream",
@@ -3615,7 +3615,7 @@ class InventoryEntry(unittest.TestCase):
                   "access_key_id": access_key, "secret_access_key": secret_key, "session_token": session,
                   "batch_size": 20, "batch_bytes": 2097152, "linger_ms": 60000,
                   "max_retries": 0, "initial_backoff_ms": 7, "max_backoff_ms": 9, "timeout_ms": 1200}
-        status, result = b.http("POST", "/api/v5/connectors", config)
+        status, result = b.http("POST", "/api/v1/connectors", config)
         expected = os.environ.get("AZ01_KINESIS_COMPILED")
         if expected not in ("0", "1"):
             raise AssertionError("wrapper must name the binary's compiled stream SDK feature")
@@ -3623,7 +3623,7 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertEqual(result["code"], "BAD_REQUEST")
             self.assertTrue("needs cargo feature 'kinesis'" in result["message"])
-            self.assertEqual(b.http("GET", "/api/v5/connectors/inventorystream")[0], 404)
+            self.assertEqual(b.http("GET", "/api/v1/connectors/inventorystream")[0], 404)
             return
         self.assertEqual(status, 201)
         # The stream and the partition key belong to the action (build_kinesis_sink).
@@ -3631,19 +3631,19 @@ class InventoryEntry(unittest.TestCase):
             "stream_name": "audit_stream", "partition_key": "${topic}"})
         for field, value in (("stream_name", "audit_stream"), ("partition_key_template", "p"),
                              ("explicit_hash_key", "123")):
-            status, error = b.http("PUT", "/api/v5/connectors/inventorystream", {**config, field: value})
+            status, error = b.http("PUT", "/api/v1/connectors/inventorystream", {**config, field: value})
             self.assertEqual(status, 400, field)
             self.assertIn(field, error["message"])
         for attempt in range(2):
             if attempt:
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventorystream")
+            status, stored = b.http("GET", "/api/v1/connectors/inventorystream")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorystream", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorystream", {
                 **config, "region": ""})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorystream") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorystream") == (200, stored))
             pub, ack = b.connect("stream-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             publish(b, pub, "inventory/stream", b'{"v":139}')
@@ -3663,7 +3663,7 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver()
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         key_bytes = secrets.token_bytes(32)
         key = base64.b64encode(key_bytes).decode()
         bearer = secrets.token_hex(24)
@@ -3682,7 +3682,7 @@ class InventoryEntry(unittest.TestCase):
                 "endpoint": "http://127.0.0.1:" + str(receiver.server.server_port),
                 "compression": "gzip", "timeout_ms": 1200}
         config = {**base, **variants[0][1]}
-        status, result = b.http("POST", "/api/v5/connectors", config)
+        status, result = b.http("POST", "/api/v1/connectors", config)
         expected = os.environ.get("AZ01_AZURE_BLOB_COMPILED")
         if expected not in ("0", "1"):
             raise AssertionError("wrapper must name the binary's compiled blob-store feature")
@@ -3690,7 +3690,7 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertEqual(result["code"], "BAD_REQUEST")
             self.assertTrue("needs cargo feature 'azure_blob'" in result["message"])
-            self.assertEqual(b.http("GET", "/api/v5/connectors/inventoryblob")[0], 404)
+            self.assertEqual(b.http("GET", "/api/v1/connectors/inventoryblob")[0], 404)
             return
         self.assertEqual(status, 201)
         # The container and the blob belong to the action (build_azure_blob_sink).
@@ -3699,25 +3699,25 @@ class InventoryEntry(unittest.TestCase):
         # Batch settings of the connector have no effect on an action: refused with the field named.
         for field, value in (("max_records_per_blob", 20), ("max_bytes_per_blob", 2097152),
                              ("flush_interval_secs", 60), ("buffer_capacity", 1)):
-            status, error = b.http("PUT", "/api/v5/connectors/inventoryblob", {**config, field: value})
+            status, error = b.http("PUT", "/api/v1/connectors/inventoryblob", {**config, field: value})
             self.assertEqual(status, 400, field)
             self.assertIn(field, error["message"])
         for attempt in range(2):
             if attempt:
                 b.stop()
                 b.start()
-                self.assert_fields_kept(b.http("GET", "/api/v5/connectors/inventoryblob")[1], config)
+                self.assert_fields_kept(b.http("GET", "/api/v1/connectors/inventoryblob")[1], config)
             pub, ack = b.connect("blob-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             for mode, auth in variants:
                 config = {**base, **auth}
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventoryblob", config)[0], 200)
-                status, stored = b.http("GET", "/api/v5/connectors/inventoryblob")
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryblob", config)[0], 200)
+                status, stored = b.http("GET", "/api/v1/connectors/inventoryblob")
                 self.assertEqual(status, 200)
                 self.assert_fields_kept(stored, config)
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventoryblob", {
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryblob", {
                     **config, "compression": "zip"})[0], 400)
-                self.assertTrue(b.http("GET", "/api/v5/connectors/inventoryblob") == (200, stored))
+                self.assertTrue(b.http("GET", "/api/v1/connectors/inventoryblob") == (200, stored))
                 lower = time.time() - 1
                 publish(b, pub, "inventory/blob", b'{"v":131}')
                 setup_path, setup_body = receiver.requests.get(timeout=10)
@@ -3762,7 +3762,7 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver()
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         access_key, secret_key = secrets.token_hex(12).upper(), secrets.token_hex(24)
         config = {"type": "s3", "name": "inventoryobject",
                   "endpoint": "http://127.0.0.1:" + str(receiver.server.server_port),
@@ -3770,7 +3770,7 @@ class InventoryEntry(unittest.TestCase):
                   "secret_access_key": secret_key,
                   "compression": "gzip", "batch_size": 20,
                   "batch_bytes": 10485760, "batch_timeout_ms": 60000, "timeout_ms": 1200}
-        status, result = b.http("POST", "/api/v5/connectors", config)
+        status, result = b.http("POST", "/api/v1/connectors", config)
         expected = os.environ.get("AZ01_S3_COMPILED")
         if expected not in ("0", "1"):
             raise AssertionError("wrapper must name the binary's compiled object-store feature")
@@ -3778,7 +3778,7 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertEqual(result["code"], "BAD_REQUEST")
             self.assertTrue("needs cargo feature 's3'" in result["message"])
-            self.assertEqual(b.http("GET", "/api/v5/connectors/inventoryobject")[0], 404)
+            self.assertEqual(b.http("GET", "/api/v1/connectors/inventoryobject")[0], 404)
             return
         self.assertEqual(status, 201)
         # The bucket and the key belong to the action (build_s3_object_sink). The driver
@@ -3786,19 +3786,19 @@ class InventoryEntry(unittest.TestCase):
         self.create_forwarding_action_rule(b, config, "inventoryobjectrule", "inventory/object",
                                            {"bucket": "audit-bucket", "key": "selected.ndjson"})
         for field, value in (("session_token", "token"), ("bucket", "other"), ("key_template", "k")):
-            status, error = b.http("PUT", "/api/v5/connectors/inventoryobject", {**config, field: value})
+            status, error = b.http("PUT", "/api/v1/connectors/inventoryobject", {**config, field: value})
             self.assertEqual(status, 400, field)
             self.assertIn(field, error["message"])
         for attempt in range(2):
             if attempt:
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventoryobject")
+            status, stored = b.http("GET", "/api/v1/connectors/inventoryobject")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventoryobject", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryobject", {
                 **config, "compression": "zip"})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventoryobject") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventoryobject") == (200, stored))
             pub, ack = b.connect("object-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             lower = time.time() - 1
@@ -3839,14 +3839,14 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver(b'{"errors":false,"items":[{"index":{"status":201}}]}')
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         password = secrets.token_hex(24)
         config = {"type": "elasticsearch", "name": "inventorysearch",
                   "endpoint": "http://127.0.0.1:" + str(receiver.server.server_port),
                   "username": "audit_user", "password": password,
                   "doc_id_template": "requested_id", "batch_size": 20, "batch_timeout_ms": 60000,
                   "max_retries": 0, "request_timeout_ms": 1200}
-        status, result = b.http("POST", "/api/v5/connectors", config)
+        status, result = b.http("POST", "/api/v1/connectors", config)
         expected = os.environ.get("AZ01_ELASTICSEARCH_COMPILED")
         if expected not in ("0", "1"):
             raise AssertionError("wrapper must name the binary's compiled search-store feature")
@@ -3854,7 +3854,7 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertEqual(result["code"], "BAD_REQUEST")
             self.assertTrue("needs cargo feature 'elasticsearch'" in result["message"])
-            self.assertEqual(b.http("GET", "/api/v5/connectors/inventorysearch")[0], 404)
+            self.assertEqual(b.http("GET", "/api/v1/connectors/inventorysearch")[0], 404)
             return
         self.assertEqual(status, 201)
         # The write action belongs to the action (elasticsearch_sink_config).
@@ -3862,7 +3862,7 @@ class InventoryEntry(unittest.TestCase):
                                            {"action": "create", "index": "audit_index"})
         api_key = secrets.token_hex(24)
         # A user and password together with an API key is ambiguous: refused.
-        status, error = b.http("PUT", "/api/v5/connectors/inventorysearch", {
+        status, error = b.http("PUT", "/api/v1/connectors/inventorysearch", {
             **config, "auth": {"type": "apikey", "key": api_key}})
         self.assertEqual(status, 400)
         self.assertIn("auth", error["message"])
@@ -3871,15 +3871,15 @@ class InventoryEntry(unittest.TestCase):
                 config.pop("username")
                 config.pop("password")
                 config["auth"] = {"type": "apikey", "key": api_key}
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorysearch", config)[0], 200)
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorysearch", config)[0], 200)
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventorysearch")
+            status, stored = b.http("GET", "/api/v1/connectors/inventorysearch")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorysearch", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorysearch", {
                 **config, "endpoint": ""})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorysearch") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorysearch") == (200, stored))
             pub, ack = b.connect("search-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             lower = time.time() - 1
@@ -3907,7 +3907,7 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver(b'{"code":0,"rows":1}')
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         password = secrets.token_hex(24)
         config = {"type": "tdengine", "name": "inventoryrestsql",
                   "server": "http://127.0.0.1:" + str(receiver.server.server_port) + "/rest/sql",
@@ -3917,18 +3917,18 @@ class InventoryEntry(unittest.TestCase):
                   "metrics_template": {"requested_metric": "${payload.requested}"},
                   "batch_size": 20, "batch_bytes": 2097152, "linger_ms": 60000, "buffer_capacity": 1,
                   "max_retries": 0, "initial_backoff_ms": 7, "max_backoff_ms": 9, "timeout_ms": 1200}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         self.create_forwarding_action_rule(b, config, "inventoryrestsqlrule", "inventory/restsql")
         for attempt in range(2):
             if attempt:
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventoryrestsql")
+            status, stored = b.http("GET", "/api/v1/connectors/inventoryrestsql")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
             for bad in ({"stable_name": "invalid stable"}, {"server": "http://127.0.0.1:notaport/rest/sql"}):
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventoryrestsql", {**config, **bad})[0], 400)
-                self.assertTrue(b.http("GET", "/api/v5/connectors/inventoryrestsql") == (200, stored))
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryrestsql", {**config, **bad})[0], 400)
+                self.assertTrue(b.http("GET", "/api/v1/connectors/inventoryrestsql") == (200, stored))
             pub, ack = b.connect("rest-sql-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             lower = int(time.time() * 1000) - 1000
@@ -3954,7 +3954,7 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver(b'{"Status":"Success","NumberLoadedRows":1}')
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         password = secrets.token_hex(24)
         config = {"type": "doris", "name": "inventoryload",
                   "server": "http://127.0.0.1:" + str(receiver.server.server_port),
@@ -3963,20 +3963,20 @@ class InventoryEntry(unittest.TestCase):
                   "jsonpaths": '["$.v"]', "strip_outer_array": False, "max_filter_ratio": 0.5,
                   "batch_size": 20, "batch_bytes": 1048576, "linger_ms": 60000,
                   "max_retries": 0, "initial_backoff_ms": 7, "max_backoff_ms": 9, "timeout_ms": 1200}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         self.create_forwarding_action_rule(b, config, "inventoryloadrule", "inventory/load")
         for attempt in range(2):
             if attempt:
                 config["http_port"] = receiver.server.server_port + 65536
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventoryload", config)[0], 200)
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryload", config)[0], 200)
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventoryload")
+            status, stored = b.http("GET", "/api/v1/connectors/inventoryload")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventoryload", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryload", {
                 **config, "database": "invalid database"})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventoryload") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventoryload") == (200, stored))
             pub, ack = b.connect("load-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             lower = int(time.time() * 1000) - 1000
@@ -4013,7 +4013,7 @@ class InventoryEntry(unittest.TestCase):
         b.configure()
         b.extra_env["SSL_CERT_FILE"] = str(fixture / "ca-cert.pem")
         b.start()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         encoded_password = secrets.token_hex(24) + "%2B"
         # Reference connector shape: server, database, username, password and ssl (pg_family_tls and
         # build_pg_family_sink, action_sinks.rs lines 2813 and 2933). The password is sent as written.
@@ -4022,7 +4022,7 @@ class InventoryEntry(unittest.TestCase):
                   "ssl": {"enable": True},
                   "table": "audit_rows", "upsert_conflict_columns": ["v"], "batch_size": 20,
                   "max_retry_attempts": 1, "buffer_capacity": 1, "timeout_ms": 1200}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         # SQL-family actions need `parameters.sql` (action_sinks.rs required_action_parameters, line 1702).
         self.create_forwarding_action_rule(b, config, "inventorysqlurlrule", "inventory/sqlurl", {
             "sql": "INSERT INTO audit_rows (topic, qos, payload) VALUES ($1, $2, $3)"})
@@ -4030,25 +4030,25 @@ class InventoryEntry(unittest.TestCase):
             if attempt:
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventorysqlurl")
+            status, stored = b.http("GET", "/api/v1/connectors/inventorysqlurl")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, {key: value for key, value in config.items() if key != "password"})
             # A read never returns the password.
             self.assertNotIn(encoded_password, json.dumps(stored))
             self.assertEqual(stored["password"], "******")
             # Sending the marker back keeps the stored password.
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorysqlurl", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorysqlurl", {
                 **config, "password": "******"})[0], 200)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorysqlurl") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorysqlurl") == (200, stored))
             # An explicit application_name is refused: refuse_pg_connector_override (action_sinks.rs line 2769).
-            status, error = b.http("PUT", "/api/v5/connectors/inventorysqlurl", {
+            status, error = b.http("PUT", "/api/v1/connectors/inventorysqlurl", {
                 **config, "application_name": "audit_application"})
             self.assertEqual(status, 400, error)
             self.assertIn("application_name", error["message"])
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorysqlurl") == (200, stored))
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorysqlurl", {
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorysqlurl") == (200, stored))
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorysqlurl", {
                 **config, "table": ""})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorysqlurl") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorysqlurl") == (200, stored))
             pub, ack = b.connect("sql-url-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             publish(b, pub, "inventory/sqlurl", b'{"v":103}')
@@ -4065,7 +4065,7 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver(b'{"code":0}')
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         password = secrets.token_hex(24)
         config = {"type": "greptimedb", "name": "inventorysqlhttp",
                   "endpoint": "http://127.0.0.1:" + str(receiver.server.server_port),
@@ -4073,7 +4073,7 @@ class InventoryEntry(unittest.TestCase):
                   "username": "audit_user", "password": password,
                   "auth": {"username": "nested_user", "password": secrets.token_hex(24)},
                   "batch_size": 20, "buffer_capacity": 1, "timeout_ms": 1200}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         # Format and precision are action parameters: build_greptimedb_sink (action_sinks.rs line 3966).
         self.create_forwarding_action_rule(b, config, "inventorysqlhttprule", "inventory/sqlhttp", {
             "format": "sql", "precision": "s"})
@@ -4081,15 +4081,15 @@ class InventoryEntry(unittest.TestCase):
             if attempt:
                 config.pop("username")
                 config.pop("password")
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorysqlhttp", config)[0], 200)
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorysqlhttp", config)[0], 200)
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventorysqlhttp")
+            status, stored = b.http("GET", "/api/v1/connectors/inventorysqlhttp")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorysqlhttp", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorysqlhttp", {
                 **config, "table": ""})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorysqlhttp") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorysqlhttp") == (200, stored))
             pub, ack = b.connect("sql-http-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             lower = int(time.time() * 1000) - 1000
@@ -4121,14 +4121,14 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver(b'{"code":200}')
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         password = secrets.token_hex(24)
         config = {"type": "iotdb", "name": "inventorytablet",
                   "endpoint": "http://127.0.0.1:" + str(receiver.server.server_port) + "/rest/v2",
                   "device_path_template": "root.audit.unit", "username": "audit_user", "password": password,
                   "is_aligned": True, "measurements": ["requested"], "data_types": ["INT64"],
                   "timeout_ms": 1200}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         # The action batch size 16 sends 16 rows in one insertTablet request (16 is the default worker pool size).
         self.create_forwarding_action_rule(b, config, "inventorytabletrule", "inventory/tablet",
                                            resource_opts={"batch_size": 16, "batch_time": "30s"})
@@ -4136,12 +4136,12 @@ class InventoryEntry(unittest.TestCase):
             if attempt:
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventorytablet")
+            status, stored = b.http("GET", "/api/v1/connectors/inventorytablet")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorytablet", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorytablet", {
                 **config, "device_path_template": "invalid.root"})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorytablet") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorytablet") == (200, stored))
             pub, ack = b.connect("tablet-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             lower = int(time.time() * 1000) - 1000
@@ -4163,7 +4163,7 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(len(set(times)), 16, "rows of one tablet need distinct times")
         # The action parameter `is_aligned` wins over the connector value.
         other = {**config, "name": "inventorytabletflat"}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", other)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", other)[0], 201)
         self.create_forwarding_action_rule(b, other, "inventorytabletflatrule", "inventory/tabletflat",
                                            {"is_aligned": False}, {"batch_size": 1})
         pub, ack = b.connect("tablet-publisher-flat")
@@ -4172,7 +4172,7 @@ class InventoryEntry(unittest.TestCase):
         path, raw = receiver.requests.get(timeout=10)
         self.assertEqual(path, "/rest/v2/insertTablet")
         self.assertEqual(json.loads(raw)["is_aligned"], False)
-        status, error = b.http("POST", "/api/v5/actions", {
+        status, error = b.http("POST", "/api/v1/actions", {
             "type": "iotdb", "name": "inventorytabletbad", "connector": "inventorytablet", "enable": True,
             "parameters": {"is_aligned": "yes"}})
         self.assertEqual(status, 400)
@@ -4183,7 +4183,7 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver()
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         token = secrets.token_hex(24)
         password = secrets.token_hex(24)
         config = {"type": "datalayers", "name": "inventorylayer",
@@ -4191,7 +4191,7 @@ class InventoryEntry(unittest.TestCase):
                   "database": "audit_database", "table": "audit_rows", "auth_token": token,
                   "timestamp_field": "requested_time", "tag_columns": ["requested_tag"],
                   "field_columns": ["v"], "timeout_ms": 1200}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         self.create_forwarding_action_rule(b, config, "inventorylayerrule", "inventory/layer")
         for attempt in range(2):
             if attempt:
@@ -4209,13 +4209,13 @@ class InventoryEntry(unittest.TestCase):
                     config.pop("auth_token", None)
                     config.update(username="audit_user", password=password)
                     expected_auth = "Basic " + base64.b64encode(("audit_user:" + password).encode()).decode()
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorylayer", config)[0], 200)
-                status, stored = b.http("GET", "/api/v5/connectors/inventorylayer")
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorylayer", config)[0], 200)
+                status, stored = b.http("GET", "/api/v1/connectors/inventorylayer")
                 self.assertEqual(status, 200)
                 self.assert_fields_kept(stored, config)
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorylayer", {
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorylayer", {
                     **config, "database": ""})[0], 400)
-                self.assertTrue(b.http("GET", "/api/v5/connectors/inventorylayer") == (200, stored))
+                self.assertTrue(b.http("GET", "/api/v1/connectors/inventorylayer") == (200, stored))
                 payload = {"timestamp": 1700000000, "requested_time": 1800000000,
                            "sensor": "selected_sensor", "requested_tag": "ignored", "temperature": 42, "v": 97}
                 publish(b, pub, "inventory/layer", json.dumps(payload).encode())
@@ -4228,7 +4228,7 @@ class InventoryEntry(unittest.TestCase):
                 self.assertEqual(raw, b'audit_rows,requested_tag=ignored v=97i 1800000000000000')
         # The action parameter `precision` sets the write precision and the time unit.
         precise = {**config, "name": "inventorylayerms"}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", precise)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", precise)[0], 201)
         self.create_forwarding_action_rule(b, precise, "inventorylayermsrule", "inventory/layerms",
                                            {"precision": "ms"})
         pub, ack = b.connect("layer-publisher-ms")
@@ -4238,13 +4238,13 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(path, "/write?db=audit_database&precision=ms")
         self.assertEqual(raw, b'audit_rows,requested_tag=ignored v=97i 1800000000000')
         # The line-protocol template `write_syntax` is not rendered by this sink: refused.
-        status, error = b.http("POST", "/api/v5/actions", {
+        status, error = b.http("POST", "/api/v1/actions", {
             "type": "datalayers", "name": "inventorylayerws", "connector": "inventorylayer", "enable": True,
             "parameters": {"write_syntax": "audit_rows v=${payload.v}"}})
         self.assertEqual(status, 400)
         self.assertIn("write_syntax", error["message"])
-        self.assertEqual(b.http("GET", "/api/v5/actions/inventorylayerws")[0], 404)
-        status, error = b.http("PUT", "/api/v5/connectors/inventorylayer", {**config, "tag_columns": "requested_tag"})
+        self.assertEqual(b.http("GET", "/api/v1/actions/inventorylayerws")[0], 404)
+        status, error = b.http("PUT", "/api/v1/connectors/inventorylayer", {**config, "tag_columns": "requested_tag"})
         self.assertEqual(status, 400)
         self.assertIn("tag_columns", error["message"])
 
@@ -4253,14 +4253,14 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver(b'{"success":1,"failed":0,"errors":[]}')
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         config = {"type": "opentsdb", "name": "inventorymetric",
                   "endpoint": "http://127.0.0.1:" + str(receiver.server.server_port),
                   "metric_template": "audit.metric", "value_field": "v",
                   "tag_mappings": {"site": "selected"}, "summary": True,
                   "protocol": "telnet", "compression": "gzip", "batch_size": 20,
                   "buffer_capacity": 1, "timeout_ms": 1200}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         self.create_forwarding_action_rule(b, config, "inventorymetricrule", "inventory/metric")
         for attempt in range(2):
             if attempt:
@@ -4270,13 +4270,13 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(ack, "0000")
             for summary in (True, False):
                 config["summary"] = summary
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorymetric", config)[0], 200)
-                status, stored = b.http("GET", "/api/v5/connectors/inventorymetric")
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorymetric", config)[0], 200)
+                status, stored = b.http("GET", "/api/v1/connectors/inventorymetric")
                 self.assertEqual(status, 200)
                 self.assert_fields_kept(stored, config)
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorymetric", {
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorymetric", {
                     **config, "metric_template": ""})[0], 400)
-                self.assertTrue(b.http("GET", "/api/v5/connectors/inventorymetric") == (200, stored))
+                self.assertTrue(b.http("GET", "/api/v1/connectors/inventorymetric") == (200, stored))
                 lower = int(time.time()) - 1
                 publish(b, pub, "inventory/metric", b'{"v":97}')
                 path, raw = receiver.requests.get(timeout=10)
@@ -4298,7 +4298,7 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver(response_body=b'{"next_continuation_token":"inv-tok-1"}')
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         key = subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"], check=True, capture_output=True, text=True).stdout
         config = {"type": "snowflake", "name": "inventorystreaming",
                   "account": "audit_account", "user": "audit_user", "database": "audit_database",
@@ -4309,22 +4309,22 @@ class InventoryEntry(unittest.TestCase):
                   "batch_size": 20, "batch_bytes": 1048576, "linger_ms": 60000,
                   "max_retries": 0, "initial_backoff_ms": 7, "max_backoff_ms": 9,
                   "timeout_ms": 1200}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         # Database, schema and pipe are action parameters: build_snowflake_sink (action_sinks.rs line 6220).
         self.create_forwarding_action_rule(b, config, "inventorystreamingrule", "inventory/streaming", {
             "database": "audit_database", "schema": "audit_schema", "pipe": "audit_pipe"})
         for attempt in range(2):
             if attempt:
                 config.update(database="other_database", schema="other_schema", table="other_table")
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorystreaming", config)[0], 200)
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorystreaming", config)[0], 200)
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventorystreaming")
+            status, stored = b.http("GET", "/api/v1/connectors/inventorystreaming")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorystreaming", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorystreaming", {
                 **config, "private_key_pem": "invalid key"})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorystreaming") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorystreaming") == (200, stored))
             pub, ack = b.connect("streaming-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             lower = int(time.time() * 1000) - 1000
@@ -4379,40 +4379,40 @@ class InventoryEntry(unittest.TestCase):
         # A directory outside the data directory is refused: absolute, parent
         # component, a symlink, or a path below a symlink.
         for bad in (str(outside), "../outside-data", "outside-link", "outside-link/deeper"):
-            status, error = b.http("POST", "/api/v5/connectors", {
+            status, error = b.http("POST", "/api/v1/connectors", {
                 **config, "name": "inventorydiskbad", "directory": bad})
             self.assertEqual(status, 400, bad)
             self.assertIn("directory", error["message"])
-            self.assertEqual(b.http("GET", "/api/v5/connectors/inventorydiskbad")[0], 404)
+            self.assertEqual(b.http("GET", "/api/v1/connectors/inventorydiskbad")[0], 404)
         self.assertEqual(list(outside.iterdir()), [])
         for field, value in (("format", "xml"), ("compression", "zip"), ("max_file_size_bytes", "big")):
-            status, error = b.http("POST", "/api/v5/connectors", {
+            status, error = b.http("POST", "/api/v1/connectors", {
                 **config, "name": "inventorydiskbad", field: value})
             self.assertEqual(status, 400, field)
             self.assertIn(field, error["message"])
         # A directory inside the data directory is created there.
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         self.assertTrue((b.data / "inside").is_dir())
         for attempt in range(2):
             if attempt:
                 b.stop()
                 b.start()
-            status, stored = b.http("GET", "/api/v5/connectors/inventorydisk")
+            status, stored = b.http("GET", "/api/v1/connectors/inventorydisk")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
             for bad in (str(outside), "outside-link"):
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorydisk", {
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorydisk", {
                     **config, "directory": bad})[0], 400)
-                self.assertTrue(b.http("GET", "/api/v5/connectors/inventorydisk") == (200, stored))
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorydisk", {
+                self.assertTrue(b.http("GET", "/api/v1/connectors/inventorydisk") == (200, stored))
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorydisk", {
                 **config, "filename_prefix": "bad/name"})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorydisk") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorydisk") == (200, stored))
         # The format and rotation settings of the connector sink are proved by the
         # Rust test `disk_log_connector_applies_format_rotation_and_contains_paths`,
         # because no rule reaches this form. A write through the file form stays in the data directory.
         native = {"type": "disk_log", "name": "inventorydisknative", "filepath": "native/selected.entry",
                   "max_file_size": "1mb", "max_file_number": 3}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", native)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", native)[0], 201)
         self.create_forwarding_action_rule(b, native, "inventorydisknativerule", "inventory/disk")
         pub, ack = b.connect("disk-publisher")
         self.assertEqual(ack, "0000")
@@ -4428,7 +4428,7 @@ class InventoryEntry(unittest.TestCase):
     # // AZ-01 inventory: current behaviour; owner MV-02d
     def test_statement_connector_drops_warehouse_mapping_and_batch_controls(self):
         b = self.boot()
-        status, result = b.http("POST", "/api/v5/connectors", {
+        status, result = b.http("POST", "/api/v1/connectors", {
             "type": "databricks", "name": "inventorystatement",
             "host": "http://127.0.0.1:5555", "token": "audit-token",
             "catalog": "audit_catalog", "schema": "audit_schema",
@@ -4436,7 +4436,7 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(result["code"], "ALREADY_EXISTS")
         self.assertIn("not available in this broker", result["message"])
-        self.assertEqual(b.http("GET", "/api/v5/connectors/inventorystatement")[0], 404)
+        self.assertEqual(b.http("GET", "/api/v1/connectors/inventorystatement")[0], 404)
 
     # // AZ-01 inventory: current behaviour; owner MV-02b
     def test_alloydb_inline_credentials_reach_tls_and_file_password_is_resolved(self):
@@ -4451,7 +4451,7 @@ class InventoryEntry(unittest.TestCase):
         # verified TLS handshake; it never disables verification.
         b.extra_env["SSL_CERT_FILE"] = str(fixture / "ca-cert.pem")
         b.start()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         credential = secrets.token_hex(24)
         password_file = b.base / "alloydb-password"
         password_file.write_text(credential + "\n")
@@ -4460,7 +4460,7 @@ class InventoryEntry(unittest.TestCase):
                   "table": "inventorytable", "username": "inventoryuser", "password": credential,
                   "ssl": {"enable": True},
                   "timeout_ms": 1000}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         # SQL-family actions need `parameters.sql` (action_sinks.rs required_action_parameters, line 1702).
         self.create_forwarding_action_rule(b, config, "inventoryalloyrule", "inventory/alloy", {
             "sql": "INSERT INTO inventorytable (topic, qos, payload) VALUES ($1, $2, $3)"})
@@ -4469,23 +4469,23 @@ class InventoryEntry(unittest.TestCase):
                 b.stop()
                 b.start()
                 config["password"] = password_file.as_uri()
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventoryalloy", config)[0], 200)
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryalloy", config)[0], 200)
             # A malformed port is refused and an omitted port takes the default 5432
             # (parse_host_port, action_sinks.rs line 2535). Neither target is published to.
-            status, error = b.http("PUT", "/api/v5/connectors/inventoryalloy", {**config, "server": "127.0.0.1:notaport"})
+            status, error = b.http("PUT", "/api/v1/connectors/inventoryalloy", {**config, "server": "127.0.0.1:notaport"})
             self.assertEqual(status, 400, error)
             self.assertIn("port", error["message"])
-            self.assertEqual(b.http("GET", "/api/v5/connectors/inventoryalloy")[1]["server"], config["server"])
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventoryalloy", {
+            self.assertEqual(b.http("GET", "/api/v1/connectors/inventoryalloy")[1]["server"], config["server"])
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryalloy", {
                 **config, "server": "127.0.0.1"})[0], 200)
-            self.assertEqual(b.http("GET", "/api/v5/connectors/inventoryalloy")[1]["server"], "127.0.0.1")
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventoryalloy", config)[0], 200)
-            status, kept = b.http("GET", "/api/v5/connectors/inventoryalloy")
+            self.assertEqual(b.http("GET", "/api/v1/connectors/inventoryalloy")[1]["server"], "127.0.0.1")
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryalloy", config)[0], 200)
+            status, kept = b.http("GET", "/api/v1/connectors/inventoryalloy")
             self.assertEqual(status, 200)
             self.assert_fields_kept(kept, {key: value for key, value in config.items() if key != "password"})
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventoryalloy", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryalloy", {
                 **config, "table": ""})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventoryalloy") == (200, kept))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventoryalloy") == (200, kept))
             pub, ack = b.connect("alloy-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
             publish(b, pub, "inventory/alloy", b'{"v":89}')
@@ -4503,7 +4503,7 @@ class InventoryEntry(unittest.TestCase):
         receiver = HttpReceiver()
         self.addCleanup(receiver.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         # The influxdb action reads bucket, org and token from the top level of the connector or from
         # the nested reference `parameters` object (build_influxdb_sink, action_sinks.rs).
         parameters = {"bucket": "requested-bucket", "org": "requested-org", "token": secrets.token_hex(24)}
@@ -4511,7 +4511,7 @@ class InventoryEntry(unittest.TestCase):
                   "server": "127.0.0.1:" + str(receiver.server.server_port),
                   "measurement": "mqtt_events",
                   "pool_size": 3, "max_inactive": "1ms", **parameters}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         self.create_forwarding_action_rule(b, config, "inventoryinfluxrule", "inventory/influx")
         # The reference nested form: the action is created and delivers with the nested values.
         nested_token = secrets.token_hex(24)
@@ -4519,7 +4519,7 @@ class InventoryEntry(unittest.TestCase):
                   "server": "127.0.0.1:" + str(receiver.server.server_port), "measurement": "mqtt_events",
                   "parameters": {"influxdb_type": "influxdb_api_v2", "bucket": "nested-bucket",
                                  "org": "nested-org", "token": nested_token}}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", nested)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", nested)[0], 201)
         self.create_forwarding_action_rule(b, nested, "inventoryinfluxnestedrule", "inventory/influxnested")
         pub, ack = b.connect("influx-nested-publisher")
         self.assertEqual(ack, "0000")
@@ -4539,28 +4539,28 @@ class InventoryEntry(unittest.TestCase):
         # The v1 and v3 reference forms carry no bucket or org. They must
         # fail closed instead of sending an invented v2 request.
         without_v2 = {key: value for key, value in config.items() if key not in parameters}
-        stored_before = b.http("GET", "/api/v5/connectors/inventoryinflux")
+        stored_before = b.http("GET", "/api/v1/connectors/inventoryinflux")
         for legacy in (
             {"influxdb_type": "influxdb_api_v1", "database": "requested-db",
              "username": "requested-user", "password": secrets.token_hex(24)},
             {"influxdb_type": "influxdb_api_v3", "database": "requested-db3",
              "token": secrets.token_hex(24)},
         ):
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventoryinflux", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryinflux", {
                 **without_v2, "parameters": legacy})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventoryinflux") == stored_before)
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventoryinflux") == stored_before)
         for attempt in range(2):
             if attempt:
                 b.stop()
                 b.start()
             pub, ack = b.connect("influx-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
-            status, stored = b.http("GET", "/api/v5/connectors/inventoryinflux")
+            status, stored = b.http("GET", "/api/v1/connectors/inventoryinflux")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, config)
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventoryinflux", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryinflux", {
                 **config, "bucket": ""})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventoryinflux") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventoryinflux") == (200, stored))
             payload = json.dumps({"entry": "influx-entry-" + str(attempt)}, separators=(",", ":")).encode()
             lower = int(time.time() * 1000) - 1000
             publish(b, pub, "inventory/influx", payload)
@@ -4596,13 +4596,13 @@ class InventoryEntry(unittest.TestCase):
         peer = SilentPeer()
         self.addCleanup(peer.close)
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         credential = secrets.token_hex(24)
         config = {"type": "clickhouse", "name": "inventorydeadline",
                   "url": "http://127.0.0.1:" + str(peer.port), "database": "inventorydb",
                   "table": "inventorytable", "username": "inventoryuser", "password": credential,
                   "request_timeout_ms": 1}
-        status, result = b.http("POST", "/api/v5/connectors", config)
+        status, result = b.http("POST", "/api/v1/connectors", config)
         expected = os.environ.get("AZ01_CLICKHOUSE_COMPILED")
         if expected not in ["0", "1"]:
             raise AssertionError("wrapper must name the binary's compiled HTTP database feature")
@@ -4610,11 +4610,11 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertEqual(result["code"], "BAD_REQUEST")
             self.assertTrue("needs cargo feature 'clickhouse'" in result["message"])
-            self.assertEqual(b.http("GET", "/api/v5/connectors/inventorydeadline")[0], 404)
+            self.assertEqual(b.http("GET", "/api/v1/connectors/inventorydeadline")[0], 404)
             return
         self.assertEqual(status, 201)
         rule_id = self.create_forwarding_action_rule(b, config, "inventorydeadlinerule", "inventory/deadline")
-        metrics_path = "/api/v5/rules/" + rule_id + "/metrics"
+        metrics_path = "/api/v1/rules/" + rule_id + "/metrics"
         password_file = b.base / "http-database-password"
         password_file.write_text(credential + "\n")
         for attempt in range(2):
@@ -4622,13 +4622,13 @@ class InventoryEntry(unittest.TestCase):
                 b.stop()
                 b.start()
                 config["password"] = password_file.as_uri()
-                self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorydeadline", config)[0], 200)
-            status, stored = b.http("GET", "/api/v5/connectors/inventorydeadline")
+                self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorydeadline", config)[0], 200)
+            status, stored = b.http("GET", "/api/v1/connectors/inventorydeadline")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, {key: value for key, value in config.items() if key != "password"})
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorydeadline", {
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorydeadline", {
                 **config, "table": "invalid table;"})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorydeadline") == (200, stored))
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorydeadline") == (200, stored))
             before = len(peer.clients)
             pub, ack = b.connect("deadline-publisher-" + str(attempt))
             self.assertEqual(ack, "0000")
@@ -4694,14 +4694,14 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(ack, "0000")
         self.assertEqual(remote.subscribe(receiver, "inventory/bridge"), "00")
         b = self.boot()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         config = {"type": "mqtt", "name": "inventorymqtt", "server": "127.0.0.1:" + str(remote.mqtt),
                   "username": "audituser", "password": remote.password,
                   "proto_ver": "v5", "keepalive": "5s", "clean_start": False,
                   "clientid_prefix": "inventory-bridge", "max_inflight": 1}
-        self.assertEqual(b.http("POST", "/api/v5/connectors", config)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
         # The MQTT 5 driver cannot keep a session alive with less than 5 seconds: refused.
-        status, error = b.http("POST", "/api/v5/connectors", {
+        status, error = b.http("POST", "/api/v1/connectors", {
             **config, "name": "inventorymqtt-short", "keepalive": "1s"})
         self.assertEqual(status, 400)
         self.assertIn("keepalive", error["message"])
@@ -4716,7 +4716,7 @@ class InventoryEntry(unittest.TestCase):
             ("static_clientids", [{"node": "az-01-entry", "ids": ["requested-static-0"]}]),
             ("tcp_opts", {"nodelay": False}),
         ]:
-            status, error = b.http("POST", "/api/v5/connectors", {
+            status, error = b.http("POST", "/api/v1/connectors", {
                 **config, "name": "inventorymqtt-" + field, field: value})
             self.assertEqual(status, 400, field)
             self.assertIn(field, error["message"])
@@ -4731,19 +4731,19 @@ class InventoryEntry(unittest.TestCase):
             payload = json.dumps({"entry": "bridge-field-" + str(attempt)}, separators=(",", ":")).encode()
             publish(b, pub, "inventory/bridge", payload)
             self.assertEqual(packet(receiver), (0x30, word("inventory/bridge") + payload))
-            status, actual = remote.http("GET", "/api/v5/clients/inventory-bridge")
+            status, actual = remote.http("GET", "/api/v1/clients/inventory-bridge")
             self.assertEqual(status, 200)
             self.assertEqual(actual["username"], "audituser")
             self.assertEqual(actual["proto_ver"], 5)
             self.assertEqual(actual["keepalive"], 5)
             self.assertFalse(actual["clean_start"])
-            status, stored = b.http("GET", "/api/v5/connectors/inventorymqtt")
+            status, stored = b.http("GET", "/api/v1/connectors/inventorymqtt")
             self.assertEqual(status, 200)
             self.assert_fields_kept(stored, {key: value for key, value in config.items() if key != "password"})
-            before = b.http("GET", "/api/v5/connectors/inventorymqtt")
-            self.assertEqual(b.http("PUT", "/api/v5/connectors/inventorymqtt", {
+            before = b.http("GET", "/api/v1/connectors/inventorymqtt")
+            self.assertEqual(b.http("PUT", "/api/v1/connectors/inventorymqtt", {
                 **config, "server": "127.0.0.1:notaport"})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v5/connectors/inventorymqtt") == before)
+            self.assertTrue(b.http("GET", "/api/v1/connectors/inventorymqtt") == before)
             payload = json.dumps({"entry": "bridge-after-refusal-" + str(attempt)}, separators=(",", ":")).encode()
             publish(b, pub, "inventory/bridge", payload)
             self.assertEqual(packet(receiver), (0x30, word("inventory/bridge") + payload))
@@ -4753,34 +4753,34 @@ class InventoryEntry(unittest.TestCase):
     # // AZ-01 inventory: current behaviour; owner MV-11c
     def test_retainer_enable_is_ignored_while_live_caps_reset_at_restart(self):
         b = self.boot()
-        original = b.http("GET", "/api/v5/mqtt/retainer")
+        original = b.http("GET", "/api/v1/mqtt/retainer")
         self.assertEqual(original[0], 200)
-        self.assertEqual(b.http("PUT", "/api/v5/mqtt/retainer", {"enable": False})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/mqtt/retainer", {"enable": False})[0], 200)
         pub, _ = b.connect("retainer-cap-publisher")
         publish(b, pub, "inventory/cap-disabled", b"off", True)
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer/messages")[1]["meta"]["count"], 0)
+        self.assertEqual(b.http("GET", "/api/v1/mqtt/retainer/messages")[1]["meta"]["count"], 0)
         publish(b, pub, "inventory/cap-disabled", b"", True)
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer/messages")[1]["meta"]["count"], 0)
+        self.assertEqual(b.http("GET", "/api/v1/mqtt/retainer/messages")[1]["meta"]["count"], 0)
         chosen = {"enable": True, "max_payload_size": "8B", "backend": {"max_retained_messages": 1}}
-        status, kept = b.http("PUT", "/api/v5/mqtt/retainer", chosen)
+        status, kept = b.http("PUT", "/api/v1/mqtt/retainer", chosen)
         self.assertEqual(status, 200)
         publish(b, pub, "inventory/cap-first", b"one", True)
         publish(b, pub, "inventory/cap-big", b"too-large-for-cap", True)
         publish(b, pub, "inventory/cap-second", b"two", True)
-        status, listed = b.http("GET", "/api/v5/mqtt/retainer/messages")
+        status, listed = b.http("GET", "/api/v1/mqtt/retainer/messages")
         self.assertEqual(status, 200)
         self.assertEqual(listed["meta"]["count"], 1)
         self.assertEqual([row["topic"] for row in listed["data"]], ["inventory/cap-first"])
         sub, _ = b.connect("retainer-cap-reader")
         self.assertEqual(b.subscribe(sub, "inventory/cap-first"), "00")
         self.assertEqual(packet(sub), (0x31, word("inventory/cap-first") + b"one"))
-        self.assertEqual(b.http("PUT", "/api/v5/mqtt/retainer", {"max_payload_size": "invalid"})[0], 400)
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer"), (200, kept))
-        status, disabled = b.http("PUT", "/api/v5/mqtt/retainer", {"enable": False})
+        self.assertEqual(b.http("PUT", "/api/v1/mqtt/retainer", {"max_payload_size": "invalid"})[0], 400)
+        self.assertEqual(b.http("GET", "/api/v1/mqtt/retainer"), (200, kept))
+        status, disabled = b.http("PUT", "/api/v1/mqtt/retainer", {"enable": False})
         self.assertEqual(status, 200)
         b.stop()
         b.start()
-        self.assertEqual(b.http("GET", "/api/v5/mqtt/retainer"), (200, disabled))
+        self.assertEqual(b.http("GET", "/api/v1/mqtt/retainer"), (200, disabled))
         # Enable stops retained storage; live caps and enable persist across restart.
 
     # // AZ-01 inventory: current behaviour; owner MV-03a
@@ -4790,14 +4790,14 @@ class InventoryEntry(unittest.TestCase):
         config_file = b.cfg / "indra.toml"
         config_file.write_text(config_file.read_text().replace('level="error"', 'level="warn"'))
         b.start()
-        self.assertEqual(b.http("PUT", "/api/v5/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
+        self.assertEqual(b.http("PUT", "/api/v1/rule_engine", {"ssrf": {"enable": True, "allow_cidrs": ["127.0.0.1/32"]}})[0], 200)
         peer = SilentPeer()
         self.addCleanup(peer.close)
         credential = secrets.token_hex(24)
         config = {"type": "rabbitmq", "name": "inventoryamqp",
                   "server": "127.0.0.1:" + str(peer.port),
                   "username": "inventoryuser", "password": credential}
-        status, result = b.http("POST", "/api/v5/connectors", config)
+        status, result = b.http("POST", "/api/v1/connectors", config)
         expected = os.environ.get("AZ01_RABBITMQ_COMPILED")
         if expected not in ["0", "1"]:
             raise AssertionError("wrapper must name the binary's compiled AMQP feature")
@@ -4805,7 +4805,7 @@ class InventoryEntry(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertEqual(result["code"], "BAD_REQUEST")
             self.assertTrue("needs cargo feature 'rabbitmq'" in result["message"])
-            self.assertEqual(b.http("GET", "/api/v5/connectors/inventoryamqp")[0], 404)
+            self.assertEqual(b.http("GET", "/api/v1/connectors/inventoryamqp")[0], 404)
             return
         self.assertEqual(status, 201)
         # The routing key belongs to the action (action_sinks.rs rabbitmq builder).
@@ -4836,12 +4836,12 @@ class InventoryEntry(unittest.TestCase):
                       "actions": [{"function": "republish", "args": {
                           "topic": "inventory/dispatch-final", "payload": "${payload}",
                           "qos": 0, "retain": False, "direct_dispatch": True}}]}
-        self.assertEqual(b.http("POST", "/api/v5/rules", downstream)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/rules", downstream)[0], 201)
         upstream = {"id": "inventoryupstream", "sql": 'SELECT * FROM "inventory/dispatch-input"',
                     "actions": [{"function": "republish", "args": {
                         "topic": "inventory/dispatch-output", "payload": "${payload}",
                         "qos": 0, "retain": False, "direct_dispatch": False}}]}
-        self.assertEqual(b.http("POST", "/api/v5/rules", upstream)[0], 201)
+        self.assertEqual(b.http("POST", "/api/v1/rules", upstream)[0], 201)
         for attempt in range(2):
             if attempt:
                 b.stop()
@@ -4851,7 +4851,7 @@ class InventoryEntry(unittest.TestCase):
             pub, _ = b.connect("dispatch-publisher-" + str(attempt))
             for direct in [False, True]:
                 upstream["actions"][0]["args"]["direct_dispatch"] = direct
-                self.assertEqual(b.http("PUT", "/api/v5/rules/inventoryupstream", upstream)[0], 200)
+                self.assertEqual(b.http("PUT", "/api/v1/rules/inventoryupstream", upstream)[0], 200)
                 raw = b'{"v":67}'
                 publish(b, pub, "inventory/dispatch-input", raw)
                 self.assertEqual(packet(sub), (0x30, word("inventory/dispatch-output") + raw))
@@ -4859,16 +4859,16 @@ class InventoryEntry(unittest.TestCase):
                 # audit proves both modes take the same direct fan-out path.
                 until = time.monotonic() + 1.2
                 while time.monotonic() < until:
-                    status, metrics = b.http("GET", "/api/v5/rules/inventorydownstream/metrics")
+                    status, metrics = b.http("GET", "/api/v1/rules/inventorydownstream/metrics")
                     self.assertEqual(status, 200)
                     self.assertEqual(metrics["metrics"]["matched"], 0)
                     time.sleep(0.05)
-                actual = b.http("GET", "/api/v5/rules/inventoryupstream")[1]
+                actual = b.http("GET", "/api/v1/rules/inventoryupstream")[1]
                 self.assertEqual(actual["actions"][0]["args"]["direct_dispatch"], direct)
             refused = {**upstream, "actions": [{"function": "republish", "args": {
                 **upstream["actions"][0]["args"], "direct_dispatch": 7}}]}
-            self.assertEqual(b.http("PUT", "/api/v5/rules/inventoryupstream", refused)[0], 400)
-            self.assertEqual(b.http("GET", "/api/v5/rules/inventoryupstream")[1], actual)
+            self.assertEqual(b.http("PUT", "/api/v1/rules/inventoryupstream", refused)[0], 400)
+            self.assertEqual(b.http("GET", "/api/v1/rules/inventoryupstream")[1], actual)
 
     def test_file_tls_policy_reaches_handshake_and_certificate_identity(self):
         b = self.broker
@@ -4916,7 +4916,7 @@ class InventoryEntry(unittest.TestCase):
                 self.assertNotEqual(reply, (0x20, b"\x00\x00"), "untrusted or missing certificate connected")
             sock, reply = connect("client-a")
             self.assertEqual(reply, (0x20, b"\x00\x00"))
-            status, session = b.http("GET", "/api/v5/clients/k1-05-a")
+            status, session = b.http("GET", "/api/v1/clients/k1-05-a")
             self.assertEqual(status, 200)
             self.assertEqual(session["clientid"], "k1-05-a")
             self.assertEqual(session["username"], "k1-05-a")
@@ -4947,8 +4947,8 @@ class InventoryEntry(unittest.TestCase):
         seed_admin(b)
         b.start()
         token = login(b, "inventoryadmin", b.admin_password)
-        path = "/api/v5/api_key/inventorykey"
-        status, minted = b.http("POST", "/api/v5/api_key", {
+        path = "/api/v1/api_key/inventorykey"
+        status, minted = b.http("POST", "/api/v1/api_key", {
             "name": "inventorykey", "desc": "inventory label", "enable": True,
             "expired_at": "infinity", "role": "administrator", "scopes": ["monitoring"]}, auth=token)
         self.assertEqual(status, 200)
@@ -4967,27 +4967,27 @@ class InventoryEntry(unittest.TestCase):
                 b.stop()
                 b.start()
                 token = login(b, "inventoryadmin", b.admin_password)
-            access("/api/v5/metrics", 200)
-            access("/api/v5/clients", 403)
+            access("/api/v1/metrics", 200)
+            access("/api/v1/clients", 403)
             wrong_id = "Basic " + base64.b64encode(("wrong-identifier:" + secret).encode()).decode()
-            self.assertEqual(b.http("GET", "/api/v5/metrics", auth=False, authorization=wrong_id)[0], 401)
+            self.assertEqual(b.http("GET", "/api/v1/metrics", auth=False, authorization=wrong_id)[0], 401)
             wrong_secret = "Basic " + base64.b64encode((key_id + ":" + secrets.token_hex(24)).encode()).decode()
-            self.assertEqual(b.http("GET", "/api/v5/metrics", auth=False, authorization=wrong_secret)[0], 401)
+            self.assertEqual(b.http("GET", "/api/v1/metrics", auth=False, authorization=wrong_secret)[0], 401)
             patch({"scopes": []})
-            access("/api/v5/metrics", 403)
+            access("/api/v1/metrics", 403)
             patch({"scopes": "unset", "role": "viewer"})
-            access("/api/v5/clients", 200)
-            access("/api/v5/publish", 403, "POST", {"topic": "inventory/key", "payload": "blocked"})
+            access("/api/v1/clients", 200)
+            access("/api/v1/publish", 403, "POST", {"topic": "inventory/key", "payload": "blocked"})
             patch({"role": "administrator", "scopes": ["monitoring"], "enable": False})
-            access("/api/v5/metrics", 401)
+            access("/api/v1/metrics", 401)
             patch({"enable": True, "expired_at": 1})
-            access("/api/v5/metrics", 401)
+            access("/api/v1/metrics", 401)
             patch({"expired_at": "infinity"})
-            access("/api/v5/metrics", 200)
+            access("/api/v1/metrics", 200)
             before = b.http("GET", path, auth=token)
             self.assertEqual(b.http("PUT", path, {"enable": False, "scopes": ["unknown-scope"]}, auth=token)[0], 400)
             self.assertEqual(b.http("GET", path, auth=token), before)
-            access("/api/v5/metrics", 200)
+            access("/api/v1/metrics", 200)
             state = tomllib.loads((b.data / "state.toml").read_text())["api_keys"]["keys"][0]
             self.assertTrue(state["key_id"] == key_id)
             self.assertTrue(state["key_hash"] == hashlib.sha256(secret.encode()).hexdigest())
@@ -5005,23 +5005,23 @@ class InventoryEntry(unittest.TestCase):
         state_path.write_text(state_path.read_text().replace("must_change_password=false", "must_change_password=true"))
         b.start()
         token = login(b, "inventoryadmin", b.admin_password)
-        self.assertEqual(b.http("GET", "/api/v5/metrics", auth=token)[0], 403)
+        self.assertEqual(b.http("GET", "/api/v1/metrics", auth=token)[0], 403)
         replacement = "A1!" + secrets.token_hex(24)
-        self.assertEqual(b.http("PUT", "/api/v5/users/inventoryadmin/change_pwd", {
+        self.assertEqual(b.http("PUT", "/api/v1/users/inventoryadmin/change_pwd", {
             "old_pwd": b.admin_password, "new_pwd": replacement}, auth=token)[0], 204)
-        self.assertEqual(b.http("POST", "/api/v5/login", {
+        self.assertEqual(b.http("POST", "/api/v1/login", {
             "username": "inventoryadmin", "password": b.admin_password}, auth=False)[0], 401)
         b.admin_password = replacement
         token = login(b, "inventoryadmin", b.admin_password)
-        self.assertEqual(b.http("GET", "/api/v5/metrics", auth=token)[0], 200)
+        self.assertEqual(b.http("GET", "/api/v1/metrics", auth=token)[0], 200)
         viewer_password = "A1!" + secrets.token_hex(24)
-        self.assertEqual(b.http("POST", "/api/v5/users", {
+        self.assertEqual(b.http("POST", "/api/v1/users", {
             "username": "inventoryviewer", "password": viewer_password, "role": "viewer"}, auth=token)[0], 200)
         viewer = login(b, "inventoryviewer", viewer_password)
-        self.assertEqual(b.http("GET", "/api/v5/metrics", auth=viewer)[0], 200)
-        self.assertEqual(b.http("POST", "/api/v5/users", {
+        self.assertEqual(b.http("GET", "/api/v1/metrics", auth=viewer)[0], 200)
+        self.assertEqual(b.http("POST", "/api/v1/users", {
             "username": "blockeduser", "password": viewer_password}, auth=viewer)[0], 403)
-        status, setup = b.http("POST", "/api/v5/sso/mfa/setup", {"username": "inventoryadmin"}, auth=token)
+        status, setup = b.http("POST", "/api/v1/sso/mfa/setup", {"username": "inventoryadmin"}, auth=token)
         self.assertEqual(status, 200)
         encoded = setup["secret"]
         secret = base64.b32decode(encoded + "=" * (-len(encoded) % 8))
@@ -5029,10 +5029,10 @@ class InventoryEntry(unittest.TestCase):
         digest = hmac.digest(secret, struct.pack("!Q", counter), "sha1")
         offset = digest[-1] & 15
         code = str((int.from_bytes(digest[offset:offset + 4], "big") & 0x7fffffff) % 1000000).zfill(6)
-        self.assertEqual(b.http("POST", "/api/v5/sso/mfa/verify", {
+        self.assertEqual(b.http("POST", "/api/v1/sso/mfa/verify", {
             "username": "inventoryadmin", "code": code}, auth=token)[0], 200)
         saved = state_path.read_bytes()
-        self.assertEqual(b.http("POST", "/api/v5/sso/mfa/verify", {
+        self.assertEqual(b.http("POST", "/api/v1/sso/mfa/verify", {
             "username": "inventoryadmin", "code": "invalid"}, auth=token)[0], 400)
         self.assertTrue(state_path.read_bytes() == saved)
         for attempt in range(2):
@@ -5040,12 +5040,12 @@ class InventoryEntry(unittest.TestCase):
                 b.stop()
                 b.start()
             request = {"username": "inventoryadmin", "password": b.admin_password}
-            status, body = b.http("POST", "/api/v5/login", request, auth=False)
+            status, body = b.http("POST", "/api/v1/login", request, auth=False)
             self.assertEqual((status, body["code"]), (401, "BAD_MFA_TOKEN"))
-            status, body = b.http("POST", "/api/v5/login", {**request, "mfa_token": code}, auth=False)
+            status, body = b.http("POST", "/api/v1/login", {**request, "mfa_token": code}, auth=False)
             self.assertEqual((status, body["code"]), (401, "BAD_MFA_TOKEN"))
             viewer = login(b, "inventoryviewer", viewer_password)
-            self.assertEqual(b.http("POST", "/api/v5/users", {
+            self.assertEqual(b.http("POST", "/api/v1/users", {
                 "username": "blockeduser", "password": viewer_password}, auth=viewer)[0], 403)
             entries = tomllib.loads(state_path.read_text())["admin_users"]["users"]
             admin = next(row for row in entries if row["username"] == "inventoryadmin")
@@ -5053,7 +5053,7 @@ class InventoryEntry(unittest.TestCase):
             self.assertTrue(admin["mfa_enabled"])
             self.assertTrue(base64.b64decode(admin["mfa_secret"]) == secret)
             self.assertEqual(admin["mfa_last_step"], counter)
-        self.assertEqual(b.http("DELETE", "/api/v5/users/inventoryadmin/mfa", auth=viewer)[0], 403)
+        self.assertEqual(b.http("DELETE", "/api/v1/users/inventoryadmin/mfa", auth=viewer)[0], 403)
 
     def test_json_and_avro_registry_documents_are_persisted_artifacts(self):
         b = self.boot()
@@ -5063,18 +5063,18 @@ class InventoryEntry(unittest.TestCase):
             {"name": "inventoryavro", "type": "avro", "description": "Avro registry label",
              "schema": {"type": "record", "name": "Inventory", "fields": [{"name": "v", "type": "int"}]}}]
         for config in definitions:
-            self.assertEqual(b.http("POST", "/api/v5/schema_registry", config)[0], 201)
+            self.assertEqual(b.http("POST", "/api/v1/schema_registry", config)[0], 201)
         for attempt in range(2):
             if attempt:
                 b.stop()
                 b.start()
             for config in definitions:
-                path = "/api/v5/schema_registry/" + config["name"]
+                path = "/api/v1/schema_registry/" + config["name"]
                 status, actual = b.http("GET", path)
                 self.assertEqual(status, 200)
                 self.assert_fields_kept(actual, config)
                 self.assertEqual(json.loads(actual["source"]), config["schema"])
-                self.assertEqual(b.http("POST", "/api/v5/schema_registry", {
+                self.assertEqual(b.http("POST", "/api/v1/schema_registry", {
                     **config, "type": "unknown"})[0], 400)
                 self.assertEqual(b.http("GET", path), (200, actual))
         # Registry operations use these documents. They do not promise an
@@ -5084,13 +5084,13 @@ class InventoryEntry(unittest.TestCase):
     def test_mcp_dispatch_uses_the_same_settings_store(self):
         b = self.boot()
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": {"name": "put_api_v5_authorization_settings",
+                "params": {"name": "put_api_v1_authorization_settings",
                            "arguments": {"body": {"no_match": "allow", "deny_action": "ignore"}}}}
         status, result = b.http("POST", "/mcp?toolsets=all", call)
         self.assertEqual(status, 200)
         self.assertIn("result", result)
         self.assertFalse(result["result"].get("isError", False))
-        status, current = b.http("GET", "/api/v5/authorization/settings")
+        status, current = b.http("GET", "/api/v1/authorization/settings")
         self.assertEqual(status, 200)
         self.assertEqual(current["no_match"], "allow")
 

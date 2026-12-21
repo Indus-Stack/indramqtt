@@ -29,7 +29,7 @@ async fn authn_backends_mask_secrets_on_read_and_keep_them_on_marker_put() {
     let raw_chain = || serde_json::to_string(&state.config.snapshot().authn_chain).unwrap();
     for body in bodies {
         let (status, created) = server
-            .post_auth("/api/v5/authentication", body.clone(), &token)
+            .post_auth("/api/v1/authentication", body.clone(), &token)
             .await;
         assert_eq!(status, 200, "{body}: {created}");
         assert!(
@@ -37,7 +37,7 @@ async fn authn_backends_mask_secrets_on_read_and_keep_them_on_marker_put() {
             "create shows a secret"
         );
         let id = created["id"].as_str().unwrap().to_string();
-        let path = format!("/api/v5/authentication/{id}");
+        let path = format!("/api/v1/authentication/{id}");
         let (status, shown) = server.get_auth(&path, &token).await;
         assert_eq!(status, 200);
         assert!(
@@ -45,7 +45,7 @@ async fn authn_backends_mask_secrets_on_read_and_keep_them_on_marker_put() {
             "{id} single shows a secret"
         );
         assert!(shown.to_string().contains("******"), "{id} shows no mask");
-        let (_, listed) = server.get_auth("/api/v5/authentication", &token).await;
+        let (_, listed) = server.get_auth("/api/v1/authentication", &token).await;
         assert!(!listed.to_string().contains(SECRET), "list shows a secret");
         let before = raw_chain();
         assert!(before.contains(SECRET), "{id} did not store the secret");
@@ -60,7 +60,7 @@ async fn authn_backends_mask_secrets_on_read_and_keep_them_on_marker_put() {
         );
         assert!(!after.contains("******"), "{id} stored the mask");
     }
-    let (_, snapshot) = server.get_auth("/api/v5/configs", &token).await;
+    let (_, snapshot) = server.get_auth("/api/v1/configs", &token).await;
     assert!(!snapshot.to_string().contains(SECRET));
 }
 
@@ -70,7 +70,7 @@ async fn authn_chain_list_create_round_trip() {
     let token = server.login_as_admin().await;
 
     // Empty chain reads as an empty collection, not an error.
-    let (status, body) = server.get_auth("/api/v5/authentication", &token).await;
+    let (status, body) = server.get_auth("/api/v1/authentication", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     assert_eq!(body.as_array().map(Vec::len), Some(0));
@@ -78,7 +78,7 @@ async fn authn_chain_list_create_round_trip() {
     // Create one built-in entry.
     let (status, created) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "built_in_database"}),
             &token,
         )
@@ -108,7 +108,7 @@ async fn authn_chain_list_create_round_trip() {
     assert_eq!(created["user_id_type"], json!("username"));
 
     // List again: the entry is present in order.
-    let (status, body) = server.get_auth("/api/v5/authentication", &token).await;
+    let (status, body) = server.get_auth("/api/v1/authentication", &token).await;
     assert_eq!(status, 200);
     let data = body.as_array().expect("data is a list");
     assert_eq!(data.len(), 1);
@@ -119,7 +119,7 @@ async fn authn_chain_list_create_round_trip() {
     // a silent overwrite.
     let (status, body) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "built_in_database"}),
             &token,
         )
@@ -131,7 +131,7 @@ async fn authn_chain_list_create_round_trip() {
     // Malformed bodies are client errors with the documented shape.
     let (status, body) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based"}),
             &token,
         )
@@ -143,7 +143,7 @@ async fn authn_chain_list_create_round_trip() {
     // Unknown backends are rejected, never stored.
     let (status, body) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "nope"}),
             &token,
         )
@@ -154,13 +154,13 @@ async fn authn_chain_list_create_round_trip() {
     // Second entry keeps insertion order.
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "mysql"}),
             &token,
         )
         .await;
     assert_eq!(status, 200);
-    let (status, body) = server.get_auth("/api/v5/authentication", &token).await;
+    let (status, body) = server.get_auth("/api/v1/authentication", &token).await;
     assert_eq!(status, 200);
     let data = body.as_array().expect("data is a list");
     assert_eq!(data.len(), 2);
@@ -181,7 +181,7 @@ async fn authn_chain_drives_connect_and_survives_restart() {
     assert_eq!(connack[3], 0);
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "mysql"}),
             &token,
         )
@@ -203,7 +203,7 @@ async fn authn_chain_drives_connect_and_survives_restart() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "built_in_database"}),
             &token,
         )
@@ -218,13 +218,13 @@ async fn authn_chain_drives_connect_and_survives_restart() {
     // servers still on the default password).
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, body) = server.get_auth("/api/v5/authentication", &token).await;
+    let (status, body) = server.get_auth("/api/v1/authentication", &token).await;
     assert_eq!(status, 200);
     let data = body.as_array().expect("data is a list");
     assert_eq!(data.len(), 1);
@@ -245,7 +245,7 @@ async fn authn_chain_order_replace_round_trip_and_rejects_unknown() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "built_in_database"}),
             &token,
         )
@@ -253,7 +253,7 @@ async fn authn_chain_order_replace_round_trip_and_rejects_unknown() {
     assert_eq!(status, 200);
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "mysql"}),
             &token,
         )
@@ -263,13 +263,13 @@ async fn authn_chain_order_replace_round_trip_and_rejects_unknown() {
     // Explicit order applies: mysql first.
     let (status, _) = server
         .put_auth(
-            "/api/v5/authentication/order",
+            "/api/v1/authentication/order",
             json!([{"id": "password_based:mysql"}, {"id": "password_based:built_in_database"}]),
             &token,
         )
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/authentication", &token).await;
+    let (status, body) = server.get_auth("/api/v1/authentication", &token).await;
     assert_eq!(status, 200);
     let data = body.as_array().expect("data is a list");
     assert_eq!(data.len(), 2);
@@ -280,7 +280,7 @@ async fn authn_chain_order_replace_round_trip_and_rejects_unknown() {
     // nothing.
     let (status, body) = server
         .put_auth(
-            "/api/v5/authentication/order",
+            "/api/v1/authentication/order",
             json!([
                 {"id": "password_based:mysql"},
                 {"id": "password_based:built_in_database"},
@@ -292,7 +292,7 @@ async fn authn_chain_order_replace_round_trip_and_rejects_unknown() {
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     assert!(body["message"].is_string());
-    let (status, body) = server.get_auth("/api/v5/authentication", &token).await;
+    let (status, body) = server.get_auth("/api/v1/authentication", &token).await;
     assert_eq!(status, 200);
     let data = body.as_array().expect("data is a list");
     assert_eq!(data[0]["id"], json!("password_based:mysql"));
@@ -301,14 +301,14 @@ async fn authn_chain_order_replace_round_trip_and_rejects_unknown() {
     // Partial lists are rejected with no change applied.
     let (status, body) = server
         .put_auth(
-            "/api/v5/authentication/order",
+            "/api/v1/authentication/order",
             json!([{"id": "password_based:mysql"}]),
             &token,
         )
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
-    let (status, body) = server.get_auth("/api/v5/authentication", &token).await;
+    let (status, body) = server.get_auth("/api/v1/authentication", &token).await;
     assert_eq!(status, 200);
     let data = body.as_array().expect("data is a list");
     assert_eq!(data.len(), 2);
@@ -317,7 +317,7 @@ async fn authn_chain_order_replace_round_trip_and_rejects_unknown() {
     // Malformed bodies are client errors with the documented shape.
     let (status, body) = server
         .put_auth(
-            "/api/v5/authentication/order",
+            "/api/v1/authentication/order",
             json!([{"not-id": "password_based:mysql"}]),
             &token,
         )
@@ -332,7 +332,7 @@ async fn authn_chain_order_replace_round_trip_and_rejects_unknown() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "built_in_database"}),
             &token,
         )
@@ -340,7 +340,7 @@ async fn authn_chain_order_replace_round_trip_and_rejects_unknown() {
     assert_eq!(status, 200);
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "mysql"}),
             &token,
         )
@@ -348,7 +348,7 @@ async fn authn_chain_order_replace_round_trip_and_rejects_unknown() {
     assert_eq!(status, 200);
     let (status, _) = server
         .put_auth(
-            "/api/v5/authentication/order",
+            "/api/v1/authentication/order",
             json!([{"id": "password_based:mysql"}, {"id": "password_based:built_in_database"}]),
             &token,
         )
@@ -360,13 +360,13 @@ async fn authn_chain_order_replace_round_trip_and_rejects_unknown() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, body) = server.get_auth("/api/v5/authentication", &token).await;
+    let (status, body) = server.get_auth("/api/v1/authentication", &token).await;
     assert_eq!(status, 200);
     let data = body.as_array().expect("data is a list");
     assert_eq!(data.len(), 2);
@@ -390,7 +390,7 @@ async fn authn_entry_read_update_delete_round_trip() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "built_in_database"}),
             &token,
         )
@@ -398,7 +398,7 @@ async fn authn_entry_read_update_delete_round_trip() {
     assert_eq!(status, 200);
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "mysql"}),
             &token,
         )
@@ -408,7 +408,7 @@ async fn authn_entry_read_update_delete_round_trip() {
     // Read one entry by id; the shape carries only the stored slot
     // fields, never invented measurements.
     let (status, body) = server
-        .get_auth("/api/v5/authentication/password_based:mysql", &token)
+        .get_auth("/api/v1/authentication/password_based:mysql", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["id"], json!("password_based:mysql"));
@@ -425,7 +425,7 @@ async fn authn_entry_read_update_delete_round_trip() {
 
     // Unknown ids miss with the documented shape.
     let (status, body) = server
-        .get_auth("/api/v5/authentication/password_based:nowhere", &token)
+        .get_auth("/api/v1/authentication/password_based:nowhere", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
@@ -434,14 +434,14 @@ async fn authn_entry_read_update_delete_round_trip() {
     // Valid update replaces and reads back.
     let (status, _) = server
         .put_auth(
-            "/api/v5/authentication/password_based:mysql",
+            "/api/v1/authentication/password_based:mysql",
             json!({"enable": false, "config": {"pool_size": 4}}),
             &token,
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/authentication/password_based:mysql", &token)
+        .get_auth("/api/v1/authentication/password_based:mysql", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(false));
@@ -457,7 +457,7 @@ async fn authn_entry_read_update_delete_round_trip() {
         json!([1, 2]),
     ] {
         let (status, body) = server
-            .put_auth("/api/v5/authentication/password_based:mysql", bad, &token)
+            .put_auth("/api/v1/authentication/password_based:mysql", bad, &token)
             .await;
         assert_eq!(status, 400);
         assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -466,7 +466,7 @@ async fn authn_entry_read_update_delete_round_trip() {
     // Unknown ids fail updates with 404 even for valid bodies.
     let (status, body) = server
         .put_auth(
-            "/api/v5/authentication/password_based:nowhere",
+            "/api/v1/authentication/password_based:nowhere",
             json!({"enable": false}),
             &token,
         )
@@ -474,7 +474,7 @@ async fn authn_entry_read_update_delete_round_trip() {
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     let (status, body) = server
-        .get_auth("/api/v5/authentication/password_based:mysql", &token)
+        .get_auth("/api/v1/authentication/password_based:mysql", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["backend"], json!("mysql"));
@@ -482,18 +482,18 @@ async fn authn_entry_read_update_delete_round_trip() {
 
     // Delete removes and reports; the deleted id reads 404 after.
     let (status, _) = server
-        .delete_auth("/api/v5/authentication/password_based:mysql", &token)
+        .delete_auth("/api/v1/authentication/password_based:mysql", &token)
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/authentication/password_based:mysql", &token)
+        .get_auth("/api/v1/authentication/password_based:mysql", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
 
     // Deleting an unknown id is 404.
     let (status, body) = server
-        .delete_auth("/api/v5/authentication/password_based:nowhere", &token)
+        .delete_auth("/api/v1/authentication/password_based:nowhere", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
@@ -501,7 +501,7 @@ async fn authn_entry_read_update_delete_round_trip() {
     // Deleting then re-creating the same id works (no tombstone).
     let (status, recreated) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "mysql"}),
             &token,
         )
@@ -513,19 +513,19 @@ async fn authn_entry_read_update_delete_round_trip() {
     // leaving authentication open.
     let (status, _) = server
         .delete_auth(
-            "/api/v5/authentication/password_based:built_in_database",
+            "/api/v1/authentication/password_based:built_in_database",
             &token,
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .delete_auth("/api/v5/authentication/password_based:mysql", &token)
+        .delete_auth("/api/v1/authentication/password_based:mysql", &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     assert!(body["message"].is_string());
     let (status, body) = server
-        .get_auth("/api/v5/authentication/password_based:mysql", &token)
+        .get_auth("/api/v1/authentication/password_based:mysql", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["id"], json!("password_based:mysql"));
@@ -543,7 +543,7 @@ async fn authn_entry_update_delete_persist_across_restart() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "built_in_database"}),
             &token,
         )
@@ -551,7 +551,7 @@ async fn authn_entry_update_delete_persist_across_restart() {
     assert_eq!(status, 200);
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "mysql"}),
             &token,
         )
@@ -559,14 +559,14 @@ async fn authn_entry_update_delete_persist_across_restart() {
     assert_eq!(status, 200);
     let (status, _) = server
         .put_auth(
-            "/api/v5/authentication/password_based:mysql",
+            "/api/v1/authentication/password_based:mysql",
             json!({"enable": false}),
             &token,
         )
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/authentication/password_based:mysql", &token)
+        .delete_auth("/api/v1/authentication/password_based:mysql", &token)
         .await;
     assert_eq!(status, 204);
     drop(server);
@@ -575,7 +575,7 @@ async fn authn_entry_update_delete_persist_across_restart() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
@@ -583,14 +583,14 @@ async fn authn_entry_update_delete_persist_across_restart() {
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database",
+            "/api/v1/authentication/password_based:built_in_database",
             &token,
         )
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["id"], json!("password_based:built_in_database"));
     let (status, _) = server
-        .get_auth("/api/v5/authentication/password_based:mysql", &token)
+        .get_auth("/api/v1/authentication/password_based:mysql", &token)
         .await;
     assert_eq!(status, 404);
     drop(server);
@@ -613,7 +613,7 @@ async fn authn_position_move_round_trip_rejects_out_of_range_and_persists() {
     for backend in ["built_in_database", "mysql", "redis"] {
         let (status, _) = server
             .post_auth(
-                "/api/v5/authentication",
+                "/api/v1/authentication",
                 json!({"mechanism": "password_based", "backend": backend}),
                 &token,
             )
@@ -626,7 +626,7 @@ async fn authn_position_move_round_trip_rejects_out_of_range_and_persists() {
     let (status, body) = server
         .send(
             "PUT",
-            "/api/v5/authentication/password_based:redis/position/0",
+            "/api/v1/authentication/password_based:redis/position/0",
             None,
             Some(&token),
         )
@@ -639,7 +639,7 @@ async fn authn_position_move_round_trip_rejects_out_of_range_and_persists() {
         "password_based:mysql".to_string(),
     ];
     // List shows the new order.
-    let (status, body) = server.get_auth("/api/v5/authentication", &token).await;
+    let (status, body) = server.get_auth("/api/v1/authentication", &token).await;
     assert_eq!(status, 200);
     let listed: Vec<String> = body
         .as_array()
@@ -653,7 +653,7 @@ async fn authn_position_move_round_trip_rejects_out_of_range_and_persists() {
     let (status, body) = server
         .send(
             "PUT",
-            "/api/v5/authentication/password_based:redis/position/99",
+            "/api/v1/authentication/password_based:redis/position/99",
             None,
             Some(&token),
         )
@@ -661,7 +661,7 @@ async fn authn_position_move_round_trip_rejects_out_of_range_and_persists() {
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     assert!(body["message"].is_string());
-    let (status, body) = server.get_auth("/api/v5/authentication", &token).await;
+    let (status, body) = server.get_auth("/api/v1/authentication", &token).await;
     assert_eq!(status, 200);
     let unchanged: Vec<String> = body
         .as_array()
@@ -675,7 +675,7 @@ async fn authn_position_move_round_trip_rejects_out_of_range_and_persists() {
     let (status, body) = server
         .send(
             "PUT",
-            "/api/v5/authentication/password_based:nowhere/position/0",
+            "/api/v1/authentication/password_based:nowhere/position/0",
             None,
             Some(&token),
         )
@@ -689,7 +689,7 @@ async fn authn_position_move_round_trip_rejects_out_of_range_and_persists() {
         let (status, body) = server
             .send(
                 "PUT",
-                &format!("/api/v5/authentication/password_based:redis/position/{bad}"),
+                &format!("/api/v1/authentication/password_based:redis/position/{bad}"),
                 None,
                 Some(&token),
             )
@@ -697,7 +697,7 @@ async fn authn_position_move_round_trip_rejects_out_of_range_and_persists() {
         assert_eq!(status, 400, "position {bad} must be rejected");
         assert_eq!(body["code"], json!("BAD_REQUEST"));
     }
-    let (status, body) = server.get_auth("/api/v5/authentication", &token).await;
+    let (status, body) = server.get_auth("/api/v1/authentication", &token).await;
     assert_eq!(status, 200);
     let unchanged: Vec<String> = body
         .as_array()
@@ -716,7 +716,7 @@ async fn authn_position_move_round_trip_rejects_out_of_range_and_persists() {
     for backend in ["built_in_database", "mysql", "redis"] {
         let (status, _) = server
             .post_auth(
-                "/api/v5/authentication",
+                "/api/v1/authentication",
                 json!({"mechanism": "password_based", "backend": backend}),
                 &token,
             )
@@ -726,7 +726,7 @@ async fn authn_position_move_round_trip_rejects_out_of_range_and_persists() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/authentication/password_based:redis/position/0",
+            "/api/v1/authentication/password_based:redis/position/0",
             None,
             Some(&token),
         )
@@ -738,13 +738,13 @@ async fn authn_position_move_round_trip_rejects_out_of_range_and_persists() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
-    let (status, body) = server.get_auth("/api/v5/authentication", &token).await;
+    let (status, body) = server.get_auth("/api/v1/authentication", &token).await;
     assert_eq!(status, 200);
     let listed: Vec<String> = body
         .as_array()
@@ -781,7 +781,7 @@ async fn authn_status_reports_live_counters_through_connect() {
     // Before this task the route itself was missing (bare 404).
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:nowhere/status",
+            "/api/v1/authentication/password_based:nowhere/status",
             &token,
         )
         .await;
@@ -792,7 +792,7 @@ async fn authn_status_reports_live_counters_through_connect() {
     // One built-in entry: a fresh authenticator reads zeros live.
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "built_in_database"}),
             &token,
         )
@@ -800,7 +800,7 @@ async fn authn_status_reports_live_counters_through_connect() {
     assert_eq!(status, 200);
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database/status",
+            "/api/v1/authentication/password_based:built_in_database/status",
             &token,
         )
         .await;
@@ -830,7 +830,7 @@ async fn authn_status_reports_live_counters_through_connect() {
     // broker: success moves the live counters.
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication/password_based:built_in_database/users",
+            "/api/v1/authentication/password_based:built_in_database/users",
             json!({"user_id": "w2-08-user", "password": "W2-08-pass!"}),
             &token,
         )
@@ -848,7 +848,7 @@ async fn authn_status_reports_live_counters_through_connect() {
     assert_eq!(connack[3], 0);
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database/status",
+            "/api/v1/authentication/password_based:built_in_database/status",
             &token,
         )
         .await;
@@ -869,7 +869,7 @@ async fn authn_status_reports_live_counters_through_connect() {
     assert_eq!(connack[3], 0x04);
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database/status",
+            "/api/v1/authentication/password_based:built_in_database/status",
             &token,
         )
         .await;
@@ -882,7 +882,7 @@ async fn authn_status_reports_live_counters_through_connect() {
     // route is not paged.
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database/status?unknown_param=1",
+            "/api/v1/authentication/password_based:built_in_database/status?unknown_param=1",
             &token,
         )
         .await;
@@ -922,7 +922,7 @@ async fn authn_status_reports_live_counters_through_connect() {
     // Two more successful CONNECTs moved the counters with the flow.
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database/status",
+            "/api/v1/authentication/password_based:built_in_database/status",
             &token,
         )
         .await;
@@ -949,7 +949,7 @@ async fn authn_metrics_reset_zeroes_live_counters_through_connect() {
     let (status, body) = server
         .send(
             "POST",
-            "/api/v5/authentication/password_based:nowhere/metrics/reset",
+            "/api/v1/authentication/password_based:nowhere/metrics/reset",
             None,
             Some(&token),
         )
@@ -960,7 +960,7 @@ async fn authn_metrics_reset_zeroes_live_counters_through_connect() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "built_in_database"}),
             &token,
         )
@@ -968,7 +968,7 @@ async fn authn_metrics_reset_zeroes_live_counters_through_connect() {
     assert_eq!(status, 200);
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication/password_based:built_in_database/users",
+            "/api/v1/authentication/password_based:built_in_database/users",
             json!({"user_id": "w2-09-user", "password": "W2-09-pass!"}),
             &token,
         )
@@ -999,7 +999,7 @@ async fn authn_metrics_reset_zeroes_live_counters_through_connect() {
     assert_eq!(connack[3], 0x04);
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database/status",
+            "/api/v1/authentication/password_based:built_in_database/status",
             &token,
         )
         .await;
@@ -1012,7 +1012,7 @@ async fn authn_metrics_reset_zeroes_live_counters_through_connect() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/authentication/password_based:built_in_database/metrics/reset",
+            "/api/v1/authentication/password_based:built_in_database/metrics/reset",
             None,
             Some(&token),
         )
@@ -1020,7 +1020,7 @@ async fn authn_metrics_reset_zeroes_live_counters_through_connect() {
     assert_eq!(status, 204);
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database/status",
+            "/api/v1/authentication/password_based:built_in_database/status",
             &token,
         )
         .await;
@@ -1054,7 +1054,7 @@ async fn authn_metrics_reset_zeroes_live_counters_through_connect() {
     assert_eq!(mqtt_packet_type(&puback), 4);
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database/status",
+            "/api/v1/authentication/password_based:built_in_database/status",
             &token,
         )
         .await;
@@ -1080,7 +1080,7 @@ async fn authn_node_cache_status_reset_round_trip() {
 
     // Empty cache reads as size zero, never an error.
     let (status, body) = server
-        .get_auth("/api/v5/authentication/node_cache/status", &token)
+        .get_auth("/api/v1/authentication/node_cache/status", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enabled"], json!(true));
@@ -1103,7 +1103,7 @@ async fn authn_node_cache_status_reset_round_trip() {
     assert_eq!(mqtt_packet_type(&connack), 2);
     assert_eq!(connack[3], 0);
     let (status, body) = server
-        .get_auth("/api/v5/authentication/node_cache/status", &token)
+        .get_auth("/api/v1/authentication/node_cache/status", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enabled"], json!(true));
@@ -1113,7 +1113,7 @@ async fn authn_node_cache_status_reset_round_trip() {
     // Unknown query keys are ignored, not a 400.
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/node_cache/status?unknown_param=1",
+            "/api/v1/authentication/node_cache/status?unknown_param=1",
             &token,
         )
         .await;
@@ -1123,17 +1123,17 @@ async fn authn_node_cache_status_reset_round_trip() {
     // Reset evicts; the next read is empty. Resetting again still
     // succeeds (204).
     let (status, _) = server
-        .post_auth("/api/v5/authentication/node_cache/reset", json!({}), &token)
+        .post_auth("/api/v1/authentication/node_cache/reset", json!({}), &token)
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/authentication/node_cache/status", &token)
+        .get_auth("/api/v1/authentication/node_cache/status", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["size"], json!(0));
     assert_eq!(body["count"], json!(0));
     let (status, _) = server
-        .post_auth("/api/v5/authentication/node_cache/reset", json!({}), &token)
+        .post_auth("/api/v1/authentication/node_cache/reset", json!({}), &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1152,7 +1152,7 @@ async fn authn_settings_replace_round_trip_drives_connect_and_survives_restart()
 
     // Defaults read back with the documented fields.
     let (status, body) = server
-        .get_auth("/api/v5/authentication/settings", &token)
+        .get_auth("/api/v1/authentication/settings", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["ignore_backend_failures"], json!(false));
@@ -1163,7 +1163,7 @@ async fn authn_settings_replace_round_trip_drives_connect_and_survives_restart()
     // Full valid replace through the broker.
     let (status, _) = server
         .put_auth(
-            "/api/v5/authentication/settings",
+            "/api/v1/authentication/settings",
             json!({
                 "ignore_backend_failures": true,
                 "node_cache": {
@@ -1181,7 +1181,7 @@ async fn authn_settings_replace_round_trip_drives_connect_and_survives_restart()
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/authentication/settings", &token)
+        .get_auth("/api/v1/authentication/settings", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["ignore_backend_failures"], json!(true));
@@ -1192,7 +1192,7 @@ async fn authn_settings_replace_round_trip_drives_connect_and_survives_restart()
     // The subscriber keeps the node-cache status cap in sync with
     // the settings' cache half without a restart.
     let (status, body) = server
-        .get_auth("/api/v5/authentication/node_cache/status", &token)
+        .get_auth("/api/v1/authentication/node_cache/status", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["max_count"], json!(5000));
@@ -1223,7 +1223,7 @@ async fn authn_settings_replace_round_trip_drives_connect_and_survives_restart()
     // Unknown fields are rejected fail-closed with no change applied.
     let (status, body) = server
         .put_auth(
-            "/api/v5/authentication/settings",
+            "/api/v1/authentication/settings",
             json!({"ignore_backend_failures": true, "bogus": 1}),
             &token,
         )
@@ -1232,7 +1232,7 @@ async fn authn_settings_replace_round_trip_drives_connect_and_survives_restart()
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, body) = server
         .put_auth(
-            "/api/v5/authentication/settings",
+            "/api/v1/authentication/settings",
             json!({"node_cache": {"max_count": 0}}),
             &token,
         )
@@ -1240,7 +1240,7 @@ async fn authn_settings_replace_round_trip_drives_connect_and_survives_restart()
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, body) = server
-        .get_auth("/api/v5/authentication/settings", &token)
+        .get_auth("/api/v1/authentication/settings", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["node_cache"]["max_count"], json!(5000));
@@ -1248,14 +1248,14 @@ async fn authn_settings_replace_round_trip_drives_connect_and_survives_restart()
     // Partial bodies replace: missing fields reset to defaults.
     let (status, _) = server
         .put_auth(
-            "/api/v5/authentication/settings",
+            "/api/v1/authentication/settings",
             json!({"ignore_backend_failures": false}),
             &token,
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/authentication/settings", &token)
+        .get_auth("/api/v1/authentication/settings", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["ignore_backend_failures"], json!(false));
@@ -1268,7 +1268,7 @@ async fn authn_settings_replace_round_trip_drives_connect_and_survives_restart()
     let token = server.login_as_admin().await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/authentication/settings",
+            "/api/v1/authentication/settings",
             json!({
                 "ignore_backend_failures": true,
                 "node_cache": {
@@ -1291,14 +1291,14 @@ async fn authn_settings_replace_round_trip_drives_connect_and_survives_restart()
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, body) = server
-        .get_auth("/api/v5/authentication/settings", &token)
+        .get_auth("/api/v1/authentication/settings", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["ignore_backend_failures"], json!(true));
@@ -1317,7 +1317,7 @@ async fn authn_users_list_has_no_invented_fields() {
     // import test below.
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "built_in_database"}),
             &token,
         )
@@ -1325,7 +1325,7 @@ async fn authn_users_list_has_no_invented_fields() {
     assert_eq!(status, 200);
     let (status, created) = server
         .post_auth(
-            "/api/v5/authentication/password_based:built_in_database/users",
+            "/api/v1/authentication/password_based:built_in_database/users",
             json!({"user_id": "mqtt-alice", "password": "s3cret"}),
             &token,
         )
@@ -1334,7 +1334,7 @@ async fn authn_users_list_has_no_invented_fields() {
     assert_eq!(created, json!({"user_id": "mqtt-alice"}));
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database/users",
+            "/api/v1/authentication/password_based:built_in_database/users",
             &token,
         )
         .await;
@@ -1358,7 +1358,7 @@ async fn authn_import_users_batch_round_trip_rejects_bad_and_duplicate() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "built_in_database"}),
             &token,
         )
@@ -1367,7 +1367,7 @@ async fn authn_import_users_batch_round_trip_rejects_bad_and_duplicate() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/authentication/password_based:built_in_database/import_users",
+            "/api/v1/authentication/password_based:built_in_database/import_users",
             json!([
                 {"user_id": "w2-07-a", "password": "Imp0rt-a!"},
                 {"user_id": "w2-07-b", "password": "Imp0rt-b!"},
@@ -1381,7 +1381,7 @@ async fn authn_import_users_batch_round_trip_rejects_bad_and_duplicate() {
 
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database/users",
+            "/api/v1/authentication/password_based:built_in_database/users",
             &token,
         )
         .await;
@@ -1407,7 +1407,7 @@ async fn authn_import_users_batch_round_trip_rejects_bad_and_duplicate() {
     // Re-import with one duplicate: clean rejection, store intact.
     let (status, body) = server
         .post_auth(
-            "/api/v5/authentication/password_based:built_in_database/import_users",
+            "/api/v1/authentication/password_based:built_in_database/import_users",
             json!([
                 {"user_id": "w2-07-b", "password": "Imp0rt-b!"},
                 {"user_id": "w2-07-c", "password": "Imp0rt-c!"},
@@ -1420,7 +1420,7 @@ async fn authn_import_users_batch_round_trip_rejects_bad_and_duplicate() {
     assert!(body["message"].is_string());
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database/users",
+            "/api/v1/authentication/password_based:built_in_database/users",
             &token,
         )
         .await;
@@ -1432,7 +1432,7 @@ async fn authn_import_users_batch_round_trip_rejects_bad_and_duplicate() {
     // Duplicate within the batch is rejected the same way.
     let (status, body) = server
         .post_auth(
-            "/api/v5/authentication/password_based:built_in_database/import_users",
+            "/api/v1/authentication/password_based:built_in_database/import_users",
             json!([
                 {"user_id": "w2-07-d", "password": "Imp0rt-d!"},
                 {"user_id": "w2-07-d", "password": "Imp0rt-d!"},
@@ -1454,7 +1454,7 @@ async fn authn_import_users_batch_round_trip_rejects_bad_and_duplicate() {
     ] {
         let (status, body) = server
             .post_auth(
-                "/api/v5/authentication/password_based:built_in_database/import_users",
+                "/api/v1/authentication/password_based:built_in_database/import_users",
                 bad,
                 &token,
             )
@@ -1465,7 +1465,7 @@ async fn authn_import_users_batch_round_trip_rejects_bad_and_duplicate() {
     }
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database/users",
+            "/api/v1/authentication/password_based:built_in_database/users",
             &token,
         )
         .await;
@@ -1476,7 +1476,7 @@ async fn authn_import_users_batch_round_trip_rejects_bad_and_duplicate() {
     // not an empty body.
     let (status, body) = server
         .post_auth(
-            "/api/v5/authentication/password_based:nowhere/import_users",
+            "/api/v1/authentication/password_based:nowhere/import_users",
             json!([{"user_id": "w2-07-x", "password": "Imp0rt-x!"}]),
             &token,
         )
@@ -1488,7 +1488,7 @@ async fn authn_import_users_batch_round_trip_rejects_bad_and_duplicate() {
     // Non-built-in backends cannot be imported into the built-in map.
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "mysql"}),
             &token,
         )
@@ -1496,7 +1496,7 @@ async fn authn_import_users_batch_round_trip_rejects_bad_and_duplicate() {
     assert_eq!(status, 200);
     let (status, body) = server
         .post_auth(
-            "/api/v5/authentication/password_based:mysql/import_users",
+            "/api/v1/authentication/password_based:mysql/import_users",
             json!([{"user_id": "w2-07-y", "password": "Imp0rt-y!"}]),
             &token,
         )
@@ -1517,7 +1517,7 @@ async fn authn_imported_users_connect_and_persist() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "built_in_database"}),
             &token,
         )
@@ -1525,7 +1525,7 @@ async fn authn_imported_users_connect_and_persist() {
     assert_eq!(status, 200);
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication/password_based:built_in_database/import_users",
+            "/api/v1/authentication/password_based:built_in_database/import_users",
             json!([
                 {"user_id": "w2-07-persist", "password": "Persist1!"},
             ]),
@@ -1564,7 +1564,7 @@ async fn authn_imported_users_connect_and_persist() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
@@ -1572,7 +1572,7 @@ async fn authn_imported_users_connect_and_persist() {
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, body) = server
         .get_auth(
-            "/api/v5/authentication/password_based:built_in_database/users",
+            "/api/v1/authentication/password_based:built_in_database/users",
             &token,
         )
         .await;

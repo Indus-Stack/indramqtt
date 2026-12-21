@@ -29,7 +29,7 @@ Create the connector first, then the action, then the rule. A created action rea
 
 - Read [Rule SQL](./sql.md) for the query shape.
 - Create each connector before an action names it. See [Connectors](../connectors/index.md).
-- Each entry below ran against the built broker through `POST /api/v5/actions`.
+- Each entry below ran against the built broker through `POST /api/v1/actions`.
 
 ## Actions
 
@@ -67,9 +67,9 @@ Create the connector first, then the action, then the rule. A created action rea
 
 The sink runs batched `INSERT` statements against the `table`. `column_mappings` maps each payload field to a database column. `auth` selects password or IAM token login. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "alloydb", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "alloydb", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-alloydb", "type": "alloydb"}
@@ -78,9 +78,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "alloydb"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-alloydb.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-alloydb.json`.
 
 Notes:
 
@@ -96,9 +96,9 @@ Notes:
 
 The sink forwards rows to the topics of `topic_mappings`. The config names `endpoint`, `region` and `client_id`. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "aws_iot", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "aws_iot", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-aws_iot", "type": "aws_iot"}
@@ -107,9 +107,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "aws_iot"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-aws_iot.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-aws_iot.json`.
 
 Notes:
 
@@ -125,9 +125,9 @@ Notes:
 
 The sink writes each result row to a Timestream database table. `dimensions` labels each record. `measure_name_template` selects the measure. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "aws_timestream", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "aws_timestream", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-aws_timestream", "type": "aws_timestream"}
@@ -136,9 +136,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "aws_timestream"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-aws_timestream.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-aws_timestream.json`.
 
 Notes:
 
@@ -154,9 +154,9 @@ Notes:
 
 The sink batches rows into one blob per flush. `blob_path_template` sets the blob path. `max_records_per_blob` and `max_bytes_per_blob` bound each blob. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "azure_blob", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "azure_blob", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-azure_blob", "type": "azure_blob"}
@@ -165,9 +165,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "azure_blob"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-azure_blob.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-azure_blob.json`.
 
 Notes:
 
@@ -184,9 +184,9 @@ Notes:
 
 It stores result rows as Azure blobs. It uses the same batching and the same path template. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "azure_blob_storage", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "azure_blob_storage", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-azure_blob_storage", "type": "azure_blob_storage"}
@@ -195,9 +195,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "azure_blob_storage"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-azure_blob_storage.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-azure_blob_storage.json`.
 
 Notes:
 
@@ -213,9 +213,9 @@ Notes:
 
 Create accepts it. No rows leave the broker through it. Use the event hub producer name for Azure event delivery.
 
-Signature: `POST /api/v5/actions` with `{"type": "azure_event_grid", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "azure_event_grid", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-azure_event_grid", "type": "azure_event_grid"}
@@ -224,9 +224,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "azure_event_grid"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-azure_event_grid.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-azure_event_grid.json`.
 
 Notes:
 
@@ -241,9 +241,9 @@ Notes:
 
 The sink sends each result row to an Event Hub. `partition_key_template` selects the partition. `batch_size` and `batch_bytes` bound each batch. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "azure_event_hub_producer", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "azure_event_hub_producer", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-azure_event_hub_producer", "type": "azure_event_hub_producer"}
@@ -252,9 +252,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "azure_event_hub_producer"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-azure_event_hub_producer.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-azure_event_hub_producer.json`.
 
 Notes:
 
@@ -270,9 +270,9 @@ Notes:
 
 It sends each result row to an Event Hub. It uses the same namespace, hub and partition key template. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "azure_eventhubs", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "azure_eventhubs", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-azure_eventhubs", "type": "azure_eventhubs"}
@@ -281,9 +281,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "azure_eventhubs"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-azure_eventhubs.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-azure_eventhubs.json`.
 
 Notes:
 
@@ -299,9 +299,9 @@ Notes:
 
 The config names `iot_hub_name` and `device_id`. `auth` selects the credential. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "azure_iot", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "azure_iot", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-azure_iot", "type": "azure_iot"}
@@ -310,9 +310,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "azure_iot"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-azure_iot.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-azure_iot.json`.
 
 Notes:
 
@@ -328,9 +328,9 @@ Notes:
 
 The sink writes to `project_id`, `dataset_id` and `table_template`. `batch_size` and `batch_bytes` bound each load. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "bigquery", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "bigquery", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-bigquery", "type": "bigquery"}
@@ -339,9 +339,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "bigquery"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-bigquery.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-bigquery.json`.
 
 Notes:
 
@@ -357,9 +357,9 @@ Notes:
 
 The sink maps rows to a keyspace table. `cql_statement_template` sets the statement. `consistency` sets the write level. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "cassandra", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "cassandra", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-cassandra", "type": "cassandra"}
@@ -368,9 +368,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "cassandra"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-cassandra.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-cassandra.json`.
 
 Notes:
 
@@ -386,9 +386,9 @@ Notes:
 
 The sink posts rows to `endpoint` into `database` and `table`. `batch_size` and `batch_timeout_ms` bound each insert. The tier is community.
 
-Signature: `POST /api/v5/actions` with `{"type": "clickhouse", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "clickhouse", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-clickhouse", "type": "clickhouse"}
@@ -397,9 +397,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "clickhouse"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-clickhouse.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-clickhouse.json`.
 
 Notes:
 
@@ -415,9 +415,9 @@ Notes:
 
 The sink runs batched upserts against `table`. `upsert_conflict_columns` sets the conflict target. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "cockroachdb", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "cockroachdb", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-cockroachdb", "type": "cockroachdb"}
@@ -426,9 +426,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "cockroachdb"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-cockroachdb.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-cockroachdb.json`.
 
 Notes:
 
@@ -444,9 +444,9 @@ Notes:
 
 It sends each result row to Confluent Cloud Kafka. It uses the same bootstrap servers and topic template. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "confluent", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "confluent", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-confluent", "type": "confluent"}
@@ -455,9 +455,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "confluent"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-confluent.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-confluent.json`.
 
 Notes:
 
@@ -473,9 +473,9 @@ Notes:
 
 The sink sends each result row to a Kafka topic. `topic_template` selects the topic. `partition_key_template` selects the key. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "confluent_producer", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "confluent_producer", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-confluent_producer", "type": "confluent_producer"}
@@ -484,9 +484,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "confluent_producer"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-confluent_producer.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-confluent_producer.json`.
 
 Notes:
 
@@ -502,9 +502,9 @@ Notes:
 
 The sink logs one line per row at info level. Longer rows truncate. The tier is community.
 
-Signature: `POST /api/v5/actions` with `{"type": "console", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "console", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-console", "type": "console"}
@@ -513,9 +513,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "console"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-console.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-console.json`.
 
 Notes:
 
@@ -531,9 +531,9 @@ Notes:
 
 The sink writes to `bucket`, `scope` and `collection`. `doc_id_template` sets the document id. `operation` selects insert, upsert or replace. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "couchbase", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "couchbase", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-couchbase", "type": "couchbase"}
@@ -542,9 +542,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "couchbase"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-couchbase.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-couchbase.json`.
 
 Notes:
 
@@ -560,9 +560,9 @@ Notes:
 
 The sink writes to `catalog`, `schema` and `table_template`. `http_path` selects the warehouse. `column_mappings` maps payload fields to columns. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "databricks", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "databricks", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-databricks", "type": "databricks"}
@@ -571,9 +571,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "databricks"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-databricks.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-databricks.json`.
 
 Notes:
 
@@ -589,9 +589,9 @@ Notes:
 
 The sink posts rows to `endpoint` into `database` and `table`. `batch_size` and `buffer_capacity` bound the queue. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "datalayers", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "datalayers", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-datalayers", "type": "datalayers"}
@@ -600,9 +600,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "datalayers"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-datalayers.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-datalayers.json`.
 
 Notes:
 
@@ -618,9 +618,9 @@ Notes:
 
 The sink writes under `directory` with `filename_prefix`. `format` selects the row encoding. Rotation bounds each file by size and age. The tier is community.
 
-Signature: `POST /api/v5/actions` with `{"type": "disk_log", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "disk_log", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-disk_log", "type": "disk_log"}
@@ -629,9 +629,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "disk_log"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-disk_log.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-disk_log.json`.
 
 Notes:
 
@@ -647,9 +647,9 @@ Notes:
 
 The sink stream-loads into `database` and `table_template`. `format` selects the payload encoding. `max_filter_ratio` bounds tolerated bad rows. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "doris", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "doris", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-doris", "type": "doris"}
@@ -658,9 +658,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "doris"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-doris.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-doris.json`.
 
 Notes:
 
@@ -676,9 +676,9 @@ Notes:
 
 It writes each result row as a DynamoDB item. It uses the same table and key mapping. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "dynamo", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "dynamo", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-dynamo", "type": "dynamo"}
@@ -687,9 +687,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "dynamo"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-dynamo.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-dynamo.json`.
 
 Notes:
 
@@ -705,9 +705,9 @@ Notes:
 
 The sink puts items into `table_name`. `partition_key` and `sort_key` map the keys. `ttl_attribute` with `ttl_secs` expires items. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "dynamodb", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "dynamodb", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-dynamodb", "type": "dynamodb"}
@@ -716,9 +716,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "dynamodb"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-dynamodb.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-dynamodb.json`.
 
 Notes:
 
@@ -736,7 +736,7 @@ Create one action and read it back:
 # Needs a live broker and an operator key. Use your own name.
 curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"type": "disk_log", "name": "dx-check"}' \
-  http://127.0.0.1:18083/api/v5/actions
+  http://127.0.0.1:18083/api/v1/actions
 ```
 
 The answer is `201` with the stored shape. A second create with the same name answers `400` with code `ALREADY_EXISTS`.

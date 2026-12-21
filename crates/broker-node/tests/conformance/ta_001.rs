@@ -9,15 +9,15 @@
 //! - Row 5 (quick deny anonymous): `reclass` per `RULEBOOK.md §0` and `R-APPLIED`
 //!   (controlled by `[auth] allow_anonymous` and `authorization.no_match`, covered by `ta_001_authenticate_rejects_anonymous_when_disabled`).
 //! - Row 8 (ban-driven session kick): gap — `lc_ban_and_kick_through_api` in
-//!   `crates/broker-node/tests/listener_conformance.rs` kicks via `DELETE /api/v5/clients/{clientid}`;
-//!   `POST /api/v5/banned` stores the ban and denies subsequent connects/publishes without automatically kicking an open socket.
+//!   `crates/broker-node/tests/listener_conformance.rs` kicks via `DELETE /api/v1/clients/{clientid}`;
+//!   `POST /api/v1/banned` stores the ban and denies subsequent connects/publishes without automatically kicking an open socket.
 //! - Row 13 (broker-internal message persistence hook): `reclass` per `RULEBOOK.md §0` and `B4-06`
 //!   (durable offline persistence is kernel-internal; operator-visible behaviour is verified via `R-ENTRY` offline delivery and `puback_deferred`).
 //! - Row 14 (no-subscriber publish dropped-message metric): gap/defect — `ta_001_nosub_pub_receives_puback`
 //!   verifies PUBACK; `ta_001_nosub_pub_increments_messages_dropped` is `#[ignore]` because `build_downlink_frames_with_publisher_and_props`
 //!   in `crates/broker-node/src/main.rs` does not increment `messages.dropped` when `matched` is empty.
 //! - Rows 17-20 (connected client count anonymous/persistent/transient-takeover and stats): `reclass` per
-//!   `RULEBOOK.md §0` and `R-ENTRY` (internal connection-manager count APIs are replaced by `GET /api/v5/clients` and `GET /api/v5/metrics` `client.connected`).
+//!   `RULEBOOK.md §0` and `R-ENTRY` (internal connection-manager count APIs are replaced by `GET /api/v1/clients` and `GET /api/v1/metrics` `client.connected`).
 
 use super::support::*;
 
@@ -139,7 +139,7 @@ async fn ta_001_banned_client_id_refused() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/banned"))
+        http.post(format!("{base}/api/v1/banned"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({"as": "clientid", "who": "ta-001-banned-cli"}))
             .send(),
@@ -203,7 +203,7 @@ async fn ta_001_banned_client_offline_session_refused() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/banned"))
+        http.post(format!("{base}/api/v1/banned"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({"as": "clientid", "who": client_id}))
             .send(),
@@ -275,7 +275,7 @@ async fn ta_001_authorize_publish_accepted() {
     let res = tokio::time::timeout(
         STEP,
         http.put(format!(
-            "http://127.0.0.1:{}/api/v5/authorization/settings",
+            "http://127.0.0.1:{}/api/v1/authorization/settings",
             kernel.api_port
         ))
         .bearer_auth(API_KEY)
@@ -292,7 +292,7 @@ async fn ta_001_authorize_publish_accepted() {
     let res = tokio::time::timeout(
         STEP,
         http.post(format!(
-            "http://127.0.0.1:{}/api/v5/authorization/sources/built_in_database/rules/all",
+            "http://127.0.0.1:{}/api/v1/authorization/sources/built_in_database/rules/all",
             kernel.api_port
         ))
         .bearer_auth(API_KEY)
@@ -439,7 +439,7 @@ async fn ta_001_nosub_pub_receives_puback() {
 async fn ta_001_nosub_pub_increments_messages_dropped() {
     let kernel = spawn_kernel("ta-001-nosub-metric", None).await;
     let http = reqwest::Client::new();
-    let metrics_url = format!("http://127.0.0.1:{}/api/v5/metrics", kernel.api_port);
+    let metrics_url = format!("http://127.0.0.1:{}/api/v1/metrics", kernel.api_port);
 
     let before_res = tokio::time::timeout(STEP, http.get(&metrics_url).bearer_auth(API_KEY).send())
         .await

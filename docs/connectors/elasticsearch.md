@@ -115,7 +115,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -124,7 +124,7 @@ urllib.request.urlopen(
 ).read()
 def post(body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/connectors", data=json.dumps(body).encode(), method="POST",
+        f"http://127.0.0.1:{port}/api/v1/connectors", data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=5) as res:
@@ -250,7 +250,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -277,7 +277,7 @@ config = {"endpoint": "http://127.0.0.1:9200",
                    "password": "secret"},
           "batch_size": 500, "batch_timeout_ms": 100,
           "max_retries": 5, "request_timeout_ms": 5000}
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "elasticsearch-1", "kind": "elasticsearch",
                "config": config})
 assert s1 in (201, 400), (s1, b1)
@@ -285,7 +285,7 @@ if s1 == 201:
     assert b1["kind"] == "elasticsearch", b1
 else:
     assert "elasticsearch" in json.dumps(b1).lower(), b1
-s2, b2 = call("POST", "/api/v5/connectors",
+s2, b2 = call("POST", "/api/v1/connectors",
               {"name": "elasticsearch-2", "type": "elasticsearch",
                "endpoint": "http://127.0.0.1:9200",
                "index_template": "iot-telemetry",

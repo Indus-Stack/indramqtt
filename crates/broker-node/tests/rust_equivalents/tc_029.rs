@@ -819,7 +819,7 @@ fn occupy_loopback_port(port: u16) -> TokioTcpListener {
 
 /// Polls a rule until `actions.success` reaches `expected` within `STEP`.
 async fn wait_rule_success(http: &Client, api_port: u16, rule_id: &str, expected: u64) {
-    let path = format!("/api/v5/rules/{rule_id}/metrics");
+    let path = format!("/api/v1/rules/{rule_id}/metrics");
     let deadline = Instant::now() + STEP;
     loop {
         let (status, body) = api_request(http, Method::GET, api_port, &path, None).await;
@@ -869,7 +869,7 @@ async fn assert_dn_attribute_preserved(
         &http,
         Method::GET,
         kernel.api_port,
-        &format!("/api/v5/clients/{first_id}"),
+        &format!("/api/v1/clients/{first_id}"),
         None,
     )
     .await;
@@ -886,7 +886,7 @@ async fn assert_dn_attribute_preserved(
         &http,
         Method::GET,
         kernel.api_port,
-        &format!("/api/v5/clients/{second_id}"),
+        &format!("/api/v1/clients/{second_id}"),
         None,
     )
     .await;
@@ -967,7 +967,7 @@ async fn tc_029_orderly_stop_completes_with_failing_connector_sink() {
         &http,
         Method::PUT,
         kernel.api_port,
-        "/api/v5/rule_engine",
+        "/api/v1/rule_engine",
         Some(json!({ "ssrf": { "allow_cidrs": ["127.0.0.1/32"] } })),
     )
     .await;
@@ -982,7 +982,7 @@ async fn tc_029_orderly_stop_completes_with_failing_connector_sink() {
         &http,
         Method::POST,
         kernel.api_port,
-        "/api/v1/connectors",
+        "/api/v1/direct/connectors",
         Some(json!({
             "id": fail_id,
             "kind": "webhook",
@@ -1005,7 +1005,7 @@ async fn tc_029_orderly_stop_completes_with_failing_connector_sink() {
         &http,
         Method::POST,
         kernel.api_port,
-        "/api/v1/connectors",
+        "/api/v1/direct/connectors",
         Some(json!({
             "id": ok_id,
             "kind": "webhook",
@@ -1028,7 +1028,7 @@ async fn tc_029_orderly_stop_completes_with_failing_connector_sink() {
         &http,
         Method::POST,
         kernel.api_port,
-        "/api/v1/rules",
+        "/api/v1/direct/rules",
         Some(json!({
             "name": "tc029-fail-rule",
             "topic_filter": "tc029/stop/fail",
@@ -1050,7 +1050,7 @@ async fn tc_029_orderly_stop_completes_with_failing_connector_sink() {
         &http,
         Method::POST,
         kernel.api_port,
-        "/api/v1/rules",
+        "/api/v1/direct/rules",
         Some(json!({
             "name": "tc029-ok-rule",
             "topic_filter": "tc029/stop/ok",
@@ -1264,7 +1264,7 @@ async fn tc_029_failed_listener_startup_reports_cause_and_stays_stopped() {
         &http,
         Method::POST,
         kernel.api_port,
-        "/api/v5/listeners/tcp:default/stop",
+        "/api/v1/listeners/tcp:default/stop",
         None,
     )
     .await;
@@ -1276,7 +1276,7 @@ async fn tc_029_failed_listener_startup_reports_cause_and_stays_stopped() {
         &http,
         Method::POST,
         kernel.api_port,
-        "/api/v5/listeners/tcp:default/start",
+        "/api/v1/listeners/tcp:default/start",
         None,
     )
     .await;
@@ -1302,7 +1302,7 @@ async fn tc_029_failed_listener_startup_reports_cause_and_stays_stopped() {
         &http,
         Method::GET,
         kernel.api_port,
-        "/api/v5/listeners/tcp:default",
+        "/api/v1/listeners/tcp:default",
         None,
     )
     .await;
@@ -1317,7 +1317,7 @@ async fn tc_029_failed_listener_startup_reports_cause_and_stays_stopped() {
         &http,
         Method::POST,
         kernel.api_port,
-        "/api/v5/listeners/tcp:default/start",
+        "/api/v1/listeners/tcp:default/start",
         None,
     )
     .await;
@@ -1340,7 +1340,7 @@ async fn tc_029_successful_listener_startup_reports_running_and_serves_clients()
         &http,
         Method::GET,
         kernel.api_port,
-        "/api/v5/listeners/tcp:default",
+        "/api/v1/listeners/tcp:default",
         None,
     )
     .await;
@@ -1356,7 +1356,7 @@ async fn tc_029_successful_listener_startup_reports_running_and_serves_clients()
         &http,
         Method::GET,
         kernel.api_port,
-        "/api/v5/listeners_status",
+        "/api/v1/listeners_status",
         None,
     )
     .await;
@@ -1396,7 +1396,7 @@ async fn tc_029_successful_listener_startup_reports_running_and_serves_clients()
         &http,
         Method::POST,
         kernel.api_port,
-        "/api/v5/listeners/tcp:default/stop",
+        "/api/v1/listeners/tcp:default/stop",
         None,
     )
     .await;
@@ -1406,7 +1406,7 @@ async fn tc_029_successful_listener_startup_reports_running_and_serves_clients()
         &http,
         Method::GET,
         kernel.api_port,
-        "/api/v5/listeners/tcp:default",
+        "/api/v1/listeners/tcp:default",
         None,
     )
     .await;
@@ -1418,7 +1418,7 @@ async fn tc_029_successful_listener_startup_reports_running_and_serves_clients()
         &http,
         Method::POST,
         kernel.api_port,
-        "/api/v5/listeners/tcp:default/start",
+        "/api/v1/listeners/tcp:default/start",
         None,
     )
     .await;
@@ -1428,7 +1428,7 @@ async fn tc_029_successful_listener_startup_reports_running_and_serves_clients()
         &http,
         Method::GET,
         kernel.api_port,
-        "/api/v5/listeners/tcp:default",
+        "/api/v1/listeners/tcp:default",
         None,
     )
     .await;
@@ -1478,7 +1478,7 @@ async fn tc_029_empty_common_name_omits_cert_username() {
         &http,
         Method::GET,
         kernel.api_port,
-        &format!("/api/v5/clients/{anon_id}"),
+        &format!("/api/v1/clients/{anon_id}"),
         None,
     )
     .await;
@@ -1494,7 +1494,7 @@ async fn tc_029_empty_common_name_omits_cert_username() {
         &http,
         Method::GET,
         kernel.api_port,
-        &format!("/api/v5/clients/{fallback_id}"),
+        &format!("/api/v1/clients/{fallback_id}"),
         None,
     )
     .await;
@@ -1511,7 +1511,7 @@ async fn tc_029_empty_common_name_omits_cert_username() {
         &http,
         Method::GET,
         kernel.api_port,
-        &format!("/api/v5/clients/{valid_id}"),
+        &format!("/api/v1/clients/{valid_id}"),
         None,
     )
     .await;

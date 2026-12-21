@@ -44,17 +44,17 @@ Manage schemas through the HTTP API.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/api/v5/schema_registry` | List all registered schemas. Returns HTTP 200 with a JSON array. |
-| `POST` | `/api/v5/schema_registry` | Register a new schema. Returns HTTP 201 Created or HTTP 400 Bad Request. |
-| `GET` | `/api/v5/schema_registry/{name}` | Fetch a stored schema record by name. Returns HTTP 200 OK or HTTP 404 Not Found. |
-| `PUT` | `/api/v5/schema_registry/{name}` | Update an existing schema record. Returns HTTP 200 OK or HTTP 404 Not Found. |
-| `DELETE` | `/api/v5/schema_registry/{name}` | Remove a stored schema by name. Returns HTTP 204 No Content or HTTP 404 Not Found. |
-| `POST` | `/api/v5/schema_registry_protobuf/bundle` | Upload a multi-file Protobuf bundle. Returns HTTP 201 Created or HTTP 400 Bad Request. |
-| `PUT` | `/api/v5/schema_registry_protobuf/bundle` | Update a stored Protobuf bundle. Returns HTTP 200 OK or HTTP 404 Not Found. |
+| `GET` | `/api/v1/schema_registry` | List all registered schemas. Returns HTTP 200 with a JSON array. |
+| `POST` | `/api/v1/schema_registry` | Register a new schema. Returns HTTP 201 Created or HTTP 400 Bad Request. |
+| `GET` | `/api/v1/schema_registry/{name}` | Fetch a stored schema record by name. Returns HTTP 200 OK or HTTP 404 Not Found. |
+| `PUT` | `/api/v1/schema_registry/{name}` | Update an existing schema record. Returns HTTP 200 OK or HTTP 404 Not Found. |
+| `DELETE` | `/api/v1/schema_registry/{name}` | Remove a stored schema by name. Returns HTTP 204 No Content or HTTP 404 Not Found. |
+| `POST` | `/api/v1/schema_registry_protobuf/bundle` | Upload a multi-file Protobuf bundle. Returns HTTP 201 Created or HTTP 400 Bad Request. |
+| `PUT` | `/api/v1/schema_registry_protobuf/bundle` | Update a stored Protobuf bundle. Returns HTTP 200 OK or HTTP 404 Not Found. |
 
 ### Registering standard schemas
 
-Send a JSON payload to `POST /api/v5/schema_registry`:
+Send a JSON payload to `POST /api/v1/schema_registry`:
 
 ```json no-test
 {
@@ -76,7 +76,7 @@ The server returns HTTP 201 Created on success. If a schema with the same name e
 
 ### Protobuf bundle upload
 
-Upload multi-file Protobuf bundles using `multipart/form-data` to `/api/v5/schema_registry_protobuf/bundle`.
+Upload multi-file Protobuf bundles using `multipart/form-data` to `/api/v1/schema_registry_protobuf/bundle`.
 
 The request requires these form fields:
 
@@ -141,7 +141,7 @@ def call(method, path, body=None):
     with urllib.request.urlopen(req, timeout=5) as res:
         return res.status, json.load(res) if res.status != 204 else None
 
-status, _ = call("POST", "/api/v5/schema_registry", {
+status, _ = call("POST", "/api/v1/schema_registry", {
     "name": "sensor_avro",
     "type": "avro",
     "description": "Avro schema for sensor telemetry",
@@ -157,7 +157,7 @@ status, _ = call("POST", "/api/v5/schema_registry", {
 assert status == 201
 
 rule_sql = "SELECT schema_decode('sensor_avro', payload) as decoded FROM \"test/sensors/raw\""
-status, rule = call("POST", "/api/v5/rules", {
+status, rule = call("POST", "/api/v1/rules", {
     "id": "rule_avro_doc",
     "sql": rule_sql,
     "actions": [{

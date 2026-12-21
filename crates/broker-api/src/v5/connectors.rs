@@ -194,7 +194,7 @@ fn attach_namespace(mut doc: serde_json::Value, tenant: &str) -> serde_json::Val
     doc
 }
 
-/// `GET /api/v5/connectors`: list connectors filtered by tenant or `only_global`.
+/// `GET /api/v1/connectors`: list connectors filtered by tenant or `only_global`.
 pub async fn list_connectors(
     State(state): State<ApiState>,
     Query(query): Query<HashMap<String, String>>,
@@ -236,7 +236,7 @@ pub async fn list_connectors(
     (StatusCode::OK, Json(rows)).into_response()
 }
 
-/// `POST /api/v5/connectors`: create a connector scoped to `ns` or caller tenant.
+/// `POST /api/v1/connectors`: create a connector scoped to `ns` or caller tenant.
 pub async fn create_connector(
     State(state): State<ApiState>,
     Query(query): Query<HashMap<String, String>>,
@@ -253,7 +253,7 @@ pub async fn create_connector(
     rewrite_response_namespace(response, &tenant).await
 }
 
-/// `GET /api/v5/connectors/:id`: read one connector if visible to the caller.
+/// `GET /api/v1/connectors/:id`: read one connector if visible to the caller.
 pub async fn get_connector(
     State(state): State<ApiState>,
     Path(id): Path<String>,
@@ -273,7 +273,7 @@ pub async fn get_connector(
     (StatusCode::OK, Json(attach_namespace(view, &tenant))).into_response()
 }
 
-/// `PUT /api/v5/connectors/:id`: update one connector if visible to the caller.
+/// `PUT /api/v1/connectors/:id`: update one connector if visible to the caller.
 pub async fn update_connector(
     State(state): State<ApiState>,
     Path(id): Path<String>,
@@ -296,7 +296,7 @@ pub async fn update_connector(
     rewrite_response_namespace(response, &tenant).await
 }
 
-/// `DELETE /api/v5/connectors/:id`: delete one connector if visible to the caller.
+/// `DELETE /api/v1/connectors/:id`: delete one connector if visible to the caller.
 pub async fn delete_connector(
     State(state): State<ApiState>,
     Path(id): Path<String>,
@@ -315,7 +315,7 @@ pub async fn delete_connector(
     super::rules::delete_connector(State(state), Path(id), ct, ns_param).await
 }
 
-/// `POST /api/v5/connectors_probe`: probe connector reachability.
+/// `POST /api/v1/connectors_probe`: probe connector reachability.
 pub async fn probe_connector(
     State(state): State<ApiState>,
     body: Option<Json<serde_json::Value>>,
@@ -323,7 +323,7 @@ pub async fn probe_connector(
     super::rules::probe_connector(State(state), body).await
 }
 
-/// `PUT /api/v5/connectors/:id/enable/:enable`: toggle connector enable flag.
+/// `PUT /api/v1/connectors/:id/enable/:enable`: toggle connector enable flag.
 pub async fn set_connector_enabled(
     State(state): State<ApiState>,
     Path((id, enable)): Path<(String, String)>,
@@ -342,7 +342,7 @@ pub async fn set_connector_enabled(
     super::rules::set_connector_enabled(State(state), Path((id, enable))).await
 }
 
-/// `POST /api/v5/connectors/:id/:operation`: run connector lifecycle operation.
+/// `POST /api/v1/connectors/:id/:operation`: run connector lifecycle operation.
 pub async fn run_connector_operation(
     State(state): State<ApiState>,
     Path((id, operation)): Path<(String, String)>,
@@ -361,7 +361,7 @@ pub async fn run_connector_operation(
     super::rules::run_connector_operation(State(state), Path((id, operation))).await
 }
 
-/// `POST /api/v5/nodes/:node/connectors/:id/:operation`: node-scoped lifecycle op.
+/// `POST /api/v1/nodes/:node/connectors/:id/:operation`: node-scoped lifecycle op.
 pub async fn run_node_connector_operation(
     State(state): State<ApiState>,
     Path((node, id, operation)): Path<(String, String, String)>,

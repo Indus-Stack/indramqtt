@@ -62,13 +62,13 @@ A missing optional value fails closed to the `default` tenant. An unknown `${...
 
 ## How to create a tenant
 
-1. Create the namespace: `POST /api/v5/mt/ns/{id}` with `{}`. It answers 204.
+1. Create the namespace: `POST /api/v1/mt/ns/{id}` with `{}`. It answers 204.
 2. Create users in it: `POST /api/v1/auth/users?tenant={id}`. It answers 201.
 3. Create access rules in it: `POST /api/v1/auth/acls?tenant={id}`. It answers 201.
 4. Create rules in it: `POST /api/v1/rules` with `"tenant": "{id}"`. It answers 201.
 5. Map connections with `tenants.rules`, or connect clients whose assignment renders the id.
 
-List namespaces with `GET /api/v5/mt/ns_list`. It answers 200 with the id array. Delete one with `DELETE /api/v5/mt/ns/{id}`. Delete kicks its clients first, then drops its users, rules, and retained messages. The `default` tenant never leaves.
+List namespaces with `GET /api/v1/mt/ns_list`. It answers 200 with the id array. Delete one with `DELETE /api/v1/mt/ns/{id}`. Delete kicks its clients first, then drops its users, rules, and retained messages. The `default` tenant never leaves.
 
 ## Check that it works
 
@@ -115,7 +115,7 @@ def call(method, path, body=None):
         return res.status, (json.loads(raw) if raw else None)
 
 for tenant, user in (("t-alice", "alice"), ("t-bob", "bob")):
-    status, _ = call("POST", f"/api/v5/mt/ns/{tenant}", {})
+    status, _ = call("POST", f"/api/v1/mt/ns/{tenant}", {})
     assert status == 204, (tenant, status)
     status, _ = call("POST", f"/api/v1/auth/users?tenant={tenant}",
                      {"username": user, "password": "Tenant-docs-pw-1"})

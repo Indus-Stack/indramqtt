@@ -1473,7 +1473,7 @@ async fn lc_ban_and_kick_through_api() {
     assert!(!connect_client(&mut kicked, "lc-kick-me", true, 60).await);
     let res = tokio::time::timeout(
         STEP,
-        http.delete(format!("{base}/api/v5/clients/lc-kick-me"))
+        http.delete(format!("{base}/api/v1/clients/lc-kick-me"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -1485,7 +1485,7 @@ async fn lc_ban_and_kick_through_api() {
 
     let res = tokio::time::timeout(
         STEP,
-        http.post(format!("{base}/api/v5/banned"))
+        http.post(format!("{base}/api/v1/banned"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({"as": "clientid", "who": "lc-banned-id"}))
             .send(),
@@ -1501,7 +1501,7 @@ async fn lc_ban_and_kick_through_api() {
     assert_ne!(body[1], 0, "banned CONNECT is refused");
     let res = tokio::time::timeout(
         STEP,
-        http.delete(format!("{base}/api/v5/banned/clientid/lc-banned-id"))
+        http.delete(format!("{base}/api/v1/banned/clientid/lc-banned-id"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -1918,10 +1918,17 @@ async fn api_get(api_port: u16, path: &str) -> (u16, String) {
 async fn wait_detached(api_port: u16, client_id: &str) {
     let deadline = std::time::Instant::now() + STEP;
     loop {
-        let (status, text) = api_get(api_port, "/api/v1/clients").await;
+        let (status, text) = api_get(api_port, "/api/v1/clients_v2").await;
         assert_eq!(status, 200);
-        let ids: Vec<String> = serde_json::from_str(&text).expect("client list parses");
-        if !ids.iter().any(|id| id == client_id) {
+        let body: serde_json::Value = serde_json::from_str(&text).expect("client list parses");
+        let data = body["data"].as_array().expect("client list data array");
+        if !data.iter().any(|row| {
+            row.get("clientid").and_then(|v| v.as_str()) == Some(client_id)
+                && row
+                    .get("connected")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true)
+        }) {
             return;
         }
         assert!(
@@ -2057,7 +2064,7 @@ async fn sa10_offline_cap_from_file_applies_and_counts() {
         quiet.is_err(),
         "cap drops the oldest two, nothing more replays"
     );
-    let (status, text) = api_get(kernel.api_port, "/api/v1/metrics").await;
+    let (status, text) = api_get(kernel.api_port, "/api/v1/prometheus/node").await;
     assert_eq!(status, 200);
     assert_eq!(
         exposition_value(&text, "indramqtt_offline_queue_evicted_total"),
@@ -2172,7 +2179,7 @@ async fn sa10_torn_tail_truncates_and_replays_prefix() {
 #[tokio::test]
 async fn sa10_metrics_come_from_counters() {
     let kernel = boot_kernel("sa10-metrics", None, "").await;
-    let (status, before) = api_get(kernel.api_port, "/api/v1/metrics").await;
+    let (status, before) = api_get(kernel.api_port, "/api/v1/prometheus/node").await;
     assert_eq!(status, 200);
     let base =
         exposition_value(&before, "indramqtt_messages_received_total").expect("counter is served");
@@ -2195,7 +2202,7 @@ async fn sa10_metrics_come_from_counters() {
     let (head, body) = recv(&mut publisher).await;
     assert_eq!(head, 0xD0, "ping proves the publishes were processed");
     assert!(body.is_empty());
-    let (status, after) = api_get(kernel.api_port, "/api/v1/metrics").await;
+    let (status, after) = api_get(kernel.api_port, "/api/v1/prometheus/node").await;
     assert_eq!(status, 200);
     assert_eq!(
         exposition_value(&after, "indramqtt_messages_received_total"),
@@ -2203,7 +2210,7 @@ async fn sa10_metrics_come_from_counters() {
     );
     let res = reqwest::Client::new()
         .post(format!(
-            "http://127.0.0.1:{}/api/v5/mqtt/topic_metrics2",
+            "http://127.0.0.1:{}/api/v1/mqtt/topic_metrics2",
             kernel.api_port
         ))
         .header("Authorization", format!("Bearer {API_KEY}"))
@@ -2241,7 +2248,7 @@ async fn df20_retainer_disable_blocks_store_and_delivery_across_restart() {
 
     // Disable retainer via management API.
     let res = http
-        .put(format!("{base}/api/v5/mqtt/retainer"))
+        .put(format!("{base}/api/v1/mqtt/retainer"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({ "enable": false }))
         .send()
@@ -2289,7 +2296,7 @@ async fn df20_retainer_disable_blocks_store_and_delivery_across_restart() {
 
     // Re-enable before restart: `before` is still in RAM (clear was skipped) and `after` is absent.
     let res = http
-        .put(format!("{base}/api/v5/mqtt/retainer"))
+        .put(format!("{base}/api/v1/mqtt/retainer"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({ "enable": true }))
         .send()
@@ -2311,7 +2318,7 @@ async fn df20_retainer_disable_blocks_store_and_delivery_across_restart() {
 
     // Disable again, restart kernel, and verify `enable: false` persisted.
     let res = http
-        .put(format!("{base}/api/v5/mqtt/retainer"))
+        .put(format!("{base}/api/v1/mqtt/retainer"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({ "enable": false }))
         .send()
@@ -2320,7 +2327,7 @@ async fn df20_retainer_disable_blocks_store_and_delivery_across_restart() {
     assert_eq!(res.status(), reqwest::StatusCode::OK);
 
     restart_kernel(&mut kernel).await;
-    let (status, cfg_after_raw) = api_get(kernel.api_port, "/api/v5/mqtt/retainer").await;
+    let (status, cfg_after_raw) = api_get(kernel.api_port, "/api/v1/mqtt/retainer").await;
     assert_eq!(status, 200);
     let cfg_after: serde_json::Value =
         serde_json::from_str(&cfg_after_raw).expect("parse retainer json");
@@ -2356,7 +2363,7 @@ async fn df20_retainer_disable_blocks_store_and_delivery_across_restart() {
     kernel.finish().await;
 }
 
-/// DF-20: `PUT /api/v5/mqtt/retainer` rejects unknown keys and `storage_type != "ram"`.
+/// DF-20: `PUT /api/v1/mqtt/retainer` rejects unknown keys and `storage_type != "ram"`.
 #[tokio::test]
 async fn df20_retainer_rejects_unknown_keys_and_disc_storage() {
     let kernel = boot_kernel("df20-ret-val", None, "").await;
@@ -2370,7 +2377,7 @@ async fn df20_retainer_rejects_unknown_keys_and_disc_storage() {
         serde_json::json!({ "backend": { "unknown_nested": 1 } }),
     ] {
         let res = http
-            .put(format!("{base}/api/v5/mqtt/retainer"))
+            .put(format!("{base}/api/v1/mqtt/retainer"))
             .bearer_auth(API_KEY)
             .json(&bad)
             .send()
@@ -2381,7 +2388,7 @@ async fn df20_retainer_rejects_unknown_keys_and_disc_storage() {
         assert_eq!(body["code"], serde_json::json!("UPDATE_FAILED"));
     }
 
-    let (status, cfg_raw) = api_get(kernel.api_port, "/api/v5/mqtt/retainer").await;
+    let (status, cfg_raw) = api_get(kernel.api_port, "/api/v1/mqtt/retainer").await;
     assert_eq!(status, 200);
     let cfg: serde_json::Value = serde_json::from_str(&cfg_raw).expect("parse retainer json");
     assert_eq!(cfg["enable"], serde_json::json!(true));
@@ -2391,7 +2398,7 @@ async fn df20_retainer_rejects_unknown_keys_and_disc_storage() {
 }
 
 /// DF-20: `wss:default` loads `record.cert_file`/`record.key_file` on
-/// restart after `PUT /api/v5/listeners/wss:default`.
+/// restart after `PUT /api/v1/listeners/wss:default`.
 #[tokio::test]
 async fn df20_wss_default_cert_reload_takes_effect_on_restart() {
     let cert_dir = std::env::temp_dir().join(format!("indramqtt-{}-certs", tag("df20-wss")));
@@ -2469,7 +2476,7 @@ key_file = "{}"
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = http
-        .put(format!("{base}/api/v5/listeners/wss:default"))
+        .put(format!("{base}/api/v1/listeners/wss:default"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "ssl_options": {
@@ -2483,7 +2490,7 @@ key_file = "{}"
     assert_eq!(res.status(), reqwest::StatusCode::OK);
 
     let res = http
-        .post(format!("{base}/api/v5/listeners/wss:default/restart"))
+        .post(format!("{base}/api/v1/listeners/wss:default/restart"))
         .bearer_auth(API_KEY)
         .send()
         .await
@@ -2503,7 +2510,7 @@ key_file = "{}"
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
-/// DF-20: `POST /api/v5/listeners` and `POST /api/v5/listeners/{id}` refuse
+/// DF-20: `POST /api/v1/listeners` and `POST /api/v1/listeners/{id}` refuse
 /// creating dead non-kernel listener rows with `400 BAD_REQUEST`.
 #[tokio::test]
 async fn df20_post_listeners_refuses_dead_rows() {
@@ -2513,7 +2520,7 @@ async fn df20_post_listeners_refuses_dead_rows() {
     let port = ephemeral_port();
 
     let res = http
-        .post(format!("{base}/api/v5/listeners"))
+        .post(format!("{base}/api/v1/listeners"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "name": "deadrow",
@@ -2528,7 +2535,7 @@ async fn df20_post_listeners_refuses_dead_rows() {
     assert_eq!(body["code"], serde_json::json!("BAD_REQUEST"));
 
     let res = http
-        .post(format!("{base}/api/v5/listeners/tcp:deadrow"))
+        .post(format!("{base}/api/v1/listeners/tcp:deadrow"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "id": "tcp:deadrow",
@@ -2543,7 +2550,7 @@ async fn df20_post_listeners_refuses_dead_rows() {
     let body: serde_json::Value = res.json().await.expect("json");
     assert_eq!(body["code"], serde_json::json!("BAD_REQUEST"));
 
-    let (status, _) = api_get(kernel.api_port, "/api/v5/listeners/tcp:deadrow").await;
+    let (status, _) = api_get(kernel.api_port, "/api/v1/listeners/tcp:deadrow").await;
     assert_eq!(status, 404);
 
     kernel.finish().await;

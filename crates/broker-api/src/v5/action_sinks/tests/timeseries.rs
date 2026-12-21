@@ -753,7 +753,7 @@ async fn cx03_operator_http_api_doris_and_greptimedb_tls_and_ports() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .put_auth(
-            "/api/v5/rule_engine",
+            "/api/v1/rule_engine",
             serde_json::json!({"ssrf": {"enable": false}}),
             &token,
         )
@@ -763,7 +763,7 @@ async fn cx03_operator_http_api_doris_and_greptimedb_tls_and_ports() {
     // Doris: conflicting http:// + ssl.enable: true -> HTTP 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "doris",
                 "name": "cx03-doris-conflict",
@@ -780,7 +780,7 @@ async fn cx03_operator_http_api_doris_and_greptimedb_tls_and_ports() {
     // Doris: custom ssl.cacertfile -> HTTP 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "doris",
                 "name": "cx03-doris-cacert",
@@ -797,7 +797,7 @@ async fn cx03_operator_http_api_doris_and_greptimedb_tls_and_ports() {
     // Doris: valid https://doris.corp:8030 and bare host + ssl.enable: true -> HTTP 201.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "doris",
                 "name": "cx03-doris-https",
@@ -812,7 +812,7 @@ async fn cx03_operator_http_api_doris_and_greptimedb_tls_and_ports() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "doris",
                 "name": "cx03-doris-tls-443",
@@ -832,7 +832,7 @@ async fn cx03_operator_http_api_doris_and_greptimedb_tls_and_ports() {
     // GreptimeDB: conflicting http:// + ssl.enable: true -> HTTP 400.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "greptimedb",
                 "name": "cx03-gt-conflict",
@@ -853,7 +853,7 @@ async fn cx03_operator_http_api_doris_and_greptimedb_tls_and_ports() {
     // with resolved endpoint URL in response and stored connector state.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "greptimedb",
                 "name": "cx03-gt-default",
@@ -871,7 +871,7 @@ async fn cx03_operator_http_api_doris_and_greptimedb_tls_and_ports() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "greptimedb",
                 "name": "cx03-gt-bare",
@@ -889,7 +889,7 @@ async fn cx03_operator_http_api_doris_and_greptimedb_tls_and_ports() {
     );
 
     let (status, stored) = server
-        .get_auth("/api/v5/connectors/cx03-gt-bare", &token)
+        .get_auth("/api/v1/connectors/cx03-gt-bare", &token)
         .await;
     assert_eq!(status, 200, "GET stored GreptimeDB connector: {stored}");
     assert_eq!(
@@ -899,7 +899,7 @@ async fn cx03_operator_http_api_doris_and_greptimedb_tls_and_ports() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "type": "greptimedb",
                 "name": "cx03-gt-tls",

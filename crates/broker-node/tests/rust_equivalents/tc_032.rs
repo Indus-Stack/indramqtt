@@ -357,7 +357,7 @@ async fn tc_032_client_detail_connected_at_and_disconnected_at() {
     let mut sock = dial(kernel.mqtt_port).await;
     connect_client(&mut sock, client_id).await;
 
-    let (status, body) = api_get(kernel.api_port, &format!("/api/v5/clients/{client_id}")).await;
+    let (status, body) = api_get(kernel.api_port, &format!("/api/v1/clients/{client_id}")).await;
     assert_eq!(status, 200, "client show succeeds: {body}");
     let value: serde_json::Value =
         serde_json::from_str(&body).expect("client show body parses as JSON");
@@ -390,7 +390,7 @@ async fn tc_032_client_detail_shows_peer_ip() {
     let mut sock = dial(kernel.mqtt_port).await;
     connect_client(&mut sock, client_id).await;
 
-    let (status, body) = api_get(kernel.api_port, &format!("/api/v5/clients/{client_id}")).await;
+    let (status, body) = api_get(kernel.api_port, &format!("/api/v1/clients/{client_id}")).await;
     assert_eq!(status, 200, "client show succeeds: {body}");
     let value: serde_json::Value =
         serde_json::from_str(&body).expect("client show body parses as JSON");
@@ -449,7 +449,7 @@ async fn tc_032_inflight_cnt_tracks_qos1() {
 
     // Wait briefly for inflight bookkeeping, then check the API.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let (status, body) = api_get(kernel.api_port, &format!("/api/v5/clients/{client_id}")).await;
+    let (status, body) = api_get(kernel.api_port, &format!("/api/v1/clients/{client_id}")).await;
     assert_eq!(status, 200, "client show succeeds: {body}");
     let value: serde_json::Value =
         serde_json::from_str(&body).expect("client show body parses as JSON");
@@ -461,7 +461,7 @@ async fn tc_032_inflight_cnt_tracks_qos1() {
     // Send PUBACK to release the inflight entry.
     send(&mut sock, &puback(packet_id)).await;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let (status, body) = api_get(kernel.api_port, &format!("/api/v5/clients/{client_id}")).await;
+    let (status, body) = api_get(kernel.api_port, &format!("/api/v1/clients/{client_id}")).await;
     assert_eq!(status, 200, "client show succeeds after puback: {body}");
     let value: serde_json::Value =
         serde_json::from_str(&body).expect("client show body parses as JSON");

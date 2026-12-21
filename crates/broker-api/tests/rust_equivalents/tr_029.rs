@@ -48,7 +48,7 @@ fn http_client() -> reqwest::Client {
         .expect("build reqwest client")
 }
 
-/// Create one ban entry through `POST /api/v5/banned`.
+/// Create one ban entry through `POST /api/v1/banned`.
 async fn create_ban(
     client: &reqwest::Client,
     base_url: &str,
@@ -57,7 +57,7 @@ async fn create_ban(
     who: &str,
 ) {
     let res = client
-        .post(format!("{base_url}/api/v5/banned"))
+        .post(format!("{base_url}/api/v1/banned"))
         .bearer_auth(token)
         .json(&json!({
             "as": as_type,
@@ -70,7 +70,7 @@ async fn create_ban(
     assert_eq!(res.status(), StatusCode::OK, "create ban {as_type}:{who}");
 }
 
-/// Query `GET /api/v5/banned` and return the sorted `who` values and `meta.count`.
+/// Query `GET /api/v1/banned` and return the sorted `who` values and `meta.count`.
 async fn list_ban_whos(
     client: &reqwest::Client,
     base_url: &str,
@@ -78,9 +78,9 @@ async fn list_ban_whos(
     query: &str,
 ) -> (Vec<String>, u64) {
     let url = if query.is_empty() {
-        format!("{base_url}/api/v5/banned")
+        format!("{base_url}/api/v1/banned")
     } else {
-        format!("{base_url}/api/v5/banned?{query}")
+        format!("{base_url}/api/v1/banned?{query}")
     };
     let res = client
         .get(url)
@@ -101,7 +101,7 @@ async fn list_ban_whos(
     (whos, count)
 }
 
-/// Prove that `GET /api/v5/banned` filters entries, paginates results, and rejects multiple filters.
+/// Prove that `GET /api/v1/banned` filters entries, paginates results, and rejects multiple filters.
 #[tokio::test]
 async fn tr_029_banned_list_with_filters() {
     let (base_url, state) = start_server().await;
@@ -215,7 +215,7 @@ async fn tr_029_banned_list_with_filters() {
     );
 
     let conflict_res = client
-        .get(format!("{base_url}/api/v5/banned?clientid=c1&username=u1"))
+        .get(format!("{base_url}/api/v1/banned?clientid=c1&username=u1"))
         .bearer_auth(&token)
         .send()
         .await

@@ -8,7 +8,7 @@ async fn removed_connector_operation_routes_return_404() {
     let (status, body) = server
         .send(
             "PUT",
-            "/api/v5/connectors/x/enable/true",
+            "/api/v1/connectors/x/enable/true",
             None,
             Some(&token),
         )
@@ -21,7 +21,7 @@ async fn removed_connector_operation_routes_return_404() {
     );
 
     let (status, body) = server
-        .send("POST", "/api/v5/connectors/x/start", None, Some(&token))
+        .send("POST", "/api/v1/connectors/x/start", None, Some(&token))
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
@@ -33,7 +33,7 @@ async fn removed_connector_operation_routes_return_404() {
     let (status, _) = server
         .send(
             "GET",
-            "/api/v5/connectors/x/enable/true",
+            "/api/v1/connectors/x/enable/true",
             None,
             Some(&token),
         )
@@ -43,7 +43,7 @@ async fn removed_connector_operation_routes_return_404() {
     let (status, body) = server
         .send(
             "POST",
-            "/api/v5/connectors/x/enable/true/extra",
+            "/api/v1/connectors/x/enable/true/extra",
             None,
             Some(&token),
         )
@@ -110,7 +110,7 @@ async fn connector_enable_flag_round_trip_and_dispatch_skip() {
     let (status, body) = server
         .send(
             "PUT",
-            "/api/v5/connectors/no-such-connector/enable/false",
+            "/api/v1/connectors/no-such-connector/enable/false",
             None,
             Some(&token),
         )
@@ -120,7 +120,7 @@ async fn connector_enable_flag_round_trip_and_dispatch_skip() {
     // Create one connector via the W3-17 route (defaults to enabled).
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "w3-19-conn", "type": "webhook", "url": "http://1.2.3.4:9"}),
             &token,
         )
@@ -133,7 +133,7 @@ async fn connector_enable_flag_round_trip_and_dispatch_skip() {
         let (status, body) = server
             .send(
                 "PUT",
-                &format!("/api/v5/connectors/w3-19-conn/enable/{bad}"),
+                &format!("/api/v1/connectors/w3-19-conn/enable/{bad}"),
                 None,
                 Some(&token),
             )
@@ -145,14 +145,14 @@ async fn connector_enable_flag_round_trip_and_dispatch_skip() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/connectors/w3-19-conn/enable/false",
+            "/api/v1/connectors/w3-19-conn/enable/false",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w3-19-conn", &token)
+        .get_auth("/api/v1/connectors/w3-19-conn", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(false));
@@ -160,14 +160,14 @@ async fn connector_enable_flag_round_trip_and_dispatch_skip() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/connectors/w3-19-conn/enable/true",
+            "/api/v1/connectors/w3-19-conn/enable/true",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w3-19-conn", &token)
+        .get_auth("/api/v1/connectors/w3-19-conn", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
@@ -181,7 +181,7 @@ async fn connector_enable_flag_round_trip_and_dispatch_skip() {
     // `sink.send` directly.
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w3-19-conn", "type": "console", "server": "1.2.3.4:1883"}),
             &token,
         )
@@ -196,7 +196,7 @@ async fn connector_enable_flag_round_trip_and_dispatch_skip() {
     );
     let (status, rule_body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "w3-19-rule",
                 "sql": "SELECT * FROM \"w3/19/enable\"",
@@ -229,7 +229,7 @@ async fn connector_enable_flag_round_trip_and_dispatch_skip() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/connectors/w3-19-conn/enable/false",
+            "/api/v1/connectors/w3-19-conn/enable/false",
             None,
             Some(&token),
         )
@@ -254,7 +254,7 @@ async fn connector_enable_flag_round_trip_and_dispatch_skip() {
     let (status, _) = server
         .send(
             "PUT",
-            "/api/v5/connectors/w3-19-conn/enable/true",
+            "/api/v1/connectors/w3-19-conn/enable/true",
             None,
             Some(&token),
         )
@@ -278,15 +278,15 @@ async fn connector_enable_flag_round_trip_and_dispatch_skip() {
     // Cleanup: rule, then action, then connector (the rule holds the
     // reference the connector delete guard checks).
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/w3-19-conn", &token)
+        .delete_auth("/api/v1/actions/w3-19-conn", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/w3-19-conn", &token)
+        .delete_auth("/api/v1/connectors/w3-19-conn", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -303,27 +303,27 @@ async fn connector_store_is_per_state_not_process_global() {
     let token_b = server_b.login_as_admin().await;
     let (status, _) = server_a
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "ap-10-isolated", "type": "webhook", "url": "http://1.2.3.4:9"}),
             &token_a,
         )
         .await;
     assert_eq!(status, 201);
     let (status, body) = server_a
-        .get_auth("/api/v5/connectors/ap-10-isolated", &token_a)
+        .get_auth("/api/v1/connectors/ap-10-isolated", &token_a)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["id"], json!("ap-10-isolated"));
     let (status, body) = server_b
-        .get_auth("/api/v5/connectors/ap-10-isolated", &token_b)
+        .get_auth("/api/v1/connectors/ap-10-isolated", &token_b)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
-    let (status, body) = server_b.get_auth("/api/v5/connectors", &token_b).await;
+    let (status, body) = server_b.get_auth("/api/v1/connectors", &token_b).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
     let (status, _) = server_a
-        .delete_auth("/api/v5/connectors/ap-10-isolated", &token_a)
+        .delete_auth("/api/v1/connectors/ap-10-isolated", &token_a)
         .await;
     assert_eq!(status, 204);
 }
@@ -394,7 +394,7 @@ async fn connector_operation_start_stop_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            "/api/v5/connectors/no-such-connector/start",
+            "/api/v1/connectors/no-such-connector/start",
             None,
             Some(&token),
         )
@@ -406,7 +406,7 @@ async fn connector_operation_start_stop_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            "/api/v5/connectors/no-such-connector/frobnicate",
+            "/api/v1/connectors/no-such-connector/frobnicate",
             None,
             Some(&token),
         )
@@ -416,7 +416,7 @@ async fn connector_operation_start_stop_round_trip() {
     // Create one connector via the W3-17 route (defaults to enabled).
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "w3-20-conn", "type": "webhook", "url": "http://127.0.0.1:9"}),
             &token,
         )
@@ -427,7 +427,7 @@ async fn connector_operation_start_stop_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            "/api/v5/connectors/w3-20-conn/frobnicate",
+            "/api/v1/connectors/w3-20-conn/frobnicate",
             None,
             Some(&token),
         )
@@ -435,7 +435,7 @@ async fn connector_operation_start_stop_round_trip() {
     assert_eq!(status, 400, "unknown operation must be rejected");
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w3-20-conn", &token)
+        .get_auth("/api/v1/connectors/w3-20-conn", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
@@ -443,14 +443,14 @@ async fn connector_operation_start_stop_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/connectors/w3-20-conn/stop",
+            "/api/v1/connectors/w3-20-conn/stop",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w3-20-conn", &token)
+        .get_auth("/api/v1/connectors/w3-20-conn", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(false));
@@ -458,14 +458,14 @@ async fn connector_operation_start_stop_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/connectors/w3-20-conn/start",
+            "/api/v1/connectors/w3-20-conn/start",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w3-20-conn", &token)
+        .get_auth("/api/v1/connectors/w3-20-conn", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
@@ -479,7 +479,7 @@ async fn connector_operation_start_stop_round_trip() {
     // never `sink.send` directly.
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w3-20-conn", "type": "console", "server": "127.0.0.1:1883"}),
             &token,
         )
@@ -494,7 +494,7 @@ async fn connector_operation_start_stop_round_trip() {
     );
     let (status, rule_body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "w3-20-rule",
                 "sql": "SELECT * FROM \"w3/20/operation\"",
@@ -527,7 +527,7 @@ async fn connector_operation_start_stop_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/connectors/w3-20-conn/stop",
+            "/api/v1/connectors/w3-20-conn/stop",
             None,
             Some(&token),
         )
@@ -551,7 +551,7 @@ async fn connector_operation_start_stop_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/connectors/w3-20-conn/start",
+            "/api/v1/connectors/w3-20-conn/start",
             None,
             Some(&token),
         )
@@ -574,15 +574,15 @@ async fn connector_operation_start_stop_round_trip() {
     // Cleanup: rule, then action, then connector (the rule holds the
     // reference the connector delete guard checks).
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/w3-20-conn", &token)
+        .delete_auth("/api/v1/actions/w3-20-conn", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/w3-20-conn", &token)
+        .delete_auth("/api/v1/connectors/w3-20-conn", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -691,7 +691,7 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "sb15-restart", "type": "webhook",
                        "url": "http://1.2.3.4:9",
                        "description": "sb15 settings"}),
@@ -711,7 +711,7 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
     let (status, body) = server
         .send(
             "POST",
-            "/api/v5/connectors/sb15-restart/frobnicate",
+            "/api/v1/connectors/sb15-restart/frobnicate",
             None,
             Some(&token),
         )
@@ -721,7 +721,7 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
     let (status, body) = server
         .send(
             "POST",
-            "/api/v5/connectors/no-such-sb15/restart",
+            "/api/v1/connectors/no-such-sb15/restart",
             None,
             Some(&token),
         )
@@ -732,14 +732,14 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/connectors/sb15-restart/stop",
+            "/api/v1/connectors/sb15-restart/stop",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/connectors/sb15-restart", &token)
+        .get_auth("/api/v1/connectors/sb15-restart", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(false));
@@ -747,14 +747,14 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/connectors/sb15-restart/restart",
+            "/api/v1/connectors/sb15-restart/restart",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/connectors/sb15-restart", &token)
+        .get_auth("/api/v1/connectors/sb15-restart", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
@@ -771,14 +771,14 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/connectors/sb15-restart/restart",
+            "/api/v1/connectors/sb15-restart/restart",
             None,
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth("/api/v5/connectors/sb15-restart", &token)
+        .get_auth("/api/v1/connectors/sb15-restart", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
@@ -790,7 +790,7 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
     assert_ne!(connector_id, action_id);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "sb15-restart-act", "type": "console", "server": "1.2.3.4:1883",
                        "connector": "sb15-restart"}),
             &token,
@@ -806,7 +806,7 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
     );
     let (status, rule_body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "sb15-restart-rule",
                 "sql": "SELECT * FROM \"sb15/restart\"",
@@ -834,7 +834,7 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/connectors/sb15-restart/stop",
+            "/api/v1/connectors/sb15-restart/stop",
             None,
             Some(&token),
         )
@@ -857,7 +857,7 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
     let (status, _) = server
         .send(
             "POST",
-            "/api/v5/connectors/sb15-restart/restart",
+            "/api/v1/connectors/sb15-restart/restart",
             None,
             Some(&token),
         )
@@ -878,15 +878,15 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
         "restarted connector must fire again"
     );
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/sb15-restart-act", &token)
+        .delete_auth("/api/v1/actions/sb15-restart-act", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/sb15-restart", &token)
+        .delete_auth("/api/v1/connectors/sb15-restart", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -903,7 +903,7 @@ async fn sb15_connector_health_reports_sink_state_per_action() {
     allow_loopback_ssrf(&server, &token).await;
     let (status, created) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "sb15-lonely", "type": "webhook",
                        "url": "http://127.0.0.1:9"}),
             &token,
@@ -912,7 +912,7 @@ async fn sb15_connector_health_reports_sink_state_per_action() {
     assert_eq!(status, 201);
     assert_eq!(created["status"], json!("disconnected"));
     let (status, body) = server
-        .get_auth("/api/v5/connectors/sb15-lonely", &token)
+        .get_auth("/api/v1/connectors/sb15-lonely", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["status"], json!("disconnected"));
@@ -924,7 +924,7 @@ async fn sb15_connector_health_reports_sink_state_per_action() {
     );
     assert_eq!(body["node_status"][0]["status"], json!("disconnected"));
     assert_eq!(body["enable"], json!(true));
-    let (status, list) = server.get_auth("/api/v5/connectors", &token).await;
+    let (status, list) = server.get_auth("/api/v1/connectors", &token).await;
     assert_eq!(status, 200);
     assert!(
         list.as_array()
@@ -934,7 +934,7 @@ async fn sb15_connector_health_reports_sink_state_per_action() {
     // Two actions on one connector report their own health.
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "sb15-act-up", "type": "console", "server": "127.0.0.1:1883",
                        "connector": "sb15-lonely"}),
             &token,
@@ -943,7 +943,7 @@ async fn sb15_connector_health_reports_sink_state_per_action() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "sb15-act-down", "type": "http",
                        "connector": "sb15-lonely",
                        "parameters": {"path": "/ingest/${topic}", "method": "post"}}),
@@ -951,11 +951,11 @@ async fn sb15_connector_health_reports_sink_state_per_action() {
         )
         .await;
     assert_eq!(status, 201);
-    let (status, up) = server.get_auth("/api/v5/actions/sb15-act-up", &token).await;
+    let (status, up) = server.get_auth("/api/v1/actions/sb15-act-up", &token).await;
     assert_eq!(status, 200);
     assert_eq!(up["status"], json!("connected"));
     let (status, down) = server
-        .get_auth("/api/v5/actions/sb15-act-down", &token)
+        .get_auth("/api/v1/actions/sb15-act-down", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(down["status"], json!("disconnected"));
@@ -968,28 +968,28 @@ async fn sb15_connector_health_reports_sink_state_per_action() {
     // A failed update keeps the old settings in place.
     let (status, _) = server
         .put_auth(
-            "/api/v5/connectors/sb15-lonely",
+            "/api/v1/connectors/sb15-lonely",
             json!({"name": "sb15-lonely", "type": "webhook"}),
             &token,
         )
         .await;
     assert_eq!(status, 400);
     let (status, body) = server
-        .get_auth("/api/v5/connectors/sb15-lonely", &token)
+        .get_auth("/api/v1/connectors/sb15-lonely", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["url"], json!("http://127.0.0.1:9"));
     assert_eq!(body["enable"], json!(true));
     let (status, _) = server
-        .delete_auth("/api/v5/actions/sb15-act-up", &token)
+        .delete_auth("/api/v1/actions/sb15-act-up", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/sb15-act-down", &token)
+        .delete_auth("/api/v1/actions/sb15-act-down", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/sb15-lonely", &token)
+        .delete_auth("/api/v1/connectors/sb15-lonely", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1062,7 +1062,7 @@ async fn node_connector_operation_round_trip() {
     // even when the id and operation are also unknown (node scope is
     // checked first, fail closed).
     for unknown in ["no-such-node-xyz", ""] {
-        let path = format!("/api/v5/nodes/{unknown}/connectors/no-such-connector/start");
+        let path = format!("/api/v1/nodes/{unknown}/connectors/no-such-connector/start");
         let (status, body) = server.send("POST", &path, None, Some(&token)).await;
         assert_eq!(status, 404, "unknown node {unknown:?} must be 404");
         assert_eq!(body["code"], serde_json::json!("NOT_FOUND"));
@@ -1076,7 +1076,7 @@ async fn node_connector_operation_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{local}/connectors/no-such-connector/start"),
+            &format!("/api/v1/nodes/{local}/connectors/no-such-connector/start"),
             None,
             Some(&token),
         )
@@ -1087,7 +1087,7 @@ async fn node_connector_operation_round_trip() {
     // Create one connector via the W3-17 route (defaults to enabled).
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"name": "w3-22-conn", "type": "webhook", "url": "http://127.0.0.1:9"}),
             &token,
         )
@@ -1098,7 +1098,7 @@ async fn node_connector_operation_round_trip() {
     let (status, body) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{local}/connectors/w3-22-conn/frobnicate"),
+            &format!("/api/v1/nodes/{local}/connectors/w3-22-conn/frobnicate"),
             None,
             Some(&token),
         )
@@ -1107,7 +1107,7 @@ async fn node_connector_operation_round_trip() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     assert!(!body.to_string().is_empty());
     let (status, body) = server
-        .get_auth("/api/v5/connectors/w3-22-conn", &token)
+        .get_auth("/api/v1/connectors/w3-22-conn", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(true));
@@ -1117,7 +1117,7 @@ async fn node_connector_operation_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{local}/connectors/w3-22-conn/stop"),
+            &format!("/api/v1/nodes/{local}/connectors/w3-22-conn/stop"),
             None,
             Some(&token),
         )
@@ -1126,7 +1126,7 @@ async fn node_connector_operation_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{legacy}/connectors/w3-22-conn/start"),
+            &format!("/api/v1/nodes/{legacy}/connectors/w3-22-conn/start"),
             None,
             Some(&token),
         )
@@ -1142,7 +1142,7 @@ async fn node_connector_operation_round_trip() {
     // never `sink.send` directly.
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w3-22-conn", "type": "console", "server": "127.0.0.1:1883"}),
             &token,
         )
@@ -1157,7 +1157,7 @@ async fn node_connector_operation_round_trip() {
     );
     let (status, rule_body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "w3-22-rule",
                 "sql": "SELECT * FROM \"w3/22/operation\"",
@@ -1190,7 +1190,7 @@ async fn node_connector_operation_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{local}/connectors/w3-22-conn/stop"),
+            &format!("/api/v1/nodes/{local}/connectors/w3-22-conn/stop"),
             None,
             Some(&token),
         )
@@ -1214,7 +1214,7 @@ async fn node_connector_operation_round_trip() {
     let (status, _) = server
         .send(
             "POST",
-            &format!("/api/v5/nodes/{local}/connectors/w3-22-conn/start"),
+            &format!("/api/v1/nodes/{local}/connectors/w3-22-conn/start"),
             None,
             Some(&token),
         )
@@ -1237,15 +1237,15 @@ async fn node_connector_operation_round_trip() {
     // Cleanup: rule, then action, then connector (the rule holds the
     // reference the connector delete guard checks).
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/w3-22-conn", &token)
+        .delete_auth("/api/v1/actions/w3-22-conn", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/w3-22-conn", &token)
+        .delete_auth("/api/v1/connectors/w3-22-conn", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1265,12 +1265,12 @@ async fn connector_update_drains_waiting_rows_with_no_loss() {
         "url": format!("http://{address}"),
     });
     let (status, body) = server
-        .post_auth("/api/v5/connectors", connector.clone(), &token)
+        .post_auth("/api/v1/connectors", connector.clone(), &token)
         .await;
     assert_eq!(status, 201, "connector create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "sb25-connector-action",
                 "type": "webhook",
@@ -1289,7 +1289,7 @@ async fn connector_update_drains_waiting_rows_with_no_loss() {
     assert_eq!(status, 201, "action create: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "sb25-connector-rule",
                 "sql": "SELECT * FROM \"sb25/in/connector\"",
@@ -1310,11 +1310,11 @@ async fn connector_update_drains_waiting_rows_with_no_loss() {
         )
         .await;
     let (status, body) = server
-        .put_auth("/api/v5/connectors/sb25-connector-hook", connector, &token)
+        .put_auth("/api/v1/connectors/sb25-connector-hook", connector, &token)
         .await;
     assert_eq!(status, 200, "connector update: {body}");
     let (status, body) = server
-        .get_auth("/api/v5/actions/sb25-connector-action/metrics", &token)
+        .get_auth("/api/v1/actions/sb25-connector-action/metrics", &token)
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["metrics"]["success"], json!(1), "{body}");
@@ -1331,15 +1331,15 @@ async fn connector_update_drains_waiting_rows_with_no_loss() {
         "the waiting row reached the target"
     );
     let (status, _) = server
-        .delete_auth("/api/v5/rules/sb25-connector-rule", &token)
+        .delete_auth("/api/v1/rules/sb25-connector-rule", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/sb25-connector-action", &token)
+        .delete_auth("/api/v1/actions/sb25-connector-action", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/connectors/sb25-connector-hook", &token)
+        .delete_auth("/api/v1/connectors/sb25-connector-hook", &token)
         .await;
     assert_eq!(status, 204);
     receiver.abort();

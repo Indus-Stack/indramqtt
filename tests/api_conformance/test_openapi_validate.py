@@ -268,7 +268,7 @@ class DecideCasesTest(unittest.TestCase):
                   {"operation": "GET /items", "query": {"page": 2}}]}
 
         class StubRunner:
-            base = "http://127.0.0.1:1/api/v5"
+            base = "http://127.0.0.1:1/api/v1"
             headers = {}
 
             def _resolve_value(self, value):
@@ -337,7 +337,7 @@ class CheckOneTest(unittest.TestCase):
         case = {"operation": "GET /items"}
 
         class StubRunner:
-            base = "http://127.0.0.1:1/api/v5"
+            base = "http://127.0.0.1:1/api/v1"
             headers = {}
 
             def _resolve_value(self, value):
@@ -367,7 +367,7 @@ class CheckOneTest(unittest.TestCase):
         seen = []
 
         class StubRunner:
-            base = "http://127.0.0.1:1/api/v5"
+            base = "http://127.0.0.1:1/api/v1"
             headers = {}
 
             def _resolve_value(self, value):
@@ -398,7 +398,7 @@ class CheckOneTest(unittest.TestCase):
                 "path_params": {"clientid": "c1"}}
 
         class StubRunner:
-            base = "http://127.0.0.1:1/api/v5"
+            base = "http://127.0.0.1:1/api/v1"
             headers = {}
 
             def _resolve_value(self, value):

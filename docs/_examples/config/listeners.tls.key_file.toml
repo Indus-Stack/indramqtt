@@ -5,7 +5,7 @@ kind = "setting"
 expect = "tls-key-ok"
 expected = "The TLS handshake succeeds with the configured key, and the row shows the listener running."
 source = "`crates/broker-node/src/native.rs` loads the private key from the setting, and a wrong key fails the handshake."
-action = "Connect one TLS client with a username and a password, then read `GET /api/v5/listeners/ssl:default`."
+action = "Connect one TLS client with a username and a password, then read `GET /api/v1/listeners/ssl:default`."
 config = '''
 [listeners.tls]
 enabled = true
@@ -40,7 +40,7 @@ tls.sendall(connect_bytes("tls-key-1", "docs-tls", "docs-pw-0001"))
 head, ack = packet(tls)
 assert head == 0x20 and ack == b"\x00\x00", (head, ack.hex())
 tls.close()
-status, row = http("GET", "/api/v5/listeners/ssl:default")
+status, row = http("GET", "/api/v1/listeners/ssl:default")
 assert status == 200, (status, row)
 assert row["running"] is True, row
 print("tls-key-ok")

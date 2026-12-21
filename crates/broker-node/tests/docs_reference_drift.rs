@@ -441,7 +441,7 @@ fn metrics_page_matches_live_endpoint() {
     // The metrics endpoint serves the live names. Each served name owns
     // one page row, and each page row names a served name.
     let broker = start_drift_broker();
-    let (status, body) = drift_get(broker.api, "/api/v1/metrics", Some(DRIFT_API_KEY));
+    let (status, body) = drift_get(broker.api, "/api/v1/prometheus/node", Some(DRIFT_API_KEY));
     assert_eq!(status, 200, "metrics endpoint answers");
     let mut served = Vec::new();
     for line in body.lines() {

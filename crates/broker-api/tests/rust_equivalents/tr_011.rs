@@ -30,7 +30,7 @@ async fn start_server() -> (String, ApiState) {
 /// Log in with the default administrator, clear the password flag, and return a bearer token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -40,7 +40,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -49,7 +49,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -74,7 +74,7 @@ async fn tr_011_authorize_publisher() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "pub-auth-key",
@@ -89,7 +89,7 @@ async fn tr_011_authorize_publisher() {
     let secret = key_data["api_secret"].as_str().expect("secret");
 
     let ban_get = client
-        .get(format!("{base_url}/api/v5/banned"))
+        .get(format!("{base_url}/api/v1/banned"))
         .basic_auth(key_id, Some(secret))
         .send()
         .await
@@ -97,7 +97,7 @@ async fn tr_011_authorize_publisher() {
     assert_eq!(ban_get.status(), StatusCode::FORBIDDEN);
 
     let ban_del = client
-        .delete(format!("{base_url}/api/v5/banned/clientid/any-client"))
+        .delete(format!("{base_url}/api/v1/banned/clientid/any-client"))
         .basic_auth(key_id, Some(secret))
         .send()
         .await
@@ -105,7 +105,7 @@ async fn tr_011_authorize_publisher() {
     assert_eq!(ban_del.status(), StatusCode::FORBIDDEN);
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .basic_auth(key_id, Some(secret))
         .json(&json!({
             "topic": "t/tr011_publisher",
@@ -129,7 +129,7 @@ async fn tr_011_authorize_viewer() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "view-auth-key",
@@ -144,7 +144,7 @@ async fn tr_011_authorize_viewer() {
     let secret = key_data["api_secret"].as_str().expect("secret");
 
     let ban_get = client
-        .get(format!("{base_url}/api/v5/banned"))
+        .get(format!("{base_url}/api/v1/banned"))
         .basic_auth(key_id, Some(secret))
         .send()
         .await
@@ -152,7 +152,7 @@ async fn tr_011_authorize_viewer() {
     assert_eq!(ban_get.status(), StatusCode::OK);
 
     let ban_del = client
-        .delete(format!("{base_url}/api/v5/banned/clientid/any-client"))
+        .delete(format!("{base_url}/api/v1/banned/clientid/any-client"))
         .basic_auth(key_id, Some(secret))
         .send()
         .await
@@ -172,7 +172,7 @@ async fn tr_011_create_api_key_metadata() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "metadata-test-key",
@@ -193,7 +193,7 @@ async fn tr_011_create_api_key_metadata() {
     assert_eq!(body["role"], "viewer");
 
     let get_res = client
-        .get(format!("{base_url}/api/v5/api_key/metadata-test-key"))
+        .get(format!("{base_url}/api/v1/api_key/metadata-test-key"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -217,7 +217,7 @@ async fn tr_011_publisher_only_publish_scope() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "pub-only-publish",
@@ -244,7 +244,7 @@ async fn tr_011_publisher_rejects_login_only_scope() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "pub-login-only-reject",
@@ -269,7 +269,7 @@ async fn tr_011_publisher_role_change_compatible_persisted_scopes() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "pub-compat-key",
@@ -282,7 +282,7 @@ async fn tr_011_publisher_role_change_compatible_persisted_scopes() {
     assert_eq!(create_res.status(), StatusCode::OK);
 
     let put_res = client
-        .put(format!("{base_url}/api/v5/api_key/pub-compat-key"))
+        .put(format!("{base_url}/api/v1/api_key/pub-compat-key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "role": "publisher"
@@ -308,7 +308,7 @@ async fn tr_011_publisher_with_empty_scopes() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "pub-empty-scopes",
@@ -335,7 +335,7 @@ async fn tr_011_publisher_with_undefined_scopes() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "pub-undefined-scopes",
@@ -361,7 +361,7 @@ async fn tr_011_scopes_create_unset_sentinel() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "scopes-create-unset",
@@ -373,7 +373,7 @@ async fn tr_011_scopes_create_unset_sentinel() {
     assert_eq!(res.status(), StatusCode::OK);
 
     let get_res = client
-        .get(format!("{base_url}/api/v5/api_key/scopes-create-unset"))
+        .get(format!("{base_url}/api/v1/api_key/scopes-create-unset"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -395,7 +395,7 @@ async fn tr_011_scopes_update_explicit_list() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "scopes-explicit-key"
@@ -406,7 +406,7 @@ async fn tr_011_scopes_update_explicit_list() {
     assert_eq!(create_res.status(), StatusCode::OK);
 
     let put_res = client
-        .put(format!("{base_url}/api/v5/api_key/scopes-explicit-key"))
+        .put(format!("{base_url}/api/v1/api_key/scopes-explicit-key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "scopes": ["connections", "monitoring"]
@@ -417,7 +417,7 @@ async fn tr_011_scopes_update_explicit_list() {
     assert_eq!(put_res.status(), StatusCode::OK);
 
     let get_res = client
-        .get(format!("{base_url}/api/v5/api_key/scopes-explicit-key"))
+        .get(format!("{base_url}/api/v1/api_key/scopes-explicit-key"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -439,7 +439,7 @@ async fn tr_011_scopes_update_unchanged_roundtrip() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "scopes-roundtrip-key"
@@ -450,7 +450,7 @@ async fn tr_011_scopes_update_unchanged_roundtrip() {
     assert_eq!(create_res.status(), StatusCode::OK);
 
     let catalogue_res = client
-        .get(format!("{base_url}/api/v5/api_key_scopes"))
+        .get(format!("{base_url}/api/v1/api_key_scopes"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -466,7 +466,7 @@ async fn tr_011_scopes_update_unchanged_roundtrip() {
 
     // 1. Update with the full default list: stored as unset.
     let put1 = client
-        .put(format!("{base_url}/api/v5/api_key/scopes-roundtrip-key"))
+        .put(format!("{base_url}/api/v1/api_key/scopes-roundtrip-key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "scopes": default_scopes
@@ -480,7 +480,7 @@ async fn tr_011_scopes_update_unchanged_roundtrip() {
 
     // 2. Round-trip once more with the unset sentinel.
     let put2 = client
-        .put(format!("{base_url}/api/v5/api_key/scopes-roundtrip-key"))
+        .put(format!("{base_url}/api/v1/api_key/scopes-roundtrip-key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "scopes": "unset"
@@ -496,7 +496,7 @@ async fn tr_011_scopes_update_unchanged_roundtrip() {
     let mut reversed = default_scopes.clone();
     reversed.reverse();
     let put3 = client
-        .put(format!("{base_url}/api/v5/api_key/scopes-roundtrip-key"))
+        .put(format!("{base_url}/api/v1/api_key/scopes-roundtrip-key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "scopes": reversed
@@ -510,7 +510,7 @@ async fn tr_011_scopes_update_unchanged_roundtrip() {
 
     // 4. From unset state, an explicit non-default list takes effect.
     let put4 = client
-        .put(format!("{base_url}/api/v5/api_key/scopes-roundtrip-key"))
+        .put(format!("{base_url}/api/v1/api_key/scopes-roundtrip-key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "scopes": ["connections", "monitoring"]
@@ -535,7 +535,7 @@ async fn tr_011_update_key_metadata_and_role() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "update-meta-key",
@@ -547,7 +547,7 @@ async fn tr_011_update_key_metadata_and_role() {
     assert_eq!(create_res.status(), StatusCode::OK);
 
     let put_res = client
-        .put(format!("{base_url}/api/v5/api_key/update-meta-key"))
+        .put(format!("{base_url}/api/v1/api_key/update-meta-key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "desc": "NoteVersion1",
@@ -564,7 +564,7 @@ async fn tr_011_update_key_metadata_and_role() {
     assert_eq!(put_body["enable"], json!(false));
 
     let get_res = client
-        .get(format!("{base_url}/api/v5/api_key/update-meta-key"))
+        .get(format!("{base_url}/api/v1/api_key/update-meta-key"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -587,7 +587,7 @@ async fn tr_011_viewer_role_with_publish_scope_allowed() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let res = client
-        .post(format!("{base_url}/api/v5/api_key"))
+        .post(format!("{base_url}/api/v1/api_key"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "viewer-with-pub",

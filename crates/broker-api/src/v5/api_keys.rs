@@ -681,12 +681,12 @@ pub enum PathAccess {
     Closed,
 }
 
-/// The first segments under `/api/v5` that belong to the public single
+/// The first segments under `/api/v1` that belong to the public single
 /// sign-on flow. A key cannot call them through the key table.
 const SSO_FLOW_SEGMENTS: [&str; 6] = ["login", "mfa", "running", "oidc", "saml", "token_exchange"];
 
 /// Gives the access rule of a request path. The rule comes from the
-/// first segment after `/api/v5` or `/api/v1`, and for the operations
+/// first segment after `/api/v1`, and for the operations
 /// with a special rule in the reference API from the whole path.
 ///
 /// The table must have an entry for each first segment that the router
@@ -700,24 +700,15 @@ pub fn access_for_path(path: &str) -> PathAccess {
     if trimmed == "/mcp" {
         return PathAccess::Scope("monitoring");
     }
-    let native = trimmed.starts_with("/api/v1/");
-    let group = crate::v5::audit::operation_type_for_path(trimmed);
-    if native {
-        return match group.as_str() {
-            "nodes" => PathAccess::Scope("cluster_operations"),
-            "clients" => PathAccess::Scope("connections"),
-            "metrics" => PathAccess::Scope("monitoring"),
-            "connectors" | "rules" => PathAccess::Scope("data_integration"),
-            "auth" => PathAccess::Scope("access_control"),
-            "config" => PathAccess::Scope("system"),
-            _ => PathAccess::Closed,
-        };
-    }
-    let without_prefix = trimmed.strip_prefix("/api/v5").unwrap_or(trimmed);
+    let without_prefix = trimmed
+        .strip_prefix("/api/v1")
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        .unwrap_or(trimmed);
     let segments: Vec<&str> = without_prefix
         .split('/')
         .filter(|segment| !segment.is_empty())
         .collect();
+    let group = segments.first().copied().unwrap_or("unknown");
     match segments.as_slice() {
         // The reference lists these operations for a bearer token only.
         ["api_key"] | ["api_key_scopes"] | ["users"] | ["user_scopes"] | ["logout"] => {
@@ -734,7 +725,7 @@ pub fn access_for_path(path: &str) -> PathAccess {
         ["api_key", ..] | ["users", ..] | ["sso", ..] => return PathAccess::Closed,
         _ => {}
     }
-    match group.as_str() {
+    match group {
         "status" | "error_codes" => PathAccess::Anonymous,
         "current_user" | "features" => PathAccess::AnyKey,
         "clients" | "clients_v2" | "subscriptions" | "topics" | "sessions_count" | "banned"
@@ -760,7 +751,7 @@ pub fn access_for_path(path: &str) -> PathAccess {
         | "schema_validations"
         | "schemas"
         | "message_transformations" => PathAccess::Scope("data_integration"),
-        "authentication" | "authorization" => PathAccess::Scope("access_control"),
+        "authentication" | "authorization" | "auth" => PathAccess::Scope("access_control"),
         "gateways" => PathAccess::Scope("gateways"),
         "metrics" | "monitor" | "monitor_current" | "stats" | "alarms" | "trace" | "tracing"
         | "slow_subscriptions" | "telemetry" | "opentelemetry" | "prometheus" => {
@@ -770,9 +761,11 @@ pub fn access_for_path(path: &str) -> PathAccess {
             PathAccess::Scope("cluster_operations")
         }
         "listeners" | "listeners_status" | "mqtt" | "data" | "configs" | "configs_reset"
-        | "certs" | "mt" => PathAccess::Scope("system"),
+        | "config" | "certs" | "mt" => PathAccess::Scope("system"),
         "audit" => PathAccess::Scope("audit"),
         "license" => PathAccess::Scope("license"),
+        "direct" => PathAccess::RoleOnly,
+        "licence" => PathAccess::Closed,
         _ => PathAccess::Closed,
     }
 }
@@ -2213,23 +2206,27 @@ mod api_key_store_tests {
     #[test]
     fn a_scope_opens_only_its_paths() {
         let audit = grant(KeyRole::Administrator, Some(vec!["audit"]));
-        assert!(key_may_call(&audit, "/api/v5/audit"));
-        assert!(!key_may_call(&audit, "/api/v5/clients"));
-        assert!(!key_may_call(&audit, "/api/v5/rules/r1"));
+        assert!(key_may_call(&audit, "/api/v1/audit"));
+        assert!(!key_may_call(&audit, "/api/v1/clients"));
+        assert!(!key_may_call(&audit, "/api/v1/rules/r1"));
         assert!(!key_may_call(&audit, "/api/v1/config/reload"));
         // Paths that each key can call.
-        assert!(key_may_call(&audit, "/api/v5/current_user"));
-        assert!(key_may_call(&audit, "/api/v5/status"));
+        assert!(key_may_call(&audit, "/api/v1/current_user"));
+        assert!(key_may_call(&audit, "/api/v1/status"));
 
         let unset = grant(KeyRole::Administrator, None);
-        assert!(key_may_call(&unset, "/api/v5/clients/c1"));
-        assert!(key_may_call(&unset, "/api/v5/data/export"));
+        assert!(key_may_call(&unset, "/api/v1/clients/c1"));
+        assert!(key_may_call(&unset, "/api/v1/data/export"));
         assert!(key_may_call(&unset, "/api/v1/config/reload"));
         assert!(key_may_call(&unset, "/schemas/s1"));
 
         assert_eq!(
-            access_for_path("/api/v5/publish/bulk"),
+            access_for_path("/api/v1/publish/bulk"),
             PathAccess::Scope("publish")
+        );
+        assert_eq!(
+            access_for_path(&format!("{}/publish/bulk", concat!("/api/", "v5"))),
+            PathAccess::Closed
         );
         assert_eq!(
             access_for_path("/api/v1/auth/users"),
@@ -2240,13 +2237,13 @@ mod api_key_store_tests {
     #[test]
     fn an_empty_scope_list_denies_everything_except_anonymous_paths() {
         let deny = grant(KeyRole::Administrator, Some(Vec::new()));
-        assert!(key_may_call(&deny, "/api/v5/status"));
+        assert!(key_may_call(&deny, "/api/v1/status"));
         for path in [
-            "/api/v5/stats",
-            "/api/v5/clients",
-            "/api/v5/current_user",
-            "/api/v5/users/admin",
-            "/api/v5/api_key/other",
+            "/api/v1/stats",
+            "/api/v1/clients",
+            "/api/v1/current_user",
+            "/api/v1/users/admin",
+            "/api/v1/api_key/other",
         ] {
             assert!(!key_may_call(&deny, path), "{path} must be closed");
         }
@@ -2256,12 +2253,12 @@ mod api_key_store_tests {
     fn the_operations_that_the_reference_lists_for_a_bearer_token_are_login_only() {
         let admin = grant(KeyRole::Administrator, None);
         for path in [
-            "/api/v5/api_key",
-            "/api/v5/api_key/",
-            "/api/v5/api_key_scopes",
-            "/api/v5/users",
-            "/api/v5/user_scopes",
-            "/api/v5/logout",
+            "/api/v1/api_key",
+            "/api/v1/api_key/",
+            "/api/v1/api_key_scopes",
+            "/api/v1/users",
+            "/api/v1/user_scopes",
+            "/api/v1/logout",
         ] {
             assert_eq!(
                 key_decision(&admin, path),
@@ -2275,12 +2272,12 @@ mod api_key_store_tests {
     fn the_operations_that_the_reference_lists_for_basic_accept_a_plain_admin_key() {
         let admin = grant(KeyRole::Administrator, None);
         for path in [
-            "/api/v5/api_key/other",
-            "/api/v5/users/admin",
-            "/api/v5/users/admin/change_pwd",
-            "/api/v5/users/admin/mfa",
-            "/api/v5/sso",
-            "/api/v5/sso/ldap",
+            "/api/v1/api_key/other",
+            "/api/v1/users/admin",
+            "/api/v1/users/admin/change_pwd",
+            "/api/v1/users/admin/mfa",
+            "/api/v1/sso",
+            "/api/v1/sso/ldap",
         ] {
             assert_eq!(
                 key_decision(&admin, path),
@@ -2298,9 +2295,9 @@ mod api_key_store_tests {
         let publisher = grant(KeyRole::Publisher, None);
         for key in [&listed, &viewer, &publisher] {
             for path in [
-                "/api/v5/users/admin",
-                "/api/v5/api_key/other",
-                "/api/v5/sso",
+                "/api/v1/users/admin",
+                "/api/v1/api_key/other",
+                "/api/v1/sso",
             ] {
                 assert_eq!(key_decision(key, path), KeyDecision::Forbidden, "{path}");
             }
@@ -2317,13 +2314,13 @@ mod api_key_store_tests {
         ] {
             for path in [
                 "/api/v1/licence/install",
-                "/api/v5/no_such_group",
-                "/api/v5/%75sers",
-                "/api/v5/users/admin/unknown/deep",
-                "/api/v5/api_key/a/b",
-                "/api/v5/sso/mfa/setup",
-                "/api/v5/sso/login/ldap",
-                "/api/v5/sso/saml/acs",
+                "/api/v1/no_such_group",
+                "/api/v1/%75sers",
+                "/api/v1/users/admin/unknown/deep",
+                "/api/v1/api_key/a/b",
+                "/api/v1/sso/mfa/setup",
+                "/api/v1/sso/login/ldap",
+                "/api/v1/sso/saml/acs",
                 "/other",
             ] {
                 assert_eq!(
@@ -2338,13 +2335,31 @@ mod api_key_store_tests {
     #[test]
     fn a_publisher_key_can_only_publish() {
         let publisher = grant(KeyRole::Publisher, None);
-        assert!(key_may_call(&publisher, "/api/v5/publish"));
-        assert!(key_may_call(&publisher, "/api/v5/publish/bulk"));
-        assert!(!key_may_call(&publisher, "/api/v5/clients"));
-        assert!(!key_may_call(&publisher, "/api/v5/stats"));
+        assert!(key_may_call(&publisher, "/api/v1/publish"));
+        assert!(key_may_call(&publisher, "/api/v1/publish/bulk"));
+        assert!(!key_may_call(&publisher, "/api/v1/clients"));
+        assert!(!key_may_call(&publisher, "/api/v1/stats"));
         // An explicit list cannot widen the role.
         let widened = grant(KeyRole::Publisher, Some(vec!["publish", "monitoring"]));
-        assert!(key_may_call(&widened, "/api/v5/publish"));
-        assert!(!key_may_call(&widened, "/api/v5/stats"));
+        assert!(key_may_call(&widened, "/api/v1/publish"));
+        assert!(!key_may_call(&widened, "/api/v1/stats"));
+    }
+
+    #[test]
+    fn direct_routes_require_global_administrator_key() {
+        let admin = grant(KeyRole::Administrator, None);
+        assert_eq!(
+            key_decision(&admin, "/api/v1/direct/connectors"),
+            KeyDecision::Allowed
+        );
+        let scoped = grant(KeyRole::Administrator, Some(vec!["data_integration"]));
+        let viewer = grant(KeyRole::Viewer, None);
+        let publisher = grant(KeyRole::Publisher, None);
+        for key in [&scoped, &viewer, &publisher] {
+            assert_eq!(
+                key_decision(key, "/api/v1/direct/connectors"),
+                KeyDecision::Forbidden
+            );
+        }
     }
 }

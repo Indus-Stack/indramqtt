@@ -59,7 +59,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     let admin_token = create_global_admin_token(&state);
     let client = reqwest::Client::new();
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(&admin_token)
         .json(&json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"]}}))
         .send()
@@ -70,7 +70,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     // Create two tenants.
     for ns in ["tenant-alpha", "tenant-beta"] {
         let res = client
-            .post(format!("{base}/api/v5/mt/ns/{ns}"))
+            .post(format!("{base}/api/v1/mt/ns/{ns}"))
             .bearer_auth(&admin_token)
             .json(&json!({}))
             .send()
@@ -81,7 +81,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
 
     // Create global connector, action, and rule.
     let res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "type": "http",
@@ -96,7 +96,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert_eq!(body["namespace"], serde_json::Value::Null);
 
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "type": "http",
@@ -112,7 +112,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert_eq!(body["namespace"], serde_json::Value::Null);
 
     let res = client
-        .post(format!("{base}/api/v5/rules"))
+        .post(format!("{base}/api/v1/rules"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "id": "rule-global",
@@ -128,7 +128,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
 
     // Create tenant-alpha connector, action, and rule.
     let res = client
-        .post(format!("{base}/api/v5/connectors?ns=tenant-alpha"))
+        .post(format!("{base}/api/v1/connectors?ns=tenant-alpha"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "type": "http",
@@ -143,7 +143,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert_eq!(body["namespace"], json!("tenant-alpha"));
 
     let res = client
-        .post(format!("{base}/api/v5/actions?ns=tenant-alpha"))
+        .post(format!("{base}/api/v1/actions?ns=tenant-alpha"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "type": "http",
@@ -159,7 +159,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert_eq!(body["namespace"], json!("tenant-alpha"));
 
     let res = client
-        .post(format!("{base}/api/v5/rules?ns=tenant-alpha"))
+        .post(format!("{base}/api/v1/rules?ns=tenant-alpha"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "id": "rule-alpha",
@@ -175,7 +175,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
 
     // List all, only_global, and ns filters for rules, actions, connectors.
     let all_rules: serde_json::Value = client
-        .get(format!("{base}/api/v5/rules"))
+        .get(format!("{base}/api/v1/rules"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -186,7 +186,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert_eq!(all_rules["data"].as_array().expect("data").len(), 2);
 
     let global_rules: serde_json::Value = client
-        .get(format!("{base}/api/v5/rules?only_global=true"))
+        .get(format!("{base}/api/v1/rules?only_global=true"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -200,7 +200,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert_eq!(global_arr[0]["namespace"], serde_json::Value::Null);
 
     let alpha_rules: serde_json::Value = client
-        .get(format!("{base}/api/v5/rules?ns=tenant-alpha"))
+        .get(format!("{base}/api/v1/rules?ns=tenant-alpha"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -213,7 +213,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert_eq!(alpha_arr[0]["id"], json!("rule-alpha"));
 
     let beta_rules: serde_json::Value = client
-        .get(format!("{base}/api/v5/rules?ns=tenant-beta"))
+        .get(format!("{base}/api/v1/rules?ns=tenant-beta"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -225,7 +225,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
 
     // Cross-tenant GET returns 404 NOT_FOUND.
     let res = client
-        .get(format!("{base}/api/v5/rules/rule-alpha?ns=tenant-beta"))
+        .get(format!("{base}/api/v1/rules/rule-alpha?ns=tenant-beta"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -235,7 +235,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert_eq!(err["code"], json!("NOT_FOUND"));
 
     let res = client
-        .get(format!("{base}/api/v5/actions/act-alpha?ns=tenant-beta"))
+        .get(format!("{base}/api/v1/actions/act-alpha?ns=tenant-beta"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -244,7 +244,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
 
     let res = client
         .get(format!(
-            "{base}/api/v5/connectors/conn-alpha?ns=tenant-beta"
+            "{base}/api/v1/connectors/conn-alpha?ns=tenant-beta"
         ))
         .bearer_auth(&admin_token)
         .send()
@@ -255,7 +255,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     // Tenant admin API key sees only tenant-alpha resources and gets 404 for global.
     let (key_id, key_secret) = create_tenant_api_key(&state, "alpha-key", "tenant-alpha");
     let t_rules: serde_json::Value = client
-        .get(format!("{base}/api/v5/rules"))
+        .get(format!("{base}/api/v1/rules"))
         .basic_auth(&key_id, Some(&key_secret))
         .send()
         .await
@@ -267,7 +267,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert_eq!(t_rules["data"][0]["id"], json!("rule-alpha"));
 
     let t_actions: serde_json::Value = client
-        .get(format!("{base}/api/v5/actions"))
+        .get(format!("{base}/api/v1/actions"))
         .basic_auth(&key_id, Some(&key_secret))
         .send()
         .await
@@ -279,7 +279,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert_eq!(t_actions[0]["name"], json!("act-alpha"));
 
     let t_conns: serde_json::Value = client
-        .get(format!("{base}/api/v5/connectors"))
+        .get(format!("{base}/api/v1/connectors"))
         .basic_auth(&key_id, Some(&key_secret))
         .send()
         .await
@@ -291,7 +291,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert_eq!(t_conns[0]["name"], json!("conn-alpha"));
 
     let res = client
-        .get(format!("{base}/api/v5/rules/rule-global"))
+        .get(format!("{base}/api/v1/rules/rule-global"))
         .basic_auth(&key_id, Some(&key_secret))
         .send()
         .await
@@ -302,7 +302,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
 
     // Audit entry for rule creation records http_request.namespace.
     let audit: serde_json::Value = client
-        .get(format!("{base}/api/v5/audit?operation_type=rules"))
+        .get(format!("{base}/api/v1/audit?operation_type=rules"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -320,7 +320,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
 
     // Bulk export includes connectors, actions, and rules.
     let res = client
-        .post(format!("{base}/api/v5/mt/bulk_export_ns_configs"))
+        .post(format!("{base}/api/v1/mt/bulk_export_ns_configs"))
         .bearer_auth(&admin_token)
         .json(&json!({"namespaces": ["tenant-alpha"]}))
         .send()
@@ -352,7 +352,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
 
     // Purge tenant-alpha removes all its rules, actions, and connectors.
     let res = client
-        .delete(format!("{base}/api/v5/mt/ns/tenant-alpha"))
+        .delete(format!("{base}/api/v1/mt/ns/tenant-alpha"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -360,7 +360,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
 
     let after_rules: serde_json::Value = client
-        .get(format!("{base}/api/v5/rules?ns=tenant-alpha"))
+        .get(format!("{base}/api/v1/rules?ns=tenant-alpha"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -371,7 +371,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert!(after_rules["data"].as_array().expect("data").is_empty());
 
     let after_actions: serde_json::Value = client
-        .get(format!("{base}/api/v5/actions?ns=tenant-alpha"))
+        .get(format!("{base}/api/v1/actions?ns=tenant-alpha"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -382,7 +382,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert!(after_actions.as_array().expect("arr").is_empty());
 
     let after_conns: serde_json::Value = client
-        .get(format!("{base}/api/v5/connectors?ns=tenant-alpha"))
+        .get(format!("{base}/api/v1/connectors?ns=tenant-alpha"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -394,7 +394,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
 
     // Bulk import restores connectors, actions, and rules in dependency order.
     let res = client
-        .post(format!("{base}/api/v5/mt/bulk_import_ns_configs"))
+        .post(format!("{base}/api/v1/mt/bulk_import_ns_configs"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "dry_run": false,
@@ -406,7 +406,7 @@ async fn tenant_rules_actions_connectors_crud_and_isolation() {
     assert_eq!(res.status(), StatusCode::OK);
 
     let restored_rules: serde_json::Value = client
-        .get(format!("{base}/api/v5/rules?ns=tenant-alpha"))
+        .get(format!("{base}/api/v1/rules?ns=tenant-alpha"))
         .bearer_auth(&admin_token)
         .send()
         .await

@@ -101,7 +101,7 @@ ok
 ## Observability
 
 - Prometheus exposes `indramqtt_tls_handshakes_total{kx_group="...",pqc="true|false"}` on `GET /api/v1/metrics`.
-- The client detail endpoint `GET /api/v5/clients/{clientid}` includes `tls_kx_group` and `tls_pqc` for TLS sessions.
+- The client detail endpoint `GET /api/v1/clients/{clientid}` includes `tls_kx_group` and `tls_pqc` for TLS sessions.
 
 ## Limits
 

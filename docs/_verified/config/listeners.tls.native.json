@@ -1,5 +1,5 @@
 {
-  "action": "Connect one plaintext client and read `GET /api/v5/listeners/ssl:default`.",
+  "action": "Connect one plaintext client and read `GET /api/v1/listeners/ssl:default`.",
   "config": "[listeners.tls]\nnative = true\n",
   "item": "listeners.tls.native",
   "kind": "setting",

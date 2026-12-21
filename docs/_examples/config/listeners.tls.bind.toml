@@ -5,7 +5,7 @@ kind = "setting"
 expect = "bind=127.0.0.1:28883"
 expected = "A TLS client reaches the configured bind, and the listeners row shows the same bind."
 source = "`crates/broker-node/src/main.rs` seeds the listener row from the setting, and `crates/broker-node/src/native.rs` binds the socket to it."
-action = "Connect one TLS client to the configured bind, then read `GET /api/v5/listeners/ssl:default`."
+action = "Connect one TLS client to the configured bind, then read `GET /api/v1/listeners/ssl:default`."
 config = '''
 [listeners.tls]
 enabled = true
@@ -40,7 +40,7 @@ tls.sendall(connect_bytes("tls-bind-1", "docs-tls", "docs-pw-0001"))
 head, ack = packet(tls)
 assert head == 0x20 and ack == b"\x00\x00", (head, ack.hex())
 tls.close()
-status, row = http("GET", "/api/v5/listeners/ssl:default")
+status, row = http("GET", "/api/v1/listeners/ssl:default")
 assert status == 200, (status, row)
 assert row["bind"] == "127.0.0.1:28883", row
 print("bind=127.0.0.1:28883")

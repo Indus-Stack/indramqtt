@@ -717,7 +717,7 @@ async fn enable_coap_auth(api_port: u16) -> reqwest::Client {
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{api_port}");
     let r1 = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -733,7 +733,7 @@ async fn enable_coap_auth(api_port: u16) -> reqwest::Client {
     );
     let r2 = http
         .post(format!(
-            "{base}/api/v5/authentication/password_based:built_in_database/users"
+            "{base}/api/v1/authentication/password_based:built_in_database/users"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
@@ -749,7 +749,7 @@ async fn enable_coap_auth(api_port: u16) -> reqwest::Client {
         r2.status()
     );
     let r3 = http
-        .post(format!("{base}/api/v5/gateways/coap/authentication"))
+        .post(format!("{base}/api/v1/gateways/coap/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "password_based",
@@ -791,7 +791,7 @@ async fn tc_030_publish_options() {
     assert_eq!(sub_h, MQTT_SUBACK_HEADER);
 
     let http = reqwest::Client::new();
-    let metrics_url = format!("http://127.0.0.1:{}/api/v5/metrics", kernel.api_port);
+    let metrics_url = format!("http://127.0.0.1:{}/api/v1/metrics", kernel.api_port);
     let before_json: serde_json::Value = http
         .get(&metrics_url)
         .bearer_auth(API_KEY)

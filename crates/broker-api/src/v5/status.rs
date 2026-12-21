@@ -1,6 +1,6 @@
 //! Node status endpoint for the v5 REST API.
 //!
-//! Covers `GET /api/v5/status` and its public alias `GET /status`.
+//! Covers `GET /api/v1/status` and its public alias `GET /status`.
 //! Single node, management-plane only: one relaxed atomic load serves
 //! each request, no delivery locks, no new buffering.
 //!

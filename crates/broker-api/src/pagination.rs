@@ -135,36 +135,36 @@ mod tests {
 
     #[tokio::test]
     async fn defaults_when_no_query_string() {
-        let params = extract("/api/v5/clients").await;
+        let params = extract("/api/v1/clients").await;
         assert_eq!(params.page, 1);
         assert_eq!(params.limit, 100);
     }
 
     #[tokio::test]
     async fn parses_page_and_limit() {
-        let params = extract("/api/v5/clients?page=2&limit=10").await;
+        let params = extract("/api/v1/clients?page=2&limit=10").await;
         assert_eq!(params.page, 2);
         assert_eq!(params.limit, 10);
     }
 
     #[tokio::test]
     async fn limit_is_clamped_to_bounds() {
-        let low = extract("/api/v5/clients?limit=0").await;
+        let low = extract("/api/v1/clients?limit=0").await;
         assert_eq!(low.limit, 1);
-        let high = extract("/api/v5/clients?limit=99999").await;
+        let high = extract("/api/v1/clients?limit=99999").await;
         assert_eq!(high.limit, 1000);
     }
 
     #[tokio::test]
     async fn malformed_page_falls_back_to_default() {
-        let params = extract("/api/v5/clients?page=abc&limit=10").await;
+        let params = extract("/api/v1/clients?page=abc&limit=10").await;
         assert_eq!(params.page, 1);
         assert_eq!(params.limit, 10);
     }
 
     #[tokio::test]
     async fn malformed_limit_falls_back_to_default() {
-        let params = extract("/api/v5/clients?page=3&limit=xyz").await;
+        let params = extract("/api/v1/clients?page=3&limit=xyz").await;
         assert_eq!(params.page, 3);
         assert_eq!(params.limit, 100);
     }

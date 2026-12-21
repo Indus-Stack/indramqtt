@@ -23,7 +23,7 @@ async fn sr01_publish_reason(sock: &mut tokio::net::TcpStream, packet_id: u16, t
 async fn sr01_deny_all(base: &str) {
     let response = reqwest::Client::new()
         .post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules/all"
+            "{base}/api/v1/authorization/sources/built_in_database/rules/all"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({"rules": [
@@ -179,7 +179,7 @@ async fn sr01_auto_subscribe_uses_verified_identity() {
     sr01_create_user(&base, "pubsuper", "Pub-super-1a").await;
     sr01_deny_all(&base).await;
     let response = http
-        .put(format!("{base}/api/v5/mqtt/auto_subscribe"))
+        .put(format!("{base}/api/v1/mqtt/auto_subscribe"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!([
             {"topic": "sr01/auto/#", "qos": 0, "rh": 0, "rap": 0, "nl": 0}
@@ -213,7 +213,7 @@ async fn sr01_auto_subscribe_uses_verified_identity() {
         let listed = tokio::time::timeout(
             STEP,
             http.get(format!(
-                "{base}/api/v5/clients/sr01-super-subscriber/subscriptions"
+                "{base}/api/v1/clients/sr01-super-subscriber/subscriptions"
             ))
             .bearer_auth(API_KEY)
             .send(),
@@ -270,7 +270,7 @@ async fn mn19_acl_rules_apply_and_round_trip_through_api_and_mqtt_sockets() {
 
     let write_res = http
         .post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules/all"
+            "{base}/api/v1/authorization/sources/built_in_database/rules/all"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({"rules": [
@@ -284,7 +284,7 @@ async fn mn19_acl_rules_apply_and_round_trip_through_api_and_mqtt_sockets() {
 
     let list_res = http
         .get(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules/all"
+            "{base}/api/v1/authorization/sources/built_in_database/rules/all"
         ))
         .bearer_auth(API_KEY)
         .send()

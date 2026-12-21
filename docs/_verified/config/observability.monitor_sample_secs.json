@@ -1,5 +1,5 @@
 {
-  "action": "Wait two seconds and read `GET /api/v5/monitor`.",
+  "action": "Wait two seconds and read `GET /api/v1/monitor`.",
   "config": "[observability]\nmonitor_sample_secs = 1\n",
   "item": "observability.monitor_sample_secs",
   "kind": "setting",

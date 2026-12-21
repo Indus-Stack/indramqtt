@@ -27,7 +27,7 @@ async fn eval_math_maybe(
     let (st, body) = mv00_api(
         kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": rid,
             "name": rid,
@@ -61,7 +61,7 @@ async fn eval_math_maybe(
     let (del_st, _) = mv00_api(
         kernel,
         reqwest::Method::DELETE,
-        &format!("/api/v5/rules/{rid}"),
+        &format!("/api/v1/rules/{rid}"),
         serde_json::Value::Null,
     )
     .await;
@@ -94,7 +94,7 @@ async fn eval_math_once(
 }
 
 /// Tests all 24 numeric/math functions end-to-end through MQTT sockets and
-/// `/api/v5/rules` on null, missing field, empty string, Unicode string,
+/// `/api/v1/rules` on null, missing field, empty string, Unicode string,
 /// wrong-type string, and domain-error inputs.
 ///
 /// `abs`, `log` (`ln`), and `sqrt` drop the row on wrong-type or domain errors.
@@ -352,7 +352,7 @@ async fn rf2_02_power_integer_parity_through_broker() {
 }
 
 /// Runs all RF2-02 recorded expectations (`rf2_02_*`) in `tests/e2e/rules/expected.json`
-/// through real MQTT sockets and `/api/v5/rules`.
+/// through real MQTT sockets and `/api/v1/rules`.
 #[tokio::test]
 async fn rf2_02_expected_differential_cases_through_broker() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

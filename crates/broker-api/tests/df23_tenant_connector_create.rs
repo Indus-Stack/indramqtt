@@ -86,7 +86,7 @@ async fn tenant_connector_create_persists_tenant_atomically_in_single_save() {
 
     // Create namespace `acme` through the HTTP API.
     let res = client
-        .post(format!("{base}/api/v5/mt/ns/acme"))
+        .post(format!("{base}/api/v1/mt/ns/acme"))
         .bearer_auth(&token)
         .send()
         .await
@@ -99,7 +99,7 @@ async fn tenant_connector_create_persists_tenant_atomically_in_single_save() {
 
     // Allow loopback webhook target under default-enabled SSRF before measuring history delta.
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(&token)
         .json(&json!({ "ssrf": { "allow_cidrs": ["127.0.0.1/32"] } }))
         .send()
@@ -109,9 +109,9 @@ async fn tenant_connector_create_persists_tenant_atomically_in_single_save() {
 
     let history_before = registry.history_list().len();
 
-    // Create a tenant-scoped connector via POST /api/v5/connectors?ns=acme.
+    // Create a tenant-scoped connector via POST /api/v1/connectors?ns=acme.
     let res = client
-        .post(format!("{base}/api/v5/connectors?ns=acme"))
+        .post(format!("{base}/api/v1/connectors?ns=acme"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "webhook",
@@ -178,7 +178,7 @@ async fn tenant_connector_create_persists_tenant_atomically_in_single_save() {
 
     // Tenant isolation via HTTP GET.
     let acme_list: Vec<serde_json::Value> = client
-        .get(format!("{base}/api/v5/connectors?ns=acme"))
+        .get(format!("{base}/api/v1/connectors?ns=acme"))
         .bearer_auth(&token)
         .send()
         .await
@@ -190,7 +190,7 @@ async fn tenant_connector_create_persists_tenant_atomically_in_single_save() {
     assert_eq!(acme_list[0]["name"], json!("acme_hook"));
 
     let default_list: Vec<serde_json::Value> = client
-        .get(format!("{base}/api/v5/connectors?ns=default"))
+        .get(format!("{base}/api/v1/connectors?ns=default"))
         .bearer_auth(&token)
         .send()
         .await
@@ -215,7 +215,7 @@ async fn tenant_connector_create_returns_500_internal_error_on_persist_failure()
     let client = reqwest::Client::new();
 
     let res = client
-        .post(format!("{base}/api/v5/mt/ns/acme"))
+        .post(format!("{base}/api/v1/mt/ns/acme"))
         .bearer_auth(&token)
         .send()
         .await
@@ -224,7 +224,7 @@ async fn tenant_connector_create_returns_500_internal_error_on_persist_failure()
 
     // Allow loopback webhook target under default-enabled SSRF before forcing persist failure.
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(&token)
         .json(&json!({ "ssrf": { "allow_cidrs": ["127.0.0.1/32"] } }))
         .send()
@@ -236,7 +236,7 @@ async fn tenant_connector_create_returns_500_internal_error_on_persist_failure()
     std::fs::remove_dir_all(&dir).expect("remove data dir");
 
     let res = client
-        .post(format!("{base}/api/v5/connectors?ns=acme"))
+        .post(format!("{base}/api/v1/connectors?ns=acme"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "webhook",
@@ -250,9 +250,9 @@ async fn tenant_connector_create_returns_500_internal_error_on_persist_failure()
     let body: serde_json::Value = res.json().await.expect("parse 500 body");
     assert_eq!(body["code"], json!("INTERNAL_ERROR"));
 
-    // Verify rollback: connector must not appear in GET /api/v5/connectors?ns=acme.
+    // Verify rollback: connector must not appear in GET /api/v1/connectors?ns=acme.
     let list: Vec<serde_json::Value> = client
-        .get(format!("{base}/api/v5/connectors?ns=acme"))
+        .get(format!("{base}/api/v1/connectors?ns=acme"))
         .bearer_auth(&token)
         .send()
         .await
@@ -281,7 +281,7 @@ async fn wait_for_hits(counter: &AtomicUsize, min: usize, label: &str) {
 
 async fn publish_v5(client: &reqwest::Client, base: &str, token: &str, topic: &str) {
     let pub_res = client
-        .post(format!("{base}/api/v5/publish"))
+        .post(format!("{base}/api/v1/publish"))
         .bearer_auth(token)
         .json(&json!({
             "topic": topic,
@@ -418,7 +418,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
 
     // Enable SSRF via HTTP API allowing only 127.0.0.1/32.
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(&token)
         .json(&json!({
             "ssrf": {
@@ -433,7 +433,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
 
     // 1. HTTP probe rejects redirect to 127.0.0.2 with explicit SSRF refusal text.
     let probe_res = client
-        .post(format!("{base}/api/v5/connectors_probe"))
+        .post(format!("{base}/api/v1/connectors_probe"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "elasticsearch",
@@ -457,7 +457,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
 
     // 2. v5 webhook connector + action + rule (URL without /v5-hook, path adds /v5-hook).
     let conn_res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "webhook",
@@ -469,7 +469,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
         .expect("create v5 webhook");
     assert_eq!(conn_res.status(), StatusCode::CREATED);
     let act_res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "redir_wh_act",
@@ -482,7 +482,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
         .expect("create v5 webhook action");
     assert_eq!(act_res.status(), StatusCode::CREATED);
     let rule_res = client
-        .post(format!("{base}/api/v5/rules"))
+        .post(format!("{base}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "r_redir_wh",
@@ -496,7 +496,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
 
     // 3. v5 InfluxDB connector + action + rule.
     let conn_res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "influxdb",
@@ -512,7 +512,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
         .expect("create v5 influxdb");
     assert_eq!(conn_res.status(), StatusCode::CREATED);
     let act_res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "redir_v5_inf_act",
@@ -525,7 +525,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
         .expect("create v5 influxdb action");
     assert_eq!(act_res.status(), StatusCode::CREATED);
     let rule_res = client
-        .post(format!("{base}/api/v5/rules"))
+        .post(format!("{base}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "r_redir_v5_inf",
@@ -539,7 +539,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
 
     // 4. v5 GreptimeDB connector + action + rule.
     let conn_res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "greptimedb",
@@ -553,7 +553,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
         .expect("create v5 greptimedb");
     assert_eq!(conn_res.status(), StatusCode::CREATED);
     let act_res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "redir_v5_gt_act",
@@ -566,7 +566,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
         .expect("create v5 greptimedb action");
     assert_eq!(act_res.status(), StatusCode::CREATED);
     let rule_res = client
-        .post(format!("{base}/api/v5/rules"))
+        .post(format!("{base}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "r_redir_v5_gt",
@@ -582,7 +582,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
     #[cfg(feature = "clickhouse")]
     {
         let conn_res = client
-            .post(format!("{base}/api/v5/connectors"))
+            .post(format!("{base}/api/v1/connectors"))
             .bearer_auth(&token)
             .json(&json!({
                 "type": "clickhouse",
@@ -596,7 +596,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
             .expect("create v5 clickhouse");
         assert_eq!(conn_res.status(), StatusCode::CREATED);
         let act_res = client
-            .post(format!("{base}/api/v5/actions"))
+            .post(format!("{base}/api/v1/actions"))
             .bearer_auth(&token)
             .json(&json!({
                 "name": "redir_v5_ch_act",
@@ -609,7 +609,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
             .expect("create v5 clickhouse action");
         assert_eq!(act_res.status(), StatusCode::CREATED);
         let rule_res = client
-            .post(format!("{base}/api/v5/rules"))
+            .post(format!("{base}/api/v1/rules"))
             .bearer_auth(&token)
             .json(&json!({
                 "name": "r_redir_v5_ch",
@@ -622,9 +622,9 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
         assert_eq!(rule_res.status(), StatusCode::CREATED);
     }
 
-    // 6. v1 webhook, v1 InfluxDB, and v1 GreptimeDB connectors dispatched via v1 rules + POST /api/v5/publish.
+    // 6. v1 webhook, v1 InfluxDB, and v1 GreptimeDB connectors dispatched via v1 rules + POST /api/v1/publish.
     let v1_wh = client
-        .post(format!("{base}/api/v1/connectors"))
+        .post(format!("{base}/api/v1/direct/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "v1_wh_redir",
@@ -641,7 +641,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
         .expect("create v1 webhook");
     assert_eq!(v1_wh.status(), StatusCode::CREATED);
     let v1_wh_rule = client
-        .post(format!("{base}/api/v1/rules"))
+        .post(format!("{base}/api/v1/direct/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "r_v1_wh",
@@ -654,7 +654,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
     assert_eq!(v1_wh_rule.status(), StatusCode::CREATED);
 
     let v1_inf = client
-        .post(format!("{base}/api/v1/connectors"))
+        .post(format!("{base}/api/v1/direct/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "v1_inf_redir",
@@ -675,7 +675,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
         .expect("create v1 influxdb");
     assert_eq!(v1_inf.status(), StatusCode::CREATED);
     let v1_inf_rule = client
-        .post(format!("{base}/api/v1/rules"))
+        .post(format!("{base}/api/v1/direct/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "r_v1_inf",
@@ -688,7 +688,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
     assert_eq!(v1_inf_rule.status(), StatusCode::CREATED);
 
     let v1_gt = client
-        .post(format!("{base}/api/v1/connectors"))
+        .post(format!("{base}/api/v1/direct/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "v1_gt_redir",
@@ -707,7 +707,7 @@ async fn http_api_connectors_actions_and_probes_block_ssrf_redirects() {
         .expect("create v1 greptimedb");
     assert_eq!(v1_gt.status(), StatusCode::CREATED);
     let v1_gt_rule = client
-        .post(format!("{base}/api/v1/rules"))
+        .post(format!("{base}/api/v1/direct/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "r_v1_gt",
@@ -760,7 +760,7 @@ async fn webhooks_refuse_redirects_even_when_ssrf_is_disabled() {
     // Explicitly disable SSRF so this test exercises redirect refusal with ssrf.enable = false.
     assert!(state.rule_engine_config.get().ssrf.enable);
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(&token)
         .json(&json!({ "ssrf": { "enable": false } }))
         .send()
@@ -813,7 +813,7 @@ async fn webhooks_refuse_redirects_even_when_ssrf_is_disabled() {
 
     // 1. v5 webhook action (ssrf.enable = false).
     let res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "webhook",
@@ -825,7 +825,7 @@ async fn webhooks_refuse_redirects_even_when_ssrf_is_disabled() {
         .expect("create v5 webhook connector for action");
     assert_eq!(res.status(), StatusCode::CREATED);
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "nossrf_act",
@@ -838,7 +838,7 @@ async fn webhooks_refuse_redirects_even_when_ssrf_is_disabled() {
         .expect("create v5 webhook action");
     assert_eq!(res.status(), StatusCode::CREATED);
     let res = client
-        .post(format!("{base}/api/v5/rules"))
+        .post(format!("{base}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "r_nossrf_act",
@@ -852,7 +852,7 @@ async fn webhooks_refuse_redirects_even_when_ssrf_is_disabled() {
 
     // 2. v5 webhook connector direct dispatch (ssrf.enable = false).
     let res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "webhook",
@@ -864,7 +864,7 @@ async fn webhooks_refuse_redirects_even_when_ssrf_is_disabled() {
         .expect("create direct v5 webhook connector");
     assert_eq!(res.status(), StatusCode::CREATED);
     let res = client
-        .post(format!("{base}/api/v1/rules"))
+        .post(format!("{base}/api/v1/direct/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "r_nossrf_conn",
@@ -878,7 +878,7 @@ async fn webhooks_refuse_redirects_even_when_ssrf_is_disabled() {
 
     // 3. v1 webhook connector (ssrf.enable = false).
     let res = client
-        .post(format!("{base}/api/v1/connectors"))
+        .post(format!("{base}/api/v1/direct/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "nossrf_v1_wh",
@@ -895,7 +895,7 @@ async fn webhooks_refuse_redirects_even_when_ssrf_is_disabled() {
         .expect("create v1 webhook connector");
     assert_eq!(res.status(), StatusCode::CREATED);
     let res = client
-        .post(format!("{base}/api/v1/rules"))
+        .post(format!("{base}/api/v1/direct/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "name": "r_nossrf_v1",
@@ -978,7 +978,7 @@ async fn boot_replay_enforces_persisted_ssrf_before_connector_replay_and_probe()
 
         // Disable SSRF first so connectors pointing at 127.0.0.2 and 127.0.0.1 can be persisted.
         let res = client
-            .put(format!("{base1}/api/v5/rule_engine"))
+            .put(format!("{base1}/api/v1/rule_engine"))
             .bearer_auth(&token1)
             .json(&json!({ "ssrf": { "enable": false } }))
             .send()
@@ -988,7 +988,7 @@ async fn boot_replay_enforces_persisted_ssrf_before_connector_replay_and_probe()
 
         // Persist a webhook connector pointing directly at 127.0.0.2 while ssrf is still disabled.
         let res = client
-            .post(format!("{base1}/api/v5/connectors"))
+            .post(format!("{base1}/api/v1/connectors"))
             .bearer_auth(&token1)
             .json(&json!({
                 "type": "webhook",
@@ -1002,7 +1002,7 @@ async fn boot_replay_enforces_persisted_ssrf_before_connector_replay_and_probe()
 
         // Persist a webhook action + InfluxDB action pointing at the allowed redirector.
         let res = client
-            .post(format!("{base1}/api/v5/connectors"))
+            .post(format!("{base1}/api/v1/connectors"))
             .bearer_auth(&token1)
             .json(&json!({
                 "type": "webhook",
@@ -1014,7 +1014,7 @@ async fn boot_replay_enforces_persisted_ssrf_before_connector_replay_and_probe()
             .expect("create boot_redir_wh");
         assert_eq!(res.status(), StatusCode::CREATED);
         let res = client
-            .post(format!("{base1}/api/v5/actions"))
+            .post(format!("{base1}/api/v1/actions"))
             .bearer_auth(&token1)
             .json(&json!({
                 "name": "boot_redir_wh_act",
@@ -1027,7 +1027,7 @@ async fn boot_replay_enforces_persisted_ssrf_before_connector_replay_and_probe()
             .expect("create boot_redir_wh_act");
         assert_eq!(res.status(), StatusCode::CREATED);
         let res = client
-            .post(format!("{base1}/api/v5/rules"))
+            .post(format!("{base1}/api/v1/rules"))
             .bearer_auth(&token1)
             .json(&json!({
                 "name": "r_boot_wh",
@@ -1040,7 +1040,7 @@ async fn boot_replay_enforces_persisted_ssrf_before_connector_replay_and_probe()
         assert_eq!(res.status(), StatusCode::CREATED);
 
         let res = client
-            .post(format!("{base1}/api/v5/connectors"))
+            .post(format!("{base1}/api/v1/connectors"))
             .bearer_auth(&token1)
             .json(&json!({
                 "type": "influxdb",
@@ -1056,7 +1056,7 @@ async fn boot_replay_enforces_persisted_ssrf_before_connector_replay_and_probe()
             .expect("create boot_redir_inf");
         assert_eq!(res.status(), StatusCode::CREATED);
         let res = client
-            .post(format!("{base1}/api/v5/actions"))
+            .post(format!("{base1}/api/v1/actions"))
             .bearer_auth(&token1)
             .json(&json!({
                 "name": "boot_redir_inf_act",
@@ -1069,7 +1069,7 @@ async fn boot_replay_enforces_persisted_ssrf_before_connector_replay_and_probe()
             .expect("create boot_redir_inf_act");
         assert_eq!(res.status(), StatusCode::CREATED);
         let res = client
-            .post(format!("{base1}/api/v5/rules"))
+            .post(format!("{base1}/api/v1/rules"))
             .bearer_auth(&token1)
             .json(&json!({
                 "name": "r_boot_inf",
@@ -1083,7 +1083,7 @@ async fn boot_replay_enforces_persisted_ssrf_before_connector_replay_and_probe()
 
         // Now enable and persist rule_engine.ssrf allowing only 127.0.0.1/32.
         let res = client
-            .put(format!("{base1}/api/v5/rule_engine"))
+            .put(format!("{base1}/api/v1/rule_engine"))
             .bearer_auth(&token1)
             .json(&json!({
                 "ssrf": {

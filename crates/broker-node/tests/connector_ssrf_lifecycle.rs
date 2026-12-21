@@ -1,7 +1,7 @@
 //! Connector SSRF lifecycle over the real management HTTP API.
 //!
-//! Boots a real kernel and drives `PUT /api/v5/rule_engine` plus
-//! `POST`/`PUT`/`DELETE /api/v5/connectors` to prove the SSRF request-filter
+//! Boots a real kernel and drives `PUT /api/v1/rule_engine` plus
+//! `POST`/`PUT`/`DELETE /api/v1/connectors` to prove the SSRF request-filter
 //! policy is enforced on create and every update (even when the target host is
 //! unchanged), toggled by `ssrf.enable`, and applied to all network-target
 //! connector kinds.
@@ -24,12 +24,12 @@ fn ssrf_on(deny_hosts: Vec<&str>) -> serde_json::Value {
 }
 
 async fn put_rule_engine(broker: &TestBroker, body: serde_json::Value) {
-    let (status, body) = broker.api(Method::PUT, "/api/v5/rule_engine", body).await;
-    assert_eq!(status, 200, "PUT /api/v5/rule_engine: {body}");
+    let (status, body) = broker.api(Method::PUT, "/api/v1/rule_engine", body).await;
+    assert_eq!(status, 200, "PUT /api/v1/rule_engine: {body}");
 }
 
 async fn post_connector(broker: &TestBroker, body: serde_json::Value) -> (u16, serde_json::Value) {
-    broker.api(Method::POST, "/api/v5/connectors", body).await
+    broker.api(Method::POST, "/api/v1/connectors", body).await
 }
 
 async fn put_connector(
@@ -38,7 +38,7 @@ async fn put_connector(
     body: serde_json::Value,
 ) -> (u16, serde_json::Value) {
     broker
-        .api(Method::PUT, &format!("/api/v5/connectors/{name}"), body)
+        .api(Method::PUT, &format!("/api/v1/connectors/{name}"), body)
         .await
 }
 
@@ -46,7 +46,7 @@ async fn delete_connector(broker: &TestBroker, name: &str) -> (u16, serde_json::
     broker
         .api(
             Method::DELETE,
-            &format!("/api/v5/connectors/{name}"),
+            &format!("/api/v1/connectors/{name}"),
             json!(null),
         )
         .await
@@ -114,7 +114,7 @@ async fn connector_ssrf_create_deny_and_toggle() {
     let (status, resp) = broker
         .api(
             Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "logger", "name": "conn-logger"}),
         )
         .await;
@@ -181,7 +181,7 @@ async fn connector_ssrf_update_target_changed_guard() {
     let (status, resp) = broker
         .api(
             Method::PUT,
-            "/api/v5/connectors/conn-update",
+            "/api/v1/connectors/conn-update",
             json!({"type": "http", "name": "conn-update", "url": "http://127.0.0.2:18083/x"}),
         )
         .await;
@@ -195,7 +195,7 @@ async fn connector_ssrf_update_target_changed_guard() {
     let (status, resp) = broker
         .api(
             Method::PUT,
-            "/api/v5/connectors/conn-update",
+            "/api/v1/connectors/conn-update",
             json!({"type": "http", "name": "conn-update", "url": "http://blocked.internal/x"}),
         )
         .await;

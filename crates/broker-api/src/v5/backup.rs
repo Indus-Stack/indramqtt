@@ -1,6 +1,6 @@
 //! Backup import for the v5 REST API.
 //!
-//! `POST /api/v5/data/import` restores one W5-26 export file from the
+//! `POST /api/v1/data/import` restores one W5-26 export file from the
 //! backup dir into the live stores. The file is a tar.gz with `META.json`,
 //! `snapshot/<root>.json` parts and `tables/<table>.json` parts.
 //! The `retained` table holds retained messages as base64 rows.
@@ -80,7 +80,7 @@ const MAX_RETAINED_ROWS: usize = broker_storage::MAX_RETAINED_MESSAGES;
 // limit, so every stored payload stays importable.
 const MAX_RETAINED_PAYLOAD_BYTES: usize = 1_048_576;
 
-// Request body for `POST /api/v5/data/import`.
+// Request body for `POST /api/v1/data/import`.
 #[derive(Debug, Deserialize, serde::Serialize)]
 pub struct ImportRequest {
     // Backup file name inside the backup dir.
@@ -1626,7 +1626,7 @@ async fn apply_materialized(
     Ok(())
 }
 
-// `POST /api/v5/data/import`: restore one backup file into the live
+// `POST /api/v1/data/import`: restore one backup file into the live
 // stores with validate-all-before-apply semantics.
 //
 // The body names one `.tar.gz` file in the backup dir (the same dir the

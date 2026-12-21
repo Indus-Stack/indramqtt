@@ -16,7 +16,7 @@ async fn backup_import_round_trip_through_broker() {
     // One MQTT user, one rule, one ban and one ACL entry.
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication",
+            "/api/v1/authentication",
             json!({"mechanism": "password_based", "backend": "built_in_database"}),
             &token,
         )
@@ -24,7 +24,7 @@ async fn backup_import_round_trip_through_broker() {
     assert_eq!(status, 200);
     let (status, _) = server
         .post_auth(
-            "/api/v5/authentication/password_based:built_in_database/users",
+            "/api/v1/authentication/password_based:built_in_database/users",
             json!({"user_id": "rt-user", "password": "RtPass123!"}),
             &token,
         )
@@ -32,7 +32,7 @@ async fn backup_import_round_trip_through_broker() {
     assert_eq!(status, 201);
     let (status, created) = server
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({"name": "rt-rule", "sql": "SELECT * FROM \"rt/#\"", "enable": true, "actions": []}),
                 &token,
             )
@@ -41,7 +41,7 @@ async fn backup_import_round_trip_through_broker() {
     let rule_id = created["id"].as_str().expect("rule id").to_string();
     let (status, _) = server
         .post_auth(
-            "/api/v5/banned",
+            "/api/v1/banned",
             json!({"as": "clientid", "who": "rt-banned", "reason": "round trip"}),
             &token,
         )
@@ -49,7 +49,7 @@ async fn backup_import_round_trip_through_broker() {
     assert_eq!(status, 200);
     let (status, _) = server
         .post_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/all",
+            "/api/v1/authorization/sources/built_in_database/rules/all",
             json!({"rules": [{"topic": "rt/#", "permission": "allow", "action": "publish"}]}),
             &token,
         )
@@ -58,7 +58,7 @@ async fn backup_import_round_trip_through_broker() {
 
     // Export the live state through the API.
     let (status, body) = server
-        .post_auth("/api/v5/data/export", json!({}), &token)
+        .post_auth("/api/v1/data/export", json!({}), &token)
         .await;
     assert_eq!(status, 200);
     let filename = body["filename"]
@@ -69,23 +69,23 @@ async fn backup_import_round_trip_through_broker() {
     // Change everything the file carries in full: drop the rule, the
     // ban and the ACL; recreate the user with other quotas.
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/banned/clientid/rt-banned", &token)
+        .delete_auth("/api/v1/banned/clientid/rt-banned", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
         .delete_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/all",
+            "/api/v1/authorization/sources/built_in_database/rules/all",
             &token,
         )
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
         .delete_auth(
-            "/api/v5/authentication/password_based:built_in_database/users/rt-user",
+            "/api/v1/authentication/password_based:built_in_database/users/rt-user",
             &token,
         )
         .await;
@@ -99,14 +99,14 @@ async fn backup_import_round_trip_through_broker() {
             .await;
     assert_eq!(status, 201);
     let (status, _) = server
-        .get_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .get_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 404);
 
     // Import the exported file through the API.
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": filename.as_str()}),
             &token,
         )
@@ -115,17 +115,17 @@ async fn backup_import_round_trip_through_broker() {
 
     // The rule is back with its SQL; the ban is back; the ACL is back.
     let (status, fetched) = server
-        .get_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .get_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(fetched["sql"], json!("SELECT * FROM \"rt/#\""));
-    let (status, body) = server.get_auth("/api/v5/banned", &token).await;
+    let (status, body) = server.get_auth("/api/v1/banned", &token).await;
     assert_eq!(status, 200);
     let bans = body["data"].as_array().expect("ban list reads");
     assert!(bans.iter().any(|entry| entry["who"] == json!("rt-banned")));
     let (status, body) = server
         .get_auth(
-            "/api/v5/authorization/sources/built_in_database/rules/all",
+            "/api/v1/authorization/sources/built_in_database/rules/all",
             &token,
         )
         .await;
@@ -168,7 +168,7 @@ async fn backup_import_unknown_file_is_404() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "missing-file.tar.gz"}),
             &token,
         )
@@ -180,7 +180,7 @@ async fn backup_import_unknown_file_is_404() {
 
     // A missing filename is a client error with the same shape.
     let (status, body) = server
-        .post_auth("/api/v5/data/import", json!({}), &token)
+        .post_auth("/api/v1/data/import", json!({}), &token)
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -196,7 +196,7 @@ async fn backup_import_corrupt_file_keeps_prior_state() {
     let token = server.login_as_admin().await;
     let (status, created) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"name": "keep-me", "sql": "SELECT * FROM \"keep/#\"", "actions": []}),
             &token,
         )
@@ -206,7 +206,7 @@ async fn backup_import_corrupt_file_keeps_prior_state() {
     let garbage = base64::engine::general_purpose::STANDARD.encode(b"not a gzip file");
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({"filename": "conf-corrupt.tar.gz", "content": garbage}),
             &token,
         )
@@ -214,7 +214,7 @@ async fn backup_import_corrupt_file_keeps_prior_state() {
     assert_eq!(status, 204);
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "conf-corrupt.tar.gz"}),
             &token,
         )
@@ -224,12 +224,12 @@ async fn backup_import_corrupt_file_keeps_prior_state() {
     assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
     assert_eq!(body.as_object().expect("error shape").len(), 2);
     let (status, fetched) = server
-        .get_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .get_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(fetched["sql"], json!("SELECT * FROM \"keep/#\""));
     let (status, _) = server
-        .delete_auth("/api/v5/data/files/conf-corrupt.tar.gz", &token)
+        .delete_auth("/api/v1/data/files/conf-corrupt.tar.gz", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -244,7 +244,7 @@ async fn backup_import_without_admin_is_refused() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "v-user", "password": "V-us3r-pass!", "role": "viewer"}),
             &token,
         )
@@ -262,7 +262,7 @@ async fn backup_import_without_admin_is_refused() {
     let content = base64::engine::general_purpose::STANDARD.encode(&file);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({"filename": "conf-noadmin.tar.gz", "content": content}),
             &token,
         )
@@ -270,7 +270,7 @@ async fn backup_import_without_admin_is_refused() {
     assert_eq!(status, 204);
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "conf-noadmin.tar.gz"}),
             &token,
         )
@@ -280,7 +280,7 @@ async fn backup_import_without_admin_is_refused() {
     assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
     assert_eq!(body.as_object().expect("error shape").len(), 2);
     // Both users are still there, including the administrator.
-    let (status, body) = server.get_auth("/api/v5/users", &token).await;
+    let (status, body) = server.get_auth("/api/v1/users", &token).await;
     assert_eq!(status, 200);
     let users = body.as_array().expect("user list reads");
     assert!(users
@@ -290,7 +290,7 @@ async fn backup_import_without_admin_is_refused() {
         .iter()
         .any(|entry| entry["username"] == json!("v-user")));
     let (status, _) = server
-        .delete_auth("/api/v5/data/files/conf-noadmin.tar.gz", &token)
+        .delete_auth("/api/v1/data/files/conf-noadmin.tar.gz", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -308,7 +308,7 @@ async fn backup_import_rights_change_needs_full_administrator() {
     let admin = server.login_as_admin().await;
     let (status, body) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "sr01-scoped", "password": "Scoped-pass-1a",
                        "role": "administrator", "scopes": ["system"]}),
             &admin,
@@ -317,7 +317,7 @@ async fn backup_import_rights_change_needs_full_administrator() {
     assert_eq!(status, 200, "scoped user create: {body}");
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "sr01-scoped", "password": "Scoped-pass-1a"}),
         )
         .await;
@@ -340,7 +340,7 @@ async fn backup_import_rights_change_needs_full_administrator() {
     let content = base64::engine::general_purpose::STANDARD.encode(&file);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({"filename": "conf-sr01-rights.tar.gz", "content": content}),
             &admin,
         )
@@ -350,7 +350,7 @@ async fn backup_import_rights_change_needs_full_administrator() {
     // The scoped administrator may not widen its own row.
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "conf-sr01-rights.tar.gz"}),
             &scoped,
         )
@@ -358,7 +358,7 @@ async fn backup_import_rights_change_needs_full_administrator() {
     assert_eq!(status, 403, "scoped import must be refused: {body}");
     assert_eq!(body["code"], json!("FORBIDDEN"));
     assert_eq!(body.as_object().expect("error shape").len(), 2);
-    let (status, users) = server.get_auth("/api/v5/users", &admin).await;
+    let (status, users) = server.get_auth("/api/v1/users", &admin).await;
     assert_eq!(status, 200);
     let row = users
         .as_array()
@@ -371,13 +371,13 @@ async fn backup_import_rights_change_needs_full_administrator() {
     // A full administrator applies the same archive.
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "conf-sr01-rights.tar.gz"}),
             &admin,
         )
         .await;
     assert_eq!(status, 204, "full administrator import: {body}");
-    let (status, users) = server.get_auth("/api/v5/users", &admin).await;
+    let (status, users) = server.get_auth("/api/v1/users", &admin).await;
     assert_eq!(status, 200);
     let row = users
         .as_array()
@@ -391,7 +391,7 @@ async fn backup_import_rights_change_needs_full_administrator() {
         "the full administrator import applies the new default"
     );
     let (status, _) = server
-        .delete_auth("/api/v5/data/files/conf-sr01-rights.tar.gz", &admin)
+        .delete_auth("/api/v1/data/files/conf-sr01-rights.tar.gz", &admin)
         .await;
     assert_eq!(status, 204);
     drop(server);
@@ -411,7 +411,7 @@ async fn backup_export_and_old_import_keep_dashboard_scopes() {
     let admin = server.login_as_admin().await;
     let (status, body) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "sr01-restricted", "password": "Restricted-pass-1a",
                        "role": "administrator", "scopes": ["system"]}),
             &admin,
@@ -420,7 +420,7 @@ async fn backup_export_and_old_import_keep_dashboard_scopes() {
     assert_eq!(status, 200, "restricted user create: {body}");
 
     let (status, body) = server
-        .post_auth("/api/v5/data/export", json!({}), &admin)
+        .post_auth("/api/v1/data/export", json!({}), &admin)
         .await;
     assert_eq!(status, 200);
     let filename = body["filename"].as_str().expect("export names file");
@@ -442,10 +442,10 @@ async fn backup_export_and_old_import_keep_dashboard_scopes() {
 
     // Import the unchanged archive: the restriction stays.
     let (status, body) = server
-        .post_auth("/api/v5/data/import", json!({"filename": filename}), &admin)
+        .post_auth("/api/v1/data/import", json!({"filename": filename}), &admin)
         .await;
     assert_eq!(status, 204, "round-trip import: {body}");
-    let (status, users) = server.get_auth("/api/v5/users", &admin).await;
+    let (status, users) = server.get_auth("/api/v1/users", &admin).await;
     assert_eq!(status, 200);
     let row = users
         .as_array()
@@ -477,7 +477,7 @@ async fn backup_export_and_old_import_keep_dashboard_scopes() {
     let content = base64::engine::general_purpose::STANDARD.encode(&old);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({"filename": "conf-sr01-old.tar.gz", "content": content}),
             &admin,
         )
@@ -485,13 +485,13 @@ async fn backup_export_and_old_import_keep_dashboard_scopes() {
     assert_eq!(status, 204);
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "conf-sr01-old.tar.gz"}),
             &admin,
         )
         .await;
     assert_eq!(status, 204, "old archive import: {body}");
-    let (status, users) = server.get_auth("/api/v5/users", &admin).await;
+    let (status, users) = server.get_auth("/api/v1/users", &admin).await;
     assert_eq!(status, 200);
     let row = users
         .as_array()
@@ -505,7 +505,7 @@ async fn backup_export_and_old_import_keep_dashboard_scopes() {
         "an old archive never widens stored scopes"
     );
     let (status, _) = server
-        .delete_auth("/api/v5/data/files/conf-sr01-old.tar.gz", &admin)
+        .delete_auth("/api/v1/data/files/conf-sr01-old.tar.gz", &admin)
         .await;
     assert_eq!(status, 204);
     drop(server);
@@ -522,7 +522,7 @@ async fn backup_import_unknown_root_is_refused_through_broker() {
     let token = server.login_as_admin().await;
     let (status, created) = server
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({"name": "keep-unknown", "sql": "SELECT * FROM \"keep/unknown/#\"", "actions": []}),
                 &token,
             )
@@ -537,7 +537,7 @@ async fn backup_import_unknown_root_is_refused_through_broker() {
     let content = base64::engine::general_purpose::STANDARD.encode(&file);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({"filename": "conf-unknown-root.tar.gz", "content": content}),
             &token,
         )
@@ -545,7 +545,7 @@ async fn backup_import_unknown_root_is_refused_through_broker() {
     assert_eq!(status, 204);
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "conf-unknown-root.tar.gz"}),
             &token,
         )
@@ -554,12 +554,12 @@ async fn backup_import_unknown_root_is_refused_through_broker() {
     assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
     assert_eq!(body.as_object().expect("error shape").len(), 2);
     let (status, fetched) = server
-        .get_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .get_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(fetched["sql"], json!("SELECT * FROM \"keep/unknown/#\""));
     let (status, _) = server
-        .delete_auth("/api/v5/data/files/conf-unknown-root.tar.gz", &token)
+        .delete_auth("/api/v1/data/files/conf-unknown-root.tar.gz", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -574,7 +574,7 @@ async fn backup_import_missing_part_is_refused_through_broker() {
     let token = server.login_as_admin().await;
     let (status, created) = server
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({"name": "keep-missing", "sql": "SELECT * FROM \"keep/missing/#\"", "actions": []}),
                 &token,
             )
@@ -585,7 +585,7 @@ async fn backup_import_missing_part_is_refused_through_broker() {
     let content = base64::engine::general_purpose::STANDARD.encode(&file);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({"filename": "conf-missing-part.tar.gz", "content": content}),
             &token,
         )
@@ -593,7 +593,7 @@ async fn backup_import_missing_part_is_refused_through_broker() {
     assert_eq!(status, 204);
     let (status, body) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "conf-missing-part.tar.gz"}),
             &token,
         )
@@ -602,12 +602,12 @@ async fn backup_import_missing_part_is_refused_through_broker() {
     assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
     assert_eq!(body.as_object().expect("error shape").len(), 2);
     let (status, fetched) = server
-        .get_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .get_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(fetched["sql"], json!("SELECT * FROM \"keep/missing/#\""));
     let (status, _) = server
-        .delete_auth("/api/v5/data/files/conf-missing-part.tar.gz", &token)
+        .delete_auth("/api/v1/data/files/conf-missing-part.tar.gz", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -661,7 +661,7 @@ async fn backup_import_retained_round_trip_through_broker() {
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/publish",
+            "/api/v1/publish",
             json!({"topic": "rt-import-old", "payload": "old", "qos": 0, "retain": true}),
             &token,
         )
@@ -680,7 +680,7 @@ async fn backup_import_retained_round_trip_through_broker() {
     let content = base64::engine::general_purpose::STANDARD.encode(&file);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({"filename": "conf-retained-rt.tar.gz", "content": content}),
             &token,
         )
@@ -688,14 +688,14 @@ async fn backup_import_retained_round_trip_through_broker() {
     assert_eq!(status, 204);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "conf-retained-rt.tar.gz"}),
             &token,
         )
         .await;
     assert_eq!(status, 204);
     let (status, fetched) = server
-        .get_auth("/api/v5/mqtt/retainer/message/rt-import-new", &token)
+        .get_auth("/api/v1/mqtt/retainer/message/rt-import-new", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(fetched["topic"], json!("rt-import-new"));
@@ -705,11 +705,11 @@ async fn backup_import_retained_round_trip_through_broker() {
         .expect("payload is base64");
     assert_eq!(decoded, b"new-retained");
     let (status, _) = server
-        .get_auth("/api/v5/mqtt/retainer/message/rt-import-old", &token)
+        .get_auth("/api/v1/mqtt/retainer/message/rt-import-old", &token)
         .await;
     assert_eq!(status, 404);
     let (status, _) = server
-        .delete_auth("/api/v5/data/files/conf-retained-rt.tar.gz", &token)
+        .delete_auth("/api/v1/data/files/conf-retained-rt.tar.gz", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -781,28 +781,28 @@ async fn reload_and_restore_reconcile_all_roots_and_global_zone_live() {
 
     // Verify all reconciled roots take effect live without restart.
     let (status, ns_cfg) = server
-        .get_auth("/api/v5/mt/ns/ns-reload/config", &token)
+        .get_auth("/api/v1/mt/ns/ns-reload/config", &token)
         .await;
     assert_eq!(status, 200, "reloaded namespace visible live: {ns_cfg}");
     assert_eq!(ns_cfg["limits"]["tenant"]["max_retained"], 2);
 
     let (status, authz) = server
-        .get_auth("/api/v5/authorization/settings", &token)
+        .get_auth("/api/v1/authorization/settings", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(authz["no_match"], "allow");
     assert_eq!(authz["deny_action"], "disconnect");
 
-    let (status, action) = server.get_auth("/api/v5/actions/act-reload", &token).await;
+    let (status, action) = server.get_auth("/api/v1/actions/act-reload", &token).await;
     assert_eq!(status, 200, "reloaded action visible live: {action}");
     assert_eq!(action["enable"], true);
 
-    let (status, re_cfg) = server.get_auth("/api/v5/rule_engine", &token).await;
+    let (status, re_cfg) = server.get_auth("/api/v1/rule_engine", &token).await;
     assert_eq!(status, 200);
     assert_eq!(re_cfg["ssrf"]["enable"], false);
     assert_eq!(re_cfg["ssrf"]["allow_cidrs"], json!(["10.0.0.0/8"]));
 
-    let (status, gz) = server.get_auth("/api/v5/configs/global_zone", &token).await;
+    let (status, gz) = server.get_auth("/api/v1/configs/global_zone", &token).await;
     assert_eq!(status, 200);
     assert_eq!(gz["mqtt"]["max_inflight"], 64);
     assert_eq!(gz["mqtt"]["max_mqueue_len"], 250);
@@ -821,25 +821,25 @@ async fn reload_and_restore_reconcile_all_roots_and_global_zone_live() {
     assert_eq!(status, 200, "restore baseline version must succeed: {body}");
 
     let (status, _) = server
-        .get_auth("/api/v5/mt/ns/ns-reload/config", &token)
+        .get_auth("/api/v1/mt/ns/ns-reload/config", &token)
         .await;
     assert_eq!(status, 404, "restored snapshot drops reloaded namespace");
 
     let (status, authz) = server
-        .get_auth("/api/v5/authorization/settings", &token)
+        .get_auth("/api/v1/authorization/settings", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(authz["no_match"], "deny");
     assert_eq!(authz["deny_action"], "ignore");
 
-    let (status, _) = server.get_auth("/api/v5/actions/act-reload", &token).await;
+    let (status, _) = server.get_auth("/api/v1/actions/act-reload", &token).await;
     assert_eq!(status, 404, "restored snapshot drops reloaded action");
 
-    let (status, re_cfg) = server.get_auth("/api/v5/rule_engine", &token).await;
+    let (status, re_cfg) = server.get_auth("/api/v1/rule_engine", &token).await;
     assert_eq!(status, 200);
     assert_eq!(re_cfg["ssrf"]["enable"], true);
 
-    let (status, gz) = server.get_auth("/api/v5/configs/global_zone", &token).await;
+    let (status, gz) = server.get_auth("/api/v1/configs/global_zone", &token).await;
     assert_eq!(status, 200);
     assert_eq!(gz["mqtt"]["max_awaiting_rel"], 100);
     assert_eq!(gz["mqtt"]["await_rel_timeout"], "300s");
@@ -958,7 +958,7 @@ async fn reload_and_backup_import_roll_back_on_error() {
     );
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({
                 "filename": "df17-good.tar.gz",
                 "content": base64::engine::general_purpose::STANDARD.encode(&good_backup),
@@ -969,29 +969,29 @@ async fn reload_and_backup_import_roll_back_on_error() {
     assert_eq!(status, 204);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "df17-good.tar.gz"}),
             &token,
         )
         .await;
     assert_eq!(status, 204);
 
-    let (status, bans) = server.get_auth("/api/v5/banned", &token).await;
+    let (status, bans) = server.get_auth("/api/v1/banned", &token).await;
     assert_eq!(status, 200);
     assert_eq!(bans["data"].as_array().map(Vec::len), Some(1));
     assert_eq!(bans["data"][0]["who"], "ban-live");
-    let (status, re_cfg) = server.get_auth("/api/v5/rule_engine", &token).await;
+    let (status, re_cfg) = server.get_auth("/api/v1/rule_engine", &token).await;
     assert_eq!(status, 200);
     assert_eq!(re_cfg["ssrf"]["enable"], true);
     let (status, ns_cfg) = server
-        .get_auth("/api/v5/mt/ns/ns-import/config", &token)
+        .get_auth("/api/v1/mt/ns/ns-import/config", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(ns_cfg["limits"]["tenant"]["max_retained"], 3);
-    let (status, action) = server.get_auth("/api/v5/actions/act-import", &token).await;
+    let (status, action) = server.get_auth("/api/v1/actions/act-import", &token).await;
     assert_eq!(status, 200);
     assert_eq!(action["enable"], true);
-    let (status, gz) = server.get_auth("/api/v5/configs/global_zone", &token).await;
+    let (status, gz) = server.get_auth("/api/v1/configs/global_zone", &token).await;
     assert_eq!(status, 200);
     assert_eq!(gz["mqtt"]["max_inflight"], 48);
     assert_eq!(gz["mqtt"]["max_mqueue_len"], 150);
@@ -1034,7 +1034,7 @@ async fn reload_and_backup_import_roll_back_on_error() {
     );
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/files",
+            "/api/v1/data/files",
             json!({
                 "filename": "df17-bad.tar.gz",
                 "content": base64::engine::general_purpose::STANDARD.encode(&bad_backup),
@@ -1045,32 +1045,32 @@ async fn reload_and_backup_import_roll_back_on_error() {
     assert_eq!(status, 204);
     let (status, _) = server
         .post_auth(
-            "/api/v5/data/import",
+            "/api/v1/data/import",
             json!({"filename": "df17-bad.tar.gz"}),
             &token,
         )
         .await;
     assert_eq!(status, 400);
 
-    let (status, bans) = server.get_auth("/api/v5/banned", &token).await;
+    let (status, bans) = server.get_auth("/api/v1/banned", &token).await;
     assert_eq!(status, 200);
     assert_eq!(bans["data"][0]["who"], "ban-live");
     let (status, authz) = server
-        .get_auth("/api/v5/authorization/settings", &token)
+        .get_auth("/api/v1/authorization/settings", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(authz["no_match"], "allow");
     let (status, _) = server
-        .get_auth("/api/v5/mt/ns/ns-import/config", &token)
+        .get_auth("/api/v1/mt/ns/ns-import/config", &token)
         .await;
     assert_eq!(status, 200);
-    let (status, _) = server.get_auth("/api/v5/mt/ns/ns-bad/config", &token).await;
+    let (status, _) = server.get_auth("/api/v1/mt/ns/ns-bad/config", &token).await;
     assert_eq!(status, 404);
-    let (status, _) = server.get_auth("/api/v5/actions/act-import", &token).await;
+    let (status, _) = server.get_auth("/api/v1/actions/act-import", &token).await;
     assert_eq!(status, 200);
-    let (status, _) = server.get_auth("/api/v5/actions/act-bad", &token).await;
+    let (status, _) = server.get_auth("/api/v1/actions/act-bad", &token).await;
     assert_eq!(status, 404);
-    let (status, gz) = server.get_auth("/api/v5/configs/global_zone", &token).await;
+    let (status, gz) = server.get_auth("/api/v1/configs/global_zone", &token).await;
     assert_eq!(status, 200);
     assert_eq!(gz["mqtt"]["max_inflight"], 48);
     assert_eq!(gz["mqtt"]["max_awaiting_rel"], 33);

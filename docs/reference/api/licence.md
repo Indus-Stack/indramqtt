@@ -28,7 +28,7 @@ Commercial licence request, install and status
 
 ### `POST /api/v1/licence/install`
 
-Install a licence token
+Install signed commercial licence
 
 Operation id: `installLicence`.
 
@@ -40,22 +40,22 @@ Request body:
 
 Media type `application/json`:
 
-Required: `token`.
-
-| Field | Type | Description |
-|---|---|---|
-| `token` | string |  |
+```json
+{
+  "type": "object"
+}
+```
 
 
 Responses:
 
 | Status | Description |
 |---|---|
-| 200 | Installed licence payload |
-| 400 | Token rejected |
+| 200 | Licence installed |
+| 400 | Invalid request parameter or payload |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
-| 409 | Token names another installation |
+| 500 | Internal broker error |
 
 Response `200` body:
 
@@ -63,30 +63,52 @@ Media type `application/json`:
 
 ```json
 {
-  "type": "object",
-  "properties": {
-    "customer": {
-      "type": "string"
-    },
-    "expires_at": {
-      "type": "integer"
-    },
-    "max_nodes": {
-      "type": "integer"
-    },
-    "kid": {
-      "type": "string"
-    }
-  }
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `500` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
 }
 ```
 
 
 Notes:
-
-- Send `token`. An empty required string fails with 400.
-
-- A token for another installation fails with 409.
 
 - Related calls sit on the same tag page.
 
@@ -98,14 +120,12 @@ Example:
 curl -s -X POST 'http://127.0.0.1:18083/api/v1/licence/install' \
   -H "Authorization: Bearer $INDRA_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{
-  "token": "INDRA-ENT-V2.doc-payload.doc-signature"
-}'
+  -d '{}'
 ```
 
 ### `GET /api/v1/licence/request`
 
-Show the installation licence request
+Generate commercial licence request
 
 Operation id: `getLicenceRequest`.
 
@@ -121,10 +141,9 @@ Responses:
 
 | Status | Description |
 |---|---|
-| 200 | Licence request safe to send |
+| 200 | Licence request payload |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
-| 503 | Request cannot be generated |
 
 Response `200` body:
 
@@ -133,6 +152,26 @@ Media type `application/json`:
 ```json
 {
   "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
 }
 ```
 
@@ -152,7 +191,7 @@ curl -s -X GET 'http://127.0.0.1:18083/api/v1/licence/request' \
 
 ### `GET /api/v1/licence/status`
 
-Show licence status
+Get commercial licence status
 
 Operation id: `getLicenceStatus`.
 
@@ -168,7 +207,7 @@ Responses:
 
 | Status | Description |
 |---|---|
-| 200 | Identity, customer, expiry and entitlements |
+| 200 | Licence status |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
 
@@ -179,6 +218,26 @@ Media type `application/json`:
 ```json
 {
   "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
 }
 ```
 
@@ -196,6 +255,379 @@ Example:
 # The example flow below runs verified calls on a live broker.
 curl -s -X GET 'http://127.0.0.1:18083/api/v1/licence/status' \
   -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/license`
+
+Get active license information
+
+Operation id: `getLicense`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Get active license information |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/license' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/license`
+
+Install or update license
+
+Operation id: `updateLicense`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Install or update license |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/license' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `GET /api/v1/license/session_hwm_history`
+
+Get session high-water mark history
+
+Operation id: `getLicenseSessionHwmHistory`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | HWM history |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/license/session_hwm_history' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/license/setting`
+
+Get license alarm settings
+
+Operation id: `getLicenseSetting`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Get license alarm settings |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/license/setting' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/license/setting`
+
+Update license alarm settings
+
+Operation id: `updateLicenseSetting`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Update license alarm settings |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/license/setting' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
 ```
 
 ## Example flow

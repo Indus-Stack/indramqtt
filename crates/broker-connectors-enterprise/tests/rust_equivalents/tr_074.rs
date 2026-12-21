@@ -59,7 +59,7 @@ async fn tr_074_oracle_prepare_does_not_execute_user_sql() {
         .expect("build client");
 
     let connector_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "oracle",
@@ -76,7 +76,7 @@ async fn tr_074_oracle_prepare_does_not_execute_user_sql() {
 
     let sql = "INSERT INTO mqtt_test(topic, qos, payload) VALUES (:1, :2, :3)";
     let action_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "oracle",

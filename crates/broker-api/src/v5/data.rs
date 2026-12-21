@@ -1,12 +1,12 @@
 //! Backup files for the v5 REST API.
 //!
-//! `POST /api/v5/data/export` writes one backup file. The file holds a
+//! `POST /api/v1/data/export` writes one backup file. The file holds a
 //! redacted config snapshot plus live table rows. The file excludes
 //! secrets: each secret field shows its owner reference only.
-//! `GET /api/v5/data/files` lists the stored files with paging.
-//! `POST /api/v5/data/files` stores one uploaded file.
-//! `DELETE /api/v5/data/files/{filename}` removes one stored file.
-//! `GET /api/v5/data/files/{filename}` serves one stored file.
+//! `GET /api/v1/data/files` lists the stored files with paging.
+//! `POST /api/v1/data/files` stores one uploaded file.
+//! `DELETE /api/v1/data/files/{filename}` removes one stored file.
+//! `GET /api/v1/data/files/{filename}` serves one stored file.
 //! Files collect in `<data-dir>/backup`. The store keeps at most
 //! `MAX_EXPORT_FILES` files and `MAX_EXPORT_BYTES` bytes, and it drops
 //! files older than `RETENTION_DAYS` days. The store deletes the oldest
@@ -79,7 +79,7 @@ const KNOWN_TABLES: &[&str] = &["banned", "builtin_authn", "builtin_authz"];
 // Export counter. It keeps file names unique within one second.
 static EXPORT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-// Request body for `POST /api/v5/data/export`. Empty lists select
+// Request body for `POST /api/v1/data/export`. Empty lists select
 // every documented root and table.
 #[derive(Debug, Default, Deserialize)]
 struct ExportRequest {
@@ -393,7 +393,7 @@ pub(crate) fn backup_dir(state: &ApiState) -> PathBuf {
     state.config.dir().join("backup")
 }
 
-// `POST /api/v5/data/export`: write one backup file and report its fields.
+// `POST /api/v1/data/export`: write one backup file and report its fields.
 // Answers the documented file fields: `created_at`, `filename`, `node`
 // plus the true file `size`. An empty body selects every root and table.
 pub async fn export_data(State(state): State<ApiState>, body: Bytes) -> Response {
@@ -558,7 +558,7 @@ fn created_at_rfc3339(secs: u64) -> String {
     }
 }
 
-// `GET /api/v5/data/files`: paged list of stored backup files.
+// `GET /api/v1/data/files`: paged list of stored backup files.
 //
 // Serve the real files from the backup dir. Sort by age, oldest
 // first. An empty dir reads as an empty page, never an error.
@@ -589,7 +589,7 @@ pub async fn list_backup_files(State(state): State<ApiState>, params: PageParams
         .into_response()
 }
 
-// `POST /api/v5/data/files`: store one uploaded backup file.
+// `POST /api/v1/data/files`: store one uploaded backup file.
 //
 // Take JSON `{filename, content}` where `content` holds base64
 // bytes. Write through a temp file, then rename. A known name
@@ -668,7 +668,7 @@ pub async fn upload_backup_file(State(state): State<ApiState>, body: Bytes) -> R
     StatusCode::NO_CONTENT.into_response()
 }
 
-// `DELETE /api/v5/data/files/{filename}`: remove one stored file.
+// `DELETE /api/v1/data/files/{filename}`: remove one stored file.
 //
 // A known name deletes and answers 204. An unknown name answers
 // 404 with the documented shape. A bad name answers 400.
@@ -694,7 +694,7 @@ pub async fn delete_backup_file(
     }
 }
 
-// `GET /api/v5/data/files/{filename}`: serve one stored file.
+// `GET /api/v1/data/files/{filename}`: serve one stored file.
 //
 // Read the same backup dir the export, upload and delete routes use.
 // A known name returns its bytes with the download content type.

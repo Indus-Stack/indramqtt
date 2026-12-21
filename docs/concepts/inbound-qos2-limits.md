@@ -30,9 +30,9 @@ flowchart TD
 
 ## Observable behaviours
 
-- `GET /api/v5/clients` and `GET /api/v5/clients/{clientid}` return integer fields `awaiting_rel_cnt` (current count) and `awaiting_rel_max` (configured bound).
-- `GET /api/v5/configs/global_zone` returns object `mqtt` containing numeric `max_awaiting_rel` and duration string `await_rel_timeout`.
-- `PUT /api/v5/configs/global_zone` accepts updates for both fields, returning HTTP 200 with the updated view. Invalid payloads return HTTP 400 with `code: UPDATE_FAILED`.
+- `GET /api/v1/clients` and `GET /api/v1/clients/{clientid}` return integer fields `awaiting_rel_cnt` (current count) and `awaiting_rel_max` (configured bound).
+- `GET /api/v1/configs/global_zone` returns object `mqtt` containing numeric `max_awaiting_rel` and duration string `await_rel_timeout`.
+- `PUT /api/v1/configs/global_zone` accepts updates for both fields, returning HTTP 200 with the updated view. Invalid payloads return HTTP 400 with `code: UPDATE_FAILED`.
 
 ## Client metrics
 

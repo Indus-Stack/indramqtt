@@ -79,7 +79,7 @@ fn issue_admin_token(state: &ApiState) -> String {
 
 async fn allow_loopback_ssrf(client: &reqwest::Client, base: &str, token: &str) {
     let res = client
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(token)
         .json(&json!({ "ssrf": { "allow_cidrs": ["127.0.0.1/32"] } }))
         .send()
@@ -132,7 +132,7 @@ async fn df39_connectors_probe_influxdb_cases() {
 
     // SSRF refusal before allowlist -> 400 TEST_FAILED
     let res = client
-        .post(format!("{base}/api/v5/connectors_probe"))
+        .post(format!("{base}/api/v1/connectors_probe"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "influxdb",
@@ -155,7 +155,7 @@ async fn df39_connectors_probe_influxdb_cases() {
     for code in [401u16, 403, 302] {
         mock_status.store(code, Ordering::Relaxed);
         let res = client
-            .post(format!("{base}/api/v5/connectors_probe"))
+            .post(format!("{base}/api/v1/connectors_probe"))
             .bearer_auth(&token)
             .json(&json!({
                 "type": "influxdb",
@@ -177,7 +177,7 @@ async fn df39_connectors_probe_influxdb_cases() {
     let empty_file = dir.join("empty_endpoint.txt");
     std::fs::write(&empty_file, "   ").expect("write empty");
     let res = client
-        .post(format!("{base}/api/v5/connectors_probe"))
+        .post(format!("{base}/api/v1/connectors_probe"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "influxdb",
@@ -201,7 +201,7 @@ async fn df39_connectors_probe_influxdb_cases() {
     std::fs::write(&server_file, format!("127.0.0.1:{port}")).expect("write server");
     std::fs::write(&token_file, "secret-tok").expect("write token");
     let res = client
-        .post(format!("{base}/api/v5/connectors_probe"))
+        .post(format!("{base}/api/v1/connectors_probe"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "influxdb",
@@ -232,7 +232,7 @@ async fn df39_influxdb_live_status_and_periodic_probe_without_webhook_traffic() 
 
     // 401 on create -> connector and action report disconnected + auth status_reason
     let res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "influxdb",
@@ -249,7 +249,7 @@ async fn df39_influxdb_live_status_and_periodic_probe_without_webhook_traffic() 
     assert_eq!(res.status(), StatusCode::CREATED);
 
     let res = client
-        .get(format!("{base}/api/v5/connectors/influxdb:influx_unauth"))
+        .get(format!("{base}/api/v1/connectors/influxdb:influx_unauth"))
         .bearer_auth(&token)
         .send()
         .await
@@ -266,7 +266,7 @@ async fn df39_influxdb_live_status_and_periodic_probe_without_webhook_traffic() 
     );
 
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "influxdb",
@@ -280,7 +280,7 @@ async fn df39_influxdb_live_status_and_periodic_probe_without_webhook_traffic() 
     assert_eq!(res.status(), StatusCode::CREATED);
 
     let res = client
-        .get(format!("{base}/api/v5/actions/influxdb:act_unauth"))
+        .get(format!("{base}/api/v1/actions/influxdb:act_unauth"))
         .bearer_auth(&token)
         .send()
         .await
@@ -316,7 +316,7 @@ async fn df39_influxdb_live_status_and_periodic_probe_without_webhook_traffic() 
     });
 
     let res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "webhook",
@@ -329,7 +329,7 @@ async fn df39_influxdb_live_status_and_periodic_probe_without_webhook_traffic() 
     assert_eq!(res.status(), StatusCode::CREATED);
 
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "webhook",
@@ -346,7 +346,7 @@ async fn df39_influxdb_live_status_and_periodic_probe_without_webhook_traffic() 
     // Healthy InfluxDB connector and periodic action probe detecting later 401
     influx_status.store(204, Ordering::Relaxed);
     let res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "influxdb",
@@ -363,7 +363,7 @@ async fn df39_influxdb_live_status_and_periodic_probe_without_webhook_traffic() 
     assert_eq!(res.status(), StatusCode::CREATED);
 
     let res = client
-        .get(format!("{base}/api/v5/connectors/influxdb:influx_ok"))
+        .get(format!("{base}/api/v1/connectors/influxdb:influx_ok"))
         .bearer_auth(&token)
         .send()
         .await
@@ -372,7 +372,7 @@ async fn df39_influxdb_live_status_and_periodic_probe_without_webhook_traffic() 
     assert_eq!(ok_doc["status"], json!("connected"), "ok_doc: {ok_doc}");
 
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "influxdb",
@@ -387,7 +387,7 @@ async fn df39_influxdb_live_status_and_periodic_probe_without_webhook_traffic() 
     assert_eq!(res.status(), StatusCode::CREATED);
 
     let res = client
-        .get(format!("{base}/api/v5/actions/influxdb:act_periodic"))
+        .get(format!("{base}/api/v1/actions/influxdb:act_periodic"))
         .bearer_auth(&token)
         .send()
         .await
@@ -401,7 +401,7 @@ async fn df39_influxdb_live_status_and_periodic_probe_without_webhook_traffic() 
     for _ in 0..40 {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let res = client
-            .get(format!("{base}/api/v5/actions/influxdb:act_periodic"))
+            .get(format!("{base}/api/v1/actions/influxdb:act_periodic"))
             .bearer_auth(&token)
             .send()
             .await
@@ -464,7 +464,7 @@ async fn df39_config_reload_probes_influxdb_under_ssrf_allowlist() {
     assert_eq!(res.status(), StatusCode::OK);
 
     let res = client
-        .get(format!("{base}/api/v5/connectors/influxdb:reload_influx"))
+        .get(format!("{base}/api/v1/connectors/influxdb:reload_influx"))
         .bearer_auth(&token)
         .send()
         .await
@@ -486,7 +486,7 @@ async fn df39_postgres_action_batch_sql_validation() {
     allow_loopback_ssrf(&client, &base, &token).await;
 
     let res = client
-        .post(format!("{base}/api/v5/connectors"))
+        .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "pgsql",
@@ -509,7 +509,7 @@ async fn df39_postgres_action_batch_sql_validation() {
     ];
     for (idx, sql) in invalid_sqls.iter().enumerate() {
         let res = client
-            .post(format!("{base}/api/v5/actions"))
+            .post(format!("{base}/api/v1/actions"))
             .bearer_auth(&token)
             .json(&json!({
                 "type": "pgsql",
@@ -525,7 +525,7 @@ async fn df39_postgres_action_batch_sql_validation() {
     }
 
     let res = client
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "pgsql",

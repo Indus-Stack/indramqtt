@@ -43,7 +43,7 @@ fn connect311_auth(client_id: &str, username: &str, password: &[u8]) -> Vec<u8> 
 
 /// Replaces global authorization settings through the v5 API.
 async fn set_authz_settings(api_port: u16, no_match: &str, deny_action: &str) {
-    let url = format!("http://127.0.0.1:{api_port}/api/v5/authorization/settings");
+    let url = format!("http://127.0.0.1:{api_port}/api/v1/authorization/settings");
     let resp = tokio::time::timeout(
         BOOT,
         reqwest::Client::new()
@@ -64,7 +64,7 @@ async fn set_authz_settings(api_port: u16, no_match: &str, deny_action: &str) {
 /// Replaces built-in authorization catch-all rules through the v5 API.
 async fn set_catch_all_rules(api_port: u16, rules: serde_json::Value) {
     let url = format!(
-        "http://127.0.0.1:{api_port}/api/v5/authorization/sources/built_in_database/rules/all"
+        "http://127.0.0.1:{api_port}/api/v1/authorization/sources/built_in_database/rules/all"
     );
     let resp = tokio::time::timeout(
         BOOT,
@@ -674,7 +674,7 @@ async fn ta_102_connack_success_fires_auto_subscribe() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let resp = tokio::time::timeout(
         BOOT,
-        http.put(format!("{base}/api/v5/mqtt/auto_subscribe"))
+        http.put(format!("{base}/api/v1/mqtt/auto_subscribe"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!([
                 { "topic": "ta102/auto/init", "qos": 1 }
@@ -718,7 +718,7 @@ async fn ta_102_connack_refused_skips_auto_subscribe() {
 
     let resp = tokio::time::timeout(
         BOOT,
-        http.put(format!("{base}/api/v5/mqtt/auto_subscribe"))
+        http.put(format!("{base}/api/v1/mqtt/auto_subscribe"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!([
                 { "topic": "ta102/auto/refused", "qos": 1 }
@@ -732,7 +732,7 @@ async fn ta_102_connack_refused_skips_auto_subscribe() {
 
     let ban = tokio::time::timeout(
         BOOT,
-        http.post(format!("{base}/api/v5/banned"))
+        http.post(format!("{base}/api/v1/banned"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
                 "as": "clientid",
@@ -754,7 +754,7 @@ async fn ta_102_connack_refused_skips_auto_subscribe() {
 
     let subs_resp = tokio::time::timeout(
         BOOT,
-        http.get(format!("{base}/api/v5/subscriptions"))
+        http.get(format!("{base}/api/v1/subscriptions"))
             .bearer_auth(API_KEY)
             .send(),
     )

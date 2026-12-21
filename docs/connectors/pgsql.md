@@ -13,7 +13,7 @@ Use it when a tool sends the v5 name `pgsql`. You get a stored connector row tha
 
 ```mermaid
 flowchart LR
-    Tool["console or API"] -- "POST /api/v5/connectors" --> Map["live_sink_kind"]
+    Tool["console or API"] -- "POST /api/v1/connectors" --> Map["live_sink_kind"]
     Map -- "pgsql" --> Sink["PostgreSQL sink runtime"]
     Rule["rule engine"] -- "INTO connector id" --> Sink
     Sink -- "bound INSERT" --> Pg["PostgreSQL"]
@@ -29,7 +29,7 @@ flowchart LR
 
 ## Settings
 
-Create the connector with `POST /api/v5/connectors`.
+Create the connector with `POST /api/v1/connectors`.
 
 | Setting | Required | Meaning |
 |---|---|---|
@@ -131,7 +131,7 @@ api_port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{api_port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{api_port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -156,24 +156,24 @@ def call(method, path, body=None):
         except ValueError:
             return err.code, raw
 
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "pgsql-v1", "kind": "pgsql",
                "config": {"server": "127.0.0.1:5432"}})
 assert s1 == 400, (s1, b1)
 assert "unknown connector kind" in json.dumps(b1).lower(), b1
 
-s2, b2 = call("POST", "/api/v5/connectors",
+s2, b2 = call("POST", "/api/v1/connectors",
               {"name": "pgsql-v5", "type": "pgsql",
                "server": f"127.0.0.1:{pg_port}", "database": "docsdb",
                "username": "docsuser", "password": "secret"})
 assert s2 == 201 and b2["type"] == "pgsql", (s2, b2)
 
-s3, b3 = call("POST", "/api/v5/connectors",
+s3, b3 = call("POST", "/api/v1/connectors",
               {"name": "pgsql-empty", "type": "pgsql", "server": ""})
 assert s3 == 400, (s3, b3)
 assert "host" in json.dumps(b3).lower() or "server" in json.dumps(b3).lower(), b3
 
-s4, b4 = call("POST", "/api/v1/rules",
+s4, b4 = call("POST", "/api/v1/direct/rules",
               {"name": "pgsql-rule", "topic_filter": "docs/pg/in",
                "actions": [{"type": "forwardconnector",
                             "connector_id": "pgsql-v5"}]})

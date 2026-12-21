@@ -102,7 +102,7 @@ async fn iotdb_qualification_pending_bound() {
     let (status, _) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": connector_id,
                 "type": "iotdb",
@@ -315,7 +315,7 @@ async fn connector_validation_buffer_capacity_zero() {
 
     for (kind, body, expected_err) in cases {
         let (status, resp) = broker
-            .api(reqwest::Method::POST, "/api/v5/connectors", body)
+            .api(reqwest::Method::POST, "/api/v1/connectors", body)
             .await;
         assert_eq!(
             status, 400,

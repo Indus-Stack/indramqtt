@@ -119,7 +119,7 @@ async fn setup_tdengine_pipeline(
     let rule_id = format!("{}-rule", spec.prefix);
 
     let conn_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(token)
         .json(&json!({
             "type": "tdengine",
@@ -157,7 +157,7 @@ async fn setup_tdengine_pipeline(
     }
 
     let act_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(token)
         .json(&act_body)
         .send()
@@ -166,7 +166,7 @@ async fn setup_tdengine_pipeline(
     assert_eq!(act_res.status(), StatusCode::CREATED);
 
     let rule_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(token)
         .json(&json!({
             "id": rule_id,
@@ -193,7 +193,7 @@ async fn wait_for_action_metric(
 ) -> serde_json::Value {
     for _ in 0..100 {
         let res = client
-            .get(format!("{base_url}/api/v5/actions/{action_id}/metrics"))
+            .get(format!("{base_url}/api/v1/actions/{action_id}/metrics"))
             .bearer_auth(token)
             .send()
             .await
@@ -245,7 +245,7 @@ async fn tr_087_tdengine_rule_action() {
     .await;
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr087/rule",
@@ -293,7 +293,7 @@ async fn tr_087_tdengine_start_stop() {
     .await;
 
     let pub1 = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr087/ss",
@@ -308,7 +308,7 @@ async fn tr_087_tdengine_start_stop() {
     assert_eq!(wait_for_sql(&captured, 1).await.len(), 1);
 
     let stop_res = client
-        .post(format!("{base_url}/api/v5/connectors/{conn_name}/stop"))
+        .post(format!("{base_url}/api/v1/connectors/{conn_name}/stop"))
         .bearer_auth(&token)
         .send()
         .await
@@ -316,7 +316,7 @@ async fn tr_087_tdengine_start_stop() {
     assert_eq!(stop_res.status(), StatusCode::NO_CONTENT);
 
     let get_stopped = client
-        .get(format!("{base_url}/api/v5/connectors/{conn_name}"))
+        .get(format!("{base_url}/api/v1/connectors/{conn_name}"))
         .bearer_auth(&token)
         .send()
         .await
@@ -326,7 +326,7 @@ async fn tr_087_tdengine_start_stop() {
     assert_eq!(stopped_body["enable"], json!(false));
 
     let pub_stopped = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr087/ss",
@@ -341,7 +341,7 @@ async fn tr_087_tdengine_start_stop() {
     assert_eq!(captured.lock().len(), 1);
 
     let start_res = client
-        .post(format!("{base_url}/api/v5/connectors/{conn_name}/start"))
+        .post(format!("{base_url}/api/v1/connectors/{conn_name}/start"))
         .bearer_auth(&token)
         .send()
         .await
@@ -349,7 +349,7 @@ async fn tr_087_tdengine_start_stop() {
     assert_eq!(start_res.status(), StatusCode::NO_CONTENT);
 
     let get_started = client
-        .get(format!("{base_url}/api/v5/connectors/{conn_name}"))
+        .get(format!("{base_url}/api/v1/connectors/{conn_name}"))
         .bearer_auth(&token)
         .send()
         .await
@@ -359,7 +359,7 @@ async fn tr_087_tdengine_start_stop() {
     assert_eq!(started_body["enable"], json!(true));
 
     let pub2 = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr087/ss",
@@ -398,7 +398,7 @@ async fn tr_087_tdengine_batch_insert() {
 
     for idx in 1..=4 {
         let pub_res = client
-            .post(format!("{base_url}/api/v5/publish"))
+            .post(format!("{base_url}/api/v1/publish"))
             .bearer_auth(&token)
             .json(&json!({
                 "topic": "tr087/batch",
@@ -418,7 +418,7 @@ async fn tr_087_tdengine_batch_insert() {
     assert_eq!(mid_metrics["metrics"]["success"], json!(0));
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr087/batch",
@@ -465,7 +465,7 @@ async fn tr_087_tdengine_auto_create_simple_insert() {
     .await;
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr087/autoc",
@@ -509,7 +509,7 @@ async fn tr_087_tdengine_auto_create_batch_insert() {
 
     for idx in 0..2 {
         let pub_res = client
-            .post(format!("{base_url}/api/v5/publish"))
+            .post(format!("{base_url}/api/v1/publish"))
             .bearer_auth(&token)
             .json(&json!({
                 "topic": "tr087/autob",
@@ -523,7 +523,7 @@ async fn tr_087_tdengine_auto_create_batch_insert() {
     }
     for idx in 0..2 {
         let pub_res = client
-            .post(format!("{base_url}/api/v5/publish"))
+            .post(format!("{base_url}/api/v1/publish"))
             .bearer_auth(&token)
             .json(&json!({
                 "topic": "tr087/autob",
@@ -543,7 +543,7 @@ async fn tr_087_tdengine_auto_create_batch_insert() {
     assert_eq!(mid_metrics["metrics"]["success"], json!(0));
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr087/autob",

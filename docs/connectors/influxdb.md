@@ -99,7 +99,7 @@ body = json.dumps({"id": "influx-sink-1", "kind": "influxdb",
                               "precision": "ms", "batch_size": 100,
                               "batch_timeout_ms": 50}}).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
+    f"http://127.0.0.1:{port}/api/v1/direct/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 with urllib.request.urlopen(req, timeout=5) as res:
     assert res.status == 201

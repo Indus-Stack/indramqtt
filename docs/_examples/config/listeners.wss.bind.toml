@@ -5,7 +5,7 @@ kind = "setting"
 expect = "bind=127.0.0.1:28884"
 expected = "A WebSocket client reaches the configured bind, and the listeners row shows the same bind."
 source = "`crates/broker-node/src/main.rs` seeds the listener row from the setting, and `crates/broker-node/src/native.rs` binds the socket to it."
-action = "Run one secure WebSocket upgrade on the configured bind, then read `GET /api/v5/listeners/wss:default`."
+action = "Run one secure WebSocket upgrade on the configured bind, then read `GET /api/v1/listeners/wss:default`."
 config = '''
 [listeners.wss]
 enabled = true
@@ -36,7 +36,7 @@ while b"\r\n\r\n" not in resp:
     resp += chunk
 assert resp.startswith(b"HTTP/1.1 101"), resp[:60]
 tls.close()
-status, row = http("GET", "/api/v5/listeners/wss:default")
+status, row = http("GET", "/api/v1/listeners/wss:default")
 assert status == 200, (status, row)
 assert row["bind"] == "127.0.0.1:28884", row
 print("bind=127.0.0.1:28884")

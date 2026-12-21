@@ -29,7 +29,7 @@ Create the connector first, then the action, then the rule. A created action rea
 
 - Read [Rule SQL](./sql.md) for the query shape.
 - Create each connector before an action names it. See [Connectors](../connectors/index.md).
-- Each entry below ran against the built broker through `POST /api/v5/actions`.
+- Each entry below ran against the built broker through `POST /api/v1/actions`.
 
 ## Actions
 
@@ -65,9 +65,9 @@ Create the connector first, then the action, then the rule. A created action rea
 
 The connector config names `connection_url` and `table`. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "oracle", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "oracle", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-oracle", "type": "oracle"}
@@ -76,9 +76,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "oracle"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-oracle.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-oracle.json`.
 
 Notes:
 
@@ -94,9 +94,9 @@ Notes:
 
 The connector config names `server`, `database`, `username` and `password`. The historic name `postgres` runs on the same runtime. The tier is community.
 
-Signature: `POST /api/v5/actions` with `{"type": "pgsql", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "pgsql", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-pgsql", "type": "pgsql"}
@@ -105,9 +105,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "pgsql"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-pgsql.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-pgsql.json`.
 
 Notes:
 
@@ -124,9 +124,9 @@ Notes:
 
 It sends each result row to PostgreSQL. The console sends `pgsql` for the same runtime. The connector config names `connection_url` and `table`. The tier is community.
 
-Signature: `POST /api/v5/actions` with `{"type": "postgres", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "postgres", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-postgres", "type": "postgres"}
@@ -135,9 +135,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "postgres"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-postgres.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-postgres.json`.
 
 Notes:
 
@@ -154,9 +154,9 @@ Notes:
 
 The connector config names `service_url` and `topic`. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "pulsar", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "pulsar", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-pulsar", "type": "pulsar"}
@@ -165,9 +165,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "pulsar"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-pulsar.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-pulsar.json`.
 
 Notes:
 
@@ -183,9 +183,9 @@ Notes:
 
 The connector config names `endpoint`, `exchange` and `routing_key`. The tier is community.
 
-Signature: `POST /api/v5/actions` with `{"type": "rabbitmq", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "rabbitmq", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-rabbitmq", "type": "rabbitmq"}
@@ -194,9 +194,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "rabbitmq"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-rabbitmq.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-rabbitmq.json`.
 
 Notes:
 
@@ -212,9 +212,9 @@ Notes:
 
 The connector config names `endpoint` and `key`. The tier is community.
 
-Signature: `POST /api/v5/actions` with `{"type": "redis", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "redis", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-redis", "type": "redis"}
@@ -223,9 +223,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "redis"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-redis.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-redis.json`.
 
 Notes:
 
@@ -241,9 +241,9 @@ Notes:
 
 The connector config names `url`, `table`, `user` and `password`. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "redshift", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "redshift", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-redshift", "type": "redshift"}
@@ -252,9 +252,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "redshift"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-redshift.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-redshift.json`.
 
 Notes:
 
@@ -270,9 +270,9 @@ Notes:
 
 The connector config names `name_server` and `topic`. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "rocketmq", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "rocketmq", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-rocketmq", "type": "rocketmq"}
@@ -281,9 +281,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "rocketmq"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-rocketmq.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-rocketmq.json`.
 
 Notes:
 
@@ -299,9 +299,9 @@ Notes:
 
 The connector config names `bucket`, `region` and `key_template`. The tier is community.
 
-Signature: `POST /api/v5/actions` with `{"type": "s3", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "s3", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-s3", "type": "s3"}
@@ -310,9 +310,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "s3"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-s3.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-s3.json`.
 
 Notes:
 
@@ -328,9 +328,9 @@ Notes:
 
 The connector config names `table_bucket_arn` and `table_name`. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "s3_tables", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "s3_tables", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-s3_tables", "type": "s3_tables"}
@@ -339,9 +339,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "s3_tables"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-s3_tables.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-s3_tables.json`.
 
 Notes:
 
@@ -358,9 +358,9 @@ Notes:
 
 It sends each result row to AWS S3 Tables. It uses the same bucket ARN and table name. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "s3tables", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "s3tables", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-s3tables", "type": "s3tables"}
@@ -369,9 +369,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "s3tables"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-s3tables.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-s3tables.json`.
 
 Notes:
 
@@ -387,9 +387,9 @@ Notes:
 
 The connector config names `account`, `database` and `table`. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "snowflake", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "snowflake", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-snowflake", "type": "snowflake"}
@@ -398,9 +398,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "snowflake"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-snowflake.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-snowflake.json`.
 
 Notes:
 
@@ -416,9 +416,9 @@ Notes:
 
 It sends each result row to Snowflake. It uses the same account, database and table. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "snowflake_streaming", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "snowflake_streaming", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-snowflake_streaming", "type": "snowflake_streaming"}
@@ -427,9 +427,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "snowflake_streaming"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-snowflake_streaming.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-snowflake_streaming.json`.
 
 Notes:
 
@@ -445,9 +445,9 @@ Notes:
 
 The connector config names `group_id`, `edge_node_id` and `device_id`. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "sparkplug_b", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "sparkplug_b", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-sparkplug_b", "type": "sparkplug_b"}
@@ -456,9 +456,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "sparkplug_b"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-sparkplug_b.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-sparkplug_b.json`.
 
 Notes:
 
@@ -474,9 +474,9 @@ Notes:
 
 It writes each result row to Microsoft SQL Server. It uses `connection_url` and `table`. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "sqlserver", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "sqlserver", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-sqlserver", "type": "sqlserver"}
@@ -485,9 +485,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "sqlserver"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-sqlserver.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-sqlserver.json`.
 
 Notes:
 
@@ -503,9 +503,9 @@ Notes:
 
 The connector config names `endpoint`, `instance` and `table`. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "tablestore", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "tablestore", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-tablestore", "type": "tablestore"}
@@ -514,9 +514,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "tablestore"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-tablestore.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-tablestore.json`.
 
 Notes:
 
@@ -532,9 +532,9 @@ Notes:
 
 The connector config names `url`, `database` and `table`. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "tdengine", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "tdengine", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-tdengine", "type": "tdengine"}
@@ -543,9 +543,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "tdengine"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-tdengine.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-tdengine.json`.
 
 Notes:
 
@@ -561,9 +561,9 @@ Notes:
 
 It sends each result row to TimescaleDB. It uses `connection_url` and `table`. The tier is community.
 
-Signature: `POST /api/v5/actions` with `{"type": "timescale", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "timescale", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-timescale", "type": "timescale"}
@@ -572,9 +572,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "timescale"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` lists this name.
+`GET /api/v1/action_types` lists this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-timescale.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-timescale.json`.
 
 Notes:
 
@@ -590,9 +590,9 @@ Notes:
 
 The console sends `timescale` for the same runtime. The connector config names `connection_url` and `table`. The tier is community.
 
-Signature: `POST /api/v5/actions` with `{"type": "timescaledb", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "timescaledb", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-timescaledb", "type": "timescaledb"}
@@ -601,9 +601,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "timescaledb"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-timescaledb.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-timescaledb.json`.
 
 Notes:
 
@@ -620,9 +620,9 @@ Notes:
 
 The console sends `aws_timestream` for the same runtime. The connector config names `database`, `table` and `region`. The tier is enterprise.
 
-Signature: `POST /api/v5/actions` with `{"type": "timestream", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "timestream", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-timestream", "type": "timestream"}
@@ -631,9 +631,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "timestream"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-timestream.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-timestream.json`.
 
 Notes:
 
@@ -650,9 +650,9 @@ Notes:
 
 The console sends `http` for the same runtime. The connector config names `url`. The tier is community.
 
-Signature: `POST /api/v5/actions` with `{"type": "webhook", "name": "<id>"}`.
+Signature: `POST /api/v1/actions` with `{"type": "webhook", "name": "<id>"}`.
 
-Example (verified through `POST /api/v5/actions`):
+Example (verified through `POST /api/v1/actions`):
 
 ```json no-test
 {"name": "dx2-action-webhook", "type": "webhook"}
@@ -661,9 +661,9 @@ Example (verified through `POST /api/v5/actions`):
 The broker answered `201` with `"type": "webhook"` and `"status": "connected"`.
 Another create with the same name answered `400` with code `ALREADY_EXISTS`.
 
-`GET /api/v5/action_types` omits this name.
+`GET /api/v1/action_types` omits this name.
 
-Verified: `POST /api/v5/actions` exits 0. See `../_verified/rules/action-webhook.json`.
+Verified: `POST /api/v1/actions` exits 0. See `../_verified/rules/action-webhook.json`.
 
 Notes:
 
@@ -682,7 +682,7 @@ Create one action and read it back:
 # Needs a live broker and an operator key. Use your own name.
 curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"type": "redis", "name": "dx-check"}' \
-  http://127.0.0.1:18083/api/v5/actions
+  http://127.0.0.1:18083/api/v1/actions
 ```
 
 The answer is `201` with the stored shape. A second create with the same name answers `400` with code `ALREADY_EXISTS`.

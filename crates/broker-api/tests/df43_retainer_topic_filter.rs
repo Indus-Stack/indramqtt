@@ -1,5 +1,5 @@
 //! HTTP API tests for wildcard topic filtering and filtered pagination on
-//! `GET /api/v5/mqtt/retainer/messages`.
+//! `GET /api/v1/mqtt/retainer/messages`.
 //!
 //! Every request goes through a real socket: login, password rotation,
 //! publish and the retainer list are all driven over HTTP against the
@@ -44,7 +44,7 @@ fn test_client() -> reqwest::Client {
 async fn admin_token(client: &reqwest::Client, base: &str) -> String {
     // First-boot login returns a token with must_change_password == true.
     let res = client
-        .post(format!("{base}/api/v5/login"))
+        .post(format!("{base}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -63,7 +63,7 @@ async fn admin_token(client: &reqwest::Client, base: &str) -> String {
 
     // Rotate the default password so the token opens the API.
     let res = client
-        .put(format!("{base}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base}/api/v1/users/admin/change_pwd"))
         .bearer_auth(&fresh)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -77,7 +77,7 @@ async fn admin_token(client: &reqwest::Client, base: &str) -> String {
 
     // Log in again with the rotated password.
     let res = client
-        .post(format!("{base}/api/v5/login"))
+        .post(format!("{base}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -92,7 +92,7 @@ async fn admin_token(client: &reqwest::Client, base: &str) -> String {
     body["token"].as_str().expect("rotated token").to_string()
 }
 
-/// Publish one retained message through `POST /api/v5/publish`.
+/// Publish one retained message through `POST /api/v1/publish`.
 async fn publish_retained(
     client: &reqwest::Client,
     base: &str,
@@ -101,7 +101,7 @@ async fn publish_retained(
     payload: &str,
 ) {
     let res = client
-        .post(format!("{base}/api/v5/publish"))
+        .post(format!("{base}/api/v1/publish"))
         .bearer_auth(token)
         .json(&json!({
             "topic": topic,
@@ -156,7 +156,7 @@ async fn get_page(
     limit: u64,
     extra_query: &str,
 ) -> (StatusCode, serde_json::Value) {
-    let mut url = format!("{base}/api/v5/mqtt/retainer/messages?page={page}&limit={limit}");
+    let mut url = format!("{base}/api/v1/mqtt/retainer/messages?page={page}&limit={limit}");
     if !extra_query.is_empty() {
         url.push_str(extra_query);
     }

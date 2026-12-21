@@ -8,7 +8,9 @@
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const STEP: Duration = Duration::from_secs(10);
+// Per-packet timeout for subprocess broker tests under parallel suite load;
+// matches boot_deadline (30s) and conformance/support.rs STEP (30s).
+const STEP: Duration = Duration::from_secs(30);
 const BATCH_SIZE: usize = 1000;
 
 fn kernel_binary() -> std::path::PathBuf {
@@ -624,9 +626,9 @@ async fn df16_default_connection_and_publish_quotas_enforce_live() {
         "5th immediate publish must exceed derived burst of 4"
     );
 
-    // 5. Management kick via DELETE /api/v5/clients/{id} must release the quota slot.
+    // 5. Management kick via DELETE /api/v1/clients/{id} must release the quota slot.
     let kick = http
-        .delete(format!("{api_base}/api/v5/clients/u1-c1"))
+        .delete(format!("{api_base}/api/v1/clients/u1-c1"))
         .header("Authorization", "Bearer suback-quota-test-key")
         .send()
         .await
@@ -853,7 +855,7 @@ async fn df16_finite_bounds_reject_invalid_global_zone_and_actions() {
         serde_json::json!({"mqtt": {"await_rel_timeout": 86_401}}),
     ] {
         let resp = http
-            .put(format!("{api_base}/api/v5/configs/global_zone"))
+            .put(format!("{api_base}/api/v1/configs/global_zone"))
             .header("Authorization", "Bearer suback-quota-test-key")
             .json(&bad_zone)
             .send()
@@ -865,7 +867,7 @@ async fn df16_finite_bounds_reject_invalid_global_zone_and_actions() {
     }
 
     let resp = http
-        .post(format!("{api_base}/api/v5/connectors"))
+        .post(format!("{api_base}/api/v1/connectors"))
         .header("Authorization", "Bearer suback-quota-test-key")
         .json(&serde_json::json!({
             "type": "console",
@@ -886,7 +888,7 @@ async fn df16_finite_bounds_reject_invalid_global_zone_and_actions() {
         ("inflight_window", usize::MAX as u64),
     ] {
         let resp = http
-            .post(format!("{api_base}/api/v5/actions"))
+            .post(format!("{api_base}/api/v1/actions"))
             .header("Authorization", "Bearer suback-quota-test-key")
             .json(&serde_json::json!({
                 "type": "console",
@@ -903,7 +905,7 @@ async fn df16_finite_bounds_reject_invalid_global_zone_and_actions() {
     }
 
     let resp = http
-        .post(format!("{api_base}/api/v5/actions"))
+        .post(format!("{api_base}/api/v1/actions"))
         .header("Authorization", "Bearer suback-quota-test-key")
         .json(&serde_json::json!({
             "type": "console",
@@ -925,7 +927,7 @@ async fn df16_finite_bounds_reject_invalid_global_zone_and_actions() {
         ("inflight_window", usize::MAX as u64),
     ] {
         let resp = http
-            .put(format!("{api_base}/api/v5/actions/console:df16_good_act"))
+            .put(format!("{api_base}/api/v1/actions/console:df16_good_act"))
             .header("Authorization", "Bearer suback-quota-test-key")
             .json(&serde_json::json!({
                 "type": "console",

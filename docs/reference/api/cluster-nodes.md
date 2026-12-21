@@ -27,6 +27,937 @@ flowchart LR
 
 Cluster topology, node health, and run-queues
 
+### `GET /api/v1/cluster`
+
+Get cluster configuration
+
+Operation id: `getCluster`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Get cluster configuration |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/cluster' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/cluster`
+
+Update cluster configuration
+
+Operation id: `updateCluster`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Update cluster configuration |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/cluster' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `GET /api/v1/cluster/links`
+
+List cluster links
+
+Operation id: `listClusterLinks`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Cluster links |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/cluster/links' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/cluster/links`
+
+Create cluster link
+
+Operation id: `createClusterLink`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Create cluster link |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/cluster/links' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `GET /api/v1/cluster/topology`
+
+Get cluster node topology
+
+Operation id: `getClusterTopology`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Get cluster node topology |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/cluster/topology' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/load_rebalance/availability_check`
+
+Check load rebalance availability
+
+Operation id: `checkLoadRebalanceAvailability`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Check load rebalance availability |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/load_rebalance/availability_check' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/load_rebalance/global_status`
+
+Get cluster load rebalance status
+
+Operation id: `getLoadRebalanceGlobalStatus`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Get cluster load rebalance status |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/load_rebalance/global_status' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/load_rebalance/status`
+
+Get node load rebalance status
+
+Operation id: `getLoadRebalanceStatus`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Get node load rebalance status |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/load_rebalance/status' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/load_rebalance/{node}/evacuation/start`
+
+Start node evacuation
+
+Operation id: `startNodeEvacuation`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `node` | path | true | string | Cluster node identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Start node evacuation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/load_rebalance/1/evacuation/start' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/load_rebalance/{node}/evacuation/stop`
+
+Stop node evacuation
+
+Operation id: `stopNodeEvacuation`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `node` | path | true | string | Cluster node identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Stop node evacuation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/load_rebalance/1/evacuation/stop' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/load_rebalance/{node}/start`
+
+Start load rebalance on node
+
+Operation id: `startLoadRebalance`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `node` | path | true | string | Cluster node identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Start load rebalance on node |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/load_rebalance/1/start' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/load_rebalance/{node}/stop`
+
+Stop load rebalance on node
+
+Operation id: `stopLoadRebalance`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `node` | path | true | string | Cluster node identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Stop load rebalance on node |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/load_rebalance/1/stop' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/node_eviction/status`
+
+Get node eviction status
+
+Operation id: `getNodeEvictionStatus`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Get node eviction status |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/node_eviction/status' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
 ### `GET /api/v1/nodes`
 
 Get cluster node status and metrics
@@ -45,7 +976,7 @@ Responses:
 
 | Status | Description |
 |---|---|
-| 200 | Node status with live counts |
+| 200 | Get cluster node status and metrics |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
 
@@ -55,24 +986,27 @@ Media type `application/json`:
 
 ```json
 {
-  "type": "object",
-  "properties": {
-    "node_id": {
-      "type": "string"
-    },
-    "status": {
-      "type": "string"
-    },
-    "version": {
-      "type": "string"
-    },
-    "connections": {
-      "type": "integer"
-    },
-    "rules": {
-      "type": "integer"
-    }
-  }
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
 }
 ```
 
@@ -89,6 +1023,118 @@ Example:
 # Illustrative request. Values come from the schema above.
 # The example flow below runs verified calls on a live broker.
 curl -s -X GET 'http://127.0.0.1:18083/api/v1/nodes' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/nodes/{node}`
+
+Get single cluster node status
+
+Operation id: `getNode`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `node` | path | true | string | Cluster node identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Get single cluster node status |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/nodes/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/status`
+
+Get node status summary
+
+Operation id: `getStatus`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Get node status summary |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/status' \
   -H "Authorization: Bearer $INDRA_API_KEY"
 ```
 
@@ -118,8 +1164,8 @@ Media type `text/plain`:
 
 ```json
 {
-  "type": "string",
-  "example": "OK"
+  "example": "OK",
+  "type": "string"
 }
 ```
 
@@ -145,7 +1191,7 @@ Read real rows through the management API, then read them back. The docs harness
 
 ```sh test
 python3 - <<'PY'
-import os, urllib.request
+import json, os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ.get("API_KEY", "")
 base = f"http://127.0.0.1:{port}"
@@ -156,10 +1202,13 @@ def get(path):
         return r.status, r.read().decode()
 s1, b1 = get("/api/v1/nodes")
 assert s1 == 200, b1
-assert "running" in b1 or "node_id" in b1, b1
+r1 = json.loads(b1)
+assert isinstance(r1, list) and r1, b1
+assert r1[0]["node_status"] == "running", b1
 s2, b2 = get("/api/v1/nodes")
 assert s2 == 200, b2
-assert b1 == b2, "read back the same node row"
+r2 = json.loads(b2)
+assert r1[0]["node"] == r2[0]["node"] and r2[0]["node_status"] == "running", (b1, b2)
 print("OK")
 PY
 ```
@@ -222,7 +1271,7 @@ req.add_header("Authorization", f"Bearer {key}")
 with urllib.request.urlopen(req, timeout=5) as r:
     body = r.read().decode()
     assert r.status == 200, body
-assert "running" in body or "node_id" in body, body
+assert "running" in body or "node" in body, body
 print("OK")
 PY
 ```

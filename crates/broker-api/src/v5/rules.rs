@@ -251,7 +251,7 @@ fn topic_filter_from_sql(sql: &str) -> Result<broker_protocol::TopicFilter, Box<
         .map_err(|error| bad(format!("invalid topic filter: {error}")))
 }
 
-/// Projection of the stored [`broker_rules::Rule`] for `/api/v5/rules`.
+/// Projection of the stored [`broker_rules::Rule`] for `/api/v1/rules`.
 /// Only real engine state: stored actions verbatim (empty stays empty),
 /// stored description and metadata, no invented `created_at`, no
 /// connector-id coercion. `tenant` names the owning tenant (`default`
@@ -540,7 +540,7 @@ fn rule_action_target(_state: &ApiState, action_id: &str) -> String {
     broker_config::v5_action_sink_key(action_id)
 }
 
-/// `POST /api/v5/rules`: compile the rule before storing. A malformed
+/// `POST /api/v1/rules`: compile the rule before storing. A malformed
 /// body is rejected with the documented error shape. A duplicate id is
 /// rejected cleanly and never overwritten.
 ///
@@ -737,7 +737,7 @@ pub async fn create_rule(
     }
 }
 
-/// `GET /api/v5/rules/:id`: read one rule (C06-21).
+/// `GET /api/v1/rules/:id`: read one rule (C06-21).
 ///
 /// A known id returns the full documented rule fields (`id`, `name`,
 /// `tenant`, `sql`, `from`, `enable`, `actions`) from live engine state; an unknown
@@ -774,7 +774,7 @@ pub async fn get_rule(
     }
 }
 
-/// `PUT /api/v5/rules/:id`: validated full replace of one rule (C06-22).
+/// `PUT /api/v1/rules/:id`: validated full replace of one rule (C06-22).
 ///
 /// A `tenant` field moves the rule to that tenant. Absent keeps the
 /// stored tenant. An unknown tenant fails with 400 and keeps the old
@@ -985,7 +985,7 @@ pub async fn update_rule(
     }
 }
 
-/// `DELETE /api/v5/rules/:id`: drop one rule. An unknown id returns
+/// `DELETE /api/v1/rules/:id`: drop one rule. An unknown id returns
 /// 404 with the documented error code, not an empty body.
 /// Management-plane only; publish and deliver never touch this map
 /// (dispatch reads a snapshot).
@@ -1014,7 +1014,7 @@ pub async fn delete_rule(
     }
 }
 
-/// `GET /api/v5/rules/:id/metrics`: live per-rule counters (C06-23).
+/// `GET /api/v1/rules/:id/metrics`: live per-rule counters (C06-23).
 ///
 /// Reads the fixed counter set from live engine state (`matched`,
 /// `passed`, `failed`, `failed.no_result` plus the per-rule action
@@ -1094,7 +1094,7 @@ pub async fn get_rule_metrics(
         .into_response()
 }
 
-/// `PUT /api/v5/rules/:id/metrics/reset`: zero one rule's counters (C06-24).
+/// `PUT /api/v1/rules/:id/metrics/reset`: zero one rule's counters (C06-24).
 ///
 /// Resets the live counters to zero and reports success with 204 and no
 /// body. Resetting an unknown id is 404 with the documented `{code,
@@ -2740,7 +2740,7 @@ pub(crate) fn redact_connector_doc(value: &serde_json::Value) -> serde_json::Val
     broker_config::secrets::masked_secrets(value)
 }
 
-/// `GET /api/v5/connectors` (C07-01): every connector as a bare JSON
+/// `GET /api/v1/connectors` (C07-01): every connector as a bare JSON
 /// array, as the reference API and the management console expect. An empty
 /// store reads as `[]`, never an error. The reference API documents no
 /// paging, so the route takes none.
@@ -2776,7 +2776,7 @@ pub async fn list_connectors(
     (StatusCode::OK, Json(rows)).into_response()
 }
 
-/// `GET /api/v5/connectors/:id`: read one connector (C07-04).
+/// `GET /api/v1/connectors/:id`: read one connector (C07-04).
 ///
 /// A known id returns the documented fields (`name`, `type`, `enable`
 /// plus the stored kind-specific config) with live health
@@ -7561,7 +7561,7 @@ fn connector_already_exists(message: String) -> Response {
         .into_response()
 }
 
-/// `POST /api/v5/connectors` (C07-02): validate the body against the
+/// `POST /api/v1/connectors` (C07-02): validate the body against the
 /// named kind (unknown kind or malformed config rejected with the
 /// documented error shape); a duplicate id is rejected cleanly, never
 /// overwritten. Only the built-in execution path registers a live sink;
@@ -8069,7 +8069,7 @@ pub async fn create_connector(
     (StatusCode::CREATED, Json(body)).into_response()
 }
 
-/// `PUT /api/v5/connectors/:id`: validated replace of one connector (C07-05).
+/// `PUT /api/v1/connectors/:id`: validated replace of one connector (C07-05).
 ///
 /// The body gets the same validation as create: it must be a JSON object
 /// carrying a known `type` (unknown kind or a missing `type` is rejected
@@ -8643,7 +8643,7 @@ pub async fn delete_connector(
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// `PUT /api/v5/connectors/:id/enable/:enable`: flip one connector's
+/// `PUT /api/v1/connectors/:id/enable/:enable`: flip one connector's
 /// enable flag (W3-19, C07-06).
 ///
 /// An unknown id returns 404 with the documented `{code, message}` shape
@@ -8755,7 +8755,7 @@ pub async fn set_connector_enabled(
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// `POST /api/v5/connectors/:id/:operation`: run one named lifecycle
+/// `POST /api/v1/connectors/:id/:operation`: run one named lifecycle
 /// operation against one connector (W3-20, C07-07, MV-06b).
 ///
 /// Only the operations the lifecycle supports are served: `start`
@@ -8814,7 +8814,7 @@ pub async fn run_connector_operation(
     apply_connector_operation(&state, &id, &operation).await
 }
 
-/// `POST /api/v5/nodes/:node/connectors/:id/:operation`: run one named
+/// `POST /api/v1/nodes/:node/connectors/:id/:operation`: run one named
 /// lifecycle operation against one connector on one named node (W3-22,
 /// C07-09).
 ///
@@ -9649,7 +9649,7 @@ async fn probe_document_handshake(
 // Connector Probe (W3-21, C07-08)
 // ---------------------------------------------------------------------------
 
-/// Single-request bound for `POST /api/v5/connectors_probe`: one TCP dial at
+/// Single-request bound for `POST /api/v1/connectors_probe`: one TCP dial at
 /// most, capped by this timeout. Reason: a probe is an operator-driven
 /// management-plane dial, never on the publish/deliver path; 5 s bounds the
 /// worst case per request (the inner dial itself times out after 1.5 s) while
@@ -9660,7 +9660,7 @@ pub const CONNECTOR_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::fr
 
 /// Stateless connector probe: validates the config against the named kind
 /// (the W3-17 kind set from the config registry, the same set
-/// `POST /api/v5/connectors` validates against) and dials where the kind
+/// `POST /api/v1/connectors` validates against) and dials where the kind
 /// exposes a network target, reporting success or the failure reason with
 /// the documented `{code, message}` shape. Success answers 204 with no body.
 /// Management-plane only: runs off the message path (no lock, no
@@ -9864,7 +9864,7 @@ pub(crate) fn ready_kind_names(
         .collect()
 }
 
-/// `GET /api/v5/action_types`: names of supported action kinds.
+/// `GET /api/v1/action_types`: names of supported action kinds.
 ///
 /// Returns the bare list of documented names (not paged). A name is
 /// listed only if its runtime is `ready` in this build. Unknown query
@@ -9875,7 +9875,7 @@ pub async fn get_action_types(Query(_ignored): Query<HashMap<String, String>>) -
     (StatusCode::OK, Json(serde_json::json!(names))).into_response()
 }
 
-/// Single-request bound for `POST /api/v5/actions_probe`: one TCP dial at
+/// Single-request bound for `POST /api/v1/actions_probe`: one TCP dial at
 /// most, capped by this timeout. Reason: a probe is an operator-driven
 /// management-plane dial, never on the publish/deliver path; 5 s bounds the
 /// worst case per request (the inner dial itself times out after 1.5 s) while
@@ -9887,7 +9887,7 @@ pub const ACTION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_
 /// Action-kind validation for the probe (the W3-01 kind set): a kind is
 /// listed only if the kernel can execute it, read from the shared kind
 /// registry in `broker-config`, which also accepts the documented names
-/// the console sends. This is the same registry `POST /api/v5/actions`
+/// the console sends. This is the same registry `POST /api/v1/actions`
 /// validates against.
 fn is_known_probe_action_type(kind: &str) -> bool {
     broker_config::is_known_action_type(kind)
@@ -10052,7 +10052,7 @@ pub async fn probe_action(
 // Source Probe (W3-30, C07-21)
 // ---------------------------------------------------------------------------
 
-/// Single-request bound for `POST /api/v5/sources_probe`: one TCP dial at
+/// Single-request bound for `POST /api/v1/sources_probe`: one TCP dial at
 /// most, capped by this timeout. Reason: a probe is an operator-driven
 /// management-plane dial, never on the publish/deliver path; 5 s bounds the
 /// worst case per request (the inner dial itself times out after 1.5 s) while

@@ -171,7 +171,7 @@ async fn boot_kernel(name: &str) -> Kernel {
         if ready {
             // Provision user admin/public in the built-in database for test authentication
             let _ = http
-                .post(format!("{base}/api/v5/authentication"))
+                .post(format!("{base}/api/v1/authentication"))
                 .bearer_auth(API_KEY)
                 .json(&serde_json::json!({
                     "mechanism": "password_based",
@@ -181,7 +181,7 @@ async fn boot_kernel(name: &str) -> Kernel {
                 .await;
             let _ = http
                 .post(format!(
-                    "{base}/api/v5/authentication/password_based:built_in_database/users"
+                    "{base}/api/v1/authentication/password_based:built_in_database/users"
                 ))
                 .bearer_auth(API_KEY)
                 .json(&serde_json::json!({
@@ -357,11 +357,11 @@ async fn test_coap_gateway_authentication_and_login_lifecycle() {
         .expect("bind udp client");
     let http = reqwest::Client::new();
     let authn_url = format!(
-        "http://127.0.0.1:{}/api/v5/gateways/coap/authentication",
+        "http://127.0.0.1:{}/api/v1/gateways/coap/authentication",
         kernel.api_port
     );
 
-    // 1. GET /api/v5/gateways/coap/authentication returns 404 NOT_FOUND
+    // 1. GET /api/v1/gateways/coap/authentication returns 404 NOT_FOUND
     let res = http
         .get(&authn_url)
         .bearer_auth(API_KEY)
@@ -912,7 +912,7 @@ async fn test_coap_session_table_capacity_bound_and_ttl() {
     // Enable authentication
     let http = reqwest::Client::new();
     let authn_url = format!(
-        "http://127.0.0.1:{}/api/v5/gateways/coap/authentication",
+        "http://127.0.0.1:{}/api/v1/gateways/coap/authentication",
         kernel.api_port
     );
     let create_body = serde_json::json!({

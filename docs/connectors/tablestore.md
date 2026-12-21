@@ -105,7 +105,7 @@ port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -116,7 +116,7 @@ body = json.dumps({"name": "docs-ots-1", "type": "tablestore",
                    "endpoint": "http://127.0.0.1:9", "instance_name": "i",
                    "access_key_id": "ak", "access_key_secret": "sk"}).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v5/connectors", data=body, method="POST",
+    f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 try:
     with urllib.request.urlopen(req, timeout=5) as res:
@@ -275,7 +275,7 @@ api_port = int(os.environ.get("API_PORT", "18083"))
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{api_port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{api_port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -323,26 +323,26 @@ v1_config = {
     "linger_ms": 10,
 }
 
-status, created = call("POST", "/api/v1/connectors",
+status, created = call("POST", "/api/v1/direct/connectors",
                        {"id": "ots-v1", "kind": "ots", "config": v1_config})
 assert status == 201 and created["kind"] == "tablestore", (status, created)
 
-status, created = call("POST", "/api/v5/connectors",
+status, created = call("POST", "/api/v1/connectors",
                        {"name": "ots-v5", "type": "tablestore", **common})
 assert status == 201 and created["type"] == "tablestore", (status, created)
 
-status, created = call("POST", "/api/v5/connectors",
+status, created = call("POST", "/api/v1/connectors",
                        {"name": "ots-bad", "type": "tablestore",
                         **{k: v for k, v in common.items()
                            if k != "access_key_secret"}})
 assert status == 400 and "access_key_secret" in json.dumps(created), (status, created)
 
-status, created = call("POST", "/api/v1/connectors",
+status, created = call("POST", "/api/v1/direct/connectors",
                        {"id": "ots-bad2", "kind": "tablestore",
                         "config": {**common, "primary_keys": []}})
 assert status == 400, (status, created)
 
-status, rule = call("POST", "/api/v1/rules",
+status, rule = call("POST", "/api/v1/direct/rules",
                     {"name": "ots-rule", "topic_filter": "docs/ots/in",
                      "actions": [{"type": "forwardconnector",
                                   "connector_id": "ots-v1"}]})

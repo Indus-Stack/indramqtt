@@ -121,20 +121,20 @@ fn tool_names(body: &Value) -> Vec<String> {
 /// publish toolset is covered separately: it holds write tools only.
 const TOOLSET_PROBES: &[(&str, &str)] = &[
     ("status", "broker_status"),
-    ("clients", "get_api_v5_clients"),
-    ("subscriptions", "get_api_v5_subscriptions"),
-    ("topics", "get_api_v5_topics"),
-    ("metrics", "get_api_v5_metrics"),
-    ("rules", "get_api_v5_rules"),
-    ("connectors", "get_api_v5_connectors"),
-    ("authentication", "get_api_v5_authentication_settings"),
-    ("authorization", "get_api_v5_authorization_sources"),
-    ("tenants", "get_api_v5_mt_managed_ns_list"),
-    ("listeners", "get_api_v5_listeners"),
-    ("configuration", "get_api_v5_features"),
-    ("cluster", "get_api_v5_nodes"),
-    ("license", "get_api_v5_license"),
-    ("audit", "get_api_v5_audit"),
+    ("clients", "get_api_v1_clients"),
+    ("subscriptions", "get_api_v1_subscriptions"),
+    ("topics", "get_api_v1_topics"),
+    ("metrics", "get_api_v1_metrics"),
+    ("rules", "get_api_v1_rules"),
+    ("connectors", "get_api_v1_connectors"),
+    ("authentication", "get_api_v1_authentication_settings"),
+    ("authorization", "get_api_v1_authorization_sources"),
+    ("tenants", "get_api_v1_mt_managed_ns_list"),
+    ("listeners", "get_api_v1_listeners"),
+    ("configuration", "get_api_v1_features"),
+    ("cluster", "get_api_v1_nodes"),
+    ("license", "get_api_v1_license"),
+    ("audit", "get_api_v1_audit"),
 ];
 
 #[tokio::test]
@@ -173,7 +173,7 @@ async fn mcp_client_proof() {
     assert!(names.contains(&"broker_status".to_string()), "{names:?}");
     assert!(names.contains(&"list_toolsets".to_string()), "{names:?}");
     assert!(
-        names.contains(&"get_api_v5_status".to_string()),
+        names.contains(&"get_api_v1_status".to_string()),
         "{names:?}"
     );
     for tool in body["result"]["tools"].as_array().expect("tools array") {
@@ -210,9 +210,9 @@ async fn mcp_client_proof() {
     for wanted in [
         "broker_status",
         "list_toolsets",
-        "post_api_v5_publish",
+        "post_api_v1_publish",
         "subscribe_collect",
-        "get_api_v5_status",
+        "get_api_v1_status",
     ] {
         assert!(names.contains(&wanted.to_string()), "{names:?}");
     }
@@ -289,7 +289,7 @@ async fn mcp_client_proof() {
     // tool, so the message travels publish to deliver, not store only.
     let (http, body) = admin
         .call_tool(
-            "post_api_v5_publish",
+            "post_api_v1_publish",
             json!({"body": {
                 "topic": "mcp/proof/retained",
                 "payload": "hello-proof",
@@ -329,7 +329,7 @@ async fn mcp_client_proof() {
         .await;
     let names = tool_names(&body);
     assert!(
-        !names.contains(&"post_api_v5_publish".to_string()),
+        !names.contains(&"post_api_v1_publish".to_string()),
         "{names:?}"
     );
     assert!(
@@ -338,7 +338,7 @@ async fn mcp_client_proof() {
     );
     let (_, body) = viewer
         .call_tool(
-            "post_api_v5_publish",
+            "post_api_v1_publish",
             json!({"body": {"topic": "mcp/proof", "payload": "x"}}),
             21,
         )
@@ -363,12 +363,12 @@ async fn mcp_client_proof() {
         .await;
     let names = tool_names(&body);
     assert!(
-        !names.contains(&"post_api_v5_publish".to_string()),
+        !names.contains(&"post_api_v1_publish".to_string()),
         "{names:?}"
     );
     let (http, body) = admin
         .call_tool(
-            "post_api_v5_publish",
+            "post_api_v1_publish",
             json!({"body": {"topic": "mcp/proof", "payload": "x"}}),
             41,
         )
@@ -394,7 +394,7 @@ async fn mcp_client_proof() {
         .map(|entry| entry.operation_id.clone())
         .collect();
     assert!(
-        ids.iter().any(|id| id == "mcp:post_api_v5_publish"),
+        ids.iter().any(|id| id == "mcp:post_api_v1_publish"),
         "{ids:?}"
     );
     assert!(ids.iter().any(|id| id == "mcp:broker_status"), "{ids:?}");
@@ -409,11 +409,11 @@ async fn mcp_docs_examples_run() {
     let client = McpClient::new(base.clone(), Some(admin_secret.clone()));
 
     // `docs/mcp.md` "Check that it works": the status tool answers the
-    // same JSON as HTTP `GET /api/v5/status?format=json`.
+    // same JSON as HTTP `GET /api/v1/status?format=json`.
     let (_, body) = client
         .rpc(
             "tools/call",
-            json!({"name": "get_api_v5_status",
+            json!({"name": "get_api_v1_status",
                    "arguments": {"query": {"format": "json"}}}),
             1,
         )
@@ -426,7 +426,7 @@ async fn mcp_docs_examples_run() {
     let (http, body) = client
         .rpc(
             "tools/call",
-            json!({"name": "post_api_v5_publish",
+            json!({"name": "post_api_v1_publish",
                    "arguments": {"body": {"topic": "mcp/docs",
                                           "payload": "hello"}}}),
             2,

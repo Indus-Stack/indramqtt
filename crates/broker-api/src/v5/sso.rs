@@ -1940,7 +1940,7 @@ fn render_saml_metadata(backend: &str, config: &serde_json::Value) -> String {
         config,
         &["acs_url", "acsUrl", "acs", "assertion_consumer_service_url"],
     )
-    .unwrap_or_else(|| "/api/v5/sso/saml/acs".to_string());
+    .unwrap_or_else(|| "/api/v1/sso/saml/acs".to_string());
     format!(
         concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
@@ -4312,6 +4312,19 @@ mod sso_detail_tests {
             serde_json::json!("https://idp.example.invalid")
         );
         assert_eq!(record.config["clientid"], serde_json::json!("w239-client"));
+    }
+
+    #[test]
+    fn saml_metadata_default_acs_uses_v1_path() {
+        let xml = render_saml_metadata("okta", &serde_json::json!({}));
+        assert!(
+            xml.contains("Location=\"/api/v1/sso/saml/acs\""),
+            "expected /api/v1/sso/saml/acs in metadata: {xml}"
+        );
+        assert!(
+            !xml.contains(concat!("/api/", "v5")),
+            "metadata must not reference legacy v5 prefix: {xml}"
+        );
     }
 
     #[test]

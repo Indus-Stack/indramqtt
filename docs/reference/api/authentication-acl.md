@@ -26,9 +26,632 @@ flowchart LR
 
 User credential management and topic ACL rules
 
+### `GET /api/v1/api_key`
+
+List API keys
+
+Operation id: `listApiKeys`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `page` | query | false | integer | 1-based page number |
+| `limit` | query | false | integer | Maximum items per page |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/api_key?page=1&limit=100' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/api_key`
+
+Create API key
+
+Operation id: `createApiKey`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+Required: `name`.
+
+| Field | Type | Description |
+|---|---|---|
+| `desc` | string |  |
+| `enable` | boolean |  |
+| `expired_at` | string |  |
+| `name` | string |  |
+| `role` | string |  |
+| `scopes` | array |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 201 | Resource created |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 409 | Resource conflict or duplicate entry |
+
+Response `201` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `409` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Send `name`. An empty required string fails with 400.
+
+- Success answers 201 with the stored row.
+
+- A token for another installation fails with 409.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/api_key' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "desc": "",
+  "enable": true,
+  "expired_at": "",
+  "name": "",
+  "role": "",
+  "scopes": []
+}'
+```
+
+### `DELETE /api/v1/api_key/{name}`
+
+Delete API key
+
+Operation id: `deleteApiKey`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `name` | path | true | string | API key name |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/api_key/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/api_key/{name}`
+
+Get API key metadata
+
+Operation id: `getApiKey`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `name` | path | true | string | API key name |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/api_key/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/api_key/{name}`
+
+Update API key
+
+Operation id: `updateApiKey`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `name` | path | true | string | API key name |
+
+Request body:
+
+Media type `application/json`:
+
+Required: `name`.
+
+| Field | Type | Description |
+|---|---|---|
+| `desc` | string |  |
+| `enable` | boolean |  |
+| `expired_at` | string |  |
+| `name` | string |  |
+| `role` | string |  |
+| `scopes` | array |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Send `name`. An empty required string fails with 400.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/api_key/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "desc": "",
+  "enable": true,
+  "expired_at": "",
+  "name": "",
+  "role": "",
+  "scopes": []
+}'
+```
+
+### `GET /api/v1/api_key_scopes`
+
+List available API key scopes
+
+Operation id: `listApiKeyScopes`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "string"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/api_key_scopes' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/audit`
+
+Query management audit log
+
+Operation id: `listAuditLogs`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `page` | query | false | integer | 1-based page number |
+| `limit` | query | false | integer | Maximum items per page |
+| `action` | query | false | string | Filter by audit action |
+| `actor` | query | false | string | Filter by actor username |
+| `result` | query | false | string | Filter by audit outcome |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "properties": {
+    "data": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "meta": {
+      "$ref": "#/components/schemas/PageMeta"
+    }
+  },
+  "required": [
+    "data",
+    "meta"
+  ],
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/audit?page=1&limit=100' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
 ### `GET /api/v1/auth/acls`
 
-List ordered ACL rules
+List ACL rules
 
 Operation id: `listAcls`.
 
@@ -40,7 +663,7 @@ Parameters:
 
 | Name | In | Required | Type | Description |
 |---|---|---|---|---|
-| `tenant` | query | false | string | Tenant table to list; absent lists the default tenant |
+| `tenant` | query | false | string | Tenant namespace; absent targets default tenant |
 
 Request body:
 
@@ -50,8 +673,8 @@ Responses:
 
 | Status | Description |
 |---|---|
-| 200 | List of ACL rules evaluated in order |
-| 400 | Malformed tenant query parameter |
+| 200 | ACL rule list |
+| 400 | Invalid tenant or request parameter |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
 
@@ -61,29 +684,40 @@ Media type `application/json`:
 
 ```json
 {
-  "type": "array",
   "items": {
-    "type": "object",
-    "properties": {
-      "client_pattern": {
-        "type": "string"
-      },
-      "action": {
-        "type": "string",
-        "enum": [
-          "publish",
-          "subscribe",
-          "all"
-        ]
-      },
-      "topic_pattern": {
-        "type": "string"
-      },
-      "allow": {
-        "type": "boolean"
-      }
-    }
-  }
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
 }
 ```
 
@@ -117,7 +751,7 @@ curl -s -X GET 'http://127.0.0.1:18083/api/v1/auth/acls' \
 
 ### `POST /api/v1/auth/acls`
 
-Add new ACL rule
+Create ACL rule
 
 Operation id: `createAcl`.
 
@@ -129,7 +763,7 @@ Parameters:
 
 | Name | In | Required | Type | Description |
 |---|---|---|---|---|
-| `tenant` | query | false | string | Tenant table to write; absent writes the default tenant |
+| `tenant` | query | false | string | Tenant namespace; absent targets default tenant |
 
 Request body:
 
@@ -139,10 +773,10 @@ Required: `client_pattern`, `action`, `topic_pattern`, `allow`.
 
 | Field | Type | Description |
 |---|---|---|
-| `client_pattern` | string |  |
 | `action` | string |  |
-| `topic_pattern` | string |  |
 | `allow` | boolean |  |
+| `client_pattern` | string |  |
+| `topic_pattern` | string |  |
 
 
 Responses:
@@ -150,10 +784,50 @@ Responses:
 | Status | Description |
 |---|---|
 | 201 | ACL rule registered |
-| 400 | Invalid ACL input or malformed tenant query parameter |
+| 400 | Invalid tenant or request parameter |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
-| 500 | Registry save failed after the in-memory write |
+| 500 | Internal broker error |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `500` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
 
 
 Notes:
@@ -189,16 +863,16 @@ curl -s -X POST 'http://127.0.0.1:18083/api/v1/auth/acls' \
   -H "Authorization: Bearer $INDRA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-  "client_pattern": "doc-client",
   "action": "publish",
-  "topic_pattern": "sensors/#",
-  "allow": true
+  "allow": true,
+  "client_pattern": "",
+  "topic_pattern": ""
 }'
 ```
 
 ### `DELETE /api/v1/auth/acls/{id}`
 
-Delete one ACL rule by index
+Delete ACL rule by index
 
 Operation id: `deleteAcl`.
 
@@ -210,8 +884,8 @@ Parameters:
 
 | Name | In | Required | Type | Description |
 |---|---|---|---|---|
-| `id` | path | true | integer | Index in the tenant rule list |
-| `tenant` | query | false | string | Tenant table to write; absent writes the default tenant |
+| `id` | path | true | integer | ACL rule index in tenant list |
+| `tenant` | query | false | string | Tenant namespace; absent targets default tenant |
 
 Request body:
 
@@ -222,11 +896,61 @@ Responses:
 | Status | Description |
 |---|---|
 | 204 | ACL rule deleted |
-| 400 | Malformed tenant query parameter |
+| 400 | Invalid tenant or request parameter |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
-| 404 | ACL rule not found |
-| 500 | Registry save failed after the in-memory write |
+| 404 | Requested resource was not found |
+| 500 | Internal broker error |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `500` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
 
 
 Notes:
@@ -262,7 +986,7 @@ curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/auth/acls/1' \
 
 ### `GET /api/v1/auth/users`
 
-List all configured users and quotas
+List configured users and quotas
 
 Operation id: `listUsers`.
 
@@ -274,7 +998,7 @@ Parameters:
 
 | Name | In | Required | Type | Description |
 |---|---|---|---|---|
-| `tenant` | query | false | string | Tenant table to list; absent lists the default tenant |
+| `tenant` | query | false | string | Tenant namespace; absent targets default tenant |
 
 Request body:
 
@@ -284,8 +1008,8 @@ Responses:
 
 | Status | Description |
 |---|---|
-| 200 | List of users with quota allocations |
-| 400 | Malformed tenant query parameter |
+| 200 | User list |
+| 400 | Invalid tenant or request parameter |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
 
@@ -295,29 +1019,40 @@ Media type `application/json`:
 
 ```json
 {
-  "type": "array",
   "items": {
-    "type": "object",
-    "properties": {
-      "username": {
-        "type": "string"
-      },
-      "quotas": {
-        "type": "object",
-        "properties": {
-          "max_connections": {
-            "type": "integer"
-          },
-          "max_publish_rate": {
-            "type": "integer"
-          },
-          "max_publish_burst": {
-            "type": "integer"
-          }
-        }
-      }
-    }
-  }
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
 }
 ```
 
@@ -351,7 +1086,7 @@ curl -s -X GET 'http://127.0.0.1:18083/api/v1/auth/users' \
 
 ### `POST /api/v1/auth/users`
 
-Create or update user credentials and quotas
+Create or update user
 
 Operation id: `createUser`.
 
@@ -363,7 +1098,7 @@ Parameters:
 
 | Name | In | Required | Type | Description |
 |---|---|---|---|---|
-| `tenant` | query | false | string | Tenant table to write; absent writes the default tenant |
+| `tenant` | query | false | string | Tenant namespace; absent targets default tenant |
 
 Request body:
 
@@ -373,20 +1108,71 @@ Required: `username`, `password`.
 
 | Field | Type | Description |
 |---|---|---|
-| `username` | string |  |
 | `password` | string |  |
 | `quotas` | object |  |
+| `username` | string |  |
 
 
 Responses:
 
 | Status | Description |
 |---|---|
-| 201 | User created or updated successfully |
-| 400 | Invalid input payload or malformed tenant query parameter |
+| 201 | User created |
+| 400 | Invalid tenant or request parameter |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
-| 500 | Registry save failed after the in-memory write |
+| 409 | Resource conflict or duplicate entry |
+| 500 | Internal broker error |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `409` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `500` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
 
 
 Notes:
@@ -422,15 +1208,15 @@ curl -s -X POST 'http://127.0.0.1:18083/api/v1/auth/users' \
   -H "Authorization: Bearer $INDRA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-  "username": "doc-user-1",
-  "password": "Secret123!",
-  "quotas": {}
+  "password": "",
+  "quotas": {},
+  "username": ""
 }'
 ```
 
 ### `DELETE /api/v1/auth/users/{username}`
 
-Delete one user
+Delete user by username
 
 Operation id: `deleteUser`.
 
@@ -442,8 +1228,8 @@ Parameters:
 
 | Name | In | Required | Type | Description |
 |---|---|---|---|---|
-| `username` | path | true | string | User name |
-| `tenant` | query | false | string | Tenant table to write; absent writes the default tenant |
+| `username` | path | true | string | Username to delete |
+| `tenant` | query | false | string | Tenant namespace; absent targets default tenant |
 
 Request body:
 
@@ -454,11 +1240,61 @@ Responses:
 | Status | Description |
 |---|---|
 | 204 | User deleted |
-| 400 | Malformed tenant query parameter |
+| 400 | Invalid tenant or request parameter |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
-| 404 | User not found |
-| 500 | Registry save failed after the in-memory write |
+| 404 | Requested resource was not found |
+| 500 | Internal broker error |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `500` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
 
 
 Notes:
@@ -490,7 +1326,7 @@ curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/auth/users/doc-user-1' \
 
 ### `GET /api/v1/auth/verify_stats`
 
-Show password verification counters
+Get password verification cache statistics
 
 Operation id: `getVerifyStats`.
 
@@ -510,7 +1346,7 @@ Responses:
 
 | Status | Description |
 |---|---|
-| 200 | Verification and deduplication counters |
+| 200 | Verification statistics |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
 
@@ -520,15 +1356,27 @@ Media type `application/json`:
 
 ```json
 {
-  "type": "object",
-  "properties": {
-    "verifications": {
-      "type": "integer"
-    },
-    "dedup_joins": {
-      "type": "integer"
-    }
-  }
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
 }
 ```
 
@@ -558,6 +1406,8595 @@ Example:
 # The example flow below runs verified calls on a live broker.
 curl -s -X GET 'http://127.0.0.1:18083/api/v1/auth/verify_stats' \
   -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authentication`
+
+List configured authenticators
+
+Operation id: `listAuthnChain`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authentication' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/authentication`
+
+Create authenticator
+
+Operation id: `createAuthnChain`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 201 | Resource created |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 409 | Resource conflict or duplicate entry |
+
+Response `201` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `409` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 201 with the stored row.
+
+- A token for another installation fails with 409.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authentication' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `POST /api/v1/authentication/node_cache/reset`
+
+Reset AuthN node cache
+
+Operation id: `resetAuthnNodeCache`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authentication/node_cache/reset' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authentication/node_cache/status`
+
+Get AuthN node cache status
+
+Operation id: `getAuthnNodeCacheStatus`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authentication/node_cache/status' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/authentication/order`
+
+Reorder authenticator chain
+
+Operation id: `replaceAuthnOrder`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "string"
+  },
+  "type": "array"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/authentication/order' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `GET /api/v1/authentication/settings`
+
+Get global AuthN settings
+
+Operation id: `getAuthnSettings`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authentication/settings' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/authentication/settings`
+
+Update global AuthN settings
+
+Operation id: `putAuthnSettings`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/authentication/settings' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `DELETE /api/v1/authentication/{id}`
+
+Delete authenticator
+
+Operation id: `deleteAuthnEntry`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Authentication chain entry identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/authentication/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authentication/{id}`
+
+Get authenticator configuration
+
+Operation id: `getAuthnEntry`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Authentication chain entry identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authentication/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/authentication/{id}`
+
+Update authenticator configuration
+
+Operation id: `putAuthnEntry`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Authentication chain entry identifier |
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/authentication/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `POST /api/v1/authentication/{id}/import_users`
+
+Bulk import users into authenticator
+
+Operation id: `importAuthnUsers`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Authentication chain entry identifier |
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authentication/1/import_users' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `POST /api/v1/authentication/{id}/metrics/reset`
+
+Reset authenticator metrics
+
+Operation id: `resetAuthnMetrics`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Authentication chain entry identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authentication/1/metrics/reset' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/authentication/{id}/position/{position}`
+
+Move authenticator position
+
+Operation id: `moveAuthnPosition`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Authentication chain entry identifier |
+| `position` | path | true | string | Target 1-based position or 'front'/'rear' |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/authentication/1/position/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authentication/{id}/status`
+
+Get authenticator status and metrics
+
+Operation id: `getAuthnStatus`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Authentication chain entry identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authentication/1/status' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authentication/{id}/users`
+
+List users in authenticator
+
+Operation id: `listAuthnUsers`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Authentication chain entry identifier |
+| `page` | query | false | integer | 1-based page number |
+| `limit` | query | false | integer | Maximum items per page |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "properties": {
+    "data": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "meta": {
+      "$ref": "#/components/schemas/PageMeta"
+    }
+  },
+  "required": [
+    "data",
+    "meta"
+  ],
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authentication/1/users?page=1&limit=100' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/authentication/{id}/users`
+
+Create user in authenticator
+
+Operation id: `createAuthnUser`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Authentication chain entry identifier |
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 201 | Resource created |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+| 409 | Resource conflict or duplicate entry |
+
+Response `201` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `409` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 201 with the stored row.
+
+- An unknown id fails with 404.
+
+- A token for another installation fails with 409.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authentication/1/users' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `DELETE /api/v1/authentication/{id}/users/{user_id}`
+
+Delete authenticator user
+
+Operation id: `deleteAuthnUser`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Authentication chain entry identifier |
+| `user_id` | path | true | string | Authentication user identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/authentication/1/users/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authentication/{id}/users/{user_id}`
+
+Get authenticator user
+
+Operation id: `getAuthnUser`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Authentication chain entry identifier |
+| `user_id` | path | true | string | Authentication user identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authentication/1/users/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/authentication/{id}/users/{user_id}`
+
+Update authenticator user
+
+Operation id: `updateAuthnUser`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Authentication chain entry identifier |
+| `user_id` | path | true | string | Authentication user identifier |
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/authentication/1/users/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `DELETE /api/v1/authorization/cache`
+
+Clear global authorization cache
+
+Operation id: `clearAuthzCache`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/authorization/cache' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authorization/node_cache`
+
+Get AuthZ node cache config
+
+Operation id: `getAuthzNodeCache`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authorization/node_cache' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/authorization/node_cache`
+
+Update AuthZ node cache config
+
+Operation id: `putAuthzNodeCache`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/authorization/node_cache' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `POST /api/v1/authorization/node_cache/reset`
+
+Reset AuthZ node cache
+
+Operation id: `resetAuthzNodeCache`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authorization/node_cache/reset' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authorization/node_cache/status`
+
+Get AuthZ node cache status
+
+Operation id: `getAuthzNodeCacheStatus`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authorization/node_cache/status' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authorization/settings`
+
+Get authorization settings
+
+Operation id: `getAuthzSettings`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authorization/settings' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/authorization/settings`
+
+Update authorization settings
+
+Operation id: `putAuthzSettings`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/authorization/settings' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `GET /api/v1/authorization/sources`
+
+List authorization sources
+
+Operation id: `listAuthzSources`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authorization/sources' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/authorization/sources`
+
+Create authorization source
+
+Operation id: `createAuthzSource`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 201 | Resource created |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 409 | Resource conflict or duplicate entry |
+
+Response `201` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `409` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 201 with the stored row.
+
+- A token for another installation fails with 409.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authorization/sources' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `DELETE /api/v1/authorization/sources/built_in_database/rules`
+
+Clear built-in database AuthZ rules
+
+Operation id: `clearBuiltInAuthzRules`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authorization/sources/built_in_database/rules`
+
+List built-in database AuthZ rules
+
+Operation id: `listBuiltInAuthzRules`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `page` | query | false | integer | 1-based page number |
+| `limit` | query | false | integer | Maximum items per page |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "properties": {
+    "data": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "meta": {
+      "$ref": "#/components/schemas/PageMeta"
+    }
+  },
+  "required": [
+    "data",
+    "meta"
+  ],
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules?page=1&limit=100' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/authorization/sources/built_in_database/rules`
+
+Create built-in database AuthZ rule
+
+Operation id: `createBuiltInAuthzRule`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 201 | Resource created |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `201` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 201 with the stored row.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `DELETE /api/v1/authorization/sources/built_in_database/rules/all`
+
+Clear catch-all AuthZ rules
+
+Operation id: `clearCatchAllAuthzRules`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/all' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authorization/sources/built_in_database/rules/all`
+
+List catch-all AuthZ rules
+
+Operation id: `listCatchAllAuthzRules`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/all' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/authorization/sources/built_in_database/rules/all`
+
+Replace catch-all AuthZ rules
+
+Operation id: `replaceCatchAllAuthzRules`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/all' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `GET /api/v1/authorization/sources/built_in_database/rules/clients`
+
+List client-scoped AuthZ rules
+
+Operation id: `listClientAuthzRules`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `page` | query | false | integer | 1-based page number |
+| `limit` | query | false | integer | Maximum items per page |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "properties": {
+    "data": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "meta": {
+      "$ref": "#/components/schemas/PageMeta"
+    }
+  },
+  "required": [
+    "data",
+    "meta"
+  ],
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/clients?page=1&limit=100' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/authorization/sources/built_in_database/rules/clients`
+
+Create client-scoped AuthZ rules
+
+Operation id: `createClientAuthzRule`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/clients' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `DELETE /api/v1/authorization/sources/built_in_database/rules/clients/{clientid}`
+
+Delete AuthZ rules for client
+
+Operation id: `deleteClientAuthzRules`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `clientid` | path | true | string | MQTT client identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/clients/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authorization/sources/built_in_database/rules/clients/{clientid}`
+
+Get AuthZ rules for client
+
+Operation id: `getClientAuthzRules`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `clientid` | path | true | string | MQTT client identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/clients/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/authorization/sources/built_in_database/rules/clients/{clientid}`
+
+Replace AuthZ rules for client
+
+Operation id: `replaceClientAuthzRules`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `clientid` | path | true | string | MQTT client identifier |
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/clients/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `GET /api/v1/authorization/sources/built_in_database/rules/users`
+
+List user-scoped AuthZ rules
+
+Operation id: `listUserAuthzRules`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `page` | query | false | integer | 1-based page number |
+| `limit` | query | false | integer | Maximum items per page |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "properties": {
+    "data": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "meta": {
+      "$ref": "#/components/schemas/PageMeta"
+    }
+  },
+  "required": [
+    "data",
+    "meta"
+  ],
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/users?page=1&limit=100' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/authorization/sources/built_in_database/rules/users`
+
+Create user-scoped AuthZ rules
+
+Operation id: `createUserAuthzRule`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/users' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `DELETE /api/v1/authorization/sources/built_in_database/rules/users/{username}`
+
+Delete AuthZ rules for user
+
+Operation id: `deleteUserAuthzRules`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `username` | path | true | string | Dashboard or auth username |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/users/doc-user-1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authorization/sources/built_in_database/rules/users/{username}`
+
+Get AuthZ rules for user
+
+Operation id: `getUserAuthzRules`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `username` | path | true | string | Dashboard or auth username |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/users/doc-user-1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/authorization/sources/built_in_database/rules/users/{username}`
+
+Replace AuthZ rules for user
+
+Operation id: `replaceUserAuthzRules`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `username` | path | true | string | Dashboard or auth username |
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/authorization/sources/built_in_database/rules/users/doc-user-1' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `PUT /api/v1/authorization/sources/order`
+
+Reorder authorization sources
+
+Operation id: `replaceAuthzOrder`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "string"
+  },
+  "type": "array"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/authorization/sources/order' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `DELETE /api/v1/authorization/sources/{type}`
+
+Delete authorization source
+
+Operation id: `deleteAuthzSource`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `type` | path | true | string | Authorization source type |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/authorization/sources/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authorization/sources/{type}`
+
+Get authorization source
+
+Operation id: `getAuthzSource`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `type` | path | true | string | Authorization source type |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authorization/sources/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/authorization/sources/{type}`
+
+Update authorization source
+
+Operation id: `putAuthzSource`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `type` | path | true | string | Authorization source type |
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/authorization/sources/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `POST /api/v1/authorization/sources/{type}/metrics/reset`
+
+Reset AuthZ source metrics
+
+Operation id: `resetAuthzSourceMetrics`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `type` | path | true | string | Authorization source type |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authorization/sources/1/metrics/reset' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/authorization/sources/{type}/move`
+
+Move AuthZ source in chain
+
+Operation id: `moveAuthzSource`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `type` | path | true | string | Authorization source type |
+
+Request body:
+
+Media type `application/json`:
+
+Required: `position`.
+
+| Field | Type | Description |
+|---|---|---|
+| `position` | string |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Send `position`. An empty required string fails with 400.
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authorization/sources/1/move' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "position": ""
+}'
+```
+
+### `GET /api/v1/authorization/sources/{type}/rules`
+
+List rules for AuthZ source
+
+Operation id: `listAuthzSourceRules`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `type` | path | true | string | Authorization source type |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authorization/sources/1/rules' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/authorization/sources/{type}/rules`
+
+Add rule to AuthZ source
+
+Operation id: `createAuthzSourceRule`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `type` | path | true | string | Authorization source type |
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 201 | Resource created |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `201` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 201 with the stored row.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/authorization/sources/1/rules' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `DELETE /api/v1/authorization/sources/{type}/rules/{index}`
+
+Delete rule from AuthZ source
+
+Operation id: `deleteAuthzSourceRule`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `type` | path | true | string | Authorization source type |
+| `index` | path | true | string | 0-based rule index |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/authorization/sources/1/rules/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/authorization/sources/{type}/status`
+
+Get AuthZ source status
+
+Operation id: `getAuthzSourceStatus`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `type` | path | true | string | Authorization source type |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/authorization/sources/1/status' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/certs/global/list`
+
+List global TLS certificate bundles
+
+Operation id: `listGlobalCertBundles`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/certs/global/list' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `DELETE /api/v1/certs/global/name/{name}`
+
+Delete global TLS certificate bundle
+
+Operation id: `deleteGlobalCertBundle`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `name` | path | true | string | Certificate bundle name |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/certs/global/name/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/certs/global/name/{name}`
+
+Get global TLS certificate bundle
+
+Operation id: `getGlobalCertBundle`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `name` | path | true | string | Certificate bundle name |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/certs/global/name/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/certs/global/name/{name}`
+
+Upload global TLS certificate bundle
+
+Operation id: `uploadGlobalCertBundle`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `name` | path | true | string | Certificate bundle name |
+
+Request body:
+
+Media type `application/json`:
+
+| Field | Type | Description |
+|---|---|---|
+| `cacert` | string |  |
+| `cert` | string |  |
+| `description` | string |  |
+| `key` | string |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/certs/global/name/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "cacert": "",
+  "cert": "",
+  "description": "",
+  "key": ""
+}'
+```
+
+### `GET /api/v1/certs/ns/{namespace}/list`
+
+List namespace TLS certificate bundles
+
+Operation id: `listNamespaceCertBundles`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `namespace` | path | true | string | Tenant namespace identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/certs/ns/1/list' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `DELETE /api/v1/certs/ns/{namespace}/name/{name}`
+
+Delete namespace TLS certificate bundle
+
+Operation id: `deleteNamespaceCertBundle`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `namespace` | path | true | string | Tenant namespace identifier |
+| `name` | path | true | string | Certificate bundle name |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/certs/ns/1/name/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/certs/ns/{namespace}/name/{name}`
+
+Get namespace TLS certificate bundle
+
+Operation id: `getNamespaceCertBundle`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `namespace` | path | true | string | Tenant namespace identifier |
+| `name` | path | true | string | Certificate bundle name |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/certs/ns/1/name/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/certs/ns/{namespace}/name/{name}`
+
+Upload namespace TLS certificate bundle
+
+Operation id: `uploadNamespaceCertBundle`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `namespace` | path | true | string | Tenant namespace identifier |
+| `name` | path | true | string | Certificate bundle name |
+
+Request body:
+
+Media type `application/json`:
+
+| Field | Type | Description |
+|---|---|---|
+| `cacert` | string |  |
+| `cert` | string |  |
+| `description` | string |  |
+| `key` | string |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/certs/ns/1/name/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "cacert": "",
+  "cert": "",
+  "description": "",
+  "key": ""
+}'
+```
+
+### `GET /api/v1/current_user`
+
+Get authenticated user profile
+
+Operation id: `getCurrentUser`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/current_user' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/login`
+
+Authenticate dashboard user
+
+Operation id: `login`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+Required: `username`, `password`.
+
+| Field | Type | Description |
+|---|---|---|
+| `password` | string |  |
+| `username` | string |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | PASSWORD_CHANGE_REQUIRED: password change required before session access |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Send `username`, `password`. An empty required string fails with 400.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/login' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "password": "",
+  "username": ""
+}'
+```
+
+### `POST /api/v1/login/challenge`
+
+Start SCRAM login challenge
+
+Operation id: `scramChallenge`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+Required: `username`, `client_first`.
+
+| Field | Type | Description |
+|---|---|---|
+| `client_first` | string |  |
+| `username` | string |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Send `username`, `client_first`. An empty required string fails with 400.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/login/challenge' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "client_first": "",
+  "username": ""
+}'
+```
+
+### `POST /api/v1/login/verify`
+
+Complete SCRAM login verification
+
+Operation id: `scramVerify`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+Required: `challenge_id`, `client_final`.
+
+| Field | Type | Description |
+|---|---|---|
+| `challenge_id` | string |  |
+| `client_final` | string |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | PASSWORD_CHANGE_REQUIRED: password change required before session access |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Send `challenge_id`, `client_final`. An empty required string fails with 400.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/login/verify' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "challenge_id": "",
+  "client_final": ""
+}'
+```
+
+### `POST /api/v1/logout`
+
+Revoke current dashboard session
+
+Operation id: `logout`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/logout' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `DELETE /api/v1/mt/bulk_delete_ns`
+
+Bulk delete managed namespaces
+
+Operation id: `bulkDeleteNamespaces`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+Required: `ns_list`.
+
+| Field | Type | Description |
+|---|---|---|
+| `ns_list` | array |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Send `ns_list`. An empty required string fails with 400.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/mt/bulk_delete_ns' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/mt/bulk_export_ns_configs`
+
+Bulk export namespace configurations
+
+Operation id: `bulkExportNamespaceConfigs`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/mt/bulk_export_ns_configs' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `POST /api/v1/mt/bulk_import_configs`
+
+Bulk import tenant configurations
+
+Operation id: `bulkImportConfigs`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/mt/bulk_import_configs' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `POST /api/v1/mt/bulk_import_ns_configs`
+
+Bulk import namespace configurations
+
+Operation id: `bulkImportNamespaceConfigs`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/mt/bulk_import_ns_configs' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `GET /api/v1/mt/managed_ns_list`
+
+List managed namespace IDs
+
+Operation id: `listManagedNamespaces`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `last_ns` | query | false | string | Keyset cursor after this namespace |
+| `first_ns` | query | false | string | Keyset cursor before this namespace |
+| `limit` | query | false | integer | Maximum items to return |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "string"
+  },
+  "type": "array"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/mt/managed_ns_list' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/mt/managed_ns_list_details`
+
+List managed namespaces with config details
+
+Operation id: `listManagedNamespaceDetails`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `last_ns` | query | false | string | Keyset cursor after this namespace |
+| `first_ns` | query | false | string | Keyset cursor before this namespace |
+| `limit` | query | false | integer | Maximum items to return |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/mt/managed_ns_list_details' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `DELETE /api/v1/mt/ns/{ns}`
+
+Delete managed tenant namespace
+
+Operation id: `deleteNamespace`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `ns` | path | true | string | Tenant namespace identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/mt/ns/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/mt/ns/{ns}`
+
+Create managed tenant namespace
+
+Operation id: `createNamespace`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `ns` | path | true | string | Tenant namespace identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Namespace created |
+| 400 | Invalid or reserved namespace name (global, undefined, null, none, default) -> BAD_REQUEST |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 409 | CONFLICT: duplicate managed namespace |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `409` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- A token for another installation fails with 409.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/mt/ns/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/mt/ns/{ns}/client_count`
+
+Get connected client count for namespace
+
+Operation id: `getNamespaceClientCount`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `ns` | path | true | string | Tenant namespace identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "integer"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/mt/ns/1/client_count' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/mt/ns/{ns}/client_list`
+
+List connected clients in namespace
+
+Operation id: `listNamespaceClients`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `ns` | path | true | string | Tenant namespace identifier |
+| `last_ns` | query | false | string | Keyset cursor after this namespace |
+| `first_ns` | query | false | string | Keyset cursor before this namespace |
+| `limit` | query | false | integer | Maximum items to return |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "string"
+  },
+  "type": "array"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/mt/ns/1/client_list' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/mt/ns/{ns}/config`
+
+Get namespace configuration
+
+Operation id: `getNamespaceConfig`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `ns` | path | true | string | Tenant namespace identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/mt/ns/1/config' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/mt/ns/{ns}/config`
+
+Update namespace configuration
+
+Operation id: `putNamespaceConfig`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `ns` | path | true | string | Tenant namespace identifier |
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/mt/ns/1/config' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `POST /api/v1/mt/ns/{ns}/kick_all_clients`
+
+Disconnect all clients in namespace
+
+Operation id: `kickNamespaceClients`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `ns` | path | true | string | Tenant namespace identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/mt/ns/1/kick_all_clients' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/mt/ns/{ns}/metrics`
+
+Get namespace metrics
+
+Operation id: `getNamespaceMetrics`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `ns` | path | true | string | Tenant namespace identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/mt/ns/1/metrics' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/mt/ns_list`
+
+List all active namespace IDs
+
+Operation id: `listNamespaces`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `last_ns` | query | false | string | Keyset cursor after this namespace |
+| `first_ns` | query | false | string | Keyset cursor before this namespace |
+| `limit` | query | false | integer | Maximum items to return |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "string"
+  },
+  "type": "array"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/mt/ns_list' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/mt/ns_list_details`
+
+List all active namespaces with details
+
+Operation id: `listNamespaceDetails`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `last_ns` | query | false | string | Keyset cursor after this namespace |
+| `first_ns` | query | false | string | Keyset cursor before this namespace |
+| `limit` | query | false | integer | Maximum items to return |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/mt/ns_list_details' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/sso`
+
+List SSO backend configurations
+
+Operation id: `listSsoBackends`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/sso' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/sso/login/{backend}`
+
+Initiate SSO login for backend
+
+Operation id: `ssoLogin`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `backend` | path | true | string | SSO backend identifier |
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/sso/login/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `POST /api/v1/sso/mfa/setup`
+
+Provision MFA secret during SSO login
+
+Operation id: `setupSsoMfa`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/sso/mfa/setup' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `POST /api/v1/sso/mfa/setup_info`
+
+Get MFA setup QR/URI info
+
+Operation id: `getSsoMfaSetupInfo`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/sso/mfa/setup_info' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `POST /api/v1/sso/mfa/verify`
+
+Verify TOTP code during SSO login
+
+Operation id: `verifySsoMfa`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/sso/mfa/verify' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `GET /api/v1/sso/oidc/callback`
+
+Handle OIDC authorization callback
+
+Operation id: `ssoOidcCallback`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `code` | query | false | string | Authorization code |
+| `state` | query | false | string | OIDC state token |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/sso/oidc/callback' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/sso/running`
+
+List enabled SSO backends for login
+
+Operation id: `listRunningSso`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/sso/running' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/sso/saml/acs`
+
+Handle SAML Assertion Consumer Service POST
+
+Operation id: `ssoSamlAcs`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/sso/saml/acs' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `GET /api/v1/sso/saml/metadata`
+
+Get SAML SP metadata
+
+Operation id: `ssoSamlMetadata`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "string"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/sso/saml/metadata' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/sso/token_exchange`
+
+Exchange SSO assertion for API token
+
+Operation id: `ssoTokenExchange`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/sso/token_exchange' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `DELETE /api/v1/sso/{backend}`
+
+Delete SSO backend configuration
+
+Operation id: `deleteSsoBackend`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `backend` | path | true | string | SSO backend identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/sso/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/sso/{backend}`
+
+Get SSO backend configuration
+
+Operation id: `getSsoBackend`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `backend` | path | true | string | SSO backend identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/sso/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/sso/{backend}`
+
+Update SSO backend configuration
+
+Operation id: `putSsoBackend`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `backend` | path | true | string | SSO backend identifier |
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/sso/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `GET /api/v1/user_scopes`
+
+Get effective permission scopes for current user
+
+Operation id: `getUserScopes`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "string"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/user_scopes' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/users`
+
+List dashboard users
+
+Operation id: `listDashboardUsers`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `page` | query | false | integer | 1-based page number |
+| `limit` | query | false | integer | Maximum items per page |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/users?page=1&limit=100' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/users`
+
+Create dashboard user
+
+Operation id: `createDashboardUser`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+Required: `username`, `password`.
+
+| Field | Type | Description |
+|---|---|---|
+| `description` | string |  |
+| `password` | string |  |
+| `role` | string |  |
+| `username` | string |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 201 | Resource created |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 409 | Resource conflict or duplicate entry |
+
+Response `201` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `409` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Send `username`, `password`. An empty required string fails with 400.
+
+- Success answers 201 with the stored row.
+
+- A token for another installation fails with 409.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/users' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "description": "",
+  "password": "",
+  "role": "",
+  "username": ""
+}'
+```
+
+### `DELETE /api/v1/users/{username}`
+
+Delete dashboard user
+
+Operation id: `deleteDashboardUser`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `username` | path | true | string | Dashboard or auth username |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/users/doc-user-1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/users/{username}`
+
+Update dashboard user
+
+Operation id: `updateDashboardUser`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `username` | path | true | string | Dashboard or auth username |
+
+Request body:
+
+Media type `application/json`:
+
+| Field | Type | Description |
+|---|---|---|
+| `description` | string |  |
+| `role` | string |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/users/doc-user-1' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "description": "",
+  "role": ""
+}'
+```
+
+### `POST /api/v1/users/{username}/change_pwd`
+
+Change dashboard user password (POST)
+
+Operation id: `postDashboardUserPassword`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `username` | path | true | string | Dashboard or auth username |
+
+Request body:
+
+Media type `application/json`:
+
+Required: `old_pwd`, `new_pwd`.
+
+| Field | Type | Description |
+|---|---|---|
+| `new_pwd` | string |  |
+| `old_pwd` | string |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Send `old_pwd`, `new_pwd`. An empty required string fails with 400.
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/users/doc-user-1/change_pwd' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "new_pwd": "",
+  "old_pwd": ""
+}'
+```
+
+### `PUT /api/v1/users/{username}/change_pwd`
+
+Change dashboard user password
+
+Operation id: `putDashboardUserPassword`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `username` | path | true | string | Dashboard or auth username |
+
+Request body:
+
+Media type `application/json`:
+
+Required: `old_pwd`, `new_pwd`.
+
+| Field | Type | Description |
+|---|---|---|
+| `new_pwd` | string |  |
+| `old_pwd` | string |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Send `old_pwd`, `new_pwd`. An empty required string fails with 400.
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/users/doc-user-1/change_pwd' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "new_pwd": "",
+  "old_pwd": ""
+}'
+```
+
+### `DELETE /api/v1/users/{username}/mfa`
+
+Disable user TOTP MFA
+
+Operation id: `disableUserMfa`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `username` | path | true | string | Dashboard or auth username |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Operation completed with no content |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/users/doc-user-1/mfa' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/users/{username}/mfa`
+
+Enrol user in TOTP MFA
+
+Operation id: `enrolUserMfa`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `username` | path | true | string | Dashboard or auth username |
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Successful operation |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/users/doc-user-1/mfa' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
 ```
 
 ## Example flow

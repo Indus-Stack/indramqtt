@@ -26,7 +26,7 @@ flowchart LR
 - Note the Service Bus `namespace`, the `event_hub`, and the SAS policy name.
 - Keep a non-empty SAS key. A portal base64 key is decoded before it signs.
 - For a full build, enable the feature: `--features azure_eventhubs`. The default build answers 400 and names the feature.
-- Use `POST /api/v1/connectors` for the full config, or `POST /api/v5/connectors` for the fixed v5 shape.
+- Use `POST /api/v1/connectors` for the full config, or `POST /api/v1/connectors` for the fixed v5 shape.
 
 ## Settings
 
@@ -131,12 +131,12 @@ def call(method, path, body):
             return res.status, json.load(res)
     except urllib.error.HTTPError as err:
         return err.code, json.load(err)
-s0, b0 = call("POST", "/api/v5/connectors",
+s0, b0 = call("POST", "/api/v1/connectors",
               {"name": "azure-eh-no-key", "type": "azure_eventhubs",
                "namespace": "my-eventhub-ns", "event_hub": "telemetry-hub"})
 assert s0 == 400, (s0, b0)
 assert "shared_access_key" in json.dumps(b0), (s0, b0)
-s1, b1 = call("POST", "/api/v1/connectors",
+s1, b1 = call("POST", "/api/v1/direct/connectors",
               {"id": "azure-eh-1", "kind": "azure_eventhubs",
                "config": {"namespace": "my-eventhub-ns",
                           "event_hub": "telemetry-hub",

@@ -2,9 +2,315 @@
   "operations": [
     {
       "method": "get",
+      "operation_id": "getActionTypes",
+      "path": "/api/v1/action_types",
+      "summary": "List supported Ready action kinds",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listActions",
+      "path": "/api/v1/actions",
+      "summary": "List actions",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createAction",
+      "path": "/api/v1/actions",
+      "summary": "Create action",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteAction",
+      "path": "/api/v1/actions/{id}",
+      "summary": "Delete action",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAction",
+      "path": "/api/v1/actions/{id}",
+      "summary": "Get action",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateAction",
+      "path": "/api/v1/actions/{id}",
+      "summary": "Update action",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "setActionEnabled",
+      "path": "/api/v1/actions/{id}/enable/{enable}",
+      "summary": "Enable or disable action",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getActionMetrics",
+      "path": "/api/v1/actions/{id}/metrics",
+      "summary": "Get action metrics",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "resetActionMetrics",
+      "path": "/api/v1/actions/{id}/metrics/reset",
+      "summary": "Reset action metrics",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "runActionOperation",
+      "path": "/api/v1/actions/{id}/{operation}",
+      "summary": "Run action lifecycle operation",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "probeAction",
+      "path": "/api/v1/actions_probe",
+      "summary": "Probe action connectivity. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getActionsSummary",
+      "path": "/api/v1/actions_summary",
+      "summary": "Get action metrics summary",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listAiCompletionProfiles",
+      "path": "/api/v1/ai/completion_profiles",
+      "summary": "List AI completion profiles",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createAiCompletionProfile",
+      "path": "/api/v1/ai/completion_profiles",
+      "summary": "Create AI completion profile",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteAiCompletionProfile",
+      "path": "/api/v1/ai/completion_profiles/{name}",
+      "summary": "Delete AI completion profile",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAiCompletionProfile",
+      "path": "/api/v1/ai/completion_profiles/{name}",
+      "summary": "Get AI completion profile",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateAiCompletionProfile",
+      "path": "/api/v1/ai/completion_profiles/{name}",
+      "summary": "Update AI completion profile",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "listAiModels",
+      "path": "/api/v1/ai/models",
+      "summary": "Query available AI models",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listAiProviders",
+      "path": "/api/v1/ai/providers",
+      "summary": "List AI providers",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createAiProvider",
+      "path": "/api/v1/ai/providers",
+      "summary": "Create AI provider",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteAiProvider",
+      "path": "/api/v1/ai/providers/{name}",
+      "summary": "Delete AI provider",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAiProvider",
+      "path": "/api/v1/ai/providers/{name}",
+      "summary": "Get AI provider",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateAiProvider",
+      "path": "/api/v1/ai/providers/{name}",
+      "summary": "Update AI provider",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listAiProviderModels",
+      "path": "/api/v1/ai/providers/{name}/models",
+      "summary": "List models for AI provider",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "clearAlarms",
+      "path": "/api/v1/alarms",
+      "summary": "Clear deactivated alarms",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listAlarms",
+      "path": "/api/v1/alarms",
+      "summary": "List active and historical alarms",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "forceDeactivateAlarms",
+      "path": "/api/v1/alarms/force_deactivate",
+      "summary": "Force deactivate active alarms",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listApiKeys",
+      "path": "/api/v1/api_key",
+      "summary": "List API keys",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createApiKey",
+      "path": "/api/v1/api_key",
+      "summary": "Create API key",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteApiKey",
+      "path": "/api/v1/api_key/{name}",
+      "summary": "Delete API key",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getApiKey",
+      "path": "/api/v1/api_key/{name}",
+      "summary": "Get API key metadata",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateApiKey",
+      "path": "/api/v1/api_key/{name}",
+      "summary": "Update API key",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listApiKeyScopes",
+      "path": "/api/v1/api_key_scopes",
+      "summary": "List available API key scopes",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listAuditLogs",
+      "path": "/api/v1/audit",
+      "summary": "Query management audit log",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
       "operation_id": "listAcls",
       "path": "/api/v1/auth/acls",
-      "summary": "List ordered ACL rules",
+      "summary": "List ACL rules",
       "tags": [
         "Authentication & ACL"
       ]
@@ -13,7 +319,7 @@
       "method": "post",
       "operation_id": "createAcl",
       "path": "/api/v1/auth/acls",
-      "summary": "Add new ACL rule",
+      "summary": "Create ACL rule",
       "tags": [
         "Authentication & ACL"
       ]
@@ -22,7 +328,7 @@
       "method": "delete",
       "operation_id": "deleteAcl",
       "path": "/api/v1/auth/acls/{id}",
-      "summary": "Delete one ACL rule by index",
+      "summary": "Delete ACL rule by index",
       "tags": [
         "Authentication & ACL"
       ]
@@ -31,7 +337,7 @@
       "method": "get",
       "operation_id": "listUsers",
       "path": "/api/v1/auth/users",
-      "summary": "List all configured users and quotas",
+      "summary": "List configured users and quotas",
       "tags": [
         "Authentication & ACL"
       ]
@@ -40,7 +346,7 @@
       "method": "post",
       "operation_id": "createUser",
       "path": "/api/v1/auth/users",
-      "summary": "Create or update user credentials and quotas",
+      "summary": "Create or update user",
       "tags": [
         "Authentication & ACL"
       ]
@@ -49,7 +355,7 @@
       "method": "delete",
       "operation_id": "deleteUser",
       "path": "/api/v1/auth/users/{username}",
-      "summary": "Delete one user",
+      "summary": "Delete user by username",
       "tags": [
         "Authentication & ACL"
       ]
@@ -58,7 +364,601 @@
       "method": "get",
       "operation_id": "getVerifyStats",
       "path": "/api/v1/auth/verify_stats",
-      "summary": "Show password verification counters",
+      "summary": "Get password verification cache statistics",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listAuthnChain",
+      "path": "/api/v1/authentication",
+      "summary": "List configured authenticators",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createAuthnChain",
+      "path": "/api/v1/authentication",
+      "summary": "Create authenticator",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "resetAuthnNodeCache",
+      "path": "/api/v1/authentication/node_cache/reset",
+      "summary": "Reset AuthN node cache",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAuthnNodeCacheStatus",
+      "path": "/api/v1/authentication/node_cache/status",
+      "summary": "Get AuthN node cache status",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "replaceAuthnOrder",
+      "path": "/api/v1/authentication/order",
+      "summary": "Reorder authenticator chain",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAuthnSettings",
+      "path": "/api/v1/authentication/settings",
+      "summary": "Get global AuthN settings",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putAuthnSettings",
+      "path": "/api/v1/authentication/settings",
+      "summary": "Update global AuthN settings",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteAuthnEntry",
+      "path": "/api/v1/authentication/{id}",
+      "summary": "Delete authenticator",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAuthnEntry",
+      "path": "/api/v1/authentication/{id}",
+      "summary": "Get authenticator configuration",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putAuthnEntry",
+      "path": "/api/v1/authentication/{id}",
+      "summary": "Update authenticator configuration",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "importAuthnUsers",
+      "path": "/api/v1/authentication/{id}/import_users",
+      "summary": "Bulk import users into authenticator",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "resetAuthnMetrics",
+      "path": "/api/v1/authentication/{id}/metrics/reset",
+      "summary": "Reset authenticator metrics",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "moveAuthnPosition",
+      "path": "/api/v1/authentication/{id}/position/{position}",
+      "summary": "Move authenticator position",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAuthnStatus",
+      "path": "/api/v1/authentication/{id}/status",
+      "summary": "Get authenticator status and metrics",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listAuthnUsers",
+      "path": "/api/v1/authentication/{id}/users",
+      "summary": "List users in authenticator",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createAuthnUser",
+      "path": "/api/v1/authentication/{id}/users",
+      "summary": "Create user in authenticator",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteAuthnUser",
+      "path": "/api/v1/authentication/{id}/users/{user_id}",
+      "summary": "Delete authenticator user",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAuthnUser",
+      "path": "/api/v1/authentication/{id}/users/{user_id}",
+      "summary": "Get authenticator user",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateAuthnUser",
+      "path": "/api/v1/authentication/{id}/users/{user_id}",
+      "summary": "Update authenticator user",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "clearAuthzCache",
+      "path": "/api/v1/authorization/cache",
+      "summary": "Clear global authorization cache",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAuthzNodeCache",
+      "path": "/api/v1/authorization/node_cache",
+      "summary": "Get AuthZ node cache config",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putAuthzNodeCache",
+      "path": "/api/v1/authorization/node_cache",
+      "summary": "Update AuthZ node cache config",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "resetAuthzNodeCache",
+      "path": "/api/v1/authorization/node_cache/reset",
+      "summary": "Reset AuthZ node cache",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAuthzNodeCacheStatus",
+      "path": "/api/v1/authorization/node_cache/status",
+      "summary": "Get AuthZ node cache status",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAuthzSettings",
+      "path": "/api/v1/authorization/settings",
+      "summary": "Get authorization settings",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putAuthzSettings",
+      "path": "/api/v1/authorization/settings",
+      "summary": "Update authorization settings",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listAuthzSources",
+      "path": "/api/v1/authorization/sources",
+      "summary": "List authorization sources",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createAuthzSource",
+      "path": "/api/v1/authorization/sources",
+      "summary": "Create authorization source",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "clearBuiltInAuthzRules",
+      "path": "/api/v1/authorization/sources/built_in_database/rules",
+      "summary": "Clear built-in database AuthZ rules",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listBuiltInAuthzRules",
+      "path": "/api/v1/authorization/sources/built_in_database/rules",
+      "summary": "List built-in database AuthZ rules",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createBuiltInAuthzRule",
+      "path": "/api/v1/authorization/sources/built_in_database/rules",
+      "summary": "Create built-in database AuthZ rule",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "clearCatchAllAuthzRules",
+      "path": "/api/v1/authorization/sources/built_in_database/rules/all",
+      "summary": "Clear catch-all AuthZ rules",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listCatchAllAuthzRules",
+      "path": "/api/v1/authorization/sources/built_in_database/rules/all",
+      "summary": "List catch-all AuthZ rules",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "replaceCatchAllAuthzRules",
+      "path": "/api/v1/authorization/sources/built_in_database/rules/all",
+      "summary": "Replace catch-all AuthZ rules",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listClientAuthzRules",
+      "path": "/api/v1/authorization/sources/built_in_database/rules/clients",
+      "summary": "List client-scoped AuthZ rules",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createClientAuthzRule",
+      "path": "/api/v1/authorization/sources/built_in_database/rules/clients",
+      "summary": "Create client-scoped AuthZ rules",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteClientAuthzRules",
+      "path": "/api/v1/authorization/sources/built_in_database/rules/clients/{clientid}",
+      "summary": "Delete AuthZ rules for client",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getClientAuthzRules",
+      "path": "/api/v1/authorization/sources/built_in_database/rules/clients/{clientid}",
+      "summary": "Get AuthZ rules for client",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "replaceClientAuthzRules",
+      "path": "/api/v1/authorization/sources/built_in_database/rules/clients/{clientid}",
+      "summary": "Replace AuthZ rules for client",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listUserAuthzRules",
+      "path": "/api/v1/authorization/sources/built_in_database/rules/users",
+      "summary": "List user-scoped AuthZ rules",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createUserAuthzRule",
+      "path": "/api/v1/authorization/sources/built_in_database/rules/users",
+      "summary": "Create user-scoped AuthZ rules",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteUserAuthzRules",
+      "path": "/api/v1/authorization/sources/built_in_database/rules/users/{username}",
+      "summary": "Delete AuthZ rules for user",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getUserAuthzRules",
+      "path": "/api/v1/authorization/sources/built_in_database/rules/users/{username}",
+      "summary": "Get AuthZ rules for user",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "replaceUserAuthzRules",
+      "path": "/api/v1/authorization/sources/built_in_database/rules/users/{username}",
+      "summary": "Replace AuthZ rules for user",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "replaceAuthzOrder",
+      "path": "/api/v1/authorization/sources/order",
+      "summary": "Reorder authorization sources",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteAuthzSource",
+      "path": "/api/v1/authorization/sources/{type}",
+      "summary": "Delete authorization source",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAuthzSource",
+      "path": "/api/v1/authorization/sources/{type}",
+      "summary": "Get authorization source",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putAuthzSource",
+      "path": "/api/v1/authorization/sources/{type}",
+      "summary": "Update authorization source",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "resetAuthzSourceMetrics",
+      "path": "/api/v1/authorization/sources/{type}/metrics/reset",
+      "summary": "Reset AuthZ source metrics",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "moveAuthzSource",
+      "path": "/api/v1/authorization/sources/{type}/move",
+      "summary": "Move AuthZ source in chain",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listAuthzSourceRules",
+      "path": "/api/v1/authorization/sources/{type}/rules",
+      "summary": "List rules for AuthZ source",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createAuthzSourceRule",
+      "path": "/api/v1/authorization/sources/{type}/rules",
+      "summary": "Add rule to AuthZ source",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteAuthzSourceRule",
+      "path": "/api/v1/authorization/sources/{type}/rules/{index}",
+      "summary": "Delete rule from AuthZ source",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAuthzSourceStatus",
+      "path": "/api/v1/authorization/sources/{type}/status",
+      "summary": "Get AuthZ source status",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "clearBanned",
+      "path": "/api/v1/banned",
+      "summary": "Clear all ban entries",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listBanned",
+      "path": "/api/v1/banned",
+      "summary": "List banned clients, users, or hosts",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createBanned",
+      "path": "/api/v1/banned",
+      "summary": "Create a ban entry",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteBannedOne",
+      "path": "/api/v1/banned/{as}/{who}",
+      "summary": "Remove a single ban entry",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listGlobalCertBundles",
+      "path": "/api/v1/certs/global/list",
+      "summary": "List global TLS certificate bundles",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteGlobalCertBundle",
+      "path": "/api/v1/certs/global/name/{name}",
+      "summary": "Delete global TLS certificate bundle",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getGlobalCertBundle",
+      "path": "/api/v1/certs/global/name/{name}",
+      "summary": "Get global TLS certificate bundle",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "uploadGlobalCertBundle",
+      "path": "/api/v1/certs/global/name/{name}",
+      "summary": "Upload global TLS certificate bundle",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listNamespaceCertBundles",
+      "path": "/api/v1/certs/ns/{namespace}/list",
+      "summary": "List namespace TLS certificate bundles",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteNamespaceCertBundle",
+      "path": "/api/v1/certs/ns/{namespace}/name/{name}",
+      "summary": "Delete namespace TLS certificate bundle",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getNamespaceCertBundle",
+      "path": "/api/v1/certs/ns/{namespace}/name/{name}",
+      "summary": "Get namespace TLS certificate bundle",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "uploadNamespaceCertBundle",
+      "path": "/api/v1/certs/ns/{namespace}/name/{name}",
+      "summary": "Upload namespace TLS certificate bundle",
       "tags": [
         "Authentication & ACL"
       ]
@@ -73,19 +973,181 @@
       ]
     },
     {
+      "method": "post",
+      "operation_id": "batchKickClients",
+      "path": "/api/v1/clients/kickout/bulk",
+      "summary": "Disconnect multiple clients",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "kickClient",
+      "path": "/api/v1/clients/{clientid}",
+      "summary": "Disconnect and remove client session",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
       "method": "get",
       "operation_id": "getClientDetail",
-      "path": "/api/v1/clients/{id}",
-      "summary": "Get detailed client session information",
+      "path": "/api/v1/clients/{clientid}",
+      "summary": "Get client session details",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "clearClientAuthzCache",
+      "path": "/api/v1/clients/{clientid}/authorization/cache",
+      "summary": "Clear client authorization cache",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getClientAuthzCache",
+      "path": "/api/v1/clients/{clientid}/authorization/cache",
+      "summary": "Get client authorization cache",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getClientInflight",
+      "path": "/api/v1/clients/{clientid}/inflight_messages",
+      "summary": "List inflight messages for client",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putClientKeepalive",
+      "path": "/api/v1/clients/{clientid}/keepalive",
+      "summary": "Update client keepalive interval",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getClientMqueue",
+      "path": "/api/v1/clients/{clientid}/mqueue_messages",
+      "summary": "List queued messages for client",
       "tags": [
         "Clients & Sessions"
       ]
     },
     {
       "method": "post",
+      "operation_id": "clientSubscribe",
+      "path": "/api/v1/clients/{clientid}/subscribe",
+      "summary": "Subscribe client to a topic",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "bulkSubscribe",
+      "path": "/api/v1/clients/{clientid}/subscribe/bulk",
+      "summary": "Subscribe client to multiple topics",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getClientSubscriptions",
+      "path": "/api/v1/clients/{clientid}/subscriptions",
+      "summary": "List client subscriptions",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "clientUnsubscribe",
+      "path": "/api/v1/clients/{clientid}/unsubscribe",
+      "summary": "Unsubscribe client from a topic",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "bulkUnsubscribe",
+      "path": "/api/v1/clients/{clientid}/unsubscribe/bulk",
+      "summary": "Unsubscribe client from multiple topics",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listClientsV2",
+      "path": "/api/v1/clients_v2",
+      "summary": "List client sessions (v2 paged)",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getCluster",
+      "path": "/api/v1/cluster",
+      "summary": "Get cluster configuration",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateCluster",
+      "path": "/api/v1/cluster",
+      "summary": "Update cluster configuration",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listClusterLinks",
+      "path": "/api/v1/cluster/links",
+      "summary": "List cluster links",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createClusterLink",
+      "path": "/api/v1/cluster/links",
+      "summary": "Create cluster link",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getClusterTopology",
+      "path": "/api/v1/cluster/topology",
+      "summary": "Get cluster node topology",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "post",
       "operation_id": "diffConfig",
       "path": "/api/v1/config/diff",
-      "summary": "Show the diff a reload would apply",
+      "summary": "Diff candidate configuration against active",
       "tags": [
         "Configuration"
       ]
@@ -94,7 +1156,7 @@
       "method": "get",
       "operation_id": "explainConfig",
       "path": "/api/v1/config/explain",
-      "summary": "Explain one setting value and its source layer",
+      "summary": "Explain effective configuration key",
       "tags": [
         "Configuration"
       ]
@@ -103,7 +1165,7 @@
       "method": "get",
       "operation_id": "listConfigHistory",
       "path": "/api/v1/config/history",
-      "summary": "List configuration versions newest first",
+      "summary": "List configuration change history",
       "tags": [
         "Configuration"
       ]
@@ -112,7 +1174,7 @@
       "method": "get",
       "operation_id": "getConfigHistoryVersion",
       "path": "/api/v1/config/history/{id}",
-      "summary": "Get one configuration version",
+      "summary": "Get configuration history version",
       "tags": [
         "Configuration"
       ]
@@ -121,7 +1183,7 @@
       "method": "post",
       "operation_id": "restoreConfigHistoryVersion",
       "path": "/api/v1/config/history/{id}/restore",
-      "summary": "Restore one configuration version",
+      "summary": "Restore configuration history version",
       "tags": [
         "Configuration"
       ]
@@ -130,7 +1192,7 @@
       "method": "post",
       "operation_id": "reloadConfig",
       "path": "/api/v1/config/reload",
-      "summary": "Apply a candidate configuration snapshot",
+      "summary": "Reload configuration from disk",
       "tags": [
         "Configuration"
       ]
@@ -139,7 +1201,160 @@
       "method": "post",
       "operation_id": "validateConfig",
       "path": "/api/v1/config/validate",
-      "summary": "Validate a candidate configuration snapshot",
+      "summary": "Validate candidate configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getConfigs",
+      "path": "/api/v1/configs",
+      "summary": "Get full broker configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateConfigs",
+      "path": "/api/v1/configs",
+      "summary": "Update full broker configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAlarmConfig",
+      "path": "/api/v1/configs/alarm",
+      "summary": "Get alarm configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateAlarmConfig",
+      "path": "/api/v1/configs/alarm",
+      "summary": "Update alarm configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getBrokerConfig",
+      "path": "/api/v1/configs/broker",
+      "summary": "Get broker core configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateBrokerConfig",
+      "path": "/api/v1/configs/broker",
+      "summary": "Update broker core configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getDashboardConfig",
+      "path": "/api/v1/configs/dashboard",
+      "summary": "Get dashboard configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateDashboardConfig",
+      "path": "/api/v1/configs/dashboard",
+      "summary": "Update dashboard configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getGlobalZoneConfig",
+      "path": "/api/v1/configs/global_zone",
+      "summary": "Get global zone configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateGlobalZoneConfig",
+      "path": "/api/v1/configs/global_zone",
+      "summary": "Update global zone configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getLogConfig",
+      "path": "/api/v1/configs/log",
+      "summary": "Get logging configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateLogConfig",
+      "path": "/api/v1/configs/log",
+      "summary": "Update logging configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getSysTopicsConfig",
+      "path": "/api/v1/configs/sys_topics",
+      "summary": "Get $SYS topics configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateSysTopicsConfig",
+      "path": "/api/v1/configs/sys_topics",
+      "summary": "Update $SYS topics configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getSysmonConfig",
+      "path": "/api/v1/configs/sysmon",
+      "summary": "Get system monitor configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateSysmonConfig",
+      "path": "/api/v1/configs/sysmon",
+      "summary": "Update system monitor configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "resetConfigRoot",
+      "path": "/api/v1/configs_reset/{rootname}",
+      "summary": "Reset configuration root to defaults",
       "tags": [
         "Configuration"
       ]
@@ -148,7 +1363,7 @@
       "method": "get",
       "operation_id": "listConnectors",
       "path": "/api/v1/connectors",
-      "summary": "List registered data connectors",
+      "summary": "List registered data connectors. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
       "tags": [
         "Data Connectors"
       ]
@@ -157,16 +1372,286 @@
       "method": "post",
       "operation_id": "createConnector",
       "path": "/api/v1/connectors",
-      "summary": "Register new data connector",
+      "summary": "Create data connector. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteConnector",
+      "path": "/api/v1/connectors/{id}",
+      "summary": "Delete connector by ID",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getConnector",
+      "path": "/api/v1/connectors/{id}",
+      "summary": "Get connector by ID",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateConnector",
+      "path": "/api/v1/connectors/{id}",
+      "summary": "Update connector by ID. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "setConnectorEnabled",
+      "path": "/api/v1/connectors/{id}/enable/{enable}",
+      "summary": "Enable or disable connector",
       "tags": [
         "Data Connectors"
       ]
     },
     {
       "method": "post",
+      "operation_id": "runConnectorOperation",
+      "path": "/api/v1/connectors/{id}/{operation}",
+      "summary": "Run connector lifecycle operation",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "probeConnector",
+      "path": "/api/v1/connectors_probe",
+      "summary": "Probe connector connectivity. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getCurrentUser",
+      "path": "/api/v1/current_user",
+      "summary": "Get authenticated user profile",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "exportData",
+      "path": "/api/v1/data/export",
+      "summary": "Export broker configuration and data",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listBackupFiles",
+      "path": "/api/v1/data/files",
+      "summary": "List backup archive files",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "uploadBackupFile",
+      "path": "/api/v1/data/files",
+      "summary": "Upload backup archive file",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteBackupFile",
+      "path": "/api/v1/data/files/{filename}",
+      "summary": "Delete backup archive file",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "downloadBackupFile",
+      "path": "/api/v1/data/files/{filename}",
+      "summary": "Download backup archive file",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "importData",
+      "path": "/api/v1/data/import",
+      "summary": "Import broker configuration and data",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listDirectConnectors",
+      "path": "/api/v1/direct/connectors",
+      "summary": "List super-admin direct sink connectors",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createDirectConnector",
+      "path": "/api/v1/direct/connectors",
+      "summary": "Create super-admin direct sink connector",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listDirectRules",
+      "path": "/api/v1/direct/rules",
+      "summary": "List super-admin direct sink rules",
+      "tags": [
+        "Rule Engine"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createDirectRule",
+      "path": "/api/v1/direct/rules",
+      "summary": "Create super-admin direct sink rule",
+      "tags": [
+        "Rule Engine"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteDirectRule",
+      "path": "/api/v1/direct/rules/{id}",
+      "summary": "Delete super-admin direct sink rule",
+      "tags": [
+        "Rule Engine"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getDirectRule",
+      "path": "/api/v1/direct/rules/{id}",
+      "summary": "Get super-admin direct sink rule",
+      "tags": [
+        "Rule Engine"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listErrorCodes",
+      "path": "/api/v1/error_codes",
+      "summary": "List broker error codes",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getErrorCode",
+      "path": "/api/v1/error_codes/{code}",
+      "summary": "Get error code details",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listFeatures",
+      "path": "/api/v1/features",
+      "summary": "List enabled broker features",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listGateways",
+      "path": "/api/v1/gateways",
+      "summary": "List protocol gateways",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getGateway",
+      "path": "/api/v1/gateways/{name}",
+      "summary": "Get gateway configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateGateway",
+      "path": "/api/v1/gateways/{name}",
+      "summary": "Update gateway configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteGatewayAuthn",
+      "path": "/api/v1/gateways/{name}/authentication",
+      "summary": "Delete gateway authentication",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getGatewayAuthn",
+      "path": "/api/v1/gateways/{name}/authentication",
+      "summary": "Get gateway authentication",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createGatewayAuthn",
+      "path": "/api/v1/gateways/{name}/authentication",
+      "summary": "Create gateway authentication",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateGatewayAuthn",
+      "path": "/api/v1/gateways/{name}/authentication",
+      "summary": "Update gateway authentication",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "setGatewayEnabled",
+      "path": "/api/v1/gateways/{name}/enable/{enable}",
+      "summary": "Enable or disable gateway",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
       "operation_id": "installLicence",
       "path": "/api/v1/licence/install",
-      "summary": "Install a licence token",
+      "summary": "Install signed commercial licence",
       "tags": [
         "Licence"
       ]
@@ -175,7 +1660,7 @@
       "method": "get",
       "operation_id": "getLicenceRequest",
       "path": "/api/v1/licence/request",
-      "summary": "Show the installation licence request",
+      "summary": "Generate commercial licence request",
       "tags": [
         "Licence"
       ]
@@ -184,9 +1669,333 @@
       "method": "get",
       "operation_id": "getLicenceStatus",
       "path": "/api/v1/licence/status",
-      "summary": "Show licence status",
+      "summary": "Get commercial licence status",
       "tags": [
         "Licence"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getLicense",
+      "path": "/api/v1/license",
+      "summary": "Get active license information",
+      "tags": [
+        "Licence"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "updateLicense",
+      "path": "/api/v1/license",
+      "summary": "Install or update license",
+      "tags": [
+        "Licence"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getLicenseSessionHwmHistory",
+      "path": "/api/v1/license/session_hwm_history",
+      "summary": "Get session high-water mark history",
+      "tags": [
+        "Licence"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getLicenseSetting",
+      "path": "/api/v1/license/setting",
+      "summary": "Get license alarm settings",
+      "tags": [
+        "Licence"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateLicenseSetting",
+      "path": "/api/v1/license/setting",
+      "summary": "Update license alarm settings",
+      "tags": [
+        "Licence"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listListeners",
+      "path": "/api/v1/listeners",
+      "summary": "List configured listeners",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createListener",
+      "path": "/api/v1/listeners",
+      "summary": "Create listener (refused at runtime per DF-20)",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteListener",
+      "path": "/api/v1/listeners/{id}",
+      "summary": "Delete listener",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getListener",
+      "path": "/api/v1/listeners/{id}",
+      "summary": "Get listener configuration and state",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createListenerWithId",
+      "path": "/api/v1/listeners/{id}",
+      "summary": "Create listener by ID (refused at runtime per DF-20)",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateListener",
+      "path": "/api/v1/listeners/{id}",
+      "summary": "Update mutable listener configuration",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "restartListener",
+      "path": "/api/v1/listeners/{id}/restart",
+      "summary": "Restart listener socket",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "startListener",
+      "path": "/api/v1/listeners/{id}/start",
+      "summary": "Start listener socket",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "stopListener",
+      "path": "/api/v1/listeners/{id}/stop",
+      "summary": "Stop listener socket",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listenersStatus",
+      "path": "/api/v1/listeners_status",
+      "summary": "Get listener socket statuses",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "checkLoadRebalanceAvailability",
+      "path": "/api/v1/load_rebalance/availability_check",
+      "summary": "Check load rebalance availability",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getLoadRebalanceGlobalStatus",
+      "path": "/api/v1/load_rebalance/global_status",
+      "summary": "Get cluster load rebalance status",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getLoadRebalanceStatus",
+      "path": "/api/v1/load_rebalance/status",
+      "summary": "Get node load rebalance status",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "startNodeEvacuation",
+      "path": "/api/v1/load_rebalance/{node}/evacuation/start",
+      "summary": "Start node evacuation",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "stopNodeEvacuation",
+      "path": "/api/v1/load_rebalance/{node}/evacuation/stop",
+      "summary": "Stop node evacuation",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "startLoadRebalance",
+      "path": "/api/v1/load_rebalance/{node}/start",
+      "summary": "Start load rebalance on node",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "stopLoadRebalance",
+      "path": "/api/v1/load_rebalance/{node}/stop",
+      "summary": "Stop load rebalance on node",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "login",
+      "path": "/api/v1/login",
+      "summary": "Authenticate dashboard user",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "scramChallenge",
+      "path": "/api/v1/login/challenge",
+      "summary": "Start SCRAM login challenge",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "scramVerify",
+      "path": "/api/v1/login/verify",
+      "summary": "Complete SCRAM login verification",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "logout",
+      "path": "/api/v1/logout",
+      "summary": "Revoke current dashboard session",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listTransformations",
+      "path": "/api/v1/message_transformations",
+      "summary": "List Transformations",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createTransformation",
+      "path": "/api/v1/message_transformations",
+      "summary": "Create Transformation",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "replaceTransformations",
+      "path": "/api/v1/message_transformations",
+      "summary": "Replace Transformations",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "dryrunTransformations",
+      "path": "/api/v1/message_transformations/dryrun",
+      "summary": "Dry-run message transformations",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "reorderTransformations",
+      "path": "/api/v1/message_transformations/reorder",
+      "summary": "Reorder Transformations",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteTransformation",
+      "path": "/api/v1/message_transformations/transformation/{name}",
+      "summary": "Delete Transformation",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getTransformation",
+      "path": "/api/v1/message_transformations/transformation/{name}",
+      "summary": "Get Transformation",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "setTransformationEnabled",
+      "path": "/api/v1/message_transformations/transformation/{name}/enable/{enable}",
+      "summary": "Enable or disable Transformation",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getTransformationMetrics",
+      "path": "/api/v1/message_transformations/transformation/{name}/metrics",
+      "summary": "Get Transformation metrics",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "resetTransformationMetrics",
+      "path": "/api/v1/message_transformations/transformation/{name}/metrics/reset",
+      "summary": "Reset Transformation metrics",
+      "tags": [
+        "Configuration"
       ]
     },
     {
@@ -196,6 +2005,402 @@
       "summary": "Get broker metrics",
       "tags": [
         "Observability"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "clearMonitor",
+      "path": "/api/v1/monitor",
+      "summary": "Clear monitor history",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listMonitor",
+      "path": "/api/v1/monitor",
+      "summary": "List node monitor samples",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getMonitorNode",
+      "path": "/api/v1/monitor/nodes/{node}",
+      "summary": "Get node monitor samples",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getMonitorCurrent",
+      "path": "/api/v1/monitor_current",
+      "summary": "Get current monitor snapshot",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getMonitorCurrentNode",
+      "path": "/api/v1/monitor_current/nodes/{node}",
+      "summary": "Get current node monitor snapshot",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getAutoSubscribe",
+      "path": "/api/v1/mqtt/auto_subscribe",
+      "summary": "Get auto-subscribe rules",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putAutoSubscribe",
+      "path": "/api/v1/mqtt/auto_subscribe",
+      "summary": "Replace auto-subscribe rules",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getDelayedConfig",
+      "path": "/api/v1/mqtt/delayed",
+      "summary": "Get delayed publish configuration",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putDelayedConfig",
+      "path": "/api/v1/mqtt/delayed",
+      "summary": "Update delayed publish configuration",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listDelayedMessages",
+      "path": "/api/v1/mqtt/delayed/messages",
+      "summary": "List delayed messages",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteDelayedMessage",
+      "path": "/api/v1/mqtt/delayed/messages/{node}/{msgid}",
+      "summary": "Delete delayed message by node and ID",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getDelayedMessage",
+      "path": "/api/v1/mqtt/delayed/messages/{node}/{msgid}",
+      "summary": "Get delayed message by node and ID",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteDelayedByTopic",
+      "path": "/api/v1/mqtt/delayed/messages/{topic}",
+      "summary": "Delete delayed messages matching topic",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getRetainerConfig",
+      "path": "/api/v1/mqtt/retainer",
+      "summary": "Get retainer configuration",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putRetainerConfig",
+      "path": "/api/v1/mqtt/retainer",
+      "summary": "Update retainer configuration",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteRetainerMessage",
+      "path": "/api/v1/mqtt/retainer/message/{topic}",
+      "summary": "Delete retained message for topic",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getRetainerMessage",
+      "path": "/api/v1/mqtt/retainer/message/{topic}",
+      "summary": "Get retained message for topic",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "clearRetainerMessages",
+      "path": "/api/v1/mqtt/retainer/messages",
+      "summary": "Delete all retained messages",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listRetainerMessages",
+      "path": "/api/v1/mqtt/retainer/messages",
+      "summary": "List retained messages",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteAllTopicMetricCollections",
+      "path": "/api/v1/mqtt/topic_metrics2",
+      "summary": "Delete all topic metric collections",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listTopicMetricCollections",
+      "path": "/api/v1/mqtt/topic_metrics2",
+      "summary": "List topic metric collections",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createTopicMetricCollection",
+      "path": "/api/v1/mqtt/topic_metrics2",
+      "summary": "Create topic metric collection",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteTopicMetricCollection",
+      "path": "/api/v1/mqtt/topic_metrics2/{name}",
+      "summary": "Delete topic metric collection",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getTopicMetricCollection",
+      "path": "/api/v1/mqtt/topic_metrics2/{name}",
+      "summary": "Get topic metric collection",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "resetTopicMetricCollection",
+      "path": "/api/v1/mqtt/topic_metrics2/{name}/reset",
+      "summary": "Reset topic metric collection",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listTopicRewrites",
+      "path": "/api/v1/mqtt/topic_rewrite",
+      "summary": "List topic rewrite rules",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putTopicRewrites",
+      "path": "/api/v1/mqtt/topic_rewrite",
+      "summary": "Replace topic rewrite rules",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "bulkDeleteNamespaces",
+      "path": "/api/v1/mt/bulk_delete_ns",
+      "summary": "Bulk delete managed namespaces",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "bulkExportNamespaceConfigs",
+      "path": "/api/v1/mt/bulk_export_ns_configs",
+      "summary": "Bulk export namespace configurations",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "bulkImportConfigs",
+      "path": "/api/v1/mt/bulk_import_configs",
+      "summary": "Bulk import tenant configurations",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "bulkImportNamespaceConfigs",
+      "path": "/api/v1/mt/bulk_import_ns_configs",
+      "summary": "Bulk import namespace configurations",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listManagedNamespaces",
+      "path": "/api/v1/mt/managed_ns_list",
+      "summary": "List managed namespace IDs",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listManagedNamespaceDetails",
+      "path": "/api/v1/mt/managed_ns_list_details",
+      "summary": "List managed namespaces with config details",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteNamespace",
+      "path": "/api/v1/mt/ns/{ns}",
+      "summary": "Delete managed tenant namespace",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createNamespace",
+      "path": "/api/v1/mt/ns/{ns}",
+      "summary": "Create managed tenant namespace",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getNamespaceClientCount",
+      "path": "/api/v1/mt/ns/{ns}/client_count",
+      "summary": "Get connected client count for namespace",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listNamespaceClients",
+      "path": "/api/v1/mt/ns/{ns}/client_list",
+      "summary": "List connected clients in namespace",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getNamespaceConfig",
+      "path": "/api/v1/mt/ns/{ns}/config",
+      "summary": "Get namespace configuration",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putNamespaceConfig",
+      "path": "/api/v1/mt/ns/{ns}/config",
+      "summary": "Update namespace configuration",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "kickNamespaceClients",
+      "path": "/api/v1/mt/ns/{ns}/kick_all_clients",
+      "summary": "Disconnect all clients in namespace",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getNamespaceMetrics",
+      "path": "/api/v1/mt/ns/{ns}/metrics",
+      "summary": "Get namespace metrics",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listNamespaces",
+      "path": "/api/v1/mt/ns_list",
+      "summary": "List all active namespace IDs",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listNamespaceDetails",
+      "path": "/api/v1/mt/ns_list_details",
+      "summary": "List all active namespaces with details",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getNodeEvictionStatus",
+      "path": "/api/v1/node_eviction/status",
+      "summary": "Get node eviction status",
+      "tags": [
+        "Cluster & Nodes"
       ]
     },
     {
@@ -209,9 +2414,297 @@
     },
     {
       "method": "get",
+      "operation_id": "getNode",
+      "path": "/api/v1/nodes/{node}",
+      "summary": "Get single cluster node status",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "runNodeActionOperation",
+      "path": "/api/v1/nodes/{node}/actions/{id}/{operation}",
+      "summary": "Run action operation on node",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getNodeClient",
+      "path": "/api/v1/nodes/{node}/clients/{clientid}",
+      "summary": "Get client session on a node",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "runNodeConnectorOperation",
+      "path": "/api/v1/nodes/{node}/connectors/{id}/{operation}",
+      "summary": "Run connector operation on node",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getNodeMetrics",
+      "path": "/api/v1/nodes/{node}/metrics",
+      "summary": "Get node metrics",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "runNodeSourceOperation",
+      "path": "/api/v1/nodes/{node}/sources/{id}/{operation}",
+      "summary": "Run source operation on node",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getNodeStats",
+      "path": "/api/v1/nodes/{node}/stats",
+      "summary": "Get node runtime statistics",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getOpenTelemetry",
+      "path": "/api/v1/opentelemetry",
+      "summary": "Get OpenTelemetry configuration",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateOpenTelemetry",
+      "path": "/api/v1/opentelemetry",
+      "summary": "Update OpenTelemetry configuration",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getPrometheusConfig",
+      "path": "/api/v1/prometheus",
+      "summary": "Get Prometheus push/scrape config",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updatePrometheusConfig",
+      "path": "/api/v1/prometheus",
+      "summary": "Update Prometheus push/scrape config",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getPrometheusAuth",
+      "path": "/api/v1/prometheus/auth",
+      "summary": "Get Prometheus auth metrics",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getPrometheusDataIntegration",
+      "path": "/api/v1/prometheus/data_integration",
+      "summary": "Get Prometheus data integration metrics",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getPrometheusMessageTransformation",
+      "path": "/api/v1/prometheus/message_transformation",
+      "summary": "Get Prometheus transformation metrics",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getPrometheusNamespacedStats",
+      "path": "/api/v1/prometheus/namespaced_stats",
+      "summary": "Get Prometheus namespaced stats",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getPrometheusNode",
+      "path": "/api/v1/prometheus/node",
+      "summary": "Get node Prometheus metrics",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getPrometheusSchemaValidation",
+      "path": "/api/v1/prometheus/schema_validation",
+      "summary": "Get Prometheus schema validation metrics",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getPrometheusStats",
+      "path": "/api/v1/prometheus/stats",
+      "summary": "Get Prometheus broker stats",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getPrometheusTopicMetrics",
+      "path": "/api/v1/prometheus/topic_metrics",
+      "summary": "Get Prometheus topic metrics",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "publishMessage",
+      "path": "/api/v1/publish",
+      "summary": "Publish an MQTT message",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "publishBulk",
+      "path": "/api/v1/publish/bulk",
+      "summary": "Publish multiple MQTT messages",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteQueue",
+      "path": "/api/v1/queue/{name}",
+      "summary": "Delete Queue",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getQueue",
+      "path": "/api/v1/queue/{name}",
+      "summary": "Get Queue",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateQueue",
+      "path": "/api/v1/queue/{name}",
+      "summary": "Update Queue",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listQueues",
+      "path": "/api/v1/queues",
+      "summary": "List Queues",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createQueue",
+      "path": "/api/v1/queues",
+      "summary": "Create Queue",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getQueueConfig",
+      "path": "/api/v1/queues/config",
+      "summary": "Get Queue config",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putQueueConfig",
+      "path": "/api/v1/queues/config",
+      "summary": "Update Queue config",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getRuleEngine",
+      "path": "/api/v1/rule_engine",
+      "summary": "Get rule engine configuration",
+      "tags": [
+        "Rule Engine"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putRuleEngine",
+      "path": "/api/v1/rule_engine",
+      "summary": "Update rule engine configuration",
+      "tags": [
+        "Rule Engine"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listRuleEvents",
+      "path": "/api/v1/rule_events",
+      "summary": "List rule trigger events",
+      "tags": [
+        "Rule Engine"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "testRuleOffline",
+      "path": "/api/v1/rule_test",
+      "summary": "Test rule SQL against sample payload",
+      "tags": [
+        "Rule Engine"
+      ]
+    },
+    {
+      "method": "get",
       "operation_id": "listRules",
       "path": "/api/v1/rules",
-      "summary": "List all streaming SQL rules",
+      "summary": "List rules",
       "tags": [
         "Rule Engine"
       ]
@@ -220,7 +2713,7 @@
       "method": "post",
       "operation_id": "createRule",
       "path": "/api/v1/rules",
-      "summary": "Create new streaming SQL rule",
+      "summary": "Create rule",
       "tags": [
         "Rule Engine"
       ]
@@ -229,7 +2722,7 @@
       "method": "get",
       "operation_id": "listFunctions",
       "path": "/api/v1/rules/functions",
-      "summary": "List catalog of analytical SQL functions",
+      "summary": "List available rule SQL functions",
       "tags": [
         "Rule Engine"
       ]
@@ -247,7 +2740,7 @@
       "method": "post",
       "operation_id": "testRule",
       "path": "/api/v1/rules/test",
-      "summary": "Test streaming SQL query against mock payload",
+      "summary": "Test SQL rule against mock payload",
       "tags": [
         "Rule Engine"
       ]
@@ -256,7 +2749,7 @@
       "method": "delete",
       "operation_id": "deleteRule",
       "path": "/api/v1/rules/{id}",
-      "summary": "Delete rule by ID",
+      "summary": "Delete rule",
       "tags": [
         "Rule Engine"
       ]
@@ -265,9 +2758,783 @@
       "method": "get",
       "operation_id": "getRule",
       "path": "/api/v1/rules/{id}",
-      "summary": "Get rule by ID",
+      "summary": "Get rule",
       "tags": [
         "Rule Engine"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateRule",
+      "path": "/api/v1/rules/{id}",
+      "summary": "Update rule",
+      "tags": [
+        "Rule Engine"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getRuleMetrics",
+      "path": "/api/v1/rules/{id}/metrics",
+      "summary": "Get rule metrics",
+      "tags": [
+        "Rule Engine"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "resetRuleMetrics",
+      "path": "/api/v1/rules/{id}/metrics/reset",
+      "summary": "Reset rule metrics",
+      "tags": [
+        "Rule Engine"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "testStoredRule",
+      "path": "/api/v1/rules/{id}/test",
+      "summary": "Test stored rule by ID",
+      "tags": [
+        "Rule Engine"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listSchemaRegistry",
+      "path": "/api/v1/schema_registry",
+      "summary": "List schema registry entries",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createSchemaRegistry",
+      "path": "/api/v1/schema_registry",
+      "summary": "Register schema entry",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteSchemaRegistry",
+      "path": "/api/v1/schema_registry/{name}",
+      "summary": "Delete schema registry entry",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getSchemaRegistry",
+      "path": "/api/v1/schema_registry/{name}",
+      "summary": "Get schema registry entry",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateSchemaRegistry",
+      "path": "/api/v1/schema_registry/{name}",
+      "summary": "Update schema registry entry",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createProtobufBundle",
+      "path": "/api/v1/schema_registry_protobuf/bundle",
+      "summary": "Upload protobuf schema bundle",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateProtobufBundle",
+      "path": "/api/v1/schema_registry_protobuf/bundle",
+      "summary": "Update protobuf schema bundle",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listSchemaValidations",
+      "path": "/api/v1/schema_validations",
+      "summary": "List SchemaValidations",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createSchemaValidation",
+      "path": "/api/v1/schema_validations",
+      "summary": "Create SchemaValidation",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "replaceSchemaValidations",
+      "path": "/api/v1/schema_validations",
+      "summary": "Replace SchemaValidations",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "reorderSchemaValidations",
+      "path": "/api/v1/schema_validations/reorder",
+      "summary": "Reorder SchemaValidations",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteSchemaValidation",
+      "path": "/api/v1/schema_validations/validation/{name}",
+      "summary": "Delete SchemaValidation",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getSchemaValidation",
+      "path": "/api/v1/schema_validations/validation/{name}",
+      "summary": "Get SchemaValidation",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "setSchemaValidationEnabled",
+      "path": "/api/v1/schema_validations/validation/{name}/enable/{enable}",
+      "summary": "Enable or disable SchemaValidation",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getSchemaValidationMetrics",
+      "path": "/api/v1/schema_validations/validation/{name}/metrics",
+      "summary": "Get SchemaValidation metrics",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "resetSchemaValidationMetrics",
+      "path": "/api/v1/schema_validations/validation/{name}/metrics/reset",
+      "summary": "Reset SchemaValidation metrics",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listConnectorSchemas",
+      "path": "/api/v1/schemas",
+      "summary": "List Ready connector configuration schemas",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getConnectorSchema",
+      "path": "/api/v1/schemas/{name}",
+      "summary": "Get connector schema by kind",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getSessionsCount",
+      "path": "/api/v1/sessions_count",
+      "summary": "Get non-expired session count",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "clearSlowSubscriptions",
+      "path": "/api/v1/slow_subscriptions",
+      "summary": "Clear slow subscription records",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listSlowSubscriptions",
+      "path": "/api/v1/slow_subscriptions",
+      "summary": "List slow subscription records",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getSlowSubsSettings",
+      "path": "/api/v1/slow_subscriptions/settings",
+      "summary": "Get slow subscriptions settings",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putSlowSubsSettings",
+      "path": "/api/v1/slow_subscriptions/settings",
+      "summary": "Update slow subscriptions settings",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listSourceTypes",
+      "path": "/api/v1/source_types",
+      "summary": "List supported Ready source kinds",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listSources",
+      "path": "/api/v1/sources",
+      "summary": "List sources",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createSource",
+      "path": "/api/v1/sources",
+      "summary": "Create source",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteSource",
+      "path": "/api/v1/sources/{id}",
+      "summary": "Delete source",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getSource",
+      "path": "/api/v1/sources/{id}",
+      "summary": "Get source",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateSource",
+      "path": "/api/v1/sources/{id}",
+      "summary": "Update source",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "setSourceEnabled",
+      "path": "/api/v1/sources/{id}/enable/{enable}",
+      "summary": "Enable or disable source",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getSourceMetrics",
+      "path": "/api/v1/sources/{id}/metrics",
+      "summary": "Get source metrics",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "resetSourceMetrics",
+      "path": "/api/v1/sources/{id}/metrics/reset",
+      "summary": "Reset source metrics",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "runSourceOperation",
+      "path": "/api/v1/sources/{id}/{operation}",
+      "summary": "Run source lifecycle operation",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "probeSource",
+      "path": "/api/v1/sources_probe",
+      "summary": "Probe source connectivity. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getSourcesSummary",
+      "path": "/api/v1/sources_summary",
+      "summary": "Get source metrics summary",
+      "tags": [
+        "Data Connectors"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listSsoBackends",
+      "path": "/api/v1/sso",
+      "summary": "List SSO backend configurations",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "ssoLogin",
+      "path": "/api/v1/sso/login/{backend}",
+      "summary": "Initiate SSO login for backend",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "setupSsoMfa",
+      "path": "/api/v1/sso/mfa/setup",
+      "summary": "Provision MFA secret during SSO login",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "getSsoMfaSetupInfo",
+      "path": "/api/v1/sso/mfa/setup_info",
+      "summary": "Get MFA setup QR/URI info",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "verifySsoMfa",
+      "path": "/api/v1/sso/mfa/verify",
+      "summary": "Verify TOTP code during SSO login",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "ssoOidcCallback",
+      "path": "/api/v1/sso/oidc/callback",
+      "summary": "Handle OIDC authorization callback",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listRunningSso",
+      "path": "/api/v1/sso/running",
+      "summary": "List enabled SSO backends for login",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "ssoSamlAcs",
+      "path": "/api/v1/sso/saml/acs",
+      "summary": "Handle SAML Assertion Consumer Service POST",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "ssoSamlMetadata",
+      "path": "/api/v1/sso/saml/metadata",
+      "summary": "Get SAML SP metadata",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "ssoTokenExchange",
+      "path": "/api/v1/sso/token_exchange",
+      "summary": "Exchange SSO assertion for API token",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteSsoBackend",
+      "path": "/api/v1/sso/{backend}",
+      "summary": "Delete SSO backend configuration",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getSsoBackend",
+      "path": "/api/v1/sso/{backend}",
+      "summary": "Get SSO backend configuration",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putSsoBackend",
+      "path": "/api/v1/sso/{backend}",
+      "summary": "Update SSO backend configuration",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getStats",
+      "path": "/api/v1/stats",
+      "summary": "Get cluster runtime statistics",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getStatus",
+      "path": "/api/v1/status",
+      "summary": "Get node status summary",
+      "tags": [
+        "Cluster & Nodes"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteStream",
+      "path": "/api/v1/stream/{name}",
+      "summary": "Delete Stream",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getStream",
+      "path": "/api/v1/stream/{name}",
+      "summary": "Get Stream",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateStream",
+      "path": "/api/v1/stream/{name}",
+      "summary": "Update Stream",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listStreams",
+      "path": "/api/v1/streams",
+      "summary": "List Streams",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createStream",
+      "path": "/api/v1/streams",
+      "summary": "Create Stream",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getStreamConfig",
+      "path": "/api/v1/streams/config",
+      "summary": "Get Stream config",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putStreamConfig",
+      "path": "/api/v1/streams/config",
+      "summary": "Update Stream config",
+      "tags": [
+        "Configuration"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listSubscriptions",
+      "path": "/api/v1/subscriptions",
+      "summary": "List global subscriptions",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getTelemetryData",
+      "path": "/api/v1/telemetry/data",
+      "summary": "Get telemetry payload",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getTelemetryStatus",
+      "path": "/api/v1/telemetry/status",
+      "summary": "Get telemetry status",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateTelemetryStatus",
+      "path": "/api/v1/telemetry/status",
+      "summary": "Update telemetry status",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listTopics",
+      "path": "/api/v1/topics",
+      "summary": "List active MQTT topics",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getTopic",
+      "path": "/api/v1/topics/{topic}",
+      "summary": "Get topic details",
+      "tags": [
+        "Clients & Sessions"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "clearTraces",
+      "path": "/api/v1/trace",
+      "summary": "Delete all packet traces",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listTraces",
+      "path": "/api/v1/trace",
+      "summary": "List packet traces",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createTrace",
+      "path": "/api/v1/trace",
+      "summary": "Start a new packet trace",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteTrace",
+      "path": "/api/v1/trace/{name}",
+      "summary": "Delete a packet trace",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "downloadTrace",
+      "path": "/api/v1/trace/{name}/download",
+      "summary": "Download packet trace log",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getTraceLog",
+      "path": "/api/v1/trace/{name}/log",
+      "summary": "Stream packet trace log",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getTraceLogDetail",
+      "path": "/api/v1/trace/{name}/log_detail",
+      "summary": "Get packet trace log metadata",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "stopTrace",
+      "path": "/api/v1/trace/{name}/stop",
+      "summary": "Stop a running packet trace",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getTracing",
+      "path": "/api/v1/tracing",
+      "summary": "Get distributed tracing config",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateTracing",
+      "path": "/api/v1/tracing",
+      "summary": "Update distributed tracing config",
+      "tags": [
+        "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getUserScopes",
+      "path": "/api/v1/user_scopes",
+      "summary": "Get effective permission scopes for current user",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "listDashboardUsers",
+      "path": "/api/v1/users",
+      "summary": "List dashboard users",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "createDashboardUser",
+      "path": "/api/v1/users",
+      "summary": "Create dashboard user",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "deleteDashboardUser",
+      "path": "/api/v1/users/{username}",
+      "summary": "Delete dashboard user",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "updateDashboardUser",
+      "path": "/api/v1/users/{username}",
+      "summary": "Update dashboard user",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "postDashboardUserPassword",
+      "path": "/api/v1/users/{username}/change_pwd",
+      "summary": "Change dashboard user password (POST)",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "put",
+      "operation_id": "putDashboardUserPassword",
+      "path": "/api/v1/users/{username}/change_pwd",
+      "summary": "Change dashboard user password",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "delete",
+      "operation_id": "disableUserMfa",
+      "path": "/api/v1/users/{username}/mfa",
+      "summary": "Disable user TOTP MFA",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
+      "method": "post",
+      "operation_id": "enrolUserMfa",
+      "path": "/api/v1/users/{username}/mfa",
+      "summary": "Enrol user in TOTP MFA",
+      "tags": [
+        "Authentication & ACL"
       ]
     },
     {

@@ -40,7 +40,7 @@ assert head == 0x20 and ack == b"\x00\x00", (head, ack.hex())
 publish(pub, "qr/1", b"keep-a", retain=True)
 
 def retained_count():
-    status, body = http("GET", "/api/v5/stats")
+    status, body = http("GET", "/api/v1/stats")
     assert status == 200, (status, body)
     return body[0].get("retained.count")
 

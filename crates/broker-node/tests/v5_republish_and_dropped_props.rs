@@ -413,7 +413,7 @@ async fn republish_forwards_all_five_v5_properties_and_omits_pfi_zero_or_gt_one(
         ("r-zero", "in/v5/zero", "out/v5/zero", "0", "30", ""),
     ] {
         let resp = http
-            .post(format!("{base}/api/v5/rules"))
+            .post(format!("{base}/api/v1/rules"))
             .bearer_auth(API_KEY)
             .json(&json!({
                 "name": name,
@@ -539,7 +539,7 @@ async fn message_dropped_forwards_pub_props_on_quota_exceeded() {
     assert_eq!(resp.status(), 201);
 
     let resp = http
-        .post(format!("{base}/api/v5/rules"))
+        .post(format!("{base}/api/v1/rules"))
         .bearer_auth(API_KEY)
         .json(&json!({
             "name": "drop-observer",

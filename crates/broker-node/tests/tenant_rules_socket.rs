@@ -286,7 +286,7 @@ async fn tenant_rule_republish_and_kv_store_isolation_through_sockets() {
 
     for ns in ["tenant-alpha", "tenant-beta"] {
         let res = http
-            .post(format!("{base}/api/v5/mt/ns/{ns}"))
+            .post(format!("{base}/api/v1/mt/ns/{ns}"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({}))
             .send()
@@ -297,7 +297,7 @@ async fn tenant_rule_republish_and_kv_store_isolation_through_sockets() {
 
     // Rule in tenant-alpha republishes sensors/# to out/alpha.
     let res = http
-        .post(format!("{base}/api/v5/rules?ns=tenant-alpha"))
+        .post(format!("{base}/api/v1/rules?ns=tenant-alpha"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "id": "rule-alpha",
@@ -315,7 +315,7 @@ async fn tenant_rule_republish_and_kv_store_isolation_through_sockets() {
     // Per-tenant kv_store rules: put and get in each tenant.
     for (ns, val) in [("tenant-alpha", "val-a"), ("tenant-beta", "val-b")] {
         let res = http
-            .post(format!("{base}/api/v5/rules?ns={ns}"))
+            .post(format!("{base}/api/v1/rules?ns={ns}"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
                 "id": format!("rule-kv-put-{ns}"),
@@ -328,7 +328,7 @@ async fn tenant_rule_republish_and_kv_store_isolation_through_sockets() {
         assert_eq!(res.status(), reqwest::StatusCode::CREATED);
 
         let res = http
-            .post(format!("{base}/api/v5/rules?ns={ns}"))
+            .post(format!("{base}/api/v1/rules?ns={ns}"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
                 "id": format!("rule-kv-get-{ns}"),
@@ -428,7 +428,7 @@ async fn tenant_resources_persist_across_kernel_restart() {
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let res = http
-        .put(format!("{base}/api/v5/rule_engine"))
+        .put(format!("{base}/api/v1/rule_engine"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"]}}))
         .send()
@@ -437,7 +437,7 @@ async fn tenant_resources_persist_across_kernel_restart() {
     assert_eq!(res.status(), reqwest::StatusCode::OK);
 
     let res = http
-        .post(format!("{base}/api/v5/mt/ns/tenant-alpha"))
+        .post(format!("{base}/api/v1/mt/ns/tenant-alpha"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({}))
         .send()
@@ -446,7 +446,7 @@ async fn tenant_resources_persist_across_kernel_restart() {
     assert_eq!(res.status(), reqwest::StatusCode::NO_CONTENT);
 
     let res = http
-        .post(format!("{base}/api/v5/connectors?ns=tenant-alpha"))
+        .post(format!("{base}/api/v1/connectors?ns=tenant-alpha"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "type": "http",
@@ -459,7 +459,7 @@ async fn tenant_resources_persist_across_kernel_restart() {
     assert_eq!(res.status(), reqwest::StatusCode::CREATED);
 
     let res = http
-        .post(format!("{base}/api/v5/actions?ns=tenant-alpha"))
+        .post(format!("{base}/api/v1/actions?ns=tenant-alpha"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "type": "http",
@@ -473,7 +473,7 @@ async fn tenant_resources_persist_across_kernel_restart() {
     assert_eq!(res.status(), reqwest::StatusCode::CREATED);
 
     let res = http
-        .post(format!("{base}/api/v5/rules?ns=tenant-alpha"))
+        .post(format!("{base}/api/v1/rules?ns=tenant-alpha"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "id": "rule-persist",
@@ -492,7 +492,7 @@ async fn tenant_resources_persist_across_kernel_restart() {
     let base2 = format!("http://127.0.0.1:{}", kernel2.api_port);
 
     let rules: serde_json::Value = http
-        .get(format!("{base2}/api/v5/rules?ns=tenant-alpha"))
+        .get(format!("{base2}/api/v1/rules?ns=tenant-alpha"))
         .bearer_auth(API_KEY)
         .send()
         .await
@@ -504,7 +504,7 @@ async fn tenant_resources_persist_across_kernel_restart() {
     assert_eq!(rules["data"][0]["id"], serde_json::json!("rule-persist"));
 
     let actions: serde_json::Value = http
-        .get(format!("{base2}/api/v5/actions?ns=tenant-alpha"))
+        .get(format!("{base2}/api/v1/actions?ns=tenant-alpha"))
         .bearer_auth(API_KEY)
         .send()
         .await
@@ -516,7 +516,7 @@ async fn tenant_resources_persist_across_kernel_restart() {
     assert_eq!(actions[0]["name"], serde_json::json!("act-persist"));
 
     let conns: serde_json::Value = http
-        .get(format!("{base2}/api/v5/connectors?ns=tenant-alpha"))
+        .get(format!("{base2}/api/v1/connectors?ns=tenant-alpha"))
         .bearer_auth(API_KEY)
         .send()
         .await

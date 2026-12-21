@@ -1233,7 +1233,7 @@ mod tests {
         let (status, _) = server
             .send(
                 "POST",
-                "/api/v5/authentication",
+                "/api/v1/authentication",
                 Some(serde_json::json!({"mechanism": "password_based", "backend": "built_in_database"})),
                 &token,
             )
@@ -1261,7 +1261,7 @@ mod tests {
         let (status, _) = server
             .send(
                 "POST",
-                "/api/v5/authentication",
+                "/api/v1/authentication",
                 Some(serde_json::json!({"mechanism": "password_based", "backend": "mysql", "server": "127.0.0.1:3306", "database": "mqtt", "query": "SELECT password_hash FROM users WHERE username = ${username} LIMIT 1"})),
                 &token,
             )
@@ -1293,7 +1293,7 @@ mod tests {
         let (status, _) = server
             .send(
                 "PUT",
-                "/api/v5/authentication/password_based:built_in_database",
+                "/api/v1/authentication/password_based:built_in_database",
                 Some(serde_json::json!({"enable": false})),
                 &token,
             )
@@ -1312,7 +1312,7 @@ mod tests {
         let (status, _) = server
             .send(
                 "PUT",
-                "/api/v5/authentication/password_based:built_in_database",
+                "/api/v1/authentication/password_based:built_in_database",
                 Some(serde_json::json!({"enable": true})),
                 &token,
             )
@@ -1330,7 +1330,7 @@ mod tests {
         let (status, _) = server
             .send(
                 "PUT",
-                "/api/v5/authentication/order",
+                "/api/v1/authentication/order",
                 Some(serde_json::json!([{"id": "password_based:mysql"}, {"id": "password_based:built_in_database"}])),
                 &token,
             )

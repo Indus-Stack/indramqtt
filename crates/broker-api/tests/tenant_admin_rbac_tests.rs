@@ -55,7 +55,7 @@ async fn global_admin_changes_password_of_tenant_user_returns_204() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/users/t_user1/change_pwd"))
+        .post(format!("{base}/api/v1/users/t_user1/change_pwd"))
         .bearer_auth(&global_token)
         .json(&json!({"new_pwd": "NewSecret1!"}))
         .send()
@@ -81,7 +81,7 @@ async fn tenant_admin_changes_password_of_same_tenant_user_returns_204() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/users/user_a2/change_pwd"))
+        .post(format!("{base}/api/v1/users/user_a2/change_pwd"))
         .bearer_auth(&admin_a_token)
         .json(&json!({"new_pwd": "NewSecret2!"}))
         .send()
@@ -107,7 +107,7 @@ async fn tenant_admin_changes_password_of_other_tenant_user_returns_404() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/users/user_b3/change_pwd"))
+        .post(format!("{base}/api/v1/users/user_b3/change_pwd"))
         .bearer_auth(&admin_a_token)
         .json(&json!({"new_pwd": "NewSecret3!"}))
         .send()
@@ -130,7 +130,7 @@ async fn tenant_admin_changes_password_of_global_user_returns_404() {
     create_user_and_token(&state, "global_user4", "UserSecret1!", AdminRole::Viewer);
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/users/global_user4/change_pwd"))
+        .post(format!("{base}/api/v1/users/global_user4/change_pwd"))
         .bearer_auth(&admin_a_token)
         .json(&json!({"new_pwd": "NewSecret4!"}))
         .send()
@@ -152,7 +152,7 @@ async fn tenant_admin_creates_tenant_viewer_returns_200() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/users"))
+        .post(format!("{base}/api/v1/users"))
         .bearer_auth(&admin_a_token)
         .json(&json!({
             "username": "new_viewer_a5",
@@ -176,7 +176,7 @@ async fn tenant_admin_create_global_user_returns_403() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/users"))
+        .post(format!("{base}/api/v1/users"))
         .bearer_auth(&admin_a_token)
         .json(&json!({
             "username": "illegal_user6",
@@ -202,7 +202,7 @@ async fn tenant_admin_create_other_tenant_user_returns_403() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/users"))
+        .post(format!("{base}/api/v1/users"))
         .bearer_auth(&admin_a_token)
         .json(&json!({
             "username": "other_user7",
@@ -234,7 +234,7 @@ async fn tenant_admin_updates_same_tenant_user_returns_200() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .put(format!("{base}/api/v5/users/user_a8"))
+        .put(format!("{base}/api/v1/users/user_a8"))
         .bearer_auth(&admin_a_token)
         .json(&json!({
             "description": "updated description"
@@ -262,7 +262,7 @@ async fn tenant_admin_update_assign_global_role_returns_403() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .put(format!("{base}/api/v5/users/user_a9"))
+        .put(format!("{base}/api/v1/users/user_a9"))
         .bearer_auth(&admin_a_token)
         .json(&json!({
             "role": "administrator"
@@ -292,7 +292,7 @@ async fn tenant_admin_updates_other_tenant_user_returns_404() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .put(format!("{base}/api/v5/users/user_b10"))
+        .put(format!("{base}/api/v1/users/user_b10"))
         .bearer_auth(&admin_a_token)
         .json(&json!({
             "description": "nope"
@@ -322,7 +322,7 @@ async fn tenant_admin_deletes_same_tenant_user_returns_204() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .delete(format!("{base}/api/v5/users/user_a11"))
+        .delete(format!("{base}/api/v1/users/user_a11"))
         .bearer_auth(&admin_a_token)
         .send()
         .await
@@ -347,7 +347,7 @@ async fn tenant_admin_deletes_other_tenant_user_returns_404() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .delete(format!("{base}/api/v5/users/user_b12"))
+        .delete(format!("{base}/api/v1/users/user_b12"))
         .bearer_auth(&admin_a_token)
         .send()
         .await
@@ -364,7 +364,7 @@ async fn viewer_change_other_user_password_returns_403() {
     create_user_and_token(&state, "target13", "TargetPass1!", AdminRole::Viewer);
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/users/target13/change_pwd"))
+        .post(format!("{base}/api/v1/users/target13/change_pwd"))
         .bearer_auth(&viewer_token)
         .json(&json!({"new_pwd": "NewSecret1!"}))
         .send()
@@ -381,7 +381,7 @@ async fn viewer_changes_own_password_with_correct_old_password_returns_204() {
     let viewer_token = create_user_and_token(&state, "viewer14", "OldPass1!", AdminRole::Viewer);
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/users/viewer14/change_pwd"))
+        .post(format!("{base}/api/v1/users/viewer14/change_pwd"))
         .bearer_auth(&viewer_token)
         .json(&json!({
             "old_pwd": "OldPass1!",
@@ -399,7 +399,7 @@ async fn viewer_changes_own_password_with_wrong_old_password_returns_400() {
     let viewer_token = create_user_and_token(&state, "viewer15", "OldPass1!", AdminRole::Viewer);
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/users/viewer15/change_pwd"))
+        .post(format!("{base}/api/v1/users/viewer15/change_pwd"))
         .bearer_auth(&viewer_token)
         .json(&json!({
             "old_pwd": "WrongPass1!",
@@ -436,7 +436,7 @@ async fn tenant_admin_lists_only_same_tenant_users() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .get(format!("{base}/api/v5/users"))
+        .get(format!("{base}/api/v1/users"))
         .bearer_auth(&admin_a_token)
         .send()
         .await
@@ -470,7 +470,7 @@ async fn tenant_admin_lists_only_same_tenant_api_keys() {
 
     let client = reqwest::Client::new();
     let res = client
-        .get(format!("{base}/api/v5/api_key"))
+        .get(format!("{base}/api/v1/api_key"))
         .bearer_auth(&admin_a_token)
         .send()
         .await
@@ -493,7 +493,7 @@ async fn tenant_admin_creates_same_tenant_api_key_returns_200() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/api_key"))
+        .post(format!("{base}/api/v1/api_key"))
         .bearer_auth(&admin_a_token)
         .json(&json!({
             "name": "key-create-18",
@@ -520,7 +520,7 @@ async fn tenant_admin_create_conflicting_namespace_and_role_returns_400() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/api_key"))
+        .post(format!("{base}/api/v1/api_key"))
         .bearer_auth(&admin_a_token)
         .json(&json!({
             "name": "key-create-19",
@@ -546,7 +546,7 @@ async fn tenant_admin_create_global_api_key_returns_403() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/api_key"))
+        .post(format!("{base}/api/v1/api_key"))
         .bearer_auth(&admin_a_token)
         .json(&json!({
             "name": "key-create-20",
@@ -572,7 +572,7 @@ async fn tenant_admin_create_other_tenant_api_key_returns_403() {
     );
     let client = reqwest::Client::new();
     let res = client
-        .post(format!("{base}/api/v5/api_key"))
+        .post(format!("{base}/api/v1/api_key"))
         .bearer_auth(&admin_a_token)
         .json(&json!({
             "name": "key-create-21",
@@ -601,7 +601,7 @@ async fn tenant_admin_reads_same_tenant_api_key_returns_200() {
     state.api_keys.create(key_a).expect("create key");
     let client = reqwest::Client::new();
     let res = client
-        .get(format!("{base}/api/v5/api_key/key-read-22"))
+        .get(format!("{base}/api/v1/api_key/key-read-22"))
         .bearer_auth(&admin_a_token)
         .send()
         .await
@@ -623,7 +623,7 @@ async fn tenant_admin_reads_other_tenant_api_key_returns_404() {
     state.api_keys.create(key_b).expect("create key");
     let client = reqwest::Client::new();
     let res = client
-        .get(format!("{base}/api/v5/api_key/key-read-23"))
+        .get(format!("{base}/api/v1/api_key/key-read-23"))
         .bearer_auth(&admin_a_token)
         .send()
         .await
@@ -647,7 +647,7 @@ async fn tenant_admin_updates_same_tenant_api_key_returns_200() {
     state.api_keys.create(key_a).expect("create key");
     let client = reqwest::Client::new();
     let res = client
-        .put(format!("{base}/api/v5/api_key/key-upd-24"))
+        .put(format!("{base}/api/v1/api_key/key-upd-24"))
         .bearer_auth(&admin_a_token)
         .json(&json!({
             "description": "updated key"
@@ -672,7 +672,7 @@ async fn tenant_admin_updates_other_tenant_api_key_returns_404() {
     state.api_keys.create(key_b).expect("create key");
     let client = reqwest::Client::new();
     let res = client
-        .put(format!("{base}/api/v5/api_key/key-upd-25"))
+        .put(format!("{base}/api/v1/api_key/key-upd-25"))
         .bearer_auth(&admin_a_token)
         .json(&json!({
             "description": "updated key"
@@ -699,7 +699,7 @@ async fn tenant_admin_update_conflicting_namespace_and_role_returns_400() {
     state.api_keys.create(key_a).expect("create key");
     let client = reqwest::Client::new();
     let res = client
-        .put(format!("{base}/api/v5/api_key/key-upd-26"))
+        .put(format!("{base}/api/v1/api_key/key-upd-26"))
         .bearer_auth(&admin_a_token)
         .json(&json!({
             "namespace": "tenantA",
@@ -727,7 +727,7 @@ async fn tenant_admin_deletes_same_tenant_api_key_returns_204() {
     state.api_keys.create(key_a).expect("create key");
     let client = reqwest::Client::new();
     let res = client
-        .delete(format!("{base}/api/v5/api_key/key-del-27"))
+        .delete(format!("{base}/api/v1/api_key/key-del-27"))
         .bearer_auth(&admin_a_token)
         .send()
         .await
@@ -749,7 +749,7 @@ async fn tenant_admin_deletes_other_tenant_api_key_returns_404() {
     state.api_keys.create(key_b).expect("create key");
     let client = reqwest::Client::new();
     let res = client
-        .delete(format!("{base}/api/v5/api_key/key-del-28"))
+        .delete(format!("{base}/api/v1/api_key/key-del-28"))
         .bearer_auth(&admin_a_token)
         .send()
         .await

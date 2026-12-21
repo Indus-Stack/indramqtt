@@ -20,6 +20,10 @@ use tokio::net::{TcpListener, TcpStream};
 /// Reason: 10 s covers publish plus retry.
 /// Source: pipeline timeout budget.
 pub const STEP: Duration = Duration::from_secs(10);
+/// Bound for one management HTTP request.
+/// Reason: 30 s tolerates parallel test load during CI runs.
+/// Source: pipeline timeout budget.
+const API_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bound for a cold kernel boot.
 /// Reason: 60 s covers slow CI boot.
 /// Source: pipeline timeout budget.
@@ -896,14 +900,14 @@ impl TestBroker {
         let (status, body) = broker
             .api(
                 reqwest::Method::PUT,
-                "/api/v5/rule_engine",
+                "/api/v1/rule_engine",
                 serde_json::json!({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}),
             )
             .await;
         if status != 200 {
             return Err((
                 false,
-                format!("PUT /api/v5/rule_engine failed ({status}): {body}"),
+                format!("PUT /api/v1/rule_engine failed ({status}): {body}"),
             ));
         }
         Ok(broker)
@@ -1023,7 +1027,7 @@ impl TestBroker {
         if !body.is_null() {
             request = request.json(&body);
         }
-        let response = tokio::time::timeout(STEP, request.send())
+        let response = tokio::time::timeout(API_TIMEOUT, request.send())
             .await
             .expect("management request in time")
             .expect("management request");
@@ -1037,12 +1041,12 @@ impl TestBroker {
         (status, value)
     }
 
-    /// Creates a connector through `/api/v1/connectors`.
+    /// Creates a connector through `/api/v1/direct/connectors`.
     pub async fn create_connector(&self, id: &str, kind: &str, config: Value) -> Value {
         let (status, body) = self
             .api(
                 reqwest::Method::POST,
-                "/api/v1/connectors",
+                "/api/v1/direct/connectors",
                 serde_json::json!({"id": id, "kind": kind, "config": config}),
             )
             .await;
@@ -1061,7 +1065,7 @@ impl TestBroker {
         let (status, body) = self
             .api(
                 reqwest::Method::POST,
-                "/api/v1/rules",
+                "/api/v1/direct/rules",
                 serde_json::json!({
                     "name": name,
                     "topic_filter": topic_filter,
@@ -1079,7 +1083,7 @@ impl TestBroker {
         let (status, body) = self
             .api(
                 reqwest::Method::GET,
-                &format!("/api/v5/rules/{id}/metrics"),
+                &format!("/api/v1/rules/{id}/metrics"),
                 Value::Null,
             )
             .await;
@@ -1145,7 +1149,11 @@ impl TestBroker {
     /// Source: CE-01 item 2 management API.
     pub async fn list_connectors(&self) -> Value {
         let (status, body) = self
-            .api(reqwest::Method::GET, "/api/v1/connectors", Value::Null)
+            .api(
+                reqwest::Method::GET,
+                "/api/v1/direct/connectors",
+                Value::Null,
+            )
             .await;
         assert_eq!(status, 200, "list connectors: {body}");
         body

@@ -849,6 +849,15 @@ pub async fn get_prometheus_topic_metrics(
     exposition_response(&state)
 }
 
+/// Prometheus text exposition of raw node counters and gauges.
+pub async fn get_prometheus_node(State(state): State<ApiState>) -> Response {
+    (
+        [("content-type", "text/plain; version=0.0.4")],
+        state.metrics.render_prometheus_metrics(),
+    )
+        .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -110,7 +110,7 @@ async fn ta_003_puback_ok_releases_inflight() {
     let live = parse_publish(head, &body);
     let http = reqwest::Client::new();
     let inflight_url = format!(
-        "http://127.0.0.1:{}/api/v5/clients/ta-003-ack-ok-sub/inflight_messages",
+        "http://127.0.0.1:{}/api/v1/clients/ta-003-ack-ok-sub/inflight_messages",
         kernel.api_port
     );
     // Confirm the delivery is tracked before testing its removal.

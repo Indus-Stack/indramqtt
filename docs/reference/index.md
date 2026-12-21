@@ -10,7 +10,7 @@ sidebar:
 ```mermaid
 flowchart LR
     Set["settings"] -- "load" --> Kernel["kernel"]
-    Kernel -- "serve" --> API["/api/v1 + /api/v5"]
+    Kernel -- "serve" --> API["/api/v1"]
     API -- "show" --> Schema["config-schema.json"]
 ```
 
@@ -18,7 +18,7 @@ flowchart LR
 - [Sources](./sources.md): the MQTT ingress source, its connector binding, status and lifecycle.
 - Configuration layers: [Configuration](../operations/configuration.md).
 - Native API (`/api/v1`): users, access rules, tenants, metrics and the console.
-- Reference management API (`/api/v5`): the compatible surface for nodes, clients, rules and metrics. It follows the reference management API.
+- Reference management API (`/api/v1`): the compatible surface for nodes, clients, rules and metrics. It follows the reference management API.
 - [API deviations](./api-deviations.md): documented connector type aliases and pending connector kinds.
 - `schemas/config-schema.json`: the machine-readable schema.
 

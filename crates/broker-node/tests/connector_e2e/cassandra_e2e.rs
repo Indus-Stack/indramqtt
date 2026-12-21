@@ -292,7 +292,7 @@ async fn cassandra_end_to_end_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ce2-cass-bad-tbl", "kind": "cassandra", "config": bad_table_tpl}),
         )
         .await;
@@ -307,7 +307,7 @@ async fn cassandra_end_to_end_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ce2-cass-bad-pk", "kind": "cassandra", "config": bad_pk_tpl}),
         )
         .await;
@@ -428,7 +428,7 @@ async fn cassandra_auth_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ce2-cass-bad-auth", "kind": "cassandra", "config": bad_auth}),
         )
         .await;
@@ -485,7 +485,7 @@ async fn cassandra_ttl_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ce2-cass-bad-ttl", "kind": "cassandra", "config": bad_ttl_cfg}),
         )
         .await;

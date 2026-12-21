@@ -531,7 +531,7 @@ async fn opc_ua_restart_persists_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-opcua-restart",
                 "type": "opc_ua",
@@ -551,7 +551,7 @@ async fn opc_ua_restart_persists_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "ce2-opcua-restart-act",
                 "type": "opc_ua",
@@ -567,7 +567,7 @@ async fn opc_ua_restart_persists_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "ce2-opcua-restart-rule",
                 "name": "ce2-opcua-restart-rule",
@@ -646,7 +646,7 @@ async fn opc_ua_known_limits_and_api_through_broker() {
     let (none_status, none_answer) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-opcua-none-api",
                 "type": "opc_ua",
@@ -673,7 +673,7 @@ async fn opc_ua_known_limits_and_api_through_broker() {
     let (aes_status, aes_answer) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-opcua-aes-api",
                 "type": "opc_ua",
@@ -693,7 +693,7 @@ async fn opc_ua_known_limits_and_api_through_broker() {
     assert_eq!(aes_status, 201, "aes v5 create answers 201: {aes_answer}");
 
     let (list_status, listed) = broker
-        .api(reqwest::Method::GET, "/api/v5/connectors", Value::Null)
+        .api(reqwest::Method::GET, "/api/v1/connectors", Value::Null)
         .await;
     assert_eq!(list_status, 200, "list connectors: {listed}");
     let items = listed.as_array().expect("connectors list is an array");
@@ -740,7 +740,11 @@ async fn opc_ua_known_limits_and_api_through_broker() {
         }
     });
     let (cert_status, cert_answer) = broker
-        .api(reqwest::Method::POST, "/api/v1/connectors", cert_body)
+        .api(
+            reqwest::Method::POST,
+            "/api/v1/direct/connectors",
+            cert_body,
+        )
         .await;
     assert_eq!(
         cert_status, 400,
@@ -754,14 +758,14 @@ async fn opc_ua_known_limits_and_api_through_broker() {
         "endpoint_url": "opc.tcp://127.0.0.1:50000",
     });
     let (first_status, first_answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", v5_body.clone())
+        .api(reqwest::Method::POST, "/api/v1/connectors", v5_body.clone())
         .await;
     assert_eq!(
         first_status, 201,
         "first v5 create answers 201: {first_answer}"
     );
     let (dup_status, dup_answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", v5_body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", v5_body)
         .await;
     assert_eq!(
         dup_status, 400,

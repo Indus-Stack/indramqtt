@@ -432,7 +432,7 @@ async fn scram_sha256_and_sha512_via_api_and_socket() {
     let http = reqwest::Client::new();
 
     let create_authn = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "scram",
@@ -447,7 +447,7 @@ async fn scram_sha256_and_sha512_via_api_and_socket() {
     let authn_id = authn_json["id"].as_str().expect("authn id");
 
     let get_authn = http
-        .get(format!("{base}/api/v5/authentication/{authn_id}"))
+        .get(format!("{base}/api/v1/authentication/{authn_id}"))
         .bearer_auth(API_KEY)
         .send()
         .await
@@ -457,7 +457,7 @@ async fn scram_sha256_and_sha512_via_api_and_socket() {
     assert_eq!(get_json["mechanism"], "scram");
 
     let create_user = http
-        .post(format!("{base}/api/v5/authentication/{authn_id}/users"))
+        .post(format!("{base}/api/v1/authentication/{authn_id}/users"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "user_id": "user1",
@@ -469,7 +469,7 @@ async fn scram_sha256_and_sha512_via_api_and_socket() {
     assert_eq!(create_user.status(), 201);
 
     let list_users = http
-        .get(format!("{base}/api/v5/authentication/{authn_id}/users"))
+        .get(format!("{base}/api/v1/authentication/{authn_id}/users"))
         .bearer_auth(API_KEY)
         .send()
         .await
@@ -528,7 +528,7 @@ async fn scram_rejects_bad_proof_and_unknown_user_with_0x86() {
     let http = reqwest::Client::new();
 
     let create_authn = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "scram",
@@ -543,7 +543,7 @@ async fn scram_rejects_bad_proof_and_unknown_user_with_0x86() {
     let authn_id = authn_json["id"].as_str().expect("authn id");
 
     let res = http
-        .post(format!("{base}/api/v5/authentication/{authn_id}/users"))
+        .post(format!("{base}/api/v1/authentication/{authn_id}/users"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "user_id": "user1",
@@ -606,7 +606,7 @@ async fn connect_protocol_errors_and_pre_connack_packets() {
     let http = reqwest::Client::new();
 
     let create_authn = http
-        .post(format!("{base}/api/v5/authentication"))
+        .post(format!("{base}/api/v1/authentication"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "mechanism": "scram",
@@ -621,7 +621,7 @@ async fn connect_protocol_errors_and_pre_connack_packets() {
     let authn_id = authn_json["id"].as_str().expect("authn id");
 
     let res = http
-        .post(format!("{base}/api/v5/authentication/{authn_id}/users"))
+        .post(format!("{base}/api/v1/authentication/{authn_id}/users"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "user_id": "user1",
@@ -874,7 +874,7 @@ async fn refused_bind_does_not_increment_connections_and_closes() {
 
     let http = reqwest::Client::new();
     let stats: serde_json::Value = http
-        .get(format!("http://127.0.0.1:{}/api/v5/stats", kernel.api_port))
+        .get(format!("http://127.0.0.1:{}/api/v1/stats", kernel.api_port))
         .bearer_auth(API_KEY)
         .send()
         .await

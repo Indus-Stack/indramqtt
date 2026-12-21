@@ -287,7 +287,7 @@ fn mv03b_publish_response(count: usize) -> Vec<u8> {
 async fn mv03b_wait_failed(server: &TestServer, token: &str, action: &str) -> u64 {
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth(&format!("/api/v5/actions/{action}/metrics"), token)
+            .get_auth(&format!("/api/v1/actions/{action}/metrics"), token)
             .await;
         assert_eq!(status, 200);
         let failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
@@ -317,7 +317,7 @@ async fn mv03b_kinesis_delivers_updates_and_counts_a_dead_server_through_the_bro
     let endpoint = format!("http://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "kinesis", "name": "mv03b-kinesis",
                        "endpoint": endpoint, "region": "us-east-1",
                        "aws_access_key_id": "AKID", "aws_secret_access_key": "secret"}),
@@ -327,7 +327,7 @@ async fn mv03b_kinesis_delivers_updates_and_counts_a_dead_server_through_the_bro
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "kinesis", "name": "mv03b-kinesis-act",
                        "connector": "mv03b-kinesis",
                        "parameters": {"stream_name": "telemetry",
@@ -338,7 +338,7 @@ async fn mv03b_kinesis_delivers_updates_and_counts_a_dead_server_through_the_bro
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03b-kinesis-rule", "name": "mv03b-kinesis-rule",
                        "sql": "SELECT * FROM \"mv03b/k\"", "actions": ["mv03b-kinesis-act"]}),
             &token,
@@ -386,7 +386,7 @@ async fn mv03b_kinesis_delivers_updates_and_counts_a_dead_server_through_the_bro
     mv02b_wait_success(&server, &token, "mv03b-kinesis-act", 1).await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03b-kinesis-act",
+            "/api/v1/actions/mv03b-kinesis-act",
             json!({"type": "kinesis", "name": "mv03b-kinesis-act",
                        "connector": "mv03b-kinesis",
                        "parameters": {"stream_name": "updated",
@@ -412,7 +412,7 @@ async fn mv03b_kinesis_delivers_updates_and_counts_a_dead_server_through_the_bro
     mv02b_wait_success(&server, &token, "mv03b-kinesis-act", 2).await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03b-kinesis-act",
+            "/api/v1/actions/mv03b-kinesis-act",
             json!({"type": "kinesis", "name": "mv03b-kinesis-act",
                        "connector": "mv03b-kinesis",
                        "parameters": {}}),
@@ -469,7 +469,7 @@ async fn mv03b_gcp_pubsub_delivers_updates_and_counts_a_dead_server_through_the_
     let endpoint = format!("http://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "gcp_pubsub", "name": "mv03b-gcp",
                        "project_id": "demo-proj", "endpoint": endpoint}),
             &token,
@@ -477,7 +477,7 @@ async fn mv03b_gcp_pubsub_delivers_updates_and_counts_a_dead_server_through_the_
         .await;
     assert_eq!(status, 201);
     let (status, stored) = server
-        .get_auth("/api/v5/connectors/mv03b-gcp", &token)
+        .get_auth("/api/v1/connectors/mv03b-gcp", &token)
         .await;
     assert_eq!(status, 200);
     assert!(
@@ -490,7 +490,7 @@ async fn mv03b_gcp_pubsub_delivers_updates_and_counts_a_dead_server_through_the_
     );
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "gcp_pubsub", "name": "mv03b-gcp-act",
                        "connector": "mv03b-gcp",
                        "parameters": {"pubsub_topic": "events"}}),
@@ -500,7 +500,7 @@ async fn mv03b_gcp_pubsub_delivers_updates_and_counts_a_dead_server_through_the_
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03b-gcp-rule", "name": "mv03b-gcp-rule",
                        "sql": "SELECT * FROM \"mv03b/g\"", "actions": ["mv03b-gcp-act"]}),
             &token,
@@ -527,7 +527,7 @@ async fn mv03b_gcp_pubsub_delivers_updates_and_counts_a_dead_server_through_the_
     mv02b_wait_success(&server, &token, "mv03b-gcp-act", 1).await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03b-gcp-act",
+            "/api/v1/actions/mv03b-gcp-act",
             json!({"type": "gcp_pubsub", "name": "mv03b-gcp-act",
                        "connector": "mv03b-gcp",
                        "parameters": {"pubsub_topic": "updated"}}),
@@ -544,7 +544,7 @@ async fn mv03b_gcp_pubsub_delivers_updates_and_counts_a_dead_server_through_the_
     mv02b_wait_success(&server, &token, "mv03b-gcp-act", 2).await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03b-gcp-act",
+            "/api/v1/actions/mv03b-gcp-act",
             json!({"type": "gcp_pubsub", "name": "mv03b-gcp-act",
                        "connector": "mv03b-gcp",
                        "parameters": {}}),
@@ -594,7 +594,7 @@ async fn mv03b_azure_eventhubs_delivers_updates_and_counts_a_dead_server_through
     let endpoint = format!("http://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "azure_eventhubs", "name": "mv03b-azeh",
                        "namespace": "ns-1", "endpoint": endpoint,
                        "shared_access_key_name": "send", "shared_access_key": "secret"}),
@@ -604,7 +604,7 @@ async fn mv03b_azure_eventhubs_delivers_updates_and_counts_a_dead_server_through
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "azure_eventhubs", "name": "mv03b-azeh-act",
                        "connector": "mv03b-azeh",
                        "parameters": {"event_hub": "hub-a"}}),
@@ -614,7 +614,7 @@ async fn mv03b_azure_eventhubs_delivers_updates_and_counts_a_dead_server_through
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03b-azeh-rule", "name": "mv03b-azeh-rule",
                        "sql": "SELECT * FROM \"mv03b/e\"", "actions": ["mv03b-azeh-act"]}),
             &token,
@@ -659,7 +659,7 @@ async fn mv03b_azure_eventhubs_delivers_updates_and_counts_a_dead_server_through
     mv02b_wait_success(&server, &token, "mv03b-azeh-act", 1).await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03b-azeh-act",
+            "/api/v1/actions/mv03b-azeh-act",
             json!({"type": "azure_eventhubs", "name": "mv03b-azeh-act",
                        "connector": "mv03b-azeh",
                        "parameters": {"event_hub": "hub-b"}}),
@@ -677,7 +677,7 @@ async fn mv03b_azure_eventhubs_delivers_updates_and_counts_a_dead_server_through
     mv02b_wait_success(&server, &token, "mv03b-azeh-act", 2).await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03b-azeh-act",
+            "/api/v1/actions/mv03b-azeh-act",
             json!({"type": "azure_eventhubs", "name": "mv03b-azeh-act",
                        "connector": "mv03b-azeh",
                        "parameters": {}}),
@@ -727,7 +727,7 @@ async fn mv03b_tenant_gate_keeps_cloud_forwards_in_default_tenant() {
     allow_loopback_ssrf(&server, &token).await;
     // A second namespace owns the tenant-B rules below.
     let (status, _) = server
-        .post_auth("/api/v5/mt/ns/mv03b-tenant", json!({}), &token)
+        .post_auth("/api/v1/mt/ns/mv03b-tenant", json!({}), &token)
         .await;
     assert_eq!(status, 204);
     #[cfg(any(
@@ -745,7 +745,7 @@ async fn mv03b_tenant_gate_keeps_cloud_forwards_in_default_tenant() {
     {
         let (status, _) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"type": "kinesis", "name": "mv03b-ten-kinesis",
                            "endpoint": closed, "region": "us-east-1",
                            "aws_access_key_id": "k", "aws_secret_access_key": "s"}),
@@ -755,7 +755,7 @@ async fn mv03b_tenant_gate_keeps_cloud_forwards_in_default_tenant() {
         assert_eq!(status, 201);
         let (status, _) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"type": "kinesis", "name": "mv03b-ten-kinesis-act",
                            "connector": "mv03b-ten-kinesis",
                            "parameters": {"stream_name": "telemetry",
@@ -766,7 +766,7 @@ async fn mv03b_tenant_gate_keeps_cloud_forwards_in_default_tenant() {
         assert_eq!(status, 201);
         let (status, body) = server
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({"id": "mv03b-ten-kinesis-rule", "name": "mv03b-ten-kinesis-rule",
                            "sql": "SELECT * FROM \"mv03b/ten\"",
                            "tenant": "mv03b-tenant", "actions": ["mv03b-ten-kinesis-act"]}),
@@ -785,7 +785,7 @@ async fn mv03b_tenant_gate_keeps_cloud_forwards_in_default_tenant() {
     {
         let (status, _) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"type": "gcp_pubsub", "name": "mv03b-ten-gcp",
                            "project_id": "demo", "endpoint": closed}),
                 &token,
@@ -794,7 +794,7 @@ async fn mv03b_tenant_gate_keeps_cloud_forwards_in_default_tenant() {
         assert_eq!(status, 201);
         let (status, _) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"type": "gcp_pubsub", "name": "mv03b-ten-gcp-act",
                            "connector": "mv03b-ten-gcp",
                            "parameters": {"pubsub_topic": "events"}}),
@@ -804,7 +804,7 @@ async fn mv03b_tenant_gate_keeps_cloud_forwards_in_default_tenant() {
         assert_eq!(status, 201);
         let (status, body) = server
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({"id": "mv03b-ten-gcp-rule", "name": "mv03b-ten-gcp-rule",
                            "sql": "SELECT * FROM \"mv03b/ten\"",
                            "tenant": "mv03b-tenant", "actions": ["mv03b-ten-gcp-act"]}),
@@ -823,7 +823,7 @@ async fn mv03b_tenant_gate_keeps_cloud_forwards_in_default_tenant() {
     {
         let (status, _) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"type": "azure_eventhubs", "name": "mv03b-ten-azeh",
                            "namespace": "ns-1", "endpoint": closed,
                            "shared_access_key_name": "send", "shared_access_key": "s"}),
@@ -833,7 +833,7 @@ async fn mv03b_tenant_gate_keeps_cloud_forwards_in_default_tenant() {
         assert_eq!(status, 201);
         let (status, _) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"type": "azure_eventhubs", "name": "mv03b-ten-azeh-act",
                            "connector": "mv03b-ten-azeh",
                            "parameters": {"event_hub": "hub-a"}}),
@@ -843,7 +843,7 @@ async fn mv03b_tenant_gate_keeps_cloud_forwards_in_default_tenant() {
         assert_eq!(status, 201);
         let (status, body) = server
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({"id": "mv03b-ten-azeh-rule", "name": "mv03b-ten-azeh-rule",
                            "sql": "SELECT * FROM \"mv03b/ten\"",
                            "tenant": "mv03b-tenant", "actions": ["mv03b-ten-azeh-act"]}),
@@ -869,7 +869,7 @@ async fn mv03b_gcp_iot_refuses_at_create_update_probe_and_replays_stored_state()
     // Keep one live connector. Updates below must keep it.
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"id": "mv03b-gcpiot-keep", "type": "webhook",
                        "url": "http://1.2.3.4:9"}),
             &token,
@@ -892,7 +892,7 @@ async fn mv03b_gcp_iot_refuses_at_create_update_probe_and_replays_stored_state()
     ] {
         let (status, body_out) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 Value::Object(
                     json!({"type": kind, "name": format!("mv03b-ref-{kind}")})
                         .as_object()
@@ -917,7 +917,7 @@ async fn mv03b_gcp_iot_refuses_at_create_update_probe_and_replays_stored_state()
     for kind in ["gcp_iot", "cloud_iot"] {
         let (status, body_out) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"type": kind, "name": format!("mv03b-ref-bare-{kind}")}),
                 &token,
             )
@@ -937,7 +937,7 @@ async fn mv03b_gcp_iot_refuses_at_create_update_probe_and_replays_stored_state()
     // Update with a refused kind keeps the old record.
     let (status, body_out) = server
         .put_auth(
-            "/api/v5/connectors/mv03b-gcpiot-keep",
+            "/api/v1/connectors/mv03b-gcpiot-keep",
             json!({"type": "gcp_iot", "name": "mv03b-gcpiot-keep",
                        "private_key_pem": "k", "project_id": "p",
                        "cloud_region": "r", "registry_id": "g", "device_id": "d"}),
@@ -949,14 +949,14 @@ async fn mv03b_gcp_iot_refuses_at_create_update_probe_and_replays_stored_state()
         "a refused update keeps the old record: {body_out}"
     );
     let (status, kept) = server
-        .get_auth("/api/v5/connectors/mv03b-gcpiot-keep", &token)
+        .get_auth("/api/v1/connectors/mv03b-gcpiot-keep", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(kept["type"], json!("webhook"));
     // Update of an unknown id with a refused kind still refuses.
     let (status, body_out) = server
         .put_auth(
-            "/api/v5/connectors/mv03b-no-such",
+            "/api/v1/connectors/mv03b-no-such",
             json!({"type": "gcp_iot", "name": "mv03b-no-such"}),
             &token,
         )
@@ -964,7 +964,7 @@ async fn mv03b_gcp_iot_refuses_at_create_update_probe_and_replays_stored_state()
     assert_eq!(status, 400, "a refused update needs no record: {body_out}");
     let (status, body_out) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "gcp_iot"}),
             &token,
         )
@@ -1000,20 +1000,20 @@ async fn mv03b_gcp_iot_refuses_at_create_update_probe_and_replays_stored_state()
     // The admin password persists across the restart.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, kept) = server
-        .get_auth("/api/v5/connectors/mv03b-gcpiot-keep", &token)
+        .get_auth("/api/v1/connectors/mv03b-gcpiot-keep", &token)
         .await;
     assert_eq!(status, 200, "the keep record replays: {kept}");
     assert_eq!(kept["type"], json!("webhook"));
     let (status, body_out) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "gcp_iot", "name": "mv03b-ref-after",
                        "private_key_pem": "k", "project_id": "p",
                        "cloud_region": "r", "registry_id": "g", "device_id": "d"}),
@@ -1044,7 +1044,7 @@ async fn mv03b_connector_shapes_refuse_missing_fields_and_accept_aliases() {
     ] {
         let (status, _) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 Value::Object(
                     json!({"type": kind, "name": format!("mv03b-flat-{kind}")})
                         .as_object()
@@ -1067,7 +1067,7 @@ async fn mv03b_connector_shapes_refuse_missing_fields_and_accept_aliases() {
     // refuses and names the feature.
     let (status, body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "aws_kinesis", "name": "mv03b-alias-k",
                        "endpoint": "http://1.2.3.4:9", "region": "us-east-1",
                        "aws_access_key_id": "k", "aws_secret_access_key": "s"}),
@@ -1100,7 +1100,7 @@ async fn mv03b_reference_only_bodies_refuse_with_driver_field() {
     ] {
         let (status, body_out) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 Value::Object(
                     json!({"type": kind, "name": format!("mv03b-refonly-{kind}")})
                         .as_object()
@@ -1128,7 +1128,7 @@ async fn mv03b_azure_eventhubs_accepts_reference_connector_body() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .put_auth(
-            "/api/v5/rule_engine",
+            "/api/v1/rule_engine",
             json!({"ssrf": {"enable": false}}),
             &token,
         )
@@ -1136,7 +1136,7 @@ async fn mv03b_azure_eventhubs_accepts_reference_connector_body() {
     assert_eq!(status, 200, "disable ssrf for synthetic fqdn: {body}");
     let (status, body_out) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"type": "azure_eventhubs",
                        "name": "mv03b-ref-azure",
                        "authentication": {
@@ -1149,7 +1149,7 @@ async fn mv03b_azure_eventhubs_accepts_reference_connector_body() {
             .await;
     assert_eq!(status, 201, "{body_out}");
     let (status, stored) = server
-        .get_auth("/api/v5/connectors/mv03b-ref-azure", &token)
+        .get_auth("/api/v1/connectors/mv03b-ref-azure", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(stored["namespace"], json!("ns-ref"));
@@ -1167,7 +1167,7 @@ async fn mv03b_pending_iot_kinds_refuse_create_and_update_with_bad_request() {
     // Keep one live connector. A refused update must keep it.
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"id": "mv03b-pending-keep", "type": "webhook",
                        "url": "http://127.0.0.1:9"}),
             &token,
@@ -1204,7 +1204,7 @@ async fn mv03b_pending_iot_kinds_refuse_create_and_update_with_bad_request() {
         body.insert("type".to_string(), json!(kind));
         body.insert("name".to_string(), json!(name));
         let (status, out) = server
-            .post_auth("/api/v5/connectors", Value::Object(body.clone()), &token)
+            .post_auth("/api/v1/connectors", Value::Object(body.clone()), &token)
             .await;
         assert_eq!(status, 400, "{kind} connector create refuses: {out}");
         assert_eq!(out["code"], "BAD_REQUEST", "{kind} create code: {out}");
@@ -1216,12 +1216,12 @@ async fn mv03b_pending_iot_kinds_refuse_create_and_update_with_bad_request() {
             "{kind} names the refusal: {out}"
         );
         let (status, _) = server
-            .get_auth(&format!("/api/v5/connectors/{name}"), &token)
+            .get_auth(&format!("/api/v1/connectors/{name}"), &token)
             .await;
         assert_eq!(status, 404, "{kind} create stores nothing");
         let (status, out) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"type": kind, "name": format!("mv03b-pending-act-{kind}")}),
                 &token,
             )
@@ -1230,7 +1230,7 @@ async fn mv03b_pending_iot_kinds_refuse_create_and_update_with_bad_request() {
         assert_eq!(out["code"], "BAD_REQUEST", "{kind} action code: {out}");
         let (status, out) = server
             .put_auth(
-                "/api/v5/connectors/mv03b-pending-keep",
+                "/api/v1/connectors/mv03b-pending-keep",
                 Value::Object(body),
                 &token,
             )
@@ -1240,7 +1240,7 @@ async fn mv03b_pending_iot_kinds_refuse_create_and_update_with_bad_request() {
         // Action update to a pending kind is refused too.
         let (status, _) = server
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({"type": "webhook", "name": format!("mv03b-pending-act-{kind}"),
                            "connector": "mv03b-pending-keep",
                            "url": "http://127.0.0.1:9"}),
@@ -1250,7 +1250,7 @@ async fn mv03b_pending_iot_kinds_refuse_create_and_update_with_bad_request() {
         assert_eq!(status, 201, "{kind} webhook action creates");
         let (status, out) = server
             .put_auth(
-                &format!("/api/v5/actions/mv03b-pending-act-{kind}"),
+                &format!("/api/v1/actions/mv03b-pending-act-{kind}"),
                 json!({"type": kind, "name": format!("mv03b-pending-act-{kind}")}),
                 &token,
             )
@@ -1262,7 +1262,7 @@ async fn mv03b_pending_iot_kinds_refuse_create_and_update_with_bad_request() {
         );
     }
     // Pending kind refusals raise alarms.
-    let (status, alarms) = server.get_auth("/api/v5/alarms", &token).await;
+    let (status, alarms) = server.get_auth("/api/v1/alarms", &token).await;
     assert_eq!(status, 200);
     let alarm_data = alarms["data"].as_array().expect("alarm rows");
     for kind in ["aws_iot", "azure_iot", "oci_streaming"] {
@@ -1274,7 +1274,7 @@ async fn mv03b_pending_iot_kinds_refuse_create_and_update_with_bad_request() {
         );
     }
     let (status, kept) = server
-        .get_auth("/api/v5/connectors/mv03b-pending-keep", &token)
+        .get_auth("/api/v1/connectors/mv03b-pending-keep", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(
@@ -1282,7 +1282,7 @@ async fn mv03b_pending_iot_kinds_refuse_create_and_update_with_bad_request() {
         json!("webhook"),
         "a refused update keeps the old record"
     );
-    let (status, names) = server.get_auth("/api/v5/action_types", &token).await;
+    let (status, names) = server.get_auth("/api/v1/action_types", &token).await;
     assert_eq!(status, 200);
     let names = names.as_array().expect("action type list");
     for kind in ["aws_iot", "azure_iot", "oci_streaming"] {
@@ -1324,7 +1324,7 @@ config = '{"connector":"mv03b-pending-stored","parameters":{}}'
         "a stored pending connector does not start"
     );
     let (status, stored) = server
-        .get_auth("/api/v5/connectors/mv03b-pending-stored", &token)
+        .get_auth("/api/v1/connectors/mv03b-pending-stored", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(stored["status"], json!("disconnected"));
@@ -1347,7 +1347,7 @@ config = '{"connector":"mv03b-pending-stored","parameters":{}}'
         "a stored pending action does not start"
     );
     let (status, stored) = server
-        .get_auth("/api/v5/actions/mv03b-pending-stored-act", &token)
+        .get_auth("/api/v1/actions/mv03b-pending-stored-act", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(stored["status"], json!("disconnected"));
@@ -1399,7 +1399,7 @@ async fn mv03b_pending_iot_kinds_refuse_at_probe_and_replay_stored_state() {
             json!(format!("mv03b-pending-probe-{kind}")),
         );
         // Each probe entry refuses before any dial.
-        for path in ["/api/v5/connectors_probe", "/api/v5/actions_probe"] {
+        for path in ["/api/v1/connectors_probe", "/api/v1/actions_probe"] {
             let (status, out) = server
                 .post_auth(path, Value::Object(body.clone()), &token)
                 .await;

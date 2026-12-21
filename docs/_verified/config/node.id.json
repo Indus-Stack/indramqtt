@@ -1,5 +1,5 @@
 {
-  "action": "Read the node list with `GET /api/v5/nodes`.",
+  "action": "Read the node list with `GET /api/v1/nodes`.",
   "config": "[node]\nid = \"docs-node-7\"\n",
   "item": "node.id",
   "kind": "setting",

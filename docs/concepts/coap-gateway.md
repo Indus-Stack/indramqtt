@@ -52,10 +52,10 @@ Configure gateway authentication through the management HTTP API. The CoAP gatew
 
 | HTTP Method | Route | Description | Status Code |
 |---|---|---|---|
-| `GET` | `/api/v5/gateways/coap/authentication` | Read active authenticator configuration. | `200` / `404` |
-| `POST` | `/api/v5/gateways/coap/authentication` | Enable gateway authentication. | `201` / `400` |
-| `PUT` | `/api/v5/gateways/coap/authentication` | Update authenticator configuration. | `200` / `404` |
-| `DELETE` | `/api/v5/gateways/coap/authentication` | Disable gateway authentication. | `204` / `404` |
+| `GET` | `/api/v1/gateways/coap/authentication` | Read active authenticator configuration. | `200` / `404` |
+| `POST` | `/api/v1/gateways/coap/authentication` | Enable gateway authentication. | `201` / `400` |
+| `PUT` | `/api/v1/gateways/coap/authentication` | Update authenticator configuration. | `200` / `404` |
+| `DELETE` | `/api/v1/gateways/coap/authentication` | Disable gateway authentication. | `204` / `404` |
 
 Only one authenticator is active at a time. Sending `POST` when an authenticator exists returns `400 BAD_REQUEST`.
 
@@ -170,7 +170,7 @@ def call(method, path, body=None):
     with urllib.request.urlopen(req, timeout=5) as res:
         return res.status
 
-status = call("POST", "/api/v5/gateways/coap/authentication",
+status = call("POST", "/api/v1/gateways/coap/authentication",
               {"mechanism": "password_based", "backend": "built_in_database", "user_id_type": "username"})
 assert status == 201
 print(status)

@@ -48,7 +48,7 @@ async fn ta_006_publish_check_authz() {
     let http = reqwest::Client::new();
     let res = http
         .put(format!(
-            "http://127.0.0.1:{}/api/v5/authorization/settings",
+            "http://127.0.0.1:{}/api/v1/authorization/settings",
             kernel.api_port
         ))
         .bearer_auth(API_KEY)
@@ -62,7 +62,7 @@ async fn ta_006_publish_check_authz() {
     assert_eq!(res.status(), 200, "authorization settings updated");
     let res = http
         .post(format!(
-            "http://127.0.0.1:{}/api/v5/authorization/sources/built_in_database/rules/all",
+            "http://127.0.0.1:{}/api/v1/authorization/sources/built_in_database/rules/all",
             kernel.api_port
         ))
         .bearer_auth(API_KEY)
@@ -115,7 +115,7 @@ async fn ta_006_rejected_qos2_publish() {
     let http = reqwest::Client::new();
     let res = http
         .put(format!(
-            "http://127.0.0.1:{}/api/v5/authorization/settings",
+            "http://127.0.0.1:{}/api/v1/authorization/settings",
             kernel.api_port
         ))
         .bearer_auth(API_KEY)
@@ -129,7 +129,7 @@ async fn ta_006_rejected_qos2_publish() {
     assert_eq!(res.status(), 200);
     let res = http
         .post(format!(
-            "http://127.0.0.1:{}/api/v5/authorization/sources/built_in_database/rules/all",
+            "http://127.0.0.1:{}/api/v1/authorization/sources/built_in_database/rules/all",
             kernel.api_port
         ))
         .bearer_auth(API_KEY)
@@ -249,7 +249,7 @@ async fn ta_006_will_kick_connected() {
     let http = reqwest::Client::new();
     let res = http
         .delete(format!(
-            "http://127.0.0.1:{}/api/v5/clients/{}",
+            "http://127.0.0.1:{}/api/v1/clients/{}",
             kernel.api_port, target_client
         ))
         .bearer_auth(API_KEY)

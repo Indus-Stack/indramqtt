@@ -279,7 +279,7 @@ async fn setup_v5_oracle_pipeline(
         "username": env.user,
         "password": password,
     });
-    post_v5_201(broker, "/api/v5/connectors", conn_body).await;
+    post_v5_201(broker, "/api/v1/connectors", conn_body).await;
 
     let act_name = format!("{name}-act");
     let sql = format!("INSERT INTO {table} (topic, qos, payload) VALUES (:1, :2, :3)");
@@ -289,7 +289,7 @@ async fn setup_v5_oracle_pipeline(
         "connector": name,
         "parameters": { "sql": sql },
     });
-    post_v5_201(broker, "/api/v5/actions", act_body).await;
+    post_v5_201(broker, "/api/v1/actions", act_body).await;
 
     let rule_name = format!("{name}-rule");
     let rule_sql = format!("SELECT * FROM \"{topic}\"");
@@ -299,7 +299,7 @@ async fn setup_v5_oracle_pipeline(
         "sql": rule_sql,
         "actions": [act_name],
     });
-    post_v5_201(broker, "/api/v5/rules", rule_body).await;
+    post_v5_201(broker, "/api/v1/rules", rule_body).await;
 }
 
 /// Checks that v1 connector creation fails with status 400 and expected text.
@@ -307,7 +307,7 @@ async fn assert_v1_rejected(broker: &TestBroker, id: &str, config: Value, expect
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": id, "kind": "oracle", "config": config}),
         )
         .await;
@@ -440,9 +440,13 @@ async fn oracle_settings_through_api() {
         .await;
 
     let (status, list) = broker
-        .api(reqwest::Method::GET, "/api/v1/connectors", Value::Null)
+        .api(
+            reqwest::Method::GET,
+            "/api/v1/direct/connectors",
+            Value::Null,
+        )
         .await;
-    assert_eq!(status, 200, "GET /api/v1/connectors: {list}");
+    assert_eq!(status, 200, "GET /api/v1/direct/connectors: {list}");
     let listed = list
         .as_array()
         .expect("connector list is array")
@@ -586,9 +590,13 @@ async fn oracle_buffer_capacity_through_api() {
         .await;
 
     let (status, list) = broker
-        .api(reqwest::Method::GET, "/api/v1/connectors", Value::Null)
+        .api(
+            reqwest::Method::GET,
+            "/api/v1/direct/connectors",
+            Value::Null,
+        )
         .await;
-    assert_eq!(status, 200, "GET /api/v1/connectors: {list}");
+    assert_eq!(status, 200, "GET /api/v1/direct/connectors: {list}");
     let listed = list
         .as_array()
         .expect("connector list is array")
@@ -666,10 +674,10 @@ async fn oracle_duplicate_through_broker() {
         "username": "system",
         "password": "Oraclepass1",
     });
-    post_v5_201(&broker, "/api/v5/connectors", body.clone()).await;
+    post_v5_201(&broker, "/api/v1/connectors", body.clone()).await;
 
     let (status, resp) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", body)
         .await;
     assert_eq!(
         status, 400,

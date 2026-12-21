@@ -56,17 +56,17 @@ async fn tr_030_get_configs_all_roots_match_key_queries() {
     let client = http_client();
 
     let all_res = client
-        .get(format!("{base_url}/api/v5/configs"))
+        .get(format!("{base_url}/api/v1/configs"))
         .bearer_auth(&token)
         .send()
         .await
-        .expect("send GET /api/v5/configs");
+        .expect("send GET /api/v1/configs");
 
     assert_eq!(all_res.status(), StatusCode::OK);
     let all_body: Value = all_res.json().await.expect("parse all configs json");
     let all_map = all_body
         .as_object()
-        .expect("GET /api/v5/configs returns a JSON object");
+        .expect("GET /api/v1/configs returns a JSON object");
 
     let expected_roots = [
         "broker",
@@ -81,25 +81,25 @@ async fn tr_030_get_configs_all_roots_match_key_queries() {
     assert_eq!(
         all_map.len(),
         expected_roots.len(),
-        "GET /api/v5/configs must return all expected configuration groups"
+        "GET /api/v1/configs must return all expected configuration groups"
     );
 
     for root in expected_roots {
         let group_value = all_map
             .get(root)
-            .unwrap_or_else(|| panic!("missing root group `{root}` in GET /api/v5/configs"));
+            .unwrap_or_else(|| panic!("missing root group `{root}` in GET /api/v1/configs"));
 
         let key_res = client
-            .get(format!("{base_url}/api/v5/configs?key={root}"))
+            .get(format!("{base_url}/api/v1/configs?key={root}"))
             .bearer_auth(&token)
             .send()
             .await
-            .unwrap_or_else(|err| panic!("send GET /api/v5/configs?key={root}: {err}"));
+            .unwrap_or_else(|err| panic!("send GET /api/v1/configs?key={root}: {err}"));
 
         assert_eq!(
             key_res.status(),
             StatusCode::OK,
-            "GET /api/v5/configs?key={root} must return 200 OK"
+            "GET /api/v1/configs?key={root} must return 200 OK"
         );
         let key_body: Value = key_res
             .json()
@@ -108,7 +108,7 @@ async fn tr_030_get_configs_all_roots_match_key_queries() {
 
         assert_eq!(
             &key_body, group_value,
-            "GET /api/v5/configs?key={root} must match group `{root}` from GET /api/v5/configs"
+            "GET /api/v1/configs?key={root} must match group `{root}` from GET /api/v1/configs"
         );
     }
 }

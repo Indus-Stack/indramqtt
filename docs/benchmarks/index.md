@@ -51,7 +51,7 @@ The suite in `benchmark/suite` measures one broker on a fixed budget over socket
 - Each scenario starts a fresh broker in a container with 4 pinned cores and bounded memory.
 - Subscribers connect first and stay for all steps. Each step starts new publishers.
 - A step lasts 300 s by default. The first 60 s stay out of the averages.
-- Load numbers come from the counters of the broker itself (`GET /api/v5/metrics`). The publish counter of the generator counts each publish twice, so the suite never uses it. The suite subtracts the probe traffic (1000 msg/s in and out).
+- Load numbers come from the counters of the broker itself (`GET /api/v1/metrics`). The publish counter of the generator counts each publish twice, so the suite never uses it. The suite subtracts the probe traffic (1000 msg/s in and out).
 - A latency probe on its own core sends 1000 msg/s and records end-to-end latency under the main load.
 - A step passes on delivery of 90 percent or more, a live broker, no generator limit flag, level memory, level p99 latency, and a drain below 30 s.
 

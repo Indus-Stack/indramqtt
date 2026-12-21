@@ -140,7 +140,7 @@ flowchart LR
 | `proxy_address_header` | `""` | HTTP header name (for example `"x-forwarded-for"`) carrying forwarded client IP addresses. |
 | `proxy_address_allow` | `[]` | Trusted proxy IP addresses or CIDR ranges. Empty: no peer is trusted, and the broker ignores the header. Set it to the addresses of your proxies. |
 
-Configure these fields under `[listeners.ws]` or `[listeners.wss]` in `indra.toml`, or update them at runtime with `PUT /api/v5/listeners/{id}` (`ws:default` or `wss:default`).
+Configure these fields under `[listeners.ws]` or `[listeners.wss]` in `indra.toml`, or update them at runtime with `PUT /api/v1/listeners/{id}` (`ws:default` or `wss:default`).
 
 ```toml no-test
 # Reason: illustrative snippet showing optional WebSocket origin and proxy settings.

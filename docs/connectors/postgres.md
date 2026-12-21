@@ -90,7 +90,7 @@ body = json.dumps({"id": "pg-sink-1", "kind": "postgres",
                               "pool_size": 2, "batch_size": 50,
                               "batch_timeout_ms": 25}}).encode()
 req = urllib.request.Request(
-    f"http://127.0.0.1:{port}/api/v1/connectors", data=body, method="POST",
+    f"http://127.0.0.1:{port}/api/v1/direct/connectors", data=body, method="POST",
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 with urllib.request.urlopen(req, timeout=5) as res:
     assert res.status == 201

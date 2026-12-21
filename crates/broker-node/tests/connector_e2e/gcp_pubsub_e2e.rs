@@ -507,7 +507,7 @@ async fn gcp_pubsub_end_to_end_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ce2-pubsub-bad-project", "kind": "gcp_pubsub", "config": bad_config}),
         )
         .await;
@@ -531,7 +531,7 @@ async fn gcp_pubsub_end_to_end_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ce2-pubsub-bad-endpoint", "kind": "gcp_pubsub", "config": bad_config}),
         )
         .await;
@@ -624,7 +624,7 @@ async fn gcp_pubsub_auth_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ce2-pubsub-bad-token", "kind": "gcp_pubsub", "config": bad_config}),
         )
         .await;
@@ -651,7 +651,7 @@ async fn gcp_pubsub_auth_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ce2-pubsub-bad-sa", "kind": "gcp_pubsub", "config": bad_config}),
         )
         .await;
@@ -678,7 +678,7 @@ async fn gcp_pubsub_auth_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ce2-pubsub-good-sa", "kind": "gcp_pubsub", "config": config}),
         )
         .await;
@@ -797,7 +797,7 @@ async fn gcp_pubsub_ordering_attributes_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v1/connectors",
+            "/api/v1/direct/connectors",
             json!({"id": "ce2-pubsub-bad-template", "kind": "gcp_pubsub", "config": bad_config}),
         )
         .await;
@@ -1177,11 +1177,11 @@ async fn gcp_pubsub_timeout_through_broker() {
 }
 
 /// Covers max_retries, initial_backoff_ms and max_backoff_ms on
-/// the /api/v5 surface.
-/// The test sends POST /api/v5/connectors with
+/// the /api/v1 surface.
+/// The test sends POST /api/v1/connectors with
 /// {"name":"ce2-pubsub-retry","type":"gcp_pubsub","project_id":PUBSUB_PROJECT,
 /// "max_retries":2,"initial_backoff_ms":10,"max_backoff_ms":20}.
-/// The answer is 201. GET /api/v5/connectors returns the row with
+/// The answer is 201. GET /api/v1/connectors returns the row with
 /// the values 2, 10 and 20.
 /// The v5 path stores these values and does not apply them: the
 /// live sink uses fixed values. The documentation page states
@@ -1208,13 +1208,13 @@ async fn gcp_pubsub_retry_settings_through_api() {
         "max_backoff_ms": 20,
     });
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", body)
         .await;
     assert_eq!(status, 201, "v5 connector creates: {answer}");
 
     // List connectors and verify the values are stored
     let (status, body) = broker
-        .api(reqwest::Method::GET, "/api/v5/connectors", Value::Null)
+        .api(reqwest::Method::GET, "/api/v1/connectors", Value::Null)
         .await;
     assert_eq!(status, 200);
     let connectors = body.as_array().expect("connectors is array");
@@ -1228,7 +1228,7 @@ async fn gcp_pubsub_retry_settings_through_api() {
     // Note: The v5 path stores these values and does not apply them.
     // The live sink uses fixed values (retries 3, backoff 100/2000).
     // The documentation page states "accepted, not applied in this release"
-    // for max_retries, initial_backoff_ms and max_backoff_ms on /api/v5.
+    // for max_retries, initial_backoff_ms and max_backoff_ms on /api/v1.
     // The v1 sink applies the three settings, but no live proof is
     // possible: the emulator keeps its topics in memory, so a restart
     // of the server removes them, and the harness has no server that
@@ -1237,7 +1237,7 @@ async fn gcp_pubsub_retry_settings_through_api() {
     broker.finish().await;
 }
 
-/// The test sends POST /api/v5/connectors with
+/// The test sends POST /api/v1/connectors with
 /// {"name":"ce2-pubsub-dup","type":"gcp_pubsub","project_id":PUBSUB_PROJECT}
 /// twice. The first answer is 201. The second answer is 400 with
 /// code equal to ALREADY_EXISTS.
@@ -1254,12 +1254,12 @@ async fn gcp_pubsub_duplicate_through_broker() {
         "project_id": project_id,
     });
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body.clone())
+        .api(reqwest::Method::POST, "/api/v1/connectors", body.clone())
         .await;
     assert_eq!(status, 201, "first v5 connector creates: {answer}");
 
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", body)
         .await;
     assert_eq!(status, 400, "second v5 connector fails: {answer}");
     assert_eq!(
@@ -1375,7 +1375,7 @@ async fn gcp_pubsub_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-pubsub-restart",
                 "type": "gcp_pubsub",
@@ -1390,7 +1390,7 @@ async fn gcp_pubsub_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({
                 "name": "ce2-pubsub-restart-act",
                 "type": "gcp_pubsub",
@@ -1407,7 +1407,7 @@ async fn gcp_pubsub_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "ce2-pubsub-restart-rule",
                 "name": "ce2-pubsub-restart-rule",

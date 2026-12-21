@@ -48,7 +48,7 @@ async fn mv03c_http_delivers_updates_and_counts_a_dead_server_through_the_broker
     let endpoint = format!("http://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "http", "name": "mv03c-http", "url": endpoint}),
             &token,
         )
@@ -56,7 +56,7 @@ async fn mv03c_http_delivers_updates_and_counts_a_dead_server_through_the_broker
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "http", "name": "mv03c-http-act",
                        "connector": "mv03c-http",
                        "parameters": {"path": "/ingest/${topic}", "method": "post",
@@ -67,7 +67,7 @@ async fn mv03c_http_delivers_updates_and_counts_a_dead_server_through_the_broker
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03c-http-rule", "name": "mv03c-http-rule",
                        "sql": "SELECT * FROM \"mv03c/http\"", "actions": ["mv03c-http-act"]}),
             &token,
@@ -90,7 +90,7 @@ async fn mv03c_http_delivers_updates_and_counts_a_dead_server_through_the_broker
     mv02b_wait_success(&server, &token, "mv03c-http-act", 1).await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03c-http-act",
+            "/api/v1/actions/mv03c-http-act",
             json!({"type": "http", "name": "mv03c-http-act",
                        "connector": "mv03c-http",
                        "parameters": {"path": "/updated/${topic}", "method": "post"}}),
@@ -108,7 +108,7 @@ async fn mv03c_http_delivers_updates_and_counts_a_dead_server_through_the_broker
     mv02b_wait_success(&server, &token, "mv03c-http-act", 2).await;
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv03c-http-act",
+            "/api/v1/actions/mv03c-http-act",
             json!({"type": "http", "name": "mv03c-http-act",
                        "connector": "mv03c-http",
                        "parameters": {"path": "/bad", "headers": {"X-Bad": 1}}}),
@@ -128,7 +128,7 @@ async fn mv03c_http_delivers_updates_and_counts_a_dead_server_through_the_broker
     let mut failed = 0;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv03c-http-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv03c-http-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
@@ -144,14 +144,14 @@ async fn mv03c_http_delivers_updates_and_counts_a_dead_server_through_the_broker
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, _) = server
-        .get_auth("/api/v5/connectors/mv03c-http", &token)
+        .get_auth("/api/v1/connectors/mv03c-http", &token)
         .await;
     assert_eq!(status, 200, "stored entry survives the restart");
     let fake = Mv02bFake::start_on(port, 200, "{}").await;
@@ -824,7 +824,7 @@ async fn mv03c_opc_ua_delivers_updates_and_counts_a_dead_server_through_the_brok
     let endpoint = format!("opc.tcp://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "opc_ua", "name": "mv03c-opc", "endpoint_url": endpoint}),
             &token,
         )
@@ -832,7 +832,7 @@ async fn mv03c_opc_ua_delivers_updates_and_counts_a_dead_server_through_the_brok
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "opc_ua", "name": "mv03c-opc-act",
                        "connector": "mv03c-opc",
                        "parameters": {"node_id": "ns=1;i=1001"}}),
@@ -842,7 +842,7 @@ async fn mv03c_opc_ua_delivers_updates_and_counts_a_dead_server_through_the_brok
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03c-opc-rule", "name": "mv03c-opc-rule",
                        "sql": "SELECT * FROM \"mv03c/opc\"", "actions": ["mv03c-opc-act"]}),
             &token,
@@ -867,7 +867,7 @@ async fn mv03c_opc_ua_delivers_updates_and_counts_a_dead_server_through_the_brok
     mv02b_wait_success(&server, &token, "mv03c-opc-act", 1).await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03c-opc-act",
+            "/api/v1/actions/mv03c-opc-act",
             json!({"type": "opc_ua", "name": "mv03c-opc-act",
                        "connector": "mv03c-opc",
                        "parameters": {"node_id": "ns=1;i=1002"}}),
@@ -891,7 +891,7 @@ async fn mv03c_opc_ua_delivers_updates_and_counts_a_dead_server_through_the_brok
     }
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv03c-opc-act",
+            "/api/v1/actions/mv03c-opc-act",
             json!({"type": "opc_ua", "name": "mv03c-opc-act",
                        "connector": "mv03c-opc",
                        "parameters": {}}),
@@ -911,7 +911,7 @@ async fn mv03c_opc_ua_delivers_updates_and_counts_a_dead_server_through_the_brok
     let mut failed = 0;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv03c-opc-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv03c-opc-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
@@ -1067,7 +1067,7 @@ async fn mv03c_sparkplug_b_delivers_updates_through_the_broker() {
     let mqtt_url = format!("mqtt://127.0.0.1:{port}");
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "sparkplug_b", "name": "mv03c-spb",
                        "mqtt_url": mqtt_url, "client_id": "mv03c-spb"}),
             &token,
@@ -1076,7 +1076,7 @@ async fn mv03c_sparkplug_b_delivers_updates_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "sparkplug_b", "name": "mv03c-spb-act",
                        "connector": "mv03c-spb",
                        "parameters": {"topic_prefix": "spBv1.0/plant1"}}),
@@ -1086,7 +1086,7 @@ async fn mv03c_sparkplug_b_delivers_updates_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03c-spb-rule", "name": "mv03c-spb-rule",
                        "sql": "SELECT * FROM \"spBv1.0/plant1/NDATA/edge1\"",
                        "actions": ["mv03c-spb-act"]}),
@@ -1096,7 +1096,7 @@ async fn mv03c_sparkplug_b_delivers_updates_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03c-spb-birth", "name": "mv03c-spb-birth",
                        "sql": "SELECT * FROM \"spBv1.0/plant1/NBIRTH/edge1\"",
                        "actions": ["mv03c-spb-act"]}),
@@ -1106,7 +1106,7 @@ async fn mv03c_sparkplug_b_delivers_updates_through_the_broker() {
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03c-spb-death", "name": "mv03c-spb-death",
                        "sql": "SELECT * FROM \"spBv1.0/plant1/NDEATH/edge1\"",
                        "actions": ["mv03c-spb-act"]}),
@@ -1152,7 +1152,7 @@ async fn mv03c_sparkplug_b_delivers_updates_through_the_broker() {
     mv02b_wait_success(&server, &token, "mv03c-spb-act", 3).await;
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03c-spb-act",
+            "/api/v1/actions/mv03c-spb-act",
             json!({"type": "sparkplug_b", "name": "mv03c-spb-act",
                        "connector": "mv03c-spb",
                        "parameters": {"topic_prefix": "spBv1.0/plant1/NDATA"}}),
@@ -1188,7 +1188,7 @@ async fn mv03c_sparkplug_b_delivers_updates_through_the_broker() {
     mv02b_wait_success(&server, &token, "mv03c-spb-act", 4).await;
     let (status, body) = server
         .put_auth(
-            "/api/v5/actions/mv03c-spb-act",
+            "/api/v1/actions/mv03c-spb-act",
             json!({"type": "sparkplug_b", "name": "mv03c-spb-act",
                        "connector": "mv03c-spb",
                        "parameters": {"topic_prefix": "spBv1.0/a/#/x"}}),
@@ -1231,7 +1231,7 @@ async fn mv03c_sparkplug_b_delivers_updates_through_the_broker() {
     let mut failed = 0;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv03c-spb-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv03c-spb-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
@@ -1250,14 +1250,14 @@ async fn mv03c_sparkplug_b_delivers_updates_through_the_broker() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("admin token").to_string();
     let (status, _) = server
-        .get_auth("/api/v5/connectors/mv03c-spb", &token)
+        .get_auth("/api/v1/connectors/mv03c-spb", &token)
         .await;
     assert_eq!(status, 200, "stored entry survives the restart");
     let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
@@ -1371,7 +1371,7 @@ async fn mv03c_console_logger_delivers_and_test_kind_follows_d9_through_the_brok
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "console", "name": "mv03c-console"}),
             &token,
         )
@@ -1379,7 +1379,7 @@ async fn mv03c_console_logger_delivers_and_test_kind_follows_d9_through_the_brok
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "logger", "name": "mv03c-logger"}),
             &token,
         )
@@ -1387,7 +1387,7 @@ async fn mv03c_console_logger_delivers_and_test_kind_follows_d9_through_the_brok
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "console", "name": "mv03c-console-act",
                        "connector": "mv03c-console"}),
             &token,
@@ -1396,7 +1396,7 @@ async fn mv03c_console_logger_delivers_and_test_kind_follows_d9_through_the_brok
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03c-console-rule", "name": "mv03c-console-rule",
                        "sql": "SELECT * FROM \"mv03c/local\"", "actions": ["mv03c-console-act"]}),
             &token,
@@ -1424,7 +1424,7 @@ async fn mv03c_console_logger_delivers_and_test_kind_follows_d9_through_the_brok
     );
     let (status, _body) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "test", "name": "mv03c-test"}),
             &token,
         )
@@ -1443,7 +1443,7 @@ async fn mv03c_console_action_update_follows_the_new_connector_through_the_broke
     for name in ["mv03c-cons-upd-a", "mv03c-cons-upd-b"] {
         let (status, _) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({"type": "console", "name": name}),
                 &token,
             )
@@ -1452,7 +1452,7 @@ async fn mv03c_console_action_update_follows_the_new_connector_through_the_broke
     }
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "console", "name": "mv03c-cons-upd-act",
                        "connector": "mv03c-cons-upd-a"}),
             &token,
@@ -1461,7 +1461,7 @@ async fn mv03c_console_action_update_follows_the_new_connector_through_the_broke
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03c-cons-upd-rule", "name": "mv03c-cons-upd-rule",
                        "sql": "SELECT * FROM \"mv03c/consupd\"",
                        "actions": ["mv03c-cons-upd-act"]}),
@@ -1484,13 +1484,13 @@ async fn mv03c_console_action_update_follows_the_new_connector_through_the_broke
         "console captures the delivery value"
     );
     let (status, _) = server
-        .get_auth("/api/v5/connectors/mv03c-cons-upd-a", &token)
+        .get_auth("/api/v1/connectors/mv03c-cons-upd-a", &token)
         .await;
     assert_eq!(status, 200);
     // Move the action to the second connector.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03c-cons-upd-act",
+            "/api/v1/actions/mv03c-cons-upd-act",
             json!({"type": "console", "name": "mv03c-cons-upd-act",
                        "connector": "mv03c-cons-upd-b"}),
             &token,
@@ -1512,7 +1512,7 @@ async fn mv03c_console_action_update_follows_the_new_connector_through_the_broke
         "the connector read shows the new capture"
     );
     let (status, _) = server
-        .get_auth("/api/v5/connectors/mv03c-cons-upd-b", &token)
+        .get_auth("/api/v1/connectors/mv03c-cons-upd-b", &token)
         .await;
     assert_eq!(status, 200);
     assert!(
@@ -1522,7 +1522,7 @@ async fn mv03c_console_action_update_follows_the_new_connector_through_the_broke
     // The same bare name still console keeps one registration.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03c-cons-upd-act",
+            "/api/v1/actions/mv03c-cons-upd-act",
             json!({"type": "console", "name": "mv03c-cons-upd-act",
                        "connector": "mv03c-cons-upd-b"}),
             &token,
@@ -1544,7 +1544,7 @@ async fn mv03c_console_action_update_follows_the_new_connector_through_the_broke
     // An empty bare name registers nothing and removes the old one.
     let (status, _) = server
         .put_auth(
-            "/api/v5/actions/mv03c-cons-upd-act",
+            "/api/v1/actions/mv03c-cons-upd-act",
             json!({"type": "console", "name": "mv03c-cons-upd-act",
                        "connector": ""}),
             &token,
@@ -1559,7 +1559,7 @@ async fn mv03c_console_action_update_follows_the_new_connector_through_the_broke
     let mut failed = 0;
     for _ in 0..100 {
         let (status, metrics) = server
-            .get_auth("/api/v5/actions/mv03c-cons-upd-act/metrics", &token)
+            .get_auth("/api/v1/actions/mv03c-cons-upd-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
         failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
@@ -1584,7 +1584,7 @@ async fn mv03c_console_action_delete_removes_the_bare_capture_through_the_broker
     let token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({"type": "console", "name": "mv03c-cons-del"}),
             &token,
         )
@@ -1592,7 +1592,7 @@ async fn mv03c_console_action_delete_removes_the_bare_capture_through_the_broker
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "console", "name": "mv03c-cons-del-act",
                        "connector": "mv03c-cons-del"}),
             &token,
@@ -1601,7 +1601,7 @@ async fn mv03c_console_action_delete_removes_the_bare_capture_through_the_broker
     assert_eq!(status, 201);
     let (status, _) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"id": "mv03c-cons-del-rule", "name": "mv03c-cons-del-rule",
                        "sql": "SELECT * FROM \"mv03c/consdel\"",
                        "actions": ["mv03c-cons-del-act"]}),
@@ -1617,11 +1617,11 @@ async fn mv03c_console_action_delete_removes_the_bare_capture_through_the_broker
     );
     // The delete refuses while a rule still references the action.
     let (status, _) = server
-        .delete_auth("/api/v5/rules/mv03c-cons-del-rule", &token)
+        .delete_auth("/api/v1/rules/mv03c-cons-del-rule", &token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/mv03c-cons-del-act", &token)
+        .delete_auth("/api/v1/actions/mv03c-cons-del-act", &token)
         .await;
     assert_eq!(status, 204);
     mv03c_publish_mqtt(server.mqtt_port, "mv03c/consdel", "{\"v\":22}").await;
@@ -1630,11 +1630,11 @@ async fn mv03c_console_action_delete_removes_the_bare_capture_through_the_broker
         "no capture stays after the delete"
     );
     let (status, _) = server
-        .get_auth("/api/v5/connectors/mv03c-cons-del", &token)
+        .get_auth("/api/v1/connectors/mv03c-cons-del", &token)
         .await;
     assert_eq!(status, 200, "the connector record stays readable");
     let (status, _) = server
-        .get_auth("/api/v5/actions/mv03c-cons-del-act", &token)
+        .get_auth("/api/v1/actions/mv03c-cons-del-act", &token)
         .await;
     assert_eq!(status, 404, "the action is gone");
     std::fs::remove_dir_all(&dir).ok();
@@ -1652,7 +1652,7 @@ async fn mv03c_connector_shapes_refuse_missing_fields_and_accept_aliases() {
     ] {
         let (status, resp) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 serde_json::Value::Object(
                     json!({"type": kind, "name": format!("mv03c-flat-{kind}")})
                         .as_object()
@@ -1682,7 +1682,7 @@ async fn mv03c_connector_shapes_refuse_missing_fields_and_accept_aliases() {
     }
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"type": "opc_ua", "name": "mv03c-opc-missing",
                        "connector": "no-such", "parameters": {}}),
             &token,
@@ -1691,7 +1691,7 @@ async fn mv03c_connector_shapes_refuse_missing_fields_and_accept_aliases() {
     assert_eq!(status, 400, "a missing node id refuses");
     let (status, _) = server
         .post_auth(
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             json!({"type": "opc_ua", "name": "p"}),
             &token,
         )
@@ -1747,7 +1747,7 @@ async fn mv02b_connector_shapes_refuse_missing_fields_and_accept_aliases() {
     ] {
         let (status, body) = server
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 Value::Object(
                     json!({"type": kind, "name": format!("mv02b-flat-{kind}")})
                         .as_object()
@@ -1809,7 +1809,7 @@ async fn mv02b_connector_shapes_refuse_missing_fields_and_accept_aliases() {
         full.insert("type".to_string(), json!(kind));
         full.insert("name".to_string(), json!(format!("mv02b-alias-{kind}")));
         let (status, created) = server
-            .post_auth("/api/v5/connectors", Value::Object(full), &token)
+            .post_auth("/api/v1/connectors", Value::Object(full), &token)
             .await;
         // Scylla aliases stay pending (SB-27). They never create.
         if kind == "scylla" || kind == "scylladb" || kind == "cql" {
@@ -1849,7 +1849,7 @@ async fn mv02b_connector_shapes_refuse_missing_fields_and_accept_aliases() {
         let mut full = body.as_object().unwrap().clone();
         full.insert("type".to_string(), json!(kind));
         let (status, probed) = server
-            .post_auth("/api/v5/connectors_probe", Value::Object(full), &token)
+            .post_auth("/api/v1/connectors_probe", Value::Object(full), &token)
             .await;
         assert_eq!(status, 400, "{kind} probe fails closed: {probed}");
         assert_eq!(probed["code"], json!("TEST_FAILED"));

@@ -129,7 +129,7 @@ api_port = int(os.environ.get("API_PORT", "18083"))
 key = os.environ["API_KEY"]
 urllib.request.urlopen(
     urllib.request.Request(
-        f"http://127.0.0.1:{api_port}/api/v5/rule_engine",
+        f"http://127.0.0.1:{api_port}/api/v1/rule_engine",
         data=json.dumps({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}).encode(),
         method="PUT",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -172,32 +172,32 @@ full = {
     "buffer_capacity": 100,
 }
 
-status, created = call("POST", "/api/v1/connectors",
+status, created = call("POST", "/api/v1/direct/connectors",
                        {"id": "hook-v1", "kind": "webhook", "config": full})
 assert status == 201 and created["kind"] == "webhook", (status, created)
 
-status, created = call("POST", "/api/v1/connectors",
+status, created = call("POST", "/api/v1/direct/connectors",
                        {"id": "hook-bad", "kind": "webhook",
                         "config": {**full, "batch_size": 0}})
 assert status == 400 and "batch_size" in json.dumps(created), (status, created)
 
-status, created = call("POST", "/api/v1/connectors",
+status, created = call("POST", "/api/v1/direct/connectors",
                        {"id": "hook-bad-url", "kind": "webhook",
                         "config": {**full, "url": "ftp://example.com/hook"}})
 assert status == 400 and "url" in json.dumps(created), (status, created)
 
-status, created = call("POST", "/api/v5/connectors",
+status, created = call("POST", "/api/v1/connectors",
                        {"name": "hook-v5", "type": "webhook",
                         "url": f"http://127.0.0.1:{hook_port}/v5"})
 assert status == 201 and created["type"] == "webhook", (status, created)
 assert created["status"] == "connected", created
 
-status, rule = call("POST", "/api/v1/rules",
+status, rule = call("POST", "/api/v1/direct/rules",
                     {"name": "hook-rule-v1", "topic_filter": "docs/hook/in",
                      "actions": [{"type": "forwardconnector",
                                   "connector_id": "hook-v1"}]})
 assert status == 201, (status, rule)
-status, rule = call("POST", "/api/v1/rules",
+status, rule = call("POST", "/api/v1/direct/rules",
                     {"name": "hook-rule-v5", "topic_filter": "docs/hook/v5",
                      "actions": [{"type": "forwardconnector",
                                   "connector_id": "hook-v5"}]})

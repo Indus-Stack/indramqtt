@@ -49,7 +49,7 @@ fn mint_admin_key(state: &ApiState) -> String {
 /// Log in as the default administrator, clear the initial password flag, and return a bearer token.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -59,7 +59,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("initial admin token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -68,7 +68,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -141,7 +141,7 @@ async fn tr_043_swagger_summary_required() {
     );
 }
 
-/// Prove that a non-admin user can change its own password via `POST /api/v5/users/{username}/change_pwd`.
+/// Prove that a non-admin user can change its own password via `POST /api/v1/users/{username}/change_pwd`.
 #[tokio::test]
 async fn tr_043_shim_changes_own_password() {
     let (base_url, _state) = start_server().await;
@@ -149,7 +149,7 @@ async fn tr_043_shim_changes_own_password() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let create_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "username": "tr043-viewer",
@@ -162,7 +162,7 @@ async fn tr_043_shim_changes_own_password() {
     assert_eq!(create_res.status(), StatusCode::OK);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({
             "username": "tr043-viewer",
             "password": "OldPassword1!"
@@ -178,7 +178,7 @@ async fn tr_043_shim_changes_own_password() {
         .to_string();
 
     let change_res = client
-        .post(format!("{base_url}/api/v5/users/tr043-viewer/change_pwd"))
+        .post(format!("{base_url}/api/v1/users/tr043-viewer/change_pwd"))
         .bearer_auth(&viewer_token)
         .json(&json!({
             "old_pwd": "OldPassword1!",
@@ -190,7 +190,7 @@ async fn tr_043_shim_changes_own_password() {
     assert_eq!(change_res.status(), StatusCode::NO_CONTENT);
 
     let new_login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({
             "username": "tr043-viewer",
             "password": "NewPassword2!"
@@ -201,7 +201,7 @@ async fn tr_043_shim_changes_own_password() {
     assert_eq!(new_login_res.status(), StatusCode::OK);
 
     let old_login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({
             "username": "tr043-viewer",
             "password": "OldPassword1!"
@@ -212,7 +212,7 @@ async fn tr_043_shim_changes_own_password() {
     assert_eq!(old_login_res.status(), StatusCode::UNAUTHORIZED);
 }
 
-/// Prove that `GET /api/v5/error_codes` returns the full bounded error code catalogue over HTTP.
+/// Prove that `GET /api/v1/error_codes` returns the full bounded error code catalogue over HTTP.
 #[tokio::test]
 async fn tr_043_api_codes() {
     let (base_url, state) = start_server().await;
@@ -220,7 +220,7 @@ async fn tr_043_api_codes() {
     let client = http_client();
 
     let res = client
-        .get(format!("{base_url}/api/v5/error_codes"))
+        .get(format!("{base_url}/api/v1/error_codes"))
         .bearer_auth(&token)
         .send()
         .await
@@ -247,7 +247,7 @@ async fn tr_043_api_codes() {
     assert!(codes.contains(&"NOT_FOUND"));
 }
 
-/// Prove that `GET /api/v5/error_codes/BAD_REQUEST` returns the expected code, status, and description.
+/// Prove that `GET /api/v1/error_codes/BAD_REQUEST` returns the expected code, status, and description.
 #[tokio::test]
 async fn tr_043_api_code() {
     let (base_url, state) = start_server().await;
@@ -255,7 +255,7 @@ async fn tr_043_api_code() {
     let client = http_client();
 
     let res = client
-        .get(format!("{base_url}/api/v5/error_codes/BAD_REQUEST"))
+        .get(format!("{base_url}/api/v1/error_codes/BAD_REQUEST"))
         .bearer_auth(&token)
         .send()
         .await
@@ -276,7 +276,7 @@ async fn tr_043_description_code() {
     let client = http_client();
 
     let ok_res = client
-        .get(format!("{base_url}/api/v5/error_codes/BAD_REQUEST"))
+        .get(format!("{base_url}/api/v1/error_codes/BAD_REQUEST"))
         .bearer_auth(&token)
         .send()
         .await
@@ -286,7 +286,7 @@ async fn tr_043_description_code() {
     assert!(ok_body["desc"].as_str().is_some_and(|d| !d.is_empty()));
 
     let miss_res = client
-        .get(format!("{base_url}/api/v5/error_codes/_____NOT_EXIST_NAME"))
+        .get(format!("{base_url}/api/v1/error_codes/_____NOT_EXIST_NAME"))
         .bearer_auth(&token)
         .send()
         .await

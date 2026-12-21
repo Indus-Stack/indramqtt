@@ -17,6 +17,6 @@ The connector is not available in this release, because no test has proved it ag
 
 ```mermaid
 flowchart LR
-    API["POST /api/v5/connectors"] --> Refusal["400 ALREADY_EXISTS"]
+    API["POST /api/v1/connectors"] --> Refusal["400 ALREADY_EXISTS"]
     Refusal --> Text["connector type rocketmq is not available in this broker"]
 ```

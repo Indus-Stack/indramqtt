@@ -59,7 +59,7 @@ async fn tr_036_create_rule_with_null_id() {
     let client = http_client();
 
     let null_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "id": null,
@@ -67,13 +67,13 @@ async fn tr_036_create_rule_with_null_id() {
         }))
         .send()
         .await
-        .expect("send POST /api/v5/rules with null id");
+        .expect("send POST /api/v1/rules with null id");
     assert_eq!(null_res.status(), StatusCode::BAD_REQUEST);
     let null_body: Value = null_res.json().await.expect("parse null id error");
     assert_eq!(null_body["code"], json!("BAD_REQUEST"));
 
     let str_null_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "null",
@@ -81,20 +81,20 @@ async fn tr_036_create_rule_with_null_id() {
         }))
         .send()
         .await
-        .expect("send POST /api/v5/rules with string null id");
+        .expect("send POST /api/v1/rules with string null id");
     assert_eq!(str_null_res.status(), StatusCode::CREATED);
     let str_null_body: Value = str_null_res.json().await.expect("parse string null id");
     assert_eq!(str_null_body["id"], json!("null"));
 
     let omitted_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "sql": "SELECT * FROM \"sensors/+\"",
         }))
         .send()
         .await
-        .expect("send POST /api/v5/rules with omitted id");
+        .expect("send POST /api/v1/rules with omitted id");
     assert_eq!(omitted_res.status(), StatusCode::CREATED);
     let omitted_body: Value = omitted_res.json().await.expect("parse omitted id");
     let generated_id = omitted_body["id"]
@@ -112,13 +112,13 @@ async fn tr_036_rule_test_with_non_json_body() {
     let client = http_client();
 
     let res = client
-        .post(format!("{base_url}/api/v5/rule_test"))
+        .post(format!("{base_url}/api/v1/rule_test"))
         .bearer_auth(&token)
         .header("content-type", "text/plain")
         .body("not valid json")
         .send()
         .await
-        .expect("send POST /api/v5/rule_test with non-JSON body");
+        .expect("send POST /api/v1/rule_test with non-JSON body");
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     let body: Value = res.json().await.expect("parse error response");
     assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -132,7 +132,7 @@ async fn tr_036_list_rules_filtered_by_enable() {
     let client = http_client();
 
     let enabled_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "rule-enabled",
@@ -145,7 +145,7 @@ async fn tr_036_list_rules_filtered_by_enable() {
     assert_eq!(enabled_res.status(), StatusCode::CREATED);
 
     let disabled_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "rule-disabled",
@@ -158,7 +158,7 @@ async fn tr_036_list_rules_filtered_by_enable() {
     assert_eq!(disabled_res.status(), StatusCode::CREATED);
 
     let list_disabled = client
-        .get(format!("{base_url}/api/v5/rules?enable=false"))
+        .get(format!("{base_url}/api/v1/rules?enable=false"))
         .bearer_auth(&token)
         .send()
         .await
@@ -174,7 +174,7 @@ async fn tr_036_list_rules_filtered_by_enable() {
     assert_eq!(disabled_rows[0]["enable"], json!(false));
 
     let list_enabled = client
-        .get(format!("{base_url}/api/v5/rules?enable=true"))
+        .get(format!("{base_url}/api/v1/rules?enable=true"))
         .bearer_auth(&token)
         .send()
         .await

@@ -86,7 +86,7 @@ async fn wait_for_action_metric(
 ) -> serde_json::Value {
     for _ in 0..100 {
         let res = client
-            .get(format!("{base_url}/api/v5/actions/{action_id}/metrics"))
+            .get(format!("{base_url}/api/v1/actions/{action_id}/metrics"))
             .bearer_auth(token)
             .send()
             .await
@@ -124,7 +124,7 @@ async fn tr_081_iotdb_async_device_id_missing() {
     let client = http_client();
 
     let conn_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "iotdb",
@@ -142,7 +142,7 @@ async fn tr_081_iotdb_async_device_id_missing() {
     assert_eq!(conn_res.status(), StatusCode::CREATED);
 
     let act_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "iotdb",
@@ -156,7 +156,7 @@ async fn tr_081_iotdb_async_device_id_missing() {
     assert_eq!(act_res.status(), StatusCode::CREATED);
 
     let rule_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "tr081-iotdb-missing-rule",
@@ -170,7 +170,7 @@ async fn tr_081_iotdb_async_device_id_missing() {
     assert_eq!(rule_res.status(), StatusCode::CREATED);
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr081/missing",
@@ -204,7 +204,7 @@ async fn tr_081_iotdb_device_id_override() {
     let client = http_client();
 
     let conn_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "iotdb",
@@ -222,7 +222,7 @@ async fn tr_081_iotdb_device_id_override() {
     assert_eq!(conn_res.status(), StatusCode::CREATED);
 
     let act_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "iotdb",
@@ -236,7 +236,7 @@ async fn tr_081_iotdb_device_id_override() {
     assert_eq!(act_res.status(), StatusCode::CREATED);
 
     let rule_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "tr081-iotdb-dev-rule",
@@ -256,7 +256,7 @@ async fn tr_081_iotdb_device_id_override() {
     .to_string();
 
     let pub1 = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr081/device",
@@ -283,7 +283,7 @@ async fn tr_081_iotdb_device_id_override() {
 
     // Update the action with a fixed device path so it overrides payload.device_id.
     let update_res = client
-        .put(format!("{base_url}/api/v5/actions/tr081-iotdb-dev-act"))
+        .put(format!("{base_url}/api/v1/actions/tr081-iotdb-dev-act"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "iotdb",
@@ -299,7 +299,7 @@ async fn tr_081_iotdb_device_id_override() {
     assert_eq!(update_res.status(), StatusCode::OK);
 
     let pub2 = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr081/device",

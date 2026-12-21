@@ -255,7 +255,8 @@ pub async fn ws_mqtt_handler(
         return axum::http::StatusCode::FORBIDDEN.into_response();
     }
     let ws_max_bytes = ws_max_message_bytes(&state);
-    ws.max_message_size(ws_max_bytes)
+    ws.protocols(["mqtt", "mqttv3.1"])
+        .max_message_size(ws_max_bytes)
         .max_frame_size(ws_max_bytes)
         .on_upgrade(|socket| handle_socket(state, socket))
 }

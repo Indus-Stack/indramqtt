@@ -8,7 +8,7 @@ async fn publish_to_durable_subscriber_queues_offline() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/w1-11-a/subscribe",
+            "/api/v1/clients/w1-11-a/subscribe",
             json!({"topic": "w1-11/delivery", "qos": 1}),
             &token,
         )
@@ -17,7 +17,7 @@ async fn publish_to_durable_subscriber_queues_offline() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/publish",
+            "/api/v1/publish",
             json!({"topic": "w1-11/delivery", "payload": "hello-w1-11", "qos": 1}),
             &token,
         )
@@ -26,7 +26,7 @@ async fn publish_to_durable_subscriber_queues_offline() {
     assert!(body["id"].is_string(), "publish accepts with id: {body:?}");
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-11-a/mqueue_messages", &token)
+        .get_auth("/api/v1/clients/w1-11-a/mqueue_messages", &token)
         .await;
     assert_eq!(status, 200);
     let data = body["data"].as_array().expect("mqueue data is a list");
@@ -43,7 +43,7 @@ async fn publish_without_subscribers_still_accepts() {
     let token = server.login_as_admin().await;
     let (status, body) = server
         .post_auth(
-            "/api/v5/publish",
+            "/api/v1/publish",
             json!({"topic": "w1-11/nobody-here", "payload": "hello", "qos": 0}),
             &token,
         )
@@ -70,7 +70,7 @@ async fn publish_malformed_body_is_bad_request() {
         json!({"topic": "w1-11/ok", "payload": "x", "payload_encoding": 42}),
         json!({"topic": "w1-11/ok", "payload": "x", "qos": "1"}),
     ] {
-        let (status, body) = server.post_auth("/api/v5/publish", bad, &token).await;
+        let (status, body) = server.post_auth("/api/v1/publish", bad, &token).await;
         assert_eq!(status, 400);
         assert_eq!(body["code"], json!("BAD_REQUEST"));
         assert!(body["message"].is_string());
@@ -91,7 +91,7 @@ async fn publish_retain_flag_and_base64_honoured() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/w1-11-b/subscribe",
+            "/api/v1/clients/w1-11-b/subscribe",
             json!({"topic": "w1-11/retained", "qos": 0}),
             &token,
         )
@@ -101,7 +101,7 @@ async fn publish_retain_flag_and_base64_honoured() {
     // "hi-w11" as base64 with retain flag set.
     let (status, body) = server
         .post_auth(
-            "/api/v5/publish",
+            "/api/v1/publish",
             json!({
                 "topic": "w1-11/retained",
                 "payload": "aGktdzEx",
@@ -116,7 +116,7 @@ async fn publish_retain_flag_and_base64_honoured() {
     assert!(body["id"].is_string());
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-11-b/mqueue_messages", &token)
+        .get_auth("/api/v1/clients/w1-11-b/mqueue_messages", &token)
         .await;
     assert_eq!(status, 200);
     let data = body["data"].as_array().expect("mqueue data is a list");
@@ -135,7 +135,7 @@ async fn publish_bulk_mixed_good_and_bad_reports_per_entry() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/clients/w1-12-a/subscribe",
+            "/api/v1/clients/w1-12-a/subscribe",
             json!({"topic": "w1-12/bulk/good", "qos": 0}),
             &token,
         )
@@ -144,7 +144,7 @@ async fn publish_bulk_mixed_good_and_bad_reports_per_entry() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/publish/bulk",
+            "/api/v1/publish/bulk",
             json!([
                 {"topic": "w1-12/bulk/good", "payload": "hello-w1-12", "qos": 0},
                 {"topic": "bad/#/topic", "payload": "x", "qos": 0},
@@ -165,7 +165,7 @@ async fn publish_bulk_mixed_good_and_bad_reports_per_entry() {
     assert!(results[1]["reason_code"].is_number());
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-12-a/mqueue_messages", &token)
+        .get_auth("/api/v1/clients/w1-12-a/mqueue_messages", &token)
         .await;
     assert_eq!(status, 200);
     let data = body["data"].as_array().expect("mqueue data is a list");
@@ -186,7 +186,7 @@ async fn publish_bulk_all_good_delivers_every_entry() {
     for topic in ["w1-12/all/1", "w1-12/all/2"] {
         let (status, _) = server
             .post_auth(
-                "/api/v5/clients/w1-12-b/subscribe",
+                "/api/v1/clients/w1-12-b/subscribe",
                 json!({"topic": topic, "qos": 0}),
                 &token,
             )
@@ -196,7 +196,7 @@ async fn publish_bulk_all_good_delivers_every_entry() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/publish/bulk",
+            "/api/v1/publish/bulk",
             json!([
                 {"topic": "w1-12/all/1", "payload": "one", "qos": 0},
                 {"topic": "w1-12/all/2", "payload": "two", "qos": 0},
@@ -219,7 +219,7 @@ async fn publish_bulk_all_good_delivers_every_entry() {
     }
 
     let (status, body) = server
-        .get_auth("/api/v5/clients/w1-12-b/mqueue_messages", &token)
+        .get_auth("/api/v1/clients/w1-12-b/mqueue_messages", &token)
         .await;
     assert_eq!(status, 200);
     let data = body["data"].as_array().expect("mqueue data is a list");
@@ -242,7 +242,7 @@ async fn publish_bulk_malformed_body_is_bad_request() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/publish/bulk",
+            "/api/v1/publish/bulk",
             json!({"topic": "w1-12/ok", "payload": "x"}),
             &token,
         )

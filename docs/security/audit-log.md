@@ -13,7 +13,7 @@ The audit log records management calls and CONNECT outcomes. Each entry names th
 flowchart LR
     Call["management call or CONNECT"] -- "finish" --> Ring["bounded ring, 100000 max"]
     Ring -- "evict oldest" --> Full["full ring"]
-    Ring -- "GET /api/v5/audit" --> Page["paged list"]
+    Ring -- "GET /api/v1/audit" --> Page["paged list"]
     Page -- "filter" --> Out["time and result filters"]
 ```
 
@@ -80,7 +80,7 @@ def call(method, path, body=None):
 
 assert call("POST", "/api/v1/auth/users",
             {"username": "audit-01", "password": "Audit-docs-pw-1"}) == 201
-status = call("GET", "/api/v5/audit?page=1&limit=20")
+status = call("GET", "/api/v1/audit?page=1&limit=20")
 assert status == 200
 print(status)
 PY
@@ -94,7 +94,7 @@ Filter by result and by time.
 
 ```sh no-test
 # Needs a running broker with an operator key. The docs test never starts one.
-curl -sf "http://127.0.0.1:18083/api/v5/audit?operation_result=success&gte_created_at=1700000000000000" -H "Authorization: Bearer $INDRA_API_KEY"
+curl -sf "http://127.0.0.1:18083/api/v1/audit?operation_result=success&gte_created_at=1700000000000000" -H "Authorization: Bearer $INDRA_API_KEY"
 ```
 
 ## Limits

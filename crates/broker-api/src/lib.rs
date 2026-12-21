@@ -38,15 +38,16 @@ pub mod admin_users;
 pub mod api_auth;
 pub mod api_keys;
 pub mod config_runtime;
-pub mod dashboard;
 pub mod errors;
 pub mod licence;
 pub mod mcp;
 pub mod mfa_totp;
 pub mod node_scope;
+pub mod openapi;
 pub mod pagination;
 pub(crate) mod snapshot_reconcile;
 pub mod swagger;
+pub mod v1;
 mod v1_disk_log;
 pub mod v5;
 pub mod ws;
@@ -88,26 +89,26 @@ pub struct ApiState {
             u32,
         )>,
     >,
-    /// Ban directory for `/api/v5/banned` (W1-01): bounded matcher map
+    /// Ban directory for `/api/v1/banned` (W1-01): bounded matcher map
     /// with lazy expiry. Management-plane only; never touched on the
     /// per-message path.
     pub bans: Arc<crate::v5::banned::BanStore>,
-    /// Alarm directory for `/api/v5/alarms` (W1-16): bounded active map
+    /// Alarm directory for `/api/v1/alarms` (W1-16): bounded active map
     /// plus deactivated history. The kernel raises entries on CONNECT
     /// (`crates/broker-node/src/main.rs`, ban refusal path) and reads
     /// them here. Never touched on the per-message path.
     pub alarms: Arc<crate::v5::alarms::AlarmStore>,
-    /// Monitor history for `/api/v5/monitor` (W1-19): bounded ring of
+    /// Monitor history for `/api/v1/monitor` (W1-19): bounded ring of
     /// sampled points. Management-plane only; never touched on the
     /// per-message path.
     pub monitor: Arc<crate::v5::monitor::MonitorHistory>,
-    /// Gauge-plus-high-water-mark store for `/api/v5/stats` and
-    /// `/api/v5/nodes/{node}/stats` (W1-25): the kernel keeps it exact
+    /// Gauge-plus-high-water-mark store for `/api/v1/stats` and
+    /// `/api/v1/nodes/{node}/stats` (W1-25): the kernel keeps it exact
     /// from connection/subscription/retained lifecycle points and the
     /// handlers below read one constant-time snapshot per request.
     /// Management-plane only; never touched on the per-message path.
     pub stats: Arc<StatsStore>,
-    /// Exporter settings for `GET`/`PUT /api/v5/prometheus` (AP-09):
+    /// Exporter settings for `GET`/`PUT /api/v1/prometheus` (AP-09):
     /// one validated struct persisted across a restart via the config
     /// core. The routes read one small snapshot per request; the store
     /// seeds from the shared registry at boot (`from_registry` in both
@@ -117,18 +118,18 @@ pub struct ApiState {
     /// counters as the JSON rows. Management-plane only; publish and
     /// deliver never touch this store.
     pub prometheus: Arc<crate::v5::prometheus::PrometheusStore>,
-    /// Node readiness flag for `GET /api/v5/status` (W1-27): single
+    /// Node readiness flag for `GET /api/v1/status` (W1-27): single
     /// atomic bool shared with the kernel. The handler does one
     /// constant-time load per request and reports the documented up
     /// value while ready. Management-plane only; never touched on the
     /// per-message path.
     pub readiness: Arc<NodeReadiness>,
-    /// Retained-delivery settings for `GET/PUT /api/v5/mqtt/retainer`
+    /// Retained-delivery settings for `GET/PUT /api/v1/mqtt/retainer`
     /// (W1-28): single validated struct behind a short lock plus a
     /// persistence hook. Management-plane only; never touched on the
     /// per-message path.
     pub retainer_config: Arc<crate::v5::retainer::RetainerConfigStore>,
-    /// Retained store for `GET /api/v5/mqtt/retainer/message/{topic}`
+    /// Retained store for `GET /api/v1/mqtt/retainer/message/{topic}`
     /// (W1-28): shared with the kernel so management reads observe the
     /// same MQTT ingress state. Reads take only a short read lock and
     /// clone at most one message, so they never block delivery.
@@ -137,32 +138,32 @@ pub struct ApiState {
     /// Coordinates retained writes + fan-out against concurrent `SUBSCRIBE`
     /// retained-snapshot + route installation (shared with the kernel).
     pub retained_subscribe_gate: Arc<tokio::sync::RwLock<()>>,
-    /// Slow-subscription recorder for `GET/DELETE /api/v5/slow_subscriptions`
+    /// Slow-subscription recorder for `GET/DELETE /api/v1/slow_subscriptions`
     /// (W1-30): bounded ranked table of slow deliveries. Management-plane
     /// only; never touched on the per-message path.
     pub slow_subs: Arc<crate::v5::slow_subscriptions::SlowSubsStore>,
     /// Slow-subscription thresholds for `GET/PUT
-    /// /api/v5/slow_subscriptions/settings` (W1-31): single validated
+    /// /api/v1/slow_subscriptions/settings` (W1-31): single validated
     /// struct behind a short lock. Management-plane only; readers take a
     /// snapshot clone and never touch the per-message path.
     pub slow_subs_settings: Arc<crate::v5::slow_subscriptions::SlowSubsSettingsStore>,
-    /// Packet-tracing flag for `GET/PUT /api/v5/tracing` (W1-32):
+    /// Packet-tracing flag for `GET/PUT /api/v1/tracing` (W1-32):
     /// single atomic bool. Session lifecycle raises it while a session
     /// exists and lowers it when none remains; the kernel publish event
     /// reads it first as its cheap off-state check (F1-04, T-74).
     pub tracing: Arc<crate::v5::tracing::TracingFlagStore>,
-    /// Trace-session registry for `GET/POST/DELETE /api/v5/trace` (W1-33)
-    /// plus `DELETE /api/v5/trace/{name}` (W1-34):
+    /// Trace-session registry for `GET/POST/DELETE /api/v1/trace` (W1-33)
+    /// plus `DELETE /api/v1/trace/{name}` (W1-34):
     /// bounded map of capture sessions. Reads and writes are
     /// management-plane only; the kernel publish event appends through
     /// `TraceStore::capture_publish` (F1-04, T-74).
     pub traces: Arc<crate::v5::trace::TraceStore>,
-    /// Auto-subscribe list for `GET/PUT /api/v5/mqtt/auto_subscribe`
+    /// Auto-subscribe list for `GET/PUT /api/v1/mqtt/auto_subscribe`
     /// (W1-39): bounded validated list plus the connect-time hook. The
     /// routes read one bounded snapshot per request; the kernel hook
     /// clones the same capped list once per bind, never per message.
     pub auto_subscribe: Arc<crate::v5::auto_subscribe::AutoSubscribeStore>,
-    /// Delayed-publish scheduler for the `/api/v5/mqtt/delayed` routes
+    /// Delayed-publish scheduler for the `/api/v1/mqtt/delayed` routes
     /// (AP-04): the same wheel the kernel schedules `$delayed/`
     /// publishes on and fires from. Management reads snapshot the wheel
     /// under one short lock; removals drop the wheel row and the file
@@ -174,11 +175,11 @@ pub struct ApiState {
     /// touched on the per-message path.
     pub licence: Arc<crate::licence::LicenceStore>,
     /// The licence settings and the session history behind
-    /// `/api/v5/license/setting` and `/api/v5/license/session_hwm_history`.
+    /// `/api/v1/license/setting` and `/api/v1/license/session_hwm_history`.
     /// The kernel shares its instance, which it reads from the data
     /// directory and writes the session measurements to.
     pub license: Arc<crate::v5::license::LicenseState>,
-    /// Ordered authenticator chain for `GET/POST /api/v5/authentication`
+    /// Ordered authenticator chain for `GET/POST /api/v1/authentication`
     /// (W2-02): bounded ordered list plus the CONNECT-time consult. The
     /// routes read one bounded snapshot per request; the kernel CONNECT
     /// path loads one lock-free snapshot per connect
@@ -186,8 +187,8 @@ pub struct ApiState {
     /// takes the chain write lock; publish and deliver never touch it.
     pub authn_chain: Arc<broker_auth::AuthnChain>,
     /// Node authentication cache for `GET
-    /// /api/v5/authentication/node_cache/status` and `POST
-    /// /api/v5/authentication/node_cache/reset` (W2-03): bounded
+    /// /api/v1/authentication/node_cache/status` and `POST
+    /// /api/v1/authentication/node_cache/reset` (W2-03): bounded
     /// per-username record of successful credentialed CONNECTs. The
     /// routes read one bounded snapshot per request; the kernel CONNECT
     /// path records one entry per success
@@ -196,7 +197,7 @@ pub struct ApiState {
     /// deliver never touch it.
     pub authn_node_cache: Arc<broker_auth::NodeAuthCache>,
     /// Global authentication settings for `GET/PUT
-    /// /api/v5/authentication/settings` (W2-05): single validated struct
+    /// /api/v1/authentication/settings` (W2-05): single validated struct
     /// with registry persistence plus a lock-free CONNECT snapshot. The
     /// routes read one snapshot per request; the kernel CONNECT path
     /// loads one lock-free snapshot per connect
@@ -205,8 +206,8 @@ pub struct ApiState {
     /// deliver never touch it.
     pub authn_settings: Arc<crate::v5::authn_settings::AuthnSettingsStore>,
     /// Node authorization cache policy for `GET/PUT
-    /// /api/v5/authorization/node_cache` and `POST
-    /// /api/v5/authorization/node_cache/reset` (W2-14): single validated
+    /// /api/v1/authorization/node_cache` and `POST
+    /// /api/v1/authorization/node_cache/reset` (W2-14): single validated
     /// struct with registry persistence. The routes read one snapshot
     /// per request; the kernel boot path seeds the same instance from
     /// the registry (`crates/broker-node/src/main.rs`, boot seeding);
@@ -217,7 +218,7 @@ pub struct ApiState {
     /// never touch this store.
     pub authz_node_cache: Arc<broker_auth::AuthzNodeCache>,
     /// Global authorization settings for `GET/PUT
-    /// /api/v5/authorization/settings` (W2-16): single validated struct
+    /// /api/v1/authorization/settings` (W2-16): single validated struct
     /// with registry persistence. The routes read one snapshot per
     /// request; the kernel boot path seeds the same instance from the
     /// registry (`crates/broker-node/src/main.rs`, boot seeding); the
@@ -227,7 +228,7 @@ pub struct ApiState {
     /// through lock-free bool reads with no snapshot clone.
     pub authz_settings: Arc<broker_auth::AuthzSettingsStore>,
     /// Ordered authorization source registry for `GET/POST
-    /// /api/v5/authorization/sources` (W2-17): bounded ordered list with
+    /// /api/v1/authorization/sources` (W2-17): bounded ordered list with
     /// registry persistence plus a lock-free read snapshot. The routes
     /// read one bounded snapshot per request; the kernel boot path seeds
     /// the same instance from the registry
@@ -239,8 +240,8 @@ pub struct ApiState {
     /// handling). Publish and deliver never touch this registry's write
     /// lock.
     pub authz_sources: Arc<broker_auth::AuthzSourceRegistry>,
-    /// Management API key directory for `GET/POST /api/v5/api_key` and
-    /// `GET/PUT/DELETE /api/v5/api_key/{name}` (W2-25, W2-26): bounded name-keyed map
+    /// Management API key directory for `GET/POST /api/v1/api_key` and
+    /// `GET/PUT/DELETE /api/v1/api_key/{name}` (W2-25, W2-26): bounded name-keyed map
     /// with registry persistence. The routes read one bounded snapshot
     /// per request; the kernel boot path seeds the same instance from
     /// the registry (`crates/broker-node/src/main.rs`, boot seeding and
@@ -249,7 +250,7 @@ pub struct ApiState {
     /// this store. Bearer/Basic enforcement itself is owned elsewhere;
     /// this store only manages the key records.
     pub api_keys: Arc<crate::v5::api_keys::ApiKeyStore>,
-    /// Management audit ring for `GET /api/v5/audit` (W2-28): bounded
+    /// Management audit ring for `GET /api/v1/audit` (W2-28): bounded
     /// oldest-evicted log of authenticated management requests plus
     /// CONNECT outcomes. The kernel records CONNECT success and refusal
     /// (`crates/broker-node/src/main.rs`, bind path) and the management
@@ -257,8 +258,8 @@ pub struct ApiState {
     /// (`crate::api_auth::require_api_auth`). Publish and deliver never
     /// touch this store.
     pub audit: Arc<crate::v5::audit::AuditLog>,
-    /// Configured single-sign-on backend registry for `GET /api/v5/sso`
-    /// (W2-32) and the per-backend `GET/PUT/DELETE /api/v5/sso/{backend}`
+    /// Configured single-sign-on backend registry for `GET /api/v1/sso`
+    /// (W2-32) and the per-backend `GET/PUT/DELETE /api/v1/sso/{backend}`
     /// detail routes (W2-39): bounded name-keyed map with registry
     /// persistence. The routes read one bounded snapshot per request; the
     /// kernel boot path seeds the same instance from the registry
@@ -266,12 +267,12 @@ pub struct ApiState {
     /// `serve_api` share below). Management-plane only; publish and
     /// deliver never touch this store.
     pub sso_backends: Arc<crate::v5::sso::SsoStore>,
-    /// Source instance directory for `GET /api/v5/sources` (W3-26,
-    /// C07-12), `POST /api/v5/sources` (W3-26, C07-13),
-    /// `DELETE /api/v5/sources/{id}` (W3-26, C07-14),
-    /// `GET /api/v5/sources/{id}` (W3-27, C07-15),
-    /// `PUT /api/v5/sources/{id}` (W3-27, C07-16) and
-    /// `GET /api/v5/sources_summary` (W3-31, C07-22): bounded id-keyed
+    /// Source instance directory for `GET /api/v1/sources` (W3-26,
+    /// C07-12), `POST /api/v1/sources` (W3-26, C07-13),
+    /// `DELETE /api/v1/sources/{id}` (W3-26, C07-14),
+    /// `GET /api/v1/sources/{id}` (W3-27, C07-15),
+    /// `PUT /api/v1/sources/{id}` (W3-27, C07-16) and
+    /// `GET /api/v1/sources_summary` (W3-31, C07-22): bounded id-keyed
     /// map validated against the source-kind set, persisted across a
     /// restart via the config core. The routes read one bounded snapshot
     /// per request; the kernel boot path shares the same instance
@@ -281,10 +282,10 @@ pub struct ApiState {
     /// stored. Management-plane only; publish and deliver never touch
     /// this store.
     pub sources: Arc<crate::v5::sources::SourceStore>,
-    /// Action instance directory for `GET /api/v5/actions`,
-    /// `POST /api/v5/actions`, `DELETE /api/v5/actions/{id}` (W3-02,
-    /// C06-02..C06-04), `GET`/`PUT /api/v5/actions/{id}` (W3-03,
-    /// C06-05/C06-06) and `PUT /api/v5/actions/{id}/enable/{enable}`
+    /// Action instance directory for `GET /api/v1/actions`,
+    /// `POST /api/v1/actions`, `DELETE /api/v1/actions/{id}` (W3-02,
+    /// C06-02..C06-04), `GET`/`PUT /api/v1/actions/{id}` (W3-03,
+    /// C06-05/C06-06) and `PUT /api/v1/actions/{id}/enable/{enable}`
     /// (W3-04, C06-07): bounded id-keyed map validated against the
     /// action-kind registry from the action-types catalogue, with
     /// persistence across a restart via the config core and delete
@@ -301,9 +302,9 @@ pub struct ApiState {
     /// config reload/restore replay. It makes one staged generation
     /// (build, persist, swap, drain) atomic with respect to the others.
     pub action_sink_lock: Arc<tokio::sync::Mutex<()>>,
-    /// Connector instance directory for `GET /api/v5/connectors`,
-    /// `POST /api/v5/connectors`, `DELETE /api/v5/connectors/{id}`,
-    /// `GET`/`PUT /api/v5/connectors/{id}`, the enable flip and the
+    /// Connector instance directory for `GET /api/v1/connectors`,
+    /// `POST /api/v1/connectors`, `DELETE /api/v1/connectors/{id}`,
+    /// `GET`/`PUT /api/v1/connectors/{id}`, the enable flip and the
     /// start/stop operations: bounded id-keyed list persisted across a
     /// restart via the config core, with delete refused while a rule or
     /// action references the connector. Each state holds its own list, so
@@ -314,7 +315,7 @@ pub struct ApiState {
     /// Management-plane only; rule evaluation reads the connector manager
     /// directly, and publish and deliver never touch this store.
     pub connectors: Arc<crate::v5::rules::ConnectorStore>,
-    /// Rule-engine settings for `GET`/`PUT /api/v5/rule_engine` (W3-10,
+    /// Rule-engine settings for `GET`/`PUT /api/v1/rule_engine` (W3-10,
     /// C06-14/C06-15): one validated struct persisted across a restart via
     /// the config core, with a subscriber callback hot-applying every
     /// validated write to the engine's fire-path snapshot. The routes read
@@ -329,7 +330,7 @@ pub struct ApiState {
     pub operator_api_keys: Arc<crate::api_keys::ApiKeyStore>,
     /// Configured network listeners captured at kernel boot (M1-06):
     /// the same `listeners.*` section the kernel binds from, shared here
-    /// so `GET /api/v5/listeners` reports the running configuration.
+    /// so `GET /api/v1/listeners` reports the running configuration.
     /// One `Arc` clone at boot; handlers clone at most five small rows per
     /// request. Management-plane only, never on the delivery path.
     /// Superseded by [`listener_store`](Self::listener_store) for the v5
@@ -351,11 +352,11 @@ pub struct ApiState {
     /// the per-message path.
     pub startup_config: Arc<std::sync::RwLock<Option<Arc<broker_config::layers::LayeredConfig>>>>,
     /// Ordered message-transformation chain for `GET`/`POST`/`PUT
-    /// /api/v5/message_transformations` (W3-32, C08-01..C08-03) plus
+    /// /api/v1/message_transformations` (W3-32, C08-01..C08-03) plus
     /// the stateless dry-run probe
-    /// `POST /api/v5/message_transformations/dryrun` (W3-33, C08-04)
+    /// `POST /api/v1/message_transformations/dryrun` (W3-33, C08-04)
     /// and the order replace
-    /// `POST /api/v5/message_transformations/reorder` (W3-34, C08-05):
+    /// `POST /api/v1/message_transformations/reorder` (W3-34, C08-05):
     /// bounded ordered chain validated per entry, persisted across a
     /// restart via the config core, executed in order on matching
     /// ingress through the engine's lock-free snapshot. The routes read
@@ -363,15 +364,15 @@ pub struct ApiState {
     /// `Arc` per ingress and never takes this store's lock. The probe
     /// uses only the supplied chain and writes nothing.
     pub transformations: Arc<crate::v5::transformations::TransformChainStore>,
-    /// Schema registry for `GET`/`POST /api/v5/schema_registry` (W3-37,
-    /// C08-11/C08-12) and `DELETE /api/v5/schema_registry/:name` (W3-37,
+    /// Schema registry for `GET`/`POST /api/v1/schema_registry` (W3-37,
+    /// C08-11/C08-12) and `DELETE /api/v1/schema_registry/:name` (W3-37,
     /// C08-13): bounded map with checked writes, kept across restarts
     /// through the config core. Routes read one bounded snapshot per
     /// request. No publish path reads this store. Publish and deliver take
     /// no lock here.
     pub schema_registry: Arc<crate::v5::schema_registry::SchemaRegistryStore>,
     /// Managed tenant namespaces for the 16 `GET/POST/PUT/DELETE
-    /// /api/v5/mt/...` operations (TM-02): bounded name-keyed map with
+    /// /api/v1/mt/...` operations (TM-02): bounded name-keyed map with
     /// creation times plus stored configs. Reads join live broker state
     /// (sessions per tenant, credential tables per tenant); writes touch
     /// only this registry plus the tenant rows. The instance is created
@@ -963,25 +964,15 @@ fn build_router_routes() -> Router<ApiState> {
     let protected: Router<ApiState> = Router::new()
         .route("/schemas", get(v5::schemas::list_schemas))
         .route("/schemas/:name", get(v5::schemas::get_schema))
-        .nest("/api/v5", v5::protected_router())
-        .route("/api/v1/nodes", get(get_nodes))
-        .route("/api/v1/clients", get(get_clients))
-        .route("/api/v1/clients/:id", get(get_client))
-        .route("/api/v1/metrics", get(get_metrics))
-        .route(
-            "/api/v1/connectors",
-            get(get_connectors).post(create_connector),
-        )
+        .nest("/api/v1", v1::protected_router())
         .route("/api/v1/auth/users", get(list_users).post(create_user))
         .route("/api/v1/auth/users/:username", delete(delete_user))
         .route("/api/v1/auth/verify_stats", get(get_verify_stats))
         .route("/api/v1/auth/acls", get(list_acls).post(create_acl))
         .route("/api/v1/auth/acls/:id", delete(delete_acl))
-        .route("/api/v1/rules", get(list_rules).post(create_rule))
         .route("/api/v1/rules/test", post(test_rule))
         .route("/api/v1/rules/functions", get(list_functions))
         .route("/api/v1/rules/sources", get(list_rule_sources))
-        .route("/api/v1/rules/:id", get(get_rule).delete(delete_rule))
         .route(
             "/api/v1/config/validate",
             post(config_runtime::validate_config),
@@ -1006,15 +997,8 @@ fn build_router_routes() -> Router<ApiState> {
         .route("/api/v1/licence/status", get(licence::get_status))
         .layer(axum::middleware::from_fn(api_auth::require_api_auth));
     let public: Router<ApiState> = Router::new()
-        .route("/", get(redirect_to_dashboard))
-        .route("/dashboard", get(get_dashboard))
-        .route("/ui", get(get_modern_ui))
         .route("/swagger", get(get_swagger_ui))
         .route("/api-docs/openapi.json", get(get_openapi_spec))
-        .route("/assets/*path", get(get_dashboard_asset))
-        .route("/static/*path", get(get_dashboard_static_asset))
-        .route("/favicon.ico", get(get_dashboard_favicon))
-        .route("/version", get(get_dashboard_version))
         .route("/ws/mqtt", get(ws::ws_mqtt_handler))
         .route("/healthz", get(|| async { "OK" }))
         // MCP endpoint (MC-01, MC-02): outside the auth middleware
@@ -1034,9 +1018,9 @@ fn build_router_routes() -> Router<ApiState> {
                 crate::mcp::MCP_MAX_BODY_BYTES,
             )),
         )
-        // Public alias of `GET /api/v5/status` for load balancers. It needs no token.
+        // Public alias of `GET /api/v1/status` for load balancers. It needs no token.
         .route("/status", get(v5::status::get_status))
-        .nest("/api/v5", v5::public_router())
+        .nest("/api/v1", v1::public_router())
         .merge(protected);
     public
 }
@@ -1054,28 +1038,6 @@ pub async fn serve(listener: tokio::net::TcpListener, state: ApiState) -> std::i
     axum::serve(listener, router(state)).await
 }
 
-async fn redirect_to_dashboard() -> Response {
-    (
-        StatusCode::SEE_OTHER,
-        [("location", "/dashboard")],
-        "redirecting to /dashboard",
-    )
-        .into_response()
-}
-
-async fn get_dashboard() -> Response {
-    for candidate in &["dashboard/dist/index.html", "../dashboard/dist/index.html"] {
-        if let Ok(content) = tokio::fs::read_to_string(candidate).await {
-            return ([("content-type", "text/html; charset=utf-8")], content).into_response();
-        }
-    }
-    (
-        [("content-type", "text/html; charset=utf-8")],
-        dashboard::DASHBOARD_HTML,
-    )
-        .into_response()
-}
-
 async fn get_swagger_ui() -> Response {
     (
         [("content-type", "text/html; charset=utf-8")],
@@ -1090,112 +1052,6 @@ async fn get_openapi_spec() -> Response {
         swagger::openapi_spec_json(),
     )
         .into_response()
-}
-
-async fn get_modern_ui() -> Response {
-    for candidate in &["dashboard/dist/index.html", "../dashboard/dist/index.html"] {
-        if let Ok(content) = tokio::fs::read_to_string(candidate).await {
-            return ([("content-type", "text/html; charset=utf-8")], content).into_response();
-        }
-    }
-    (
-        [("content-type", "text/html; charset=utf-8")],
-        dashboard::DASHBOARD_HTML,
-    )
-        .into_response()
-}
-
-async fn get_dashboard_asset(axum::extract::Path(path): axum::extract::Path<String>) -> Response {
-    let clean = path.trim_start_matches('/').replace("..", "");
-    for base in &["dashboard/dist/assets", "../dashboard/dist/assets"] {
-        let p = std::path::PathBuf::from(base).join(&clean);
-        if let Ok(bytes) = tokio::fs::read(&p).await {
-            let mime = if clean.ends_with(".js") {
-                "application/javascript"
-            } else if clean.ends_with(".css") {
-                "text/css"
-            } else if clean.ends_with(".svg") {
-                "image/svg+xml"
-            } else if clean.ends_with(".png") {
-                "image/png"
-            } else if clean.ends_with(".ico") {
-                "image/x-icon"
-            } else {
-                "application/octet-stream"
-            };
-            return (
-                [
-                    ("content-type", mime),
-                    ("cache-control", "public, max-age=31536000, immutable"),
-                ],
-                bytes,
-            )
-                .into_response();
-        }
-    }
-    (StatusCode::NOT_FOUND, "Asset not found").into_response()
-}
-
-async fn get_dashboard_static_asset(
-    axum::extract::Path(path): axum::extract::Path<String>,
-) -> Response {
-    let clean = path.trim_start_matches('/').replace("..", "");
-    for base in &["dashboard/dist/static", "../dashboard/dist/static"] {
-        let p = std::path::PathBuf::from(base).join(&clean);
-        if let Ok(bytes) = tokio::fs::read(&p).await {
-            let mime = if clean.ends_with(".js") {
-                "application/javascript"
-            } else if clean.ends_with(".css") {
-                "text/css"
-            } else if clean.ends_with(".svg") {
-                "image/svg+xml"
-            } else if clean.ends_with(".png") {
-                "image/png"
-            } else if clean.ends_with(".ico") {
-                "image/x-icon"
-            } else if clean.ends_with(".woff2") {
-                "font/woff2"
-            } else if clean.ends_with(".woff") {
-                "font/woff"
-            } else if clean.ends_with(".ttf") {
-                "font/ttf"
-            } else if clean.ends_with(".json") {
-                "application/json"
-            } else {
-                "application/octet-stream"
-            };
-            return (
-                [
-                    ("content-type", mime),
-                    ("cache-control", "public, max-age=31536000, immutable"),
-                ],
-                bytes,
-            )
-                .into_response();
-        }
-    }
-    (StatusCode::NOT_FOUND, "Static asset not found").into_response()
-}
-
-async fn get_dashboard_favicon() -> Response {
-    for candidate in &[
-        "dashboard/dist/favicon.ico",
-        "../dashboard/dist/favicon.ico",
-    ] {
-        if let Ok(bytes) = tokio::fs::read(candidate).await {
-            return ([("content-type", "image/x-icon")], bytes).into_response();
-        }
-    }
-    StatusCode::NOT_FOUND.into_response()
-}
-
-async fn get_dashboard_version() -> Response {
-    for candidate in &["dashboard/dist/version", "../dashboard/dist/version"] {
-        if let Ok(content) = tokio::fs::read_to_string(candidate).await {
-            return ([("content-type", "text/plain; charset=utf-8")], content).into_response();
-        }
-    }
-    StatusCode::NOT_FOUND.into_response()
 }
 
 /// Creation payload: identifiers are assigned server-side (`rule-<n>`).
@@ -1280,7 +1136,7 @@ fn rule_persist_error(error: RuleEngineError) -> Response {
         .into_response()
 }
 
-async fn create_rule(
+pub(crate) async fn create_rule(
     State(state): State<ApiState>,
     Json(req): Json<CreateRuleRequest>,
 ) -> Response {
@@ -1342,18 +1198,18 @@ async fn create_rule(
     (StatusCode::CREATED, Json(rule)).into_response()
 }
 
-async fn list_rules(State(state): State<ApiState>) -> Json<Vec<Rule>> {
+pub(crate) async fn list_rules(State(state): State<ApiState>) -> Json<Vec<Rule>> {
     Json(state.engine.list_rules())
 }
 
-async fn get_rule(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
+pub(crate) async fn get_rule(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
     match state.engine.get_rule(&id) {
         Some(rule) => Json(rule).into_response(),
         None => not_found(&id),
     }
 }
 
-async fn delete_rule(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
+pub(crate) async fn delete_rule(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
     match state.engine.remove_rule(&id) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => not_found(&id),
@@ -1651,42 +1507,8 @@ async fn delete_acl(
     }
 }
 
-fn node_id() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "local".to_string())
-}
-
-/// Node status, version, live counts, and live rule engine tuning.
-async fn get_nodes(State(state): State<ApiState>) -> Json<serde_json::Value> {
-    // Live tuning values. Reason: the docs prove the file setting
-    // applies by reading the running engine, not the stored file.
-    Json(serde_json::json!({
-        "node_id": node_id(),
-        "status": "running",
-        "version": env!("CARGO_PKG_VERSION"),
-        "connections": state.metrics.connections_active(),
-        "rules": state.engine.list_rules().len(),
-        "window_channel_depth": state.engine.window_channel_depth(),
-        "backpressure_policy": format!("{:?}", state.engine.backpressure_policy()),
-    }))
-}
-
-/// Sorted ids of currently connected clients.
-async fn get_clients(State(state): State<ApiState>) -> Json<Vec<String>> {
-    Json(state.sessions.active_client_ids())
-}
-
-/// Full detail row for one client session.
-async fn get_client(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
-    match state.sessions.client_info(&id) {
-        Some(info) => Json(info).into_response(),
-        None => not_found(&id),
-    }
-}
-
 /// Registered connectors with kinds and tier tags for the dashboard.
-async fn get_connectors(State(state): State<ApiState>) -> Json<Vec<serde_json::Value>> {
+pub(crate) async fn get_connectors(State(state): State<ApiState>) -> Json<Vec<serde_json::Value>> {
     Json(
         state
             .engine
@@ -1716,7 +1538,7 @@ pub struct CreateConnectorRequest {
     pub config: serde_json::Value,
 }
 
-async fn create_connector(
+pub(crate) async fn create_connector(
     State(state): State<ApiState>,
     Json(mut req): Json<CreateConnectorRequest>,
 ) -> Response {
@@ -2688,15 +2510,6 @@ pub async fn build_connector_with_ssrf(
                 "unknown connector kind {other:?} (expected kafka, rabbitmq, postgres, redis, mysql, clickhouse, influxdb, s3, elasticsearch, timescaledb, webhook, mqtt_bridge, disk_log, sparkplug_b, kinesis, gcp_pubsub, azure_eventhubs, pulsar, mongodb, mssql, cassandra, couchbase, tdengine, iotdb, timestream, dynamodb, snowflake, databricks, doris, bigquery, redshift, oracle, cockroachdb, alloydb, opentsdb, greptimedb, datalayers, or logger)"
             )),
         }
-}
-
-/// Prometheus text exposition of node counters and gauges.
-async fn get_metrics(State(state): State<ApiState>) -> Response {
-    (
-        [("content-type", "text/plain; version=0.0.4")],
-        state.metrics.render_prometheus_metrics(),
-    )
-        .into_response()
 }
 
 #[cfg(test)]

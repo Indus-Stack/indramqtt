@@ -451,7 +451,7 @@ async fn http_request_text(
 #[cfg(test)]
 async fn http_admin_token(port: u16) -> String {
     let login = serde_json::json!({"username": "admin", "password": "public"}).to_string();
-    let (status, body) = http_request_text(port, "POST", "/api/v5/login", Some(&login), None).await;
+    let (status, body) = http_request_text(port, "POST", "/api/v1/login", Some(&login), None).await;
     assert_eq!(status, 200);
     let token: String = serde_json::from_str::<serde_json::Value>(&body).expect("login is JSON")
         ["token"]
@@ -463,7 +463,7 @@ async fn http_admin_token(port: u16) -> String {
     let (status, _) = http_request_text(
         port,
         "PUT",
-        "/api/v5/users/admin/change_pwd",
+        "/api/v1/users/admin/change_pwd",
         Some(&change),
         Some(&token),
     )
@@ -471,7 +471,7 @@ async fn http_admin_token(port: u16) -> String {
     assert_eq!(status, 204);
     let login =
         serde_json::json!({"username": "admin", "password": "Adm1n-test-pass!"}).to_string();
-    let (status, body) = http_request_text(port, "POST", "/api/v5/login", Some(&login), None).await;
+    let (status, body) = http_request_text(port, "POST", "/api/v1/login", Some(&login), None).await;
     assert_eq!(status, 200);
     serde_json::from_str::<serde_json::Value>(&body).expect("login is JSON")["token"]
         .as_str()
@@ -488,23 +488,17 @@ async fn api_serves_embedded_dashboard() {
     let api_port = api_listener.local_addr().expect("api addr").port();
     let api_task = tokio::spawn(serve_api(api_listener, shared));
 
-    // Root redirects to the console.
+    // Embedded dashboard routes are removed and return 404.
     let (status, _) = http_get_text(api_port, "/").await;
-    assert_eq!(status, 303);
+    assert_eq!(status, 404);
+    let (status, _) = http_get_text(api_port, "/dashboard").await;
+    assert_eq!(status, 404);
 
-    // The console shell loads with its key regions.
-    let (status, html) = http_get_text(api_port, "/dashboard").await;
+    // Preserved public endpoints stay 200.
+    let (status, _) = http_get_text(api_port, "/status").await;
     assert_eq!(status, 200);
-    for marker in [
-        "<title>IndraMQTT Console</title>",
-        "Community Edition (MIT)",
-        "id=\"metrics\"",
-        "id=\"sql-studio\"",
-        "id=\"console\"",
-        "/ws/mqtt",
-    ] {
-        assert!(html.contains(marker), "dashboard missing {marker}");
-    }
+    let (status, _) = http_get_text(api_port, "/healthz").await;
+    assert_eq!(status, 200);
 
     api_task.abort();
 }
@@ -545,7 +539,7 @@ config = '{"connector":"pending-cassandra"}'
 
     let token = http_admin_token(api_port).await;
     let (status, body) =
-        http_request_text(api_port, "GET", "/api/v5/alarms", None, Some(&token)).await;
+        http_request_text(api_port, "GET", "/api/v1/alarms", None, Some(&token)).await;
     assert_eq!(status, 200);
     let alarms: serde_json::Value = serde_json::from_str(&body).expect("alarms is JSON");
     let names: Vec<&str> = alarms["data"]
@@ -607,20 +601,30 @@ async fn api_metrics_reflect_edge_traffic() {
     assert_eq!(delivered.header.opcode, OpCode::PublishOut);
 
     let token = http_admin_token(api_port).await;
-    let (status, body) =
-        http_request_text(api_port, "GET", "/api/v1/metrics", None, Some(&token)).await;
+    let (status, body) = http_request_text(
+        api_port,
+        "GET",
+        "/api/v1/prometheus/node",
+        None,
+        Some(&token),
+    )
+    .await;
     assert_eq!(status, 200);
     assert!(body.contains("indramqtt_messages_received_total 1\n"));
     assert!(body.contains("indramqtt_messages_forwarded_total 1\n"));
     assert!(body.contains("indramqtt_connections_active 1\n"));
 
     let (status, body) =
-        http_request_text(api_port, "GET", "/api/v1/clients", None, Some(&token)).await;
+        http_request_text(api_port, "GET", "/api/v1/clients_v2", None, Some(&token)).await;
     assert_eq!(status, 200);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&body).expect("clients is JSON"),
-        serde_json::json!(["metrics-probe"])
-    );
+    let parsed: serde_json::Value = serde_json::from_str(&body).expect("clients is JSON");
+    let client_ids: Vec<&str> = parsed["data"]
+        .as_array()
+        .expect("clients data array")
+        .iter()
+        .filter_map(|row| row.get("clientid").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(client_ids, vec!["metrics-probe"]);
 
     edge_task.abort();
     api_task.abort();
@@ -680,7 +684,7 @@ async fn monitor_sampler_records_live_traffic_through_broker() {
 
     let token = http_admin_token(api_port).await;
     let (status, body) =
-        http_request_text(api_port, "GET", "/api/v5/monitor", None, Some(&token)).await;
+        http_request_text(api_port, "GET", "/api/v1/monitor", None, Some(&token)).await;
     assert_eq!(status, 200);
     let rows: serde_json::Value = serde_json::from_str(&body).expect("monitor is JSON");
     let rows = rows.as_array().expect("monitor history is an array");
@@ -739,7 +743,7 @@ async fn monitor_sample_secs_from_file_reaches_sampler_and_api() {
     let api_task = tokio::spawn(serve_api(api_listener, shared.clone()));
     let token = http_admin_token(api_port).await;
     let (status, body) =
-        http_request_text(api_port, "GET", "/api/v5/monitor", None, Some(&token)).await;
+        http_request_text(api_port, "GET", "/api/v1/monitor", None, Some(&token)).await;
     assert_eq!(status, 200);
     let rows: serde_json::Value = serde_json::from_str(&body).expect("monitor is JSON");
     let rows = rows.as_array().expect("monitor history is an array");

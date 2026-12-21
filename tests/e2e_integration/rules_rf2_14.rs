@@ -54,7 +54,7 @@ async fn eval_rule_once(
     let (st, body) = mv00_api(
         kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": rid,
             "name": rid,
@@ -89,7 +89,7 @@ async fn eval_rule_once(
     let (del_st, _) = mv00_api(
         kernel,
         reqwest::Method::DELETE,
-        &format!("/api/v5/rules/{rid}"),
+        &format!("/api/v1/rules/{rid}"),
         serde_json::Value::Null,
     )
     .await;
@@ -212,7 +212,7 @@ fn rf2_14_rule_inventory_coverage_check() {
     );
 }
 
-/// End-to-end `getenv` tests through real MQTT sockets and `/api/v5/rules`.
+/// End-to-end `getenv` tests through real MQTT sockets and `/api/v1/rules`.
 #[tokio::test]
 async fn rf2_14_getenv_through_broker() {
     let kernel = spawn_kernel_with_env(
@@ -273,7 +273,7 @@ async fn rf2_14_getenv_through_broker() {
 }
 
 /// End-to-end `random()`, `uuid_v4()`, and `uuid_v4_no_hyphen()` tests
-/// verified by form and range through real MQTT sockets and `/api/v5/rules`.
+/// verified by form and range through real MQTT sockets and `/api/v1/rules`.
 #[tokio::test]
 async fn rf2_14_random_and_uuid_through_broker() {
     let kernel = spawn_kernel("").await;
@@ -334,7 +334,7 @@ async fn rf2_14_random_and_uuid_through_broker() {
 }
 
 /// End-to-end `proc_dict_get`, `proc_dict_put`, and `proc_dict_del` tests
-/// through real MQTT sockets and `/api/v5/rules`.
+/// through real MQTT sockets and `/api/v1/rules`.
 #[tokio::test]
 async fn rf2_14_proc_dict_through_broker() {
     let kernel = spawn_kernel("").await;
@@ -412,7 +412,7 @@ async fn rf2_14_proc_dict_through_broker() {
 }
 
 /// End-to-end `kv_store_get`, `kv_store_put`, and `kv_store_del` tests
-/// through real MQTT sockets and `/api/v5/rules`.
+/// through real MQTT sockets and `/api/v1/rules`.
 #[tokio::test]
 async fn rf2_14_kv_store_through_broker() {
     let cases = load_expected_cases();

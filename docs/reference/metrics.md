@@ -15,7 +15,7 @@ Read every metric name with its meaning and unit. Use it when a dashboard needs 
 flowchart LR
     R["router"] -- "count indramqtt_*" --> E["management API"]
     Sam["observability.monitor_sample_secs"] -- "pace sampling" --> E
-    E -- "serve GET /api/v1/metrics" --> Op["operator"]
+    E -- "serve GET /api/v1/prometheus/node" --> Op["operator"]
 ```
 
 ## Before you start
@@ -139,7 +139,7 @@ PY
 OK
 ```
 
-Check one documented call. `GET /api/v1/metrics` answers 200 with its rows. It prints `OK`.
+Check one documented call. `GET /api/v1/prometheus/node` answers 200 with its rows. It prints `OK`.
 
 ```sh test
 python3 - <<'PY'
@@ -147,7 +147,7 @@ import os, urllib.request
 port = os.environ.get("API_PORT", "18083")
 key = os.environ.get("API_KEY", "")
 base = f"http://127.0.0.1:{port}"
-req = urllib.request.Request(base + "/api/v1/metrics", method="GET")
+req = urllib.request.Request(base + "/api/v1/prometheus/node", method="GET")
 req.add_header("Authorization", f"Bearer {key}")
 with urllib.request.urlopen(req, timeout=5) as r:
     body = r.read().decode()

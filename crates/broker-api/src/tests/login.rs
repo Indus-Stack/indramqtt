@@ -16,14 +16,14 @@ async fn a_viewer_enrols_mfa_only_for_that_viewer() {
         .expect("viewer");
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "watcher", "password": "Watch3r-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200, "viewer login: {body}");
     let viewer = body["token"].as_str().expect("token").to_string();
 
-    for path in ["/api/v5/sso/mfa/setup", "/api/v5/sso/mfa/setup_info"] {
+    for path in ["/api/v1/sso/mfa/setup", "/api/v1/sso/mfa/setup_info"] {
         let (status, body) = server
             .post_auth(path, json!({"username": "admin"}), &viewer)
             .await;
@@ -32,7 +32,7 @@ async fn a_viewer_enrols_mfa_only_for_that_viewer() {
     }
     let (status, _) = server
         .post_auth(
-            "/api/v5/sso/mfa/verify",
+            "/api/v1/sso/mfa/verify",
             json!({"username": "admin", "code": "000000"}),
             &viewer,
         )
@@ -43,7 +43,7 @@ async fn a_viewer_enrols_mfa_only_for_that_viewer() {
 
     let (status, setup) = server
         .post_auth(
-            "/api/v5/sso/mfa/setup",
+            "/api/v1/sso/mfa/setup",
             json!({"username": "watcher"}),
             &viewer,
         )
@@ -54,7 +54,7 @@ async fn a_viewer_enrols_mfa_only_for_that_viewer() {
     let step = crate::mfa_totp::totp_counter(crate::mfa_totp::unix_now_secs());
     let (status, body) = server
         .post_auth(
-            "/api/v5/sso/mfa/verify",
+            "/api/v1/sso/mfa/verify",
             json!({"username": "watcher", "code": crate::mfa_totp::totp_code(&secret, step)}),
             &viewer,
         )
@@ -70,7 +70,7 @@ async fn a_viewer_enrols_mfa_only_for_that_viewer() {
 
     // The other write routes stay closed for a viewer.
     let (status, _) = server
-        .post_auth("/api/v5/api_key", json!({"name": "k"}), &viewer)
+        .post_auth("/api/v1/api_key", json!({"name": "k"}), &viewer)
         .await;
     assert_eq!(status, 403);
 }
@@ -85,7 +85,7 @@ async fn login_needs_the_mfa_code_when_the_user_has_mfa() {
     // Enrol: get the secret, then confirm it with a code.
     let (status, setup) = server
         .post_auth(
-            "/api/v5/sso/mfa/setup",
+            "/api/v1/sso/mfa/setup",
             json!({"username": "admin"}),
             &token,
         )
@@ -100,7 +100,7 @@ async fn login_needs_the_mfa_code_when_the_user_has_mfa() {
     let enrol_code = crate::mfa_totp::totp_code(&secret, step - 1);
     let (status, body) = server
         .post_auth(
-            "/api/v5/sso/mfa/verify",
+            "/api/v1/sso/mfa/verify",
             json!({"username": "admin", "code": enrol_code}),
             &token,
         )
@@ -109,7 +109,7 @@ async fn login_needs_the_mfa_code_when_the_user_has_mfa() {
 
     let password = json!({"username": "admin", "password": "Adm1n-test-pass!"});
     // The password alone is not sufficient.
-    let (status, body) = server.post("/api/v5/login", password.clone()).await;
+    let (status, body) = server.post("/api/v1/login", password.clone()).await;
     assert_eq!(status, 401);
     assert_eq!(body["code"], json!("BAD_MFA_TOKEN"));
     assert!(body.get("token").is_none(), "no token without the code");
@@ -119,7 +119,7 @@ async fn login_needs_the_mfa_code_when_the_user_has_mfa() {
     wrong["mfa_token"] = json!("000000");
     let login_code = crate::mfa_totp::totp_code(&secret, step);
     if login_code != "000000" {
-        let (status, body) = server.post("/api/v5/login", wrong).await;
+        let (status, body) = server.post("/api/v1/login", wrong).await;
         assert_eq!(status, 401);
         assert_eq!(body["code"], json!("BAD_MFA_TOKEN"));
     }
@@ -127,12 +127,12 @@ async fn login_needs_the_mfa_code_when_the_user_has_mfa() {
     // The correct code gives a token.
     let mut good = password.clone();
     good["mfa_token"] = json!(login_code);
-    let (status, body) = server.post("/api/v5/login", good.clone()).await;
+    let (status, body) = server.post("/api/v1/login", good.clone()).await;
     assert_eq!(status, 200, "login with the code: {body}");
     assert!(body["token"].as_str().is_some_and(|t| !t.is_empty()));
 
     // The same code does not work a second time.
-    let (status, body) = server.post("/api/v5/login", good).await;
+    let (status, body) = server.post("/api/v1/login", good).await;
     assert_eq!(status, 401);
     assert_eq!(body["code"], json!("BAD_MFA_TOKEN"));
 }
@@ -146,7 +146,7 @@ async fn repeated_failed_logins_lock_the_user() {
     for _ in 0..crate::admin_users::MFA_VERIFY_MAX_ATTEMPTS {
         let (status, body) = server
             .post(
-                "/api/v5/login",
+                "/api/v1/login",
                 json!({"username": "admin", "password": "not-the-password"}),
             )
             .await;
@@ -155,7 +155,7 @@ async fn repeated_failed_logins_lock_the_user() {
     }
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "public"}),
         )
         .await;
@@ -166,7 +166,7 @@ async fn repeated_failed_logins_lock_the_user() {
     for _ in 0..(crate::admin_users::MFA_VERIFY_MAX_ATTEMPTS + 2) {
         let (status, body) = server
             .post(
-                "/api/v5/login",
+                "/api/v1/login",
                 json!({"username": "no-such-user", "password": "x"}),
             )
             .await;
@@ -264,7 +264,7 @@ async fn login_default_admin_requires_password_change() {
     let (server, _state) = TestServer::start().await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "public"}),
         )
         .await;
@@ -280,7 +280,7 @@ async fn login_wrong_password_is_rejected_and_creates_nothing() {
 
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "wrong-password"}),
         )
         .await;
@@ -290,7 +290,7 @@ async fn login_wrong_password_is_rejected_and_creates_nothing() {
     // An unknown user is rejected and appears in neither store.
     let (status, _) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "ghost", "password": "whatever-123"}),
         )
         .await;
@@ -309,7 +309,7 @@ async fn login_issues_usable_token_and_rejects_bad_and_malformed() {
     // it: the issued token must open a follow-up management call.
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "w229-op", "password": "W229-op-pass!", "role": "administrator"}),
             &admin,
         )
@@ -318,7 +318,7 @@ async fn login_issues_usable_token_and_rejects_bad_and_malformed() {
     let before = state.tokens.len();
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "w229-op", "password": "W229-op-pass!"}),
         )
         .await;
@@ -350,7 +350,7 @@ async fn login_issues_usable_token_and_rejects_bad_and_malformed() {
     );
 
     // ... authorises a follow-up call ...
-    let (status, me) = server.get_auth("/api/v5/current_user", &token).await;
+    let (status, me) = server.get_auth("/api/v1/current_user", &token).await;
     assert_eq!(status, 200);
     assert_eq!(me["username"], json!("w229-op"));
 
@@ -365,7 +365,7 @@ async fn login_issues_usable_token_and_rejects_bad_and_malformed() {
     stream
             .write_all(
                 format!(
-                    "POST /api/v5/login HTTP/1.0\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{raw_login}",
+                    "POST /api/v1/login HTTP/1.0\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{raw_login}",
                     raw_login.len()
                 )
                 .as_bytes(),
@@ -388,7 +388,7 @@ async fn login_issues_usable_token_and_rejects_bad_and_malformed() {
     // Wrong password: the documented error, no token, no new entry.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "w229-op", "password": "Wr0ng-pass!"}),
         )
         .await;
@@ -408,7 +408,7 @@ async fn login_issues_usable_token_and_rejects_bad_and_malformed() {
     // Unknown user: same refusal, nothing created anywhere.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "w229-ghost", "password": "whatever-123"}),
         )
         .await;
@@ -421,7 +421,7 @@ async fn login_issues_usable_token_and_rejects_bad_and_malformed() {
     // Malformed bodies are client errors in the documented shape and
     // create nothing: a missing field ...
     let (status, body) = server
-        .post("/api/v5/login", json!({"username": "w229-op"}))
+        .post("/api/v1/login", json!({"username": "w229-op"}))
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -432,7 +432,7 @@ async fn login_issues_usable_token_and_rejects_bad_and_malformed() {
 
     // ... empty credentials ...
     let (status, body) = server
-        .post("/api/v5/login", json!({"username": "", "password": ""}))
+        .post("/api/v1/login", json!({"username": "", "password": ""}))
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
@@ -442,7 +442,7 @@ async fn login_issues_usable_token_and_rejects_bad_and_malformed() {
     // ... and a body that is not JSON at all.
     let (status, raw) = server
             .request_raw(
-                "POST /api/v5/login HTTP/1.0\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{not json!",
+                "POST /api/v1/login HTTP/1.0\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{not json!",
             )
             .await;
     assert_eq!(status, 400);
@@ -454,10 +454,10 @@ async fn login_issues_usable_token_and_rejects_bad_and_malformed() {
 
     // Logout revokes the issued token: the follow-up call fails after.
     let (status, _) = server
-        .send("POST", "/api/v5/logout", None, Some(&token))
+        .send("POST", "/api/v1/logout", None, Some(&token))
         .await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/current_user", &token).await;
+    let (status, body) = server.get_auth("/api/v1/current_user", &token).await;
     assert_eq!(status, 401);
     assert_eq!(body["code"], json!("UNAUTHORIZED"));
 }
@@ -477,12 +477,12 @@ async fn logout_revokes_and_rejects_reuse_and_missing() {
     let live_before = state.tokens.len();
 
     // The fresh token authorizes a management call.
-    let (status, _) = server.get_auth("/api/v5/current_user", &token).await;
+    let (status, _) = server.get_auth("/api/v1/current_user", &token).await;
     assert_eq!(status, 200);
 
     // Logout revokes it: 204 with an empty body.
     let (status, body) = server
-        .send("POST", "/api/v5/logout", None, Some(&token))
+        .send("POST", "/api/v1/logout", None, Some(&token))
         .await;
     assert_eq!(status, 204);
     assert_eq!(body, serde_json::Value::Null);
@@ -497,7 +497,7 @@ async fn logout_revokes_and_rejects_reuse_and_missing() {
     );
 
     // Reuse of the old token is rejected with the documented shape.
-    let (status, body) = server.get_auth("/api/v5/current_user", &token).await;
+    let (status, body) = server.get_auth("/api/v1/current_user", &token).await;
     assert_eq!(status, 401);
     assert_eq!(body["code"], json!("UNAUTHORIZED"));
     assert!(body.get("message").is_some());
@@ -506,14 +506,14 @@ async fn logout_revokes_and_rejects_reuse_and_missing() {
     // A second logout with the already-revoked token is a client
     // error, not success.
     let (status, body) = server
-        .send("POST", "/api/v5/logout", None, Some(&token))
+        .send("POST", "/api/v1/logout", None, Some(&token))
         .await;
     assert_eq!(status, 401);
     assert_eq!(body["code"], json!("UNAUTHORIZED"));
     assert_eq!(body.as_object().expect("error is an object").len(), 2);
 
     // A logout with no token at all is a client error, not success.
-    let (status, body) = server.send("POST", "/api/v5/logout", None, None).await;
+    let (status, body) = server.send("POST", "/api/v1/logout", None, None).await;
     assert_eq!(status, 401);
     assert_eq!(body["code"], json!("UNAUTHORIZED"));
     assert_eq!(body.as_object().expect("error is an object").len(), 2);
@@ -527,7 +527,7 @@ async fn scram_login_end_to_end() {
     // Correct password: challenge, proof, verify.
     let (status, challenge) = server
         .post(
-            "/api/v5/login/challenge",
+            "/api/v1/login/challenge",
             json!({"username": "admin", "client_nonce": client_nonce}),
         )
         .await;
@@ -543,7 +543,7 @@ async fn scram_login_end_to_end() {
 
     let (status, body) = server
         .post(
-            "/api/v5/login/verify",
+            "/api/v1/login/verify",
             json!({
                 "challenge_id": challenge_id,
                 "combined_nonce": combined,
@@ -558,7 +558,7 @@ async fn scram_login_end_to_end() {
     // Wrong password: a fresh challenge, then the proof is rejected.
     let (status, challenge) = server
         .post(
-            "/api/v5/login/challenge",
+            "/api/v1/login/challenge",
             json!({"username": "admin", "client_nonce": client_nonce}),
         )
         .await;
@@ -570,7 +570,7 @@ async fn scram_login_end_to_end() {
     let (bad_proof, _) = scram_client::proof("wrong-password", salt_b64, iterations, &auth_message);
     let (status, body) = server
         .post(
-            "/api/v5/login/verify",
+            "/api/v1/login/verify",
             json!({
                 "challenge_id": challenge_id,
                 "combined_nonce": combined,
@@ -590,7 +590,7 @@ async fn current_user_reflects_token() {
     // Create a viewer through the admin API.
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "watcher", "password": "W4tcher-pass", "role": "viewer"}),
             &admin_token,
         )
@@ -599,7 +599,7 @@ async fn current_user_reflects_token() {
 
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "watcher", "password": "W4tcher-pass"}),
         )
         .await;
@@ -607,13 +607,13 @@ async fn current_user_reflects_token() {
     assert_eq!(body["role"], json!("viewer"));
     let viewer_token = body["token"].as_str().expect("viewer token").to_string();
 
-    let (status, body) = server.get_auth("/api/v5/current_user", &viewer_token).await;
+    let (status, body) = server.get_auth("/api/v1/current_user", &viewer_token).await;
     assert_eq!(status, 200);
     assert_eq!(body["username"], json!("watcher"));
     assert_eq!(body["role"], json!("viewer"));
 
     // No token is a 401.
-    let (status, body) = server.get("/api/v5/current_user").await;
+    let (status, body) = server.get("/api/v1/current_user").await;
     assert_eq!(status, 401);
     assert_eq!(body["code"], json!("UNAUTHORIZED"));
 }
@@ -625,7 +625,7 @@ async fn change_pwd_flow() {
     // A second admin token that must die on password change.
     let (status, other) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "public"}),
         )
         .await;
@@ -636,7 +636,7 @@ async fn change_pwd_flow() {
     // Admin changes their own password from the default.
     let (status, _) = server
         .put_auth(
-            "/api/v5/users/admin/change_pwd",
+            "/api/v1/users/admin/change_pwd",
             json!({"old_pwd": "public", "new_pwd": "N3w-passw0rd!"}),
             &admin_token,
         )
@@ -644,25 +644,25 @@ async fn change_pwd_flow() {
     assert_eq!(status, 204);
 
     // Flag cleared on the caller's surviving token.
-    let (status, body) = server.get_auth("/api/v5/current_user", &admin_token).await;
+    let (status, body) = server.get_auth("/api/v1/current_user", &admin_token).await;
     assert_eq!(status, 200);
     assert_eq!(body["must_change_password"], json!(false));
 
     // Old password no longer logs in; the other token is revoked.
     let (status, _) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "public"}),
         )
         .await;
     assert_eq!(status, 401);
-    let (status, _) = server.get_auth("/api/v5/current_user", &other_token).await;
+    let (status, _) = server.get_auth("/api/v1/current_user", &other_token).await;
     assert_eq!(status, 401);
 
     // A viewer cannot change another user's password.
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "watcher", "password": "W4tcher-pass", "role": "viewer"}),
             &admin_token,
         )
@@ -670,7 +670,7 @@ async fn change_pwd_flow() {
     assert_eq!(status, 200);
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "watcher", "password": "W4tcher-pass"}),
         )
         .await;
@@ -678,7 +678,7 @@ async fn change_pwd_flow() {
     let viewer_token = body["token"].as_str().expect("viewer token").to_string();
     let (status, body) = server
         .put_auth(
-            "/api/v5/users/admin/change_pwd",
+            "/api/v1/users/admin/change_pwd",
             json!({"old_pwd": "N3w-passw0rd!", "new_pwd": "An0ther-pass!"}),
             &viewer_token,
         )
@@ -693,7 +693,7 @@ async fn change_pwd_accepts_post() {
     let fresh = server.admin_token().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/users/admin/change_pwd",
+            "/api/v1/users/admin/change_pwd",
             json!({"old_pwd": "public", "new_pwd": "N3w-post-passw0rd!"}),
             &fresh,
         )
@@ -719,7 +719,7 @@ async fn mv09c_admin_reset_needs_no_old_password_own_change_does() {
     // Create one viewer through the router.
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "mv09c-reset", "password": "OldSecret1!", "role": "viewer"}),
             &admin,
         )
@@ -729,7 +729,7 @@ async fn mv09c_admin_reset_needs_no_old_password_own_change_does() {
     // Two live viewer sessions on the login path.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "mv09c-reset", "password": "OldSecret1!"}),
         )
         .await;
@@ -737,7 +737,7 @@ async fn mv09c_admin_reset_needs_no_old_password_own_change_does() {
     let viewer_old = body["token"].as_str().expect("viewer token").to_string();
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "mv09c-reset", "password": "OldSecret1!"}),
         )
         .await;
@@ -748,7 +748,7 @@ async fn mv09c_admin_reset_needs_no_old_password_own_change_does() {
     // An administrator reset needs no old password.
     let (status, body) = server
         .put_auth(
-            "/api/v5/users/mv09c-reset/change_pwd",
+            "/api/v1/users/mv09c-reset/change_pwd",
             json!({"new_pwd": "NewSecret2!"}),
             &admin,
         )
@@ -759,7 +759,7 @@ async fn mv09c_admin_reset_needs_no_old_password_own_change_does() {
     // The new password logs in; the old one does not.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "mv09c-reset", "password": "NewSecret2!"}),
         )
         .await;
@@ -767,7 +767,7 @@ async fn mv09c_admin_reset_needs_no_old_password_own_change_does() {
     let viewer = body["token"].as_str().expect("new token").to_string();
     let (status, _) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "mv09c-reset", "password": "OldSecret1!"}),
         )
         .await;
@@ -775,15 +775,15 @@ async fn mv09c_admin_reset_needs_no_old_password_own_change_does() {
 
     // Both old sessions end: the reset revokes every live token of
     // the user.
-    let (status, _) = server.get_auth("/api/v5/current_user", &viewer_old).await;
+    let (status, _) = server.get_auth("/api/v1/current_user", &viewer_old).await;
     assert_eq!(status, 401);
-    let (status, _) = server.get_auth("/api/v5/current_user", &viewer_other).await;
+    let (status, _) = server.get_auth("/api/v1/current_user", &viewer_other).await;
     assert_eq!(status, 401);
 
     // An own change without the old password is refused.
     let (status, body) = server
         .put_auth(
-            "/api/v5/users/mv09c-reset/change_pwd",
+            "/api/v1/users/mv09c-reset/change_pwd",
             json!({"new_pwd": "ThirdSecret3!"}),
             &viewer,
         )
@@ -794,7 +794,7 @@ async fn mv09c_admin_reset_needs_no_old_password_own_change_does() {
     // An own change with a wrong old password is refused.
     let (status, body) = server
         .put_auth(
-            "/api/v5/users/mv09c-reset/change_pwd",
+            "/api/v1/users/mv09c-reset/change_pwd",
             json!({"old_pwd": "Wrong-old-1!", "new_pwd": "ThirdSecret3!"}),
             &viewer,
         )
@@ -805,7 +805,7 @@ async fn mv09c_admin_reset_needs_no_old_password_own_change_does() {
     // A weak new password is refused and keeps the old one.
     let (status, body) = server
         .put_auth(
-            "/api/v5/users/mv09c-reset/change_pwd",
+            "/api/v1/users/mv09c-reset/change_pwd",
             json!({"old_pwd": "NewSecret2!", "new_pwd": "short"}),
             &viewer,
         )
@@ -814,7 +814,7 @@ async fn mv09c_admin_reset_needs_no_old_password_own_change_does() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, _) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "mv09c-reset", "password": "NewSecret2!"}),
         )
         .await;
@@ -824,7 +824,7 @@ async fn mv09c_admin_reset_needs_no_old_password_own_change_does() {
     // old password. The other session ends; the caller keeps working.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "mv09c-reset", "password": "NewSecret2!"}),
         )
         .await;
@@ -832,21 +832,21 @@ async fn mv09c_admin_reset_needs_no_old_password_own_change_does() {
     let viewer_second = body["token"].as_str().expect("second token").to_string();
     let (status, body) = server
         .put_auth(
-            "/api/v5/users/mv09c-reset/change_pwd",
+            "/api/v1/users/mv09c-reset/change_pwd",
             json!({"old_pwd": "NewSecret2!", "new_pwd": "ThirdSecret3!"}),
             &viewer,
         )
         .await;
     assert_eq!(status, 204, "{body}");
     let (status, _) = server
-        .get_auth("/api/v5/current_user", &viewer_second)
+        .get_auth("/api/v1/current_user", &viewer_second)
         .await;
     assert_eq!(status, 401);
-    let (status, _) = server.get_auth("/api/v5/current_user", &viewer).await;
+    let (status, _) = server.get_auth("/api/v1/current_user", &viewer).await;
     assert_eq!(status, 200);
     let (status, _) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "mv09c-reset", "password": "ThirdSecret3!"}),
         )
         .await;
@@ -866,7 +866,7 @@ async fn mv09c_mfa_verify_refuses_wrong_and_replayed_codes_via_http() {
     let admin = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "mv09c-mfa", "password": "MfaSecret1!", "role": "viewer"}),
             &admin,
         )
@@ -876,7 +876,7 @@ async fn mv09c_mfa_verify_refuses_wrong_and_replayed_codes_via_http() {
     // Setup enrols and returns the secret one time.
     let (status, setup) = server
         .post_auth(
-            "/api/v5/sso/mfa/setup",
+            "/api/v1/sso/mfa/setup",
             json!({"username": "mv09c-mfa"}),
             &admin,
         )
@@ -893,7 +893,7 @@ async fn mv09c_mfa_verify_refuses_wrong_and_replayed_codes_via_http() {
     assert_ne!(wrong, good);
     let (status, body) = server
         .post_auth(
-            "/api/v5/sso/mfa/verify",
+            "/api/v1/sso/mfa/verify",
             json!({"username": "mv09c-mfa", "code": wrong}),
             &admin,
         )
@@ -904,7 +904,7 @@ async fn mv09c_mfa_verify_refuses_wrong_and_replayed_codes_via_http() {
     // A correct code enables.
     let (status, body) = server
         .post_auth(
-            "/api/v5/sso/mfa/verify",
+            "/api/v1/sso/mfa/verify",
             json!({"username": "mv09c-mfa", "code": good.clone()}),
             &admin,
         )
@@ -915,7 +915,7 @@ async fn mv09c_mfa_verify_refuses_wrong_and_replayed_codes_via_http() {
     // The same code cannot be used again.
     let (status, body) = server
         .post_auth(
-            "/api/v5/sso/mfa/verify",
+            "/api/v1/sso/mfa/verify",
             json!({"username": "mv09c-mfa", "code": good}),
             &admin,
         )
@@ -930,7 +930,7 @@ async fn lowercase_bearer_scheme_is_accepted() {
     let token = server.login_as_admin().await;
     let (status, body) = server
             .request(&format!(
-                "GET /api/v5/current_user HTTP/1.0\r\nHost: test\r\nAuthorization: bearer {token}\r\nConnection: close\r\n\r\n"
+                "GET /api/v1/current_user HTTP/1.0\r\nHost: test\r\nAuthorization: bearer {token}\r\nConnection: close\r\n\r\n"
             ))
             .await;
     assert_eq!(status, 200);
@@ -943,7 +943,7 @@ async fn bare_token_without_scheme_is_rejected() {
     let token = server.login_as_admin().await;
     let (status, body) = server
             .request(&format!(
-                "GET /api/v5/current_user HTTP/1.0\r\nHost: test\r\nAuthorization: {token}\r\nConnection: close\r\n\r\n"
+                "GET /api/v1/current_user HTTP/1.0\r\nHost: test\r\nAuthorization: {token}\r\nConnection: close\r\n\r\n"
             ))
             .await;
     assert_eq!(status, 401);
@@ -956,12 +956,12 @@ fn is_own_change_pwd_percent_decodes_username() {
     let post = axum::http::Method::POST;
     assert!(is_own_change_pwd(
         &post,
-        "/api/v5/users/ops.team-1%40site/change_pwd",
+        "/api/v1/users/ops.team-1%40site/change_pwd",
         "ops.team-1@site"
     ));
     assert!(!is_own_change_pwd(
         &post,
-        "/api/v5/users/ops.team-1%4/change_pwd",
+        "/api/v1/users/ops.team-1%4/change_pwd",
         "ops.team-1@site"
     ));
 }
@@ -991,7 +991,7 @@ async fn challenge_cap_returns_429() {
     );
     let (status, body) = server
         .post(
-            "/api/v5/login/challenge",
+            "/api/v1/login/challenge",
             json!({"username": "admin", "client_nonce": "nonce-123"}),
         )
         .await;
@@ -1007,7 +1007,7 @@ async fn api_rejects_requests_without_token() {
     let (status, body) = server.get("/api/v1/clients").await;
     assert_eq!(status, 401);
     assert_eq!(body["code"], json!("UNAUTHORIZED"));
-    let (status, body) = server.get("/api/v5/rules").await;
+    let (status, body) = server.get("/api/v1/rules").await;
     assert_eq!(status, 401);
     assert_eq!(body["code"], json!("UNAUTHORIZED"));
 
@@ -1017,9 +1017,14 @@ async fn api_rejects_requests_without_token() {
         .await;
     assert_eq!(status, 200);
     let (status, _) = server
-        .request_raw("GET /dashboard HTTP/1.0\r\nHost: test\r\nConnection: close\r\n\r\n")
+        .request_raw("GET /status HTTP/1.0\r\nHost: test\r\nConnection: close\r\n\r\n")
         .await;
     assert_eq!(status, 200);
+    // Removed embedded dashboard route returns 404.
+    let (status, _) = server
+        .request_raw("GET /dashboard HTTP/1.0\r\nHost: test\r\nConnection: close\r\n\r\n")
+        .await;
+    assert_eq!(status, 404);
 }
 
 #[tokio::test]
@@ -1032,12 +1037,12 @@ async fn default_admin_must_change_password_first() {
     let (status, body) = server.get_auth("/api/v1/clients", &fresh).await;
     assert_eq!(status, 403);
     assert_eq!(body["code"], json!("PASSWORD_CHANGE_REQUIRED"));
-    let (status, _) = server.get_auth("/api/v5/current_user", &fresh).await;
+    let (status, _) = server.get_auth("/api/v1/current_user", &fresh).await;
     assert_eq!(status, 200);
 
     let (status, _) = server
         .put_auth(
-            "/api/v5/users/admin/change_pwd",
+            "/api/v1/users/admin/change_pwd",
             json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}),
             &fresh,
         )
@@ -1056,7 +1061,7 @@ async fn viewer_is_read_only() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "ro-view", "password": "R0-viewer-pass", "role": "viewer"}),
             &admin,
         )
@@ -1064,7 +1069,7 @@ async fn viewer_is_read_only() {
     assert_eq!(status, 200);
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "ro-view", "password": "R0-viewer-pass"}),
         )
         .await;
@@ -1072,12 +1077,12 @@ async fn viewer_is_read_only() {
     let viewer = body["token"].as_str().expect("viewer token").to_string();
 
     // Reads work; writes are forbidden.
-    let (status, _) = server.get_auth("/api/v5/rules", &viewer).await;
+    let (status, _) = server.get_auth("/api/v1/rules", &viewer).await;
     assert_eq!(status, 200);
     let (status, body) = server
         .post_auth(
             "/api/v1/rules",
-            json!({"name": "x", "topic_filter": "a/#", "actions": []}),
+            json!({"name": "x", "sql": "SELECT * FROM \"a/#\"", "actions": []}),
             &viewer,
         )
         .await;
@@ -1101,7 +1106,7 @@ async fn login_response_has_no_invented_fields() {
     let (server, _state) = TestServer::start().await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "public"}),
         )
         .await;
@@ -1125,7 +1130,7 @@ async fn change_pwd_returns_documented_status() {
     let fresh = server.admin_token().await;
     let (status, body) = server
         .put_auth(
-            "/api/v5/users/admin/change_pwd",
+            "/api/v1/users/admin/change_pwd",
             json!({"old_pwd": "public", "new_pwd": "Tk02-new-pass!"}),
             &fresh,
         )
@@ -1141,7 +1146,7 @@ async fn viewer_denied_on_unmapped_closed_path() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "bh04-view", "password": "R0-viewer-pass", "role": "viewer"}),
             &admin,
         )
@@ -1149,7 +1154,7 @@ async fn viewer_denied_on_unmapped_closed_path() {
     assert_eq!(status, 200);
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "bh04-view", "password": "R0-viewer-pass"}),
         )
         .await;
@@ -1157,7 +1162,7 @@ async fn viewer_denied_on_unmapped_closed_path() {
     let viewer = body["token"].as_str().expect("viewer token").to_string();
 
     let (status, body) = server
-        .get_auth("/api/v5/unmapped_closed_route", &viewer)
+        .get_auth("/api/v1/unmapped_closed_route", &viewer)
         .await;
     assert_eq!(
         status, 403,
@@ -1173,7 +1178,7 @@ async fn must_change_password_canonical_path_checks() {
 
     // Canonical path evaluation normalizes `//` for current_user so it does
     // not fail with 403 PASSWORD_CHANGE_REQUIRED.
-    let (status, body) = server.get_auth("/api/v5//current_user", &fresh).await;
+    let (status, body) = server.get_auth("/api/v1//current_user", &fresh).await;
     assert_ne!(
         status, 403,
         "canonical //current_user must pass must_change_password gate: {body}"
@@ -1183,7 +1188,7 @@ async fn must_change_password_canonical_path_checks() {
     // does not fail with 403 PASSWORD_CHANGE_REQUIRED.
     let (status, body) = server
         .post_auth(
-            "/api/v5/users/admin/change_pwd/",
+            "/api/v1/users/admin/change_pwd/",
             json!({"old_pwd": "public", "new_pwd": "Bh04-new-pass!"}),
             &fresh,
         )
@@ -1194,6 +1199,6 @@ async fn must_change_password_canonical_path_checks() {
     );
 
     // Malformed / un-normalizable paths return 403.
-    let (status, body) = server.get_auth("/api/v5/%2fetc", &fresh).await;
+    let (status, body) = server.get_auth("/api/v1/%2fetc", &fresh).await;
     assert_eq!(status, 403, "malformed path must return 403: {body}");
 }

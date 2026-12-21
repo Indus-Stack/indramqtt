@@ -44,11 +44,11 @@
 //! `config validate|diff|explain|reload|history`, `licence` and `backup`
 //! extend the same `ctl` tree with the same transport, auth and
 //! human/`--json` contract. Each maps 1:1 onto a management API call
-//! (`/api/v1/rules`, `/api/v5/connectors`, `/api/v1/auth/users`,
+//! (`/api/v1/rules`, `/api/v1/connectors`, `/api/v1/auth/users`,
 //! `/api/v1/config/*`, `/api/v1/licence/*`); `backup export` reads the
 //! latest versioned config snapshot and `backup import` applies a snapshot
 //! file through the config reload path, so no new server behaviour was
-//! needed. Tenant scope (TM-03): `tenants` maps 1:1 onto the `/api/v5/mt`
+//! needed. Tenant scope (TM-03): `tenants` maps 1:1 onto the `/api/v1/mt`
 //! namespace routes, `users` and the new `acls` take `--tenant` to select
 //! one credential table (`/api/v1/auth/users`, `/api/v1/auth/acls`);
 //! without `--tenant` they use the exact paths they used before, so the
@@ -320,7 +320,7 @@ enum RulesCommand {
         /// Create the rule disabled (enabled by default).
         #[arg(long, default_value_t = false)]
         disable: bool,
-        /// JSON action array, e.g. '[{"type":"log"}]'.
+        /// JSON action array, e.g. '[{"function":"console"}]'.
         #[arg(long)]
         actions: Option<String>,
         /// Append a log action.
@@ -347,7 +347,7 @@ enum RulesCommand {
     },
 }
 
-/// Connector governance: every verb maps 1:1 onto `/api/v5/connectors`
+/// Connector governance: every verb maps 1:1 onto `/api/v1/connectors`
 /// (the persisted connector directory; reads redact secret references).
 #[derive(Subcommand, Debug)]
 enum ConnectorsCommand {
@@ -450,7 +450,7 @@ enum UsersCommand {
 }
 
 /// Tenant namespace governance (TM-03): every verb maps 1:1 onto the
-/// `/api/v5/mt` namespace routes. The CLI holds no tenant state; each
+/// `/api/v1/mt` namespace routes. The CLI holds no tenant state; each
 /// command performs one management API call with the operator token.
 #[derive(Subcommand, Debug)]
 enum TenantsCommand {
@@ -806,7 +806,7 @@ fn map_status(status: reqwest::StatusCode, body: &serde_json::Value) -> Result<(
         .and_then(|v| v.as_str())
         .unwrap_or("UNKNOWN");
     // Native `/api/v1` errors carry `{"error": "..."}` instead of the
-    // `/api/v5` `{code, message}` shape; surface that text verbatim so a
+    // `/api/v1` `{code, message}` shape; surface that text verbatim so a
     // rejected setting (which the server already names) reaches stderr.
     let detail = body
         .get("message")
@@ -987,17 +987,20 @@ fn tenant_query(tenant: Option<&str>) -> String {
 
 /// One-line human summary of a rule action object from the API wire form.
 fn describe_action(action: &serde_json::Value) -> String {
-    let kind = action.get("type").and_then(|v| v.as_str()).unwrap_or("?");
+    if let Some(id) = action.as_str() {
+        return format!("forward:{id}");
+    }
+    let kind = action
+        .get("function")
+        .and_then(|v| v.as_str())
+        .unwrap_or("?");
     match kind {
-        "log" => "log".to_string(),
+        "console" => "console".to_string(),
         "republish" => format!(
             "republish:{}",
-            action.get("topic").and_then(|v| v.as_str()).unwrap_or("?")
-        ),
-        "forwardconnector" => format!(
-            "forward:{}",
             action
-                .get("connector_id")
+                .get("args")
+                .and_then(|a| a.get("topic"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("?")
         ),
@@ -1008,12 +1011,12 @@ fn describe_action(action: &serde_json::Value) -> String {
 async fn cmd_status(ctl: &CtlArgs, key: &SecretString) -> Result<String, CtlError> {
     // `GET /status` is public health. Verify the key first.
     // `GET /nodes` needs authentication. A wrong key fails here.
-    request(ctl, key, reqwest::Method::GET, "/api/v5/nodes", None).await?;
+    request(ctl, key, reqwest::Method::GET, "/api/v1/nodes", None).await?;
     let (_, body) = request(
         ctl,
         key,
         reqwest::Method::GET,
-        "/api/v5/status?format=json",
+        "/api/v1/status?format=json",
         None,
     )
     .await?;
@@ -1030,7 +1033,7 @@ async fn cmd_clients_list(
     limit: u32,
 ) -> Result<String, CtlError> {
     let path = format!(
-        "/api/v5/clients?page={}&limit={}",
+        "/api/v1/clients_v2?page={}&limit={}",
         clamp_page(page),
         clamp_limit(limit)
     );
@@ -1068,7 +1071,7 @@ async fn cmd_clients_show(
     if client_id.trim().is_empty() {
         return Err(CtlError::validation("client id must not be empty"));
     }
-    let path = format!("/api/v5/clients/{client_id}");
+    let path = format!("/api/v1/clients/{client_id}");
     let (_, body) = request(ctl, key, reqwest::Method::GET, &path, None).await?;
     if ctl.json {
         return Ok(render_json(&body));
@@ -1089,7 +1092,7 @@ async fn cmd_clients_kick(
     if client_id.trim().is_empty() {
         return Err(CtlError::validation("client id must not be empty"));
     }
-    let path = format!("/api/v5/clients/{client_id}");
+    let path = format!("/api/v1/clients/{client_id}");
     request(ctl, key, reqwest::Method::DELETE, &path, None).await?;
     if ctl.json {
         let body = serde_json::json!({"clientid": client_id, "result": "kicked"});
@@ -1105,7 +1108,7 @@ async fn cmd_subscriptions(
     limit: u32,
 ) -> Result<String, CtlError> {
     let path = format!(
-        "/api/v5/subscriptions?page={}&limit={}",
+        "/api/v1/subscriptions?page={}&limit={}",
         clamp_page(page),
         clamp_limit(limit)
     );
@@ -1135,7 +1138,7 @@ async fn cmd_topics(
     limit: u32,
 ) -> Result<String, CtlError> {
     let path = format!(
-        "/api/v5/topics?page={}&limit={}",
+        "/api/v1/topics?page={}&limit={}",
         clamp_page(page),
         clamp_limit(limit)
     );
@@ -1180,7 +1183,7 @@ async fn cmd_publish(
         ctl,
         key,
         reqwest::Method::POST,
-        "/api/v5/publish",
+        "/api/v1/publish",
         Some(body),
     )
     .await?;
@@ -1191,7 +1194,7 @@ async fn cmd_publish(
 }
 
 async fn cmd_listeners(ctl: &CtlArgs, key: &SecretString) -> Result<String, CtlError> {
-    let (_, body) = request(ctl, key, reqwest::Method::GET, "/api/v5/listeners", None).await?;
+    let (_, body) = request(ctl, key, reqwest::Method::GET, "/api/v1/listeners", None).await?;
     if ctl.json {
         return Ok(render_json(&body));
     }
@@ -1215,7 +1218,11 @@ async fn cmd_rules_list(ctl: &CtlArgs, key: &SecretString) -> Result<String, Ctl
     if ctl.json {
         return Ok(render_json(&body));
     }
-    let data = body.as_array().cloned().unwrap_or_default();
+    let data = body
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     let rows: Vec<Vec<String>> = data
         .iter()
         .map(|row| {
@@ -1232,8 +1239,12 @@ async fn cmd_rules_list(ctl: &CtlArgs, key: &SecretString) -> Result<String, Ctl
             vec![
                 cell(row.get("id")),
                 cell(row.get("name")),
-                cell(row.get("topic_filter")),
-                cell(row.get("enabled")),
+                cell(
+                    row.get("from")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| arr.first()),
+                ),
+                cell(row.get("enable")),
                 actions,
             ]
         })
@@ -1289,7 +1300,7 @@ fn parse_republish_action(raw: &str) -> Result<serde_json::Value, CtlError> {
     if qos > 2 {
         return Err(CtlError::validation("republish qos must be 0, 1 or 2"));
     }
-    Ok(serde_json::json!({"type": "republish", "topic": topic, "qos": qos}))
+    Ok(serde_json::json!({"function": "republish", "args": {"topic": topic, "qos": qos}}))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1328,7 +1339,7 @@ async fn cmd_rules_create(
     } else {
         let mut list = Vec::new();
         if log {
-            list.push(serde_json::json!({"type": "log"}));
+            list.push(serde_json::json!({"function": "console"}));
         }
         for id in forwards {
             if id.trim().is_empty() {
@@ -1336,23 +1347,28 @@ async fn cmd_rules_create(
                     "forward connector id must not be empty",
                 ));
             }
-            list.push(serde_json::json!({"type": "forwardconnector", "connector_id": id}));
+            list.push(serde_json::Value::String(id.clone()));
         }
         for raw in republishes {
             list.push(parse_republish_action(raw)?);
         }
         serde_json::Value::Array(list)
     };
+    let sql_query = match sql {
+        Some(s) => s.to_string(),
+        None => format!("SELECT * FROM \"{topic_filter}\""),
+    };
     let body = serde_json::json!({
         "name": name,
-        "topic_filter": topic_filter,
-        "sql_query": sql,
-        "enabled": !disable,
+        "sql": sql_query,
+        "enable": !disable,
         "actions": actions,
-        "tenant": tenant.unwrap_or(""),
     });
-    let (_, response) =
-        request(ctl, key, reqwest::Method::POST, "/api/v1/rules", Some(body)).await?;
+    let path = match tenant.map(str::trim) {
+        None | Some("") => "/api/v1/rules".to_string(),
+        Some(ns) => format!("/api/v1/rules?ns={}", encode_query_value(ns)),
+    };
+    let (_, response) = request(ctl, key, reqwest::Method::POST, &path, Some(body)).await?;
     if ctl.json {
         return Ok(render_json(&response));
     }
@@ -1379,7 +1395,7 @@ async fn cmd_rules_delete(
 }
 
 async fn cmd_connectors_list(ctl: &CtlArgs, key: &SecretString) -> Result<String, CtlError> {
-    let (_, body) = request(ctl, key, reqwest::Method::GET, "/api/v5/connectors", None).await?;
+    let (_, body) = request(ctl, key, reqwest::Method::GET, "/api/v1/connectors", None).await?;
     if ctl.json {
         return Ok(render_json(&body));
     }
@@ -1407,7 +1423,7 @@ async fn cmd_connectors_show(
     if id.trim().is_empty() {
         return Err(CtlError::validation("connector id must not be empty"));
     }
-    let path = format!("/api/v5/connectors/{id}");
+    let path = format!("/api/v1/connectors/{id}");
     let (_, body) = request(ctl, key, reqwest::Method::GET, &path, None).await?;
     if ctl.json {
         return Ok(render_json(&body));
@@ -1473,7 +1489,7 @@ async fn cmd_connectors_create(
         ctl,
         key,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         Some(params),
     )
     .await?;
@@ -1497,7 +1513,7 @@ async fn cmd_connectors_delete(
         return Err(CtlError::validation("connector id must not be empty"));
     }
     confirm_destructive(yes, &format!("Delete connector {id:?}?"))?;
-    let path = format!("/api/v5/connectors/{id}");
+    let path = format!("/api/v1/connectors/{id}");
     request(ctl, key, reqwest::Method::DELETE, &path, None).await?;
     if ctl.json {
         let body = serde_json::json!({"id": id, "result": "deleted"});
@@ -1640,7 +1656,7 @@ async fn cmd_tenants_list(
     key: &SecretString,
     limit: u32,
 ) -> Result<String, CtlError> {
-    let path = format!("/api/v5/mt/managed_ns_list?limit={}", clamp_limit(limit));
+    let path = format!("/api/v1/mt/managed_ns_list?limit={}", clamp_limit(limit));
     let (_, body) = request(ctl, key, reqwest::Method::GET, &path, None).await?;
     if ctl.json {
         return Ok(render_json(&body));
@@ -1655,7 +1671,7 @@ async fn cmd_tenants_show(ctl: &CtlArgs, key: &SecretString, ns: &str) -> Result
     if ns.trim().is_empty() {
         return Err(CtlError::validation("namespace id must not be empty"));
     }
-    let path = format!("/api/v5/mt/ns/{ns}/config");
+    let path = format!("/api/v1/mt/ns/{ns}/config");
     let (_, body) = request(ctl, key, reqwest::Method::GET, &path, None).await?;
     if ctl.json {
         return Ok(render_json(&body));
@@ -1676,7 +1692,7 @@ async fn cmd_tenants_create(
     if ns.trim().is_empty() {
         return Err(CtlError::validation("namespace id must not be empty"));
     }
-    let path = format!("/api/v5/mt/ns/{ns}");
+    let path = format!("/api/v1/mt/ns/{ns}");
     request(ctl, key, reqwest::Method::POST, &path, None).await?;
     if ctl.json {
         let body = serde_json::json!({"ns": ns, "result": "created"});
@@ -1697,7 +1713,7 @@ async fn cmd_tenants_delete(
         return Err(CtlError::validation("namespace id must not be empty"));
     }
     confirm_destructive(yes, &format!("Delete tenant {ns:?}?"))?;
-    let path = format!("/api/v5/mt/ns/{ns}");
+    let path = format!("/api/v1/mt/ns/{ns}");
     request(ctl, key, reqwest::Method::DELETE, &path, None).await?;
     if ctl.json {
         let body = serde_json::json!({"ns": ns, "result": "deleted"});
@@ -3197,7 +3213,7 @@ mod tests {
                     topic_filter: filter.to_string(),
                     sql: None,
                     disable: false,
-                    actions: Some(r#"[{"type":"log"}]"#.to_string()),
+                    actions: Some(r#"[{"function":"console"}]"#.to_string()),
                     log: false,
                     forward: Vec::new(),
                     republish: Vec::new(),
@@ -4676,7 +4692,7 @@ mod tests {
                     topic_filter: "gov/backup/#".to_string(),
                     sql: None,
                     disable: false,
-                    actions: Some(r#"[{"type":"log"}]"#.to_string()),
+                    actions: Some(r#"[{"function":"console"}]"#.to_string()),
                     log: false,
                     forward: Vec::new(),
                     republish: Vec::new(),

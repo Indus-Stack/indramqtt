@@ -2458,19 +2458,19 @@
     {
       "name": "forward_connector",
       "variant": "ForwardConnector",
-      "api_surface": "/api/v1/rules,/api/v5/rules",
+      "api_surface": "/api/v1/rules,/api/v1/rules",
       "note": "Forward to stored action or connector"
     },
     {
       "name": "republish",
       "variant": "RepublishFn",
-      "api_surface": "/api/v5/rules",
+      "api_surface": "/api/v1/rules",
       "note": "Built-in republish function action"
     },
     {
       "name": "console",
       "variant": "Console",
-      "api_surface": "/api/v5/rules",
+      "api_surface": "/api/v1/rules",
       "note": "Built-in console function action"
     }
   ],

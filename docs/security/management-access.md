@@ -11,10 +11,10 @@ Management users own the dashboard and the management API. API keys own automati
 
 ```mermaid
 flowchart TD
-    Ops["operator"] -- "password" --> Login["POST /api/v5/login"]
+    Ops["operator"] -- "password" --> Login["POST /api/v1/login"]
     Login -- "viewer" --> Read["read only"]
     Login -- "administrator" --> Full["manage all"]
-    Script["script"] -- "key + scopes" --> Key["POST /api/v5/api_key"]
+    Script["script"] -- "key + scopes" --> Key["POST /api/v1/api_key"]
     Key -- "scoped" --> Auto["automate"]
     Full -- "enrol" --> Mfa["TOTP second factor"]
 ```
@@ -121,7 +121,7 @@ def call(method, path, body=None):
     with urllib.request.urlopen(req, timeout=5) as res:
         return res.status
 
-status = call("POST", "/api/v5/users",
+status = call("POST", "/api/v1/users",
               {"username": "ops-01", "password": "Operator-9hn", "role": "viewer"})
 assert status == 200
 print(status)
@@ -136,17 +136,17 @@ Mint a key, list the scopes and enrol MFA through the management API.
 
 ```sh no-test
 # Needs a running broker with an operator key. The docs test never starts one.
-curl -sf -X POST http://127.0.0.1:18083/api/v5/api_key -H "Authorization: Bearer $INDRA_API_KEY" -H "Content-Type: application/json" -d '{"name": "reader-01", "scopes": ["monitoring"]}'
+curl -sf -X POST http://127.0.0.1:18083/api/v1/api_key -H "Authorization: Bearer $INDRA_API_KEY" -H "Content-Type: application/json" -d '{"name": "reader-01", "scopes": ["monitoring"]}'
 ```
 
 ```sh no-test
 # Needs a running broker with an operator key. The docs test never starts one.
-curl -sf -X POST http://127.0.0.1:18083/api/v5/users/ops-01/mfa -H "Authorization: Bearer $INDRA_API_KEY"
+curl -sf -X POST http://127.0.0.1:18083/api/v1/users/ops-01/mfa -H "Authorization: Bearer $INDRA_API_KEY"
 ```
 
 > **Warning:** The broker shows a minted secret once, at mint time. Store it at once. A lost secret needs a new key.
 
-Dashboard login uses SCRAM challenge and verify. MQTT clients cannot use SCRAM. Use `POST /api/v5/login/challenge` and `POST /api/v5/login/verify`.
+Dashboard login uses SCRAM challenge and verify. MQTT clients cannot use SCRAM. Use `POST /api/v1/login/challenge` and `POST /api/v1/login/verify`.
 
 
 ## Limits

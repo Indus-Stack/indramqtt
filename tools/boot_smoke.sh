@@ -197,7 +197,7 @@ check "explain shows the value from indra.toml" $?
 
 # --- 2a. The MCP endpoint answers on the management listener ---
 # A key opens tools/list. No key gives 401. The list holds the status
-# tools (get_api_v5_status, get_status, broker_status, list_toolsets).
+# tools (get_api_v1_status, get_status, broker_status, list_toolsets).
 # Boot reads the enabled path from [mcp] in indra.toml.
 python3 - "$API_PORT" "$API_KEY_GOOD" <<'PY'
 import json, sys, urllib.request, urllib.error
@@ -216,12 +216,12 @@ status, listed = post({"jsonrpc": "2.0", "method": "tools/list", "id": 1},
                       {"Authorization": f"Bearer {key}"})
 assert status == 200, f"tools/list: {status}"
 names = [tool["name"] for tool in listed["result"]["tools"]]
-assert "get_api_v5_status" in names, "tools/list holds get_api_v5_status"
+assert "get_api_v1_status" in names, "tools/list holds get_api_v1_status"
 assert "get_status" in names, "tools/list holds get_status"
 assert "broker_status" in names, "tools/list holds broker_status"
 assert "list_toolsets" in names, "tools/list holds list_toolsets"
 status, called = post({"jsonrpc": "2.0", "method": "tools/call",
-                       "params": {"name": "get_api_v5_status",
+                       "params": {"name": "get_api_v1_status",
                                   "arguments": {"query": {"format": "json"}}},
                        "id": 2},
                       {"Authorization": f"Bearer {key}"})
@@ -467,7 +467,7 @@ port, key = sys.argv[1], sys.argv[2]
 
 def api(method, path):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5{path}",
+        f"http://127.0.0.1:{port}/api/v1{path}",
         method=method,
         headers={"Authorization": f"Bearer {key}"},
     )
@@ -495,7 +495,7 @@ report("prometheus settings from indra.toml are the settings in operation",
        and gateway.get("url") == "http://127.0.0.1:9199"
        and gateway.get("interval") == "31s")
 
-status, ctype, raw = api("GET", "/prometheus/stats")
+status, ctype, raw = api("GET", "/prometheus/node")
 text = raw.decode(errors="replace")
 received = None
 for line in text.splitlines():
@@ -528,7 +528,7 @@ def report(name, good):
     failures += 0 if good else 1
 def api(path):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/v5{path}",
+        f"http://127.0.0.1:{port}/api/v1{path}",
         headers={"Authorization": f"Bearer {key}"})
     with urllib.request.urlopen(req, timeout=5) as res:
         return res.status, json.loads(res.read().decode())
@@ -553,7 +553,7 @@ api_port, mqtt_port, key = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 def api(method, path, body=None):
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(
-        f"http://127.0.0.1:{api_port}/api/v5{path}", data=data, method=method,
+        f"http://127.0.0.1:{api_port}/api/v1{path}", data=data, method=method,
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
     )
     try:
@@ -616,7 +616,7 @@ PY
 # --- 4f. The built-in MCP endpoint answers on the management listener ---
 # The kernel boots with the default `[mcp]` settings, so the path serves.
 # An operator key calls `initialize`, `tools/list` and `tools/call
-# get_api_v5_status` through the production HTTP entry. The list also
+# get_api_v1_status` through the production HTTP entry. The list also
 # holds the messaging tools: the publish operation and
 # `subscribe_collect`. A call with no key and a call with a wrong key
 # get 401. An unknown method gets -32601.
@@ -662,17 +662,17 @@ status, body = mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/list",
                     "params": {}},
                    good_auth)
 tools = body.get("result", {}).get("tools", [])
-report("the MCP tool list holds get_api_v5_status",
+report("the MCP tool list holds get_api_v1_status",
        status == 200
-       and any(tool.get("name") == "get_api_v5_status" for tool in tools)
+       and any(tool.get("name") == "get_api_v1_status" for tool in tools)
        and any(tool.get("name") == "get_status" for tool in tools))
 
 names = [tool.get("name") for tool in tools]
 report("the MCP tool list holds the messaging tools",
-       "post_api_v5_publish" in names and "subscribe_collect" in names)
+       "post_api_v1_publish" in names and "subscribe_collect" in names)
 
 status, body = mcp({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                    "params": {"name": "get_api_v5_status",
+                    "params": {"name": "get_api_v1_status",
                                "arguments": {"query": {"format": "json"}}}},
                    good_auth)
 content = body.get("result", {}).get("content", [])
@@ -681,7 +681,7 @@ try:
     detail = json.loads(text)
 except ValueError:
     detail = {}
-report("the get_api_v5_status tool returns the HTTP status document",
+report("the get_api_v1_status tool returns the HTTP status document",
        status == 200
        and detail.get("broker_status") in ("started", "stopped")
        and isinstance(detail.get("rel_vsn"), str)
@@ -1370,7 +1370,7 @@ def api_get(path):
     with urllib.request.urlopen(req) as res:
         return res.status, json.loads(res.read().decode())
 def rows_of(tenant):
-    status, body = api_get(f"/api/v5/clients?tenant={tenant}")
+    status, body = api_get(f"/api/v1/clients?tenant={tenant}")
     assert status == 200, f"client list of {tenant}: {status}"
     return body["data"]
 topic = b"smoke/filter/check"
@@ -1399,7 +1399,7 @@ report("the tenant filter of the first tenant shows its client only",
 report("the tenant filter of the second tenant shows its client only",
        all(row.get("mountpoint") == "t-beta" for row in rows_b)
        and any(row.get("clientid") == "smoke-filter-dup" for row in rows_b))
-status, body = api_get("/api/v5/clients")
+status, body = api_get("/api/v1/clients")
 mounts = sorted(row.get("mountpoint") for row in body["data"]
                 if row.get("clientid") == "smoke-filter-dup")
 report("the unfiltered list shows the same client id with two tenant ids",
@@ -1621,7 +1621,7 @@ def call(method, path, body=None):
     except urllib.request.HTTPError as err:
         return err.code, err.read().decode()
 for ns, user, password in ((ns_a, user_a, pass_a), (ns_b, user_b, pass_b)):
-    status, _ = call("POST", f"/api/v5/mt/ns/{ns}", {})
+    status, _ = call("POST", f"/api/v1/mt/ns/{ns}", {})
     assert status in (204, 409), f"create managed namespace {ns}: {status}"
     status, _ = call("POST", f"/api/v1/auth/users?tenant={ns}",
                      {"username": user, "password": password})
@@ -1631,7 +1631,7 @@ for ns, user, password in ((ns_a, user_a, pass_a), (ns_b, user_b, pass_b)):
                          {"client_pattern": "*", "action": action,
                           "topic_pattern": "smoke/mt/#", "allow": True})
         assert status == 201, f"create tenant {action} rule: {status}"
-    status, text = call("GET", f"/api/v5/mt/ns/{ns}/config")
+    status, text = call("GET", f"/api/v1/mt/ns/{ns}/config")
     assert status == 200, f"show managed namespace {ns}: {status} {text}"
 print("managed namespaces and tenant users are stored through the API")
 PY
@@ -1823,7 +1823,7 @@ def call(method, path, body=None):
     except urllib.request.HTTPError as err:
         return err.code, err.read().decode()
 for ns, user, password in ((ns_a, user_a, pass_a), (ns_b, user_b, pass_b)):
-    status, _ = call("POST", f"/api/v5/mt/ns/{ns}", {})
+    status, _ = call("POST", f"/api/v1/mt/ns/{ns}", {})
     assert status in (204, 409), f"create managed namespace {ns}: {status}"
     status, _ = call("POST", f"/api/v1/auth/users?tenant={ns}",
                      {"username": user, "password": password})
@@ -1833,7 +1833,7 @@ for ns, user, password in ((ns_a, user_a, pass_a), (ns_b, user_b, pass_b)):
                          {"client_pattern": "*", "action": action,
                           "topic_pattern": "smoke/rule/#", "allow": True})
         assert status == 201, f"create tenant {action} rule: {status}"
-status, text = call("POST", "/api/v1/rules",
+status, text = call("POST", "/api/v1/direct/rules",
                     {"name": "smoke-tenant-rule", "topic_filter": rule_in,
                      "tenant": ns_a,
                      "actions": [{"type": "republish", "topic": rule_out, "qos": 0}]})
@@ -1935,7 +1935,7 @@ def call(method, path, body=None):
     except urllib.request.HTTPError as err:
         return err.code, err.read().decode()
 for ns, user, password in ((ns_a, user_a, pass_a), (ns_b, user_b, pass_b)):
-    status, _ = call("POST", f"/api/v5/mt/ns/{ns}", {})
+    status, _ = call("POST", f"/api/v1/mt/ns/{ns}", {})
     assert status in (204, 409), f"create managed namespace {ns}: {status}"
     status, _ = call("POST", f"/api/v1/auth/users?tenant={ns}",
                      {"username": user, "password": password})
@@ -1945,7 +1945,7 @@ for ns, user, password in ((ns_a, user_a, pass_a), (ns_b, user_b, pass_b)):
                          {"client_pattern": "*", "action": action,
                           "topic_pattern": "smoke/lim/#", "allow": True})
         assert status == 201, f"create tenant {action} rule: {status}"
-status, _ = call("PUT", f"/api/v5/mt/ns/{ns_a}/config",
+status, _ = call("PUT", f"/api/v1/mt/ns/{ns_a}/config",
                  {"limits": {"max_connections": 1}})
 assert status == 200, f"set per-tenant connection limit: {status}"
 print("per-tenant connection limit is stored through the API")
@@ -2058,7 +2058,7 @@ def call(method, path, body=None):
     except urllib.request.HTTPError as err:
         return err.code, err.read().decode()
 for ns, user, password in ((ns_a, user_a, pass_a), (ns_b, user_b, pass_b)):
-    status, _ = call("POST", f"/api/v5/mt/ns/{ns}", {})
+    status, _ = call("POST", f"/api/v1/mt/ns/{ns}", {})
     assert status in (204, 409), f"create managed namespace {ns}: {status}"
     status, _ = call("POST", f"/api/v1/auth/users?tenant={ns}",
                      {"username": user, "password": password})
@@ -2486,7 +2486,7 @@ import json, sys, urllib.request
 api_port, hook_port, key = sys.argv[1], sys.argv[2], sys.argv[3]
 def request(method, path, body):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{api_port}/api/v5{path}",
+        f"http://127.0.0.1:{api_port}/api/v1{path}",
         data=json.dumps(body).encode(),
         method=method,
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -2546,7 +2546,7 @@ def report(name, good):
     failures += 0 if good else 1
 def get(path):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{api_port}/api/v5{path}",
+        f"http://127.0.0.1:{api_port}/api/v1{path}",
         headers={"Authorization": f"Bearer {key}"},
     )
     with urllib.request.urlopen(req, timeout=5) as r:
@@ -2675,7 +2675,7 @@ def report(name, good):
     failures += 0 if good else 1
 def get(path):
     req = urllib.request.Request(
-        f"http://127.0.0.1:{api_port}/api/v5{path}",
+        f"http://127.0.0.1:{api_port}/api/v1{path}",
         headers={"Authorization": f"Bearer {key}"},
     )
     with urllib.request.urlopen(req, timeout=5) as r:

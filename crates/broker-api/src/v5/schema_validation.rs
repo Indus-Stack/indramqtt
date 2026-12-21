@@ -753,13 +753,13 @@ async fn run_external_http_check(schema_params: &serde_json::Value, payload: &[u
 // REST API Handlers
 // ---------------------------------------------------------------------------
 
-/// `GET /api/v5/schema_validations`
+/// `GET /api/v1/schema_validations`
 pub async fn list_schema_validations() -> Response {
     let list = SchemaValidationStore::global().list();
     (StatusCode::OK, Json(serde_json::Value::Array(list))).into_response()
 }
 
-/// `POST /api/v5/schema_validations`
+/// `POST /api/v1/schema_validations`
 pub async fn create_schema_validation(Json(payload): Json<ValidationPayload>) -> Response {
     let store = SchemaValidationStore::global();
     match store.mutate_and_save(|store| store.create(payload)) {
@@ -768,7 +768,7 @@ pub async fn create_schema_validation(Json(payload): Json<ValidationPayload>) ->
     }
 }
 
-/// `PUT /api/v5/schema_validations`
+/// `PUT /api/v1/schema_validations`
 pub async fn update_schema_validation(Json(payload): Json<ValidationPayload>) -> Response {
     let store = SchemaValidationStore::global();
     match store.mutate_and_save(|store| store.update(payload)) {
@@ -777,7 +777,7 @@ pub async fn update_schema_validation(Json(payload): Json<ValidationPayload>) ->
     }
 }
 
-/// `POST /api/v5/schema_validations/reorder`
+/// `POST /api/v1/schema_validations/reorder`
 pub async fn reorder_schema_validations(Json(payload): Json<ReorderPayload>) -> Response {
     let store = SchemaValidationStore::global();
     match store.mutate_and_save(|store| store.reorder(&payload.order)) {
@@ -786,7 +786,7 @@ pub async fn reorder_schema_validations(Json(payload): Json<ReorderPayload>) -> 
     }
 }
 
-/// `GET /api/v5/schema_validations/validation/{name}`
+/// `GET /api/v1/schema_validations/validation/{name}`
 pub async fn get_schema_validation(Path(name): Path<String>) -> Response {
     match SchemaValidationStore::global().get(&name) {
         Some(val) => (StatusCode::OK, Json(serde_json::json!([val]))).into_response(),
@@ -794,7 +794,7 @@ pub async fn get_schema_validation(Path(name): Path<String>) -> Response {
     }
 }
 
-/// `DELETE /api/v5/schema_validations/validation/{name}`
+/// `DELETE /api/v1/schema_validations/validation/{name}`
 pub async fn delete_schema_validation(Path(name): Path<String>) -> Response {
     let store = SchemaValidationStore::global();
     match store.mutate_and_save(|store| store.delete(&name)) {
@@ -803,7 +803,7 @@ pub async fn delete_schema_validation(Path(name): Path<String>) -> Response {
     }
 }
 
-/// `POST /api/v5/schema_validations/validation/{name}/enable/{enable}`
+/// `POST /api/v1/schema_validations/validation/{name}/enable/{enable}`
 pub async fn set_schema_validation_enabled(
     Path((name, enable_str)): Path<(String, String)>,
 ) -> Response {
@@ -824,7 +824,7 @@ pub async fn set_schema_validation_enabled(
     }
 }
 
-/// `GET /api/v5/schema_validations/validation/{name}/metrics`
+/// `GET /api/v1/schema_validations/validation/{name}/metrics`
 pub async fn get_schema_validation_metrics(Path(name): Path<String>) -> Response {
     match SchemaValidationStore::global().metrics(&name) {
         Ok(metrics) => (StatusCode::OK, Json(metrics)).into_response(),
@@ -832,7 +832,7 @@ pub async fn get_schema_validation_metrics(Path(name): Path<String>) -> Response
     }
 }
 
-/// `POST /api/v5/schema_validations/validation/{name}/metrics/reset`
+/// `POST /api/v1/schema_validations/validation/{name}/metrics/reset`
 pub async fn reset_schema_validation_metrics(Path(name): Path<String>) -> Response {
     match SchemaValidationStore::global().reset_metrics(&name) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

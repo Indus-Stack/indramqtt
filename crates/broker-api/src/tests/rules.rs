@@ -6,14 +6,14 @@ async fn test_rules_crud_lifecycle() {
     let token = server.login_as_admin().await;
 
     // Empty at first.
-    let (status, body) = server.get_auth("/api/v1/rules", &token).await;
+    let (status, body) = server.get_auth("/api/v1/direct/rules", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
 
     // Create.
     let (status, created) = server
         .post_auth(
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({
                 "name": "republish-temp",
                 "topic_filter": "sensors/+",
@@ -34,35 +34,37 @@ async fn test_rules_crud_lifecycle() {
         .to_string();
 
     // List shows it.
-    let (status, body) = server.get_auth("/api/v1/rules", &token).await;
+    let (status, body) = server.get_auth("/api/v1/direct/rules", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().expect("list").len(), 1);
 
     // Fetch it directly.
     let (status, fetched) = server
-        .get_auth(&format!("/api/v1/rules/{id}"), &token)
+        .get_auth(&format!("/api/v1/direct/rules/{id}"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(fetched, created);
 
     // Unknown id is a 404.
-    let (status, body) = server.get_auth("/api/v1/rules/rule-999", &token).await;
+    let (status, body) = server
+        .get_auth("/api/v1/direct/rules/rule-999", &token)
+        .await;
     assert_eq!(status, 404);
     assert!(body["error"].as_str().unwrap().contains("rule-999"));
 
     // Delete it.
     let (status, _) = server
-        .delete_auth(&format!("/api/v1/rules/{id}"), &token)
+        .delete_auth(&format!("/api/v1/direct/rules/{id}"), &token)
         .await;
     assert_eq!(status, 204);
 
     // Gone afterwards; second delete is a 404.
     let (status, _) = server
-        .get_auth(&format!("/api/v1/rules/{id}"), &token)
+        .get_auth(&format!("/api/v1/direct/rules/{id}"), &token)
         .await;
     assert_eq!(status, 404);
     let (status, _) = server
-        .delete_auth(&format!("/api/v1/rules/{id}"), &token)
+        .delete_auth(&format!("/api/v1/direct/rules/{id}"), &token)
         .await;
     assert_eq!(status, 404);
 }
@@ -117,7 +119,7 @@ async fn test_rules_tenant_unknown_rejected_through_api() {
     for tenant in ["tm04-ghost", "bad\u{7}tenant"] {
         let (status, body) = server
             .post_auth(
-                "/api/v1/rules",
+                "/api/v1/direct/rules",
                 json!({
                     "name": "tm04-bad",
                     "topic_filter": "tm04/#",
@@ -133,7 +135,7 @@ async fn test_rules_tenant_unknown_rejected_through_api() {
             "error names the field: {body}"
         );
     }
-    let (status, body) = server.get_auth("/api/v1/rules", &token).await;
+    let (status, body) = server.get_auth("/api/v1/direct/rules", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]), "nothing stored");
     assert!(state.engine.list_rules().is_empty());
@@ -149,7 +151,7 @@ async fn test_rules_tenant_round_trip_through_api_and_broker() {
     // Two tenants through the production namespace entry.
     for ns in ["tm04-a", "tm04-b"] {
         let (status, _) = server
-            .post_auth(&format!("/api/v5/mt/ns/{ns}"), json!({}), &token)
+            .post_auth(&format!("/api/v1/mt/ns/{ns}"), json!({}), &token)
             .await;
         assert_eq!(status, 204, "namespace {ns} creates");
     }
@@ -162,7 +164,7 @@ async fn test_rules_tenant_round_trip_through_api_and_broker() {
     // Create the rule of tenant A with a republish action.
     let (status, created) = server
         .post_auth(
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({
                 "name": "tm04-a-rule",
                 "topic_filter": "tm04/in",
@@ -180,14 +182,14 @@ async fn test_rules_tenant_round_trip_through_api_and_broker() {
         .to_string();
     // The read shows the same tenant.
     let (status, fetched) = server
-        .get_auth(&format!("/api/v1/rules/{id}"), &token)
+        .get_auth(&format!("/api/v1/direct/rules/{id}"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(fetched["tenant"], json!("tm04-a"));
     // No tenant in the body means the default tenant, as before.
     let (status, created) = server
         .post_auth(
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({
                 "name": "tm04-plain",
                 "topic_filter": "tm04/in",
@@ -229,7 +231,7 @@ async fn test_rules_tenant_round_trip_through_api_and_broker() {
     // Cleanup through the API.
     for rule_id in [id, created["id"].as_str().unwrap().to_string()] {
         let (status, _) = server
-            .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
+            .delete_auth(&format!("/api/v1/direct/rules/{rule_id}"), &token)
             .await;
         assert_eq!(status, 204);
     }
@@ -243,14 +245,14 @@ async fn test_v5_rules_tenant_create_update_dispatch_through_api() {
     let token = server.login_as_admin().await;
     for ns in ["tm04-v5a", "tm04-v5b"] {
         let (status, _) = server
-            .post_auth(&format!("/api/v5/mt/ns/{ns}"), json!({}), &token)
+            .post_auth(&format!("/api/v1/mt/ns/{ns}"), json!({}), &token)
             .await;
         assert_eq!(status, 204, "namespace {ns} creates");
     }
     // Unknown tenant fails with the documented shape.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "tm04-v5-bad",
                 "sql": "SELECT * FROM \"tm04v5/in\"",
@@ -265,7 +267,7 @@ async fn test_v5_rules_tenant_create_update_dispatch_through_api() {
     // Create in the first tenant.
     let (status, created) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "tm04-v5-rule",
                 "sql": "SELECT * FROM \"tm04v5/in\"",
@@ -284,7 +286,7 @@ async fn test_v5_rules_tenant_create_update_dispatch_through_api() {
     // Update moves the rule to the second tenant.
     let (status, updated) = server
         .put_auth(
-            &format!("/api/v5/rules/{id}"),
+            &format!("/api/v1/rules/{id}"),
             json!({
                 "name": "tm04-v5-rule",
                 "sql": "SELECT * FROM \"tm04v5/in\"",
@@ -299,7 +301,7 @@ async fn test_v5_rules_tenant_create_update_dispatch_through_api() {
     // Update to an unknown tenant fails and keeps the old rule.
     let (status, body) = server
         .put_auth(
-            &format!("/api/v5/rules/{id}"),
+            &format!("/api/v1/rules/{id}"),
             json!({
                 "name": "tm04-v5-rule",
                 "sql": "SELECT * FROM \"tm04v5/in\"",
@@ -312,7 +314,7 @@ async fn test_v5_rules_tenant_create_update_dispatch_through_api() {
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
     let (status, fetched) = server
-        .get_auth(&format!("/api/v5/rules/{id}"), &token)
+        .get_auth(&format!("/api/v1/rules/{id}"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(fetched["tenant"], json!("tm04-v5b"));
@@ -343,7 +345,7 @@ async fn test_rules_create_rejects_invalid_input() {
     // Bad topic filter.
     let (status, body) = server
         .post_auth(
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({"name": "bad", "topic_filter": "sport/#/bogus", "actions": []}),
             &token,
         )
@@ -354,7 +356,7 @@ async fn test_rules_create_rejects_invalid_input() {
     // Bad republish QoS.
     let (status, body) = server
         .post_auth(
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({"name": "bad", "topic_filter": "a/#",
                        "actions": [{"type": "republish", "topic": "b", "qos": 7}]}),
             &token,
@@ -366,7 +368,7 @@ async fn test_rules_create_rejects_invalid_input() {
     // Wildcard republish target is not a concrete topic.
     let (status, body) = server
         .post_auth(
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({"name": "bad", "topic_filter": "a/#",
                        "actions": [{"type": "republish", "topic": "b/#", "qos": 0}]}),
             &token,
@@ -378,7 +380,7 @@ async fn test_rules_create_rejects_invalid_input() {
     // Empty name.
     let (status, _) = server
         .post_auth(
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({"name": "  ", "topic_filter": "a/#", "actions": []}),
             &token,
         )
@@ -386,7 +388,7 @@ async fn test_rules_create_rejects_invalid_input() {
     assert_eq!(status, 400);
 
     // Nothing was stored by the failed creates.
-    let (status, body) = server.get_auth("/api/v1/rules", &token).await;
+    let (status, body) = server.get_auth("/api/v1/direct/rules", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body, json!([]));
 }
@@ -399,7 +401,7 @@ async fn test_rules_create_with_sql_query() {
     // Valid streaming SQL is accepted and echoed back verbatim.
     let (status, created) = server
         .post_auth(
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({"name": "hot-temp",
                        "topic_filter": "sensors/+",
                        "sql_query": "SELECT * FROM \"sensors/+\" WHERE temperature > 50.0",
@@ -418,14 +420,14 @@ async fn test_rules_create_with_sql_query() {
         .expect("created rule has id")
         .to_string();
     let (status, _) = server
-        .get_auth(&format!("/api/v1/rules/{id}"), &token)
+        .get_auth(&format!("/api/v1/direct/rules/{id}"), &token)
         .await;
     assert_eq!(status, 200);
 
     // Broken SQL is a 400 and stores nothing.
     let (status, body) = server
         .post_auth(
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({"name": "broken",
                        "topic_filter": "sensors/+",
                        "sql_query": "SELECT WHERE WHERE",
@@ -436,7 +438,7 @@ async fn test_rules_create_with_sql_query() {
     assert_eq!(status, 400);
     assert!(body["error"].as_str().unwrap().contains("sql_query"));
 
-    let (status, body) = server.get_auth("/api/v1/rules", &token).await;
+    let (status, body) = server.get_auth("/api/v1/direct/rules", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().expect("list").len(), 1);
 }
@@ -448,7 +450,7 @@ async fn test_rules_create_with_forward_connector() {
 
     let (status, created) = server
         .post_auth(
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({"name": "to-webhook",
                        "topic_filter": "sensors/+",
                        "sql_query": "SELECT temperature FROM \"sensors/+\" WHERE temperature > 0",
@@ -463,7 +465,7 @@ async fn test_rules_create_with_forward_connector() {
     // Empty connector id is rejected.
     let (status, _) = server
         .post_auth(
-            "/api/v1/rules",
+            "/api/v1/direct/rules",
             json!({"name": "bad",
                        "topic_filter": "sensors/+",
                        "actions": [{"type": "forwardconnector", "connector_id": "  "}]}),
@@ -480,7 +482,7 @@ async fn rules_list_echoes_stored_actions_only() {
 
     let (status, created) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"name": "no-actions",
                        "sql": "SELECT * FROM \"t/#\"",
                        "enable": true,
@@ -493,7 +495,7 @@ async fn rules_list_echoes_stored_actions_only() {
     assert_eq!(created["description"], json!(""));
     assert!(created.get("created_at").is_none());
 
-    let (status, body) = server.get_auth("/api/v5/rules", &token).await;
+    let (status, body) = server.get_auth("/api/v1/rules", &token).await;
     assert_eq!(status, 200);
     let text = serde_json::to_string(&body).expect("encode list body");
     assert!(
@@ -521,7 +523,7 @@ async fn rules_builtin_functions_round_trip_in_documented_shape() {
             {"function": "console"}
         ]
     });
-    let (status, created) = server.post_auth("/api/v5/rules", body, &token).await;
+    let (status, created) = server.post_auth("/api/v1/rules", body, &token).await;
     assert_eq!(status, 201, "create answered {created}");
     let actions = created["actions"].as_array().expect("actions list");
     assert_eq!(actions.len(), 2);
@@ -537,7 +539,7 @@ async fn rules_builtin_functions_round_trip_in_documented_shape() {
     // The read route returns the same items.
     let rule_id = created["id"].as_str().expect("rule id").to_string();
     let (status, fetched) = server
-        .get_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .get_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(fetched["actions"], created["actions"]);
@@ -545,7 +547,7 @@ async fn rules_builtin_functions_round_trip_in_documented_shape() {
     // A full update replaces them; fixed QoS and retain keep their types.
     let (status, updated) = server
         .put_auth(
-            &format!("/api/v5/rules/{rule_id}"),
+            &format!("/api/v1/rules/{rule_id}"),
             json!({
                 "sql": "SELECT * FROM \"test/topic\"",
                 "actions": [{"function": "republish",
@@ -572,7 +574,7 @@ async fn rules_builtin_functions_refuse_what_the_broker_cannot_do() {
     // A user function needs user code, which this broker cannot load.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"name": "user-fn", "sql": sql,
                        "actions": [{"function": "my_module:my_function", "args": {}}]}),
             &token,
@@ -599,7 +601,7 @@ async fn rules_builtin_functions_refuse_what_the_broker_cannot_do() {
     ] {
         let (status, body) = server
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({"name": name, "sql": sql,
                            "actions": [{"function": "republish", "args": args}]}),
                 &token,
@@ -609,13 +611,13 @@ async fn rules_builtin_functions_refuse_what_the_broker_cannot_do() {
         assert_eq!(body["code"], json!("BAD_REQUEST"));
     }
     // Nothing was stored.
-    let (_, list) = server.get_auth("/api/v5/rules", &token).await;
+    let (_, list) = server.get_auth("/api/v1/rules", &token).await;
     assert_eq!(list["data"].as_array().map(Vec::len), Some(0));
 
     // All five MQTT v5 properties, empty direct_dispatch, and ${$}/${} templates are accepted.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "v5-props-and-templates",
                 "sql": sql,
@@ -641,14 +643,14 @@ async fn rules_builtin_functions_refuse_what_the_broker_cannot_do() {
     assert_eq!(status, 201, "v5-props-and-templates answered {body}");
     let created_id = body["id"].as_str().expect("created rule id").to_string();
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{created_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{created_id}"), &token)
         .await;
     assert_eq!(status, 204);
 
     // The empty forms that the management console sends are accepted.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"name": "console-defaults", "sql": sql,
                        "actions": [{"function": "republish",
                                     "args": {"topic": "a", "qos": 0, "retain": false,
@@ -669,7 +671,7 @@ async fn rules_create_rejects_bad_filter() {
     // silently coerced to `t/#`).
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"name": "bad-filter",
                        "sql": "SELECT * FROM \"t/[\"",
                        "actions": []}),
@@ -682,7 +684,7 @@ async fn rules_create_rejects_bad_filter() {
     // A misplaced `#` (mid-filter) is likewise rejected, not coerced.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"name": "bad-filter-hash",
                        "sql": "SELECT * FROM \"t/#/bogus\"",
                        "actions": []}),
@@ -696,7 +698,7 @@ async fn rules_create_rejects_bad_filter() {
     // and `GET /rules/{id}` finds the rule.
     let (status, created) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"sql": "SELECT * FROM \"t/#\"", "actions": []}),
             &token,
         )
@@ -709,13 +711,13 @@ async fn rules_create_rejects_bad_filter() {
         "assigned id is hex, got {id:?}"
     );
     let (status, fetched) = server
-        .get_auth(&format!("/api/v5/rules/{id}"), &token)
+        .get_auth(&format!("/api/v1/rules/{id}"), &token)
         .await;
     assert_eq!(status, 200, "assigned id reads back");
     assert_eq!(fetched["id"], json!(id));
     assert_eq!(fetched["sql"], json!("SELECT * FROM \"t/#\""));
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{id}"), &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -726,7 +728,7 @@ async fn rules_update_unknown_is_404() {
     let token = server.login_as_admin().await;
 
     let (status, body) = server
-        .put_auth("/api/v5/rules/nope", json!({"enable": false}), &token)
+        .put_auth("/api/v1/rules/nope", json!({"enable": false}), &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
@@ -789,14 +791,14 @@ async fn rules_read_and_full_update_round_trip() {
     let token = server.login_as_admin().await;
 
     // Unknown read is 404 with the documented code, not an empty body.
-    let (status, body) = server.get_auth("/api/v5/rules/w3-14-nope", &token).await;
+    let (status, body) = server.get_auth("/api/v1/rules/w3-14-nope", &token).await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
 
     // Unknown update creates nothing.
     let (status, body) = server
         .put_auth(
-            "/api/v5/rules/w3-14-nope",
+            "/api/v1/rules/w3-14-nope",
             json!({"sql": "SELECT * FROM \"w3/14/missing\"", "actions": []}),
             &token,
         )
@@ -807,7 +809,7 @@ async fn rules_read_and_full_update_round_trip() {
     // Create the action first, then the rule referencing it.
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w3-14-action", "type": "console", "server": "127.0.0.1:1883"}),
             &token,
         )
@@ -815,7 +817,7 @@ async fn rules_read_and_full_update_round_trip() {
     assert_eq!(status, 201);
     let (status, created) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "w3-14-rule",
                 "name": "w3-14-rule",
@@ -828,7 +830,7 @@ async fn rules_read_and_full_update_round_trip() {
     assert_eq!(status, 201);
 
     // Read back expects the full documented fields.
-    let (status, fetched) = server.get_auth("/api/v5/rules/w3-14-rule", &token).await;
+    let (status, fetched) = server.get_auth("/api/v1/rules/w3-14-rule", &token).await;
     assert_eq!(status, 200);
     assert_eq!(fetched["id"], json!("w3-14-rule"));
     assert_eq!(fetched["name"], json!("w3-14-rule"));
@@ -838,12 +840,12 @@ async fn rules_read_and_full_update_round_trip() {
 
     // Unknown query parameters are ignored, never an error.
     let (status, _) = server
-        .get_auth("/api/v5/rules/w3-14-rule?unknown=param", &token)
+        .get_auth("/api/v1/rules/w3-14-rule?unknown=param", &token)
         .await;
     assert_eq!(status, 200);
     let (status, _) = server
         .put_auth(
-            "/api/v5/rules/w3-14-rule?unknown=param",
+            "/api/v1/rules/w3-14-rule?unknown=param",
             json!({
                 "id": "w3-14-rule",
                 "name": "w3-14-rule-v2",
@@ -858,7 +860,7 @@ async fn rules_read_and_full_update_round_trip() {
 
     // Full replace round trip: the new values read back, not just the
     // enable flag.
-    let (status, fetched) = server.get_auth("/api/v5/rules/w3-14-rule", &token).await;
+    let (status, fetched) = server.get_auth("/api/v1/rules/w3-14-rule", &token).await;
     assert_eq!(status, 200);
     assert_eq!(fetched["name"], json!("w3-14-rule-v2"));
     assert_eq!(fetched["sql"], json!("SELECT * FROM \"w3/14/after\""));
@@ -879,7 +881,7 @@ async fn rules_read_and_full_update_round_trip() {
     // Re-enable with the action attached so the fire is observable.
     let (status, _) = server
         .put_auth(
-            "/api/v5/rules/w3-14-rule",
+            "/api/v1/rules/w3-14-rule",
             json!({
                 "id": "w3-14-rule",
                 "name": "w3-14-rule-v3",
@@ -913,22 +915,22 @@ async fn rules_read_and_full_update_round_trip() {
     // Malformed update is rejected and the old rule is kept.
     let (status, body) = server
         .put_auth(
-            "/api/v5/rules/w3-14-rule",
+            "/api/v1/rules/w3-14-rule",
             json!({"sql": "SELECT WHERE WHERE", "actions": []}),
             &token,
         )
         .await;
     assert_eq!(status, 400);
     assert_eq!(body["code"], json!("BAD_REQUEST"));
-    let (status, fetched) = server.get_auth("/api/v5/rules/w3-14-rule", &token).await;
+    let (status, fetched) = server.get_auth("/api/v1/rules/w3-14-rule", &token).await;
     assert_eq!(status, 200);
     assert_eq!(fetched["sql"], json!("SELECT * FROM \"w3/14/after\""));
 
     // Cleanup: the rule, then the action it referenced.
-    let (status, _) = server.delete_auth("/api/v5/rules/w3-14-rule", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/rules/w3-14-rule", &token).await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/actions/w3-14-action", &token)
+        .delete_auth("/api/v1/actions/w3-14-action", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -990,7 +992,7 @@ async fn rules_list_create_delete_round_trip() {
     let token = server.login_as_admin().await;
 
     // Empty engine returns an empty page, not an error.
-    let (status, body) = server.get_auth("/api/v5/rules", &token).await;
+    let (status, body) = server.get_auth("/api/v1/rules", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
     assert_eq!(body["meta"]["page"], json!(1));
@@ -999,14 +1001,14 @@ async fn rules_list_create_delete_round_trip() {
     assert_eq!(body["meta"]["hasnext"], json!(false));
 
     // Unknown query parameters are ignored, never an error.
-    let (status, _) = server.get_auth("/api/v5/rules?unknown=param", &token).await;
+    let (status, _) = server.get_auth("/api/v1/rules?unknown=param", &token).await;
     assert_eq!(status, 200);
 
     // The forward target must name a known action (W3-02 linkage):
     // an unknown action id is rejected before anything is stored.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "w3-13-rule",
                 "sql": "SELECT * FROM \"w3/13/rules\"",
@@ -1021,7 +1023,7 @@ async fn rules_list_create_delete_round_trip() {
     // Create the action first, then the rule referencing it.
     let (status, _) = server
         .post_auth(
-            "/api/v5/actions",
+            "/api/v1/actions",
             json!({"name": "w3-13-action", "type": "console", "server": "127.0.0.1:1883"}),
             &token,
         )
@@ -1029,7 +1031,7 @@ async fn rules_list_create_delete_round_trip() {
     assert_eq!(status, 201);
     let (status, created) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "w3-13-rule",
                 "sql": "SELECT * FROM \"w3/13/rules\"",
@@ -1044,7 +1046,7 @@ async fn rules_list_create_delete_round_trip() {
     // Malformed SQL is compiled before storing and rejected.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "w3-13-bad-sql",
                 "sql": "SELECT WHERE WHERE",
@@ -1057,7 +1059,7 @@ async fn rules_list_create_delete_round_trip() {
     assert_eq!(body["code"], json!("BAD_REQUEST"));
 
     // List carries the rule with the standard page envelope.
-    let (status, body) = server.get_auth("/api/v5/rules", &token).await;
+    let (status, body) = server.get_auth("/api/v1/rules", &token).await;
     assert_eq!(status, 200);
     let data = body["data"].as_array().expect("data is a list");
     assert_eq!(data.len(), 1);
@@ -1067,7 +1069,7 @@ async fn rules_list_create_delete_round_trip() {
 
     // Paging slices after filtering: page 2 of a 1-row store is empty.
     let (status, body) = server
-        .get_auth("/api/v5/rules?page=2&limit=1", &token)
+        .get_auth("/api/v1/rules?page=2&limit=1", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
@@ -1079,7 +1081,7 @@ async fn rules_list_create_delete_round_trip() {
     // Duplicate id is rejected cleanly, never overwritten.
     let (status, body) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "id": "w3-13-rule",
                 "sql": "SELECT * FROM \"w3/13/rules\"",
@@ -1121,18 +1123,18 @@ async fn rules_list_create_delete_round_trip() {
     );
 
     // Delete hits with 204; a second delete is 404, not an empty body.
-    let (status, _) = server.delete_auth("/api/v5/rules/w3-13-rule", &token).await;
+    let (status, _) = server.delete_auth("/api/v1/rules/w3-13-rule", &token).await;
     assert_eq!(status, 204);
-    let (status, body) = server.get_auth("/api/v5/rules", &token).await;
+    let (status, body) = server.get_auth("/api/v1/rules", &token).await;
     assert_eq!(status, 200);
     assert_eq!(body["data"], json!([]));
-    let (status, body) = server.delete_auth("/api/v5/rules/w3-13-rule", &token).await;
+    let (status, body) = server.delete_auth("/api/v1/rules/w3-13-rule", &token).await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
 
     // Cleanup: the action the rule referenced.
     let (status, _) = server
-        .delete_auth("/api/v5/actions/w3-13-action", &token)
+        .delete_auth("/api/v1/actions/w3-13-action", &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1143,7 +1145,7 @@ async fn rule_metrics_unknown_is_404_and_honest() {
     let token = server.login_as_admin().await;
 
     let (status, body) = server
-        .get_auth("/api/v5/rules/w0-13-no-such-rule/metrics", &token)
+        .get_auth("/api/v1/rules/w0-13-no-such-rule/metrics", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
@@ -1151,7 +1153,7 @@ async fn rule_metrics_unknown_is_404_and_honest() {
     let (status, body) = server
         .send(
             "PUT",
-            "/api/v5/rules/w0-13-no-such-rule/metrics/reset",
+            "/api/v1/rules/w0-13-no-such-rule/metrics/reset",
             Some(json!({})),
             Some(&token),
         )
@@ -1161,7 +1163,7 @@ async fn rule_metrics_unknown_is_404_and_honest() {
 
     let (status, created) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"name": "w0-13-metrics",
                        "sql": "SELECT * FROM \"t/w013\"",
                        "enable": true,
@@ -1173,7 +1175,7 @@ async fn rule_metrics_unknown_is_404_and_honest() {
     let rule_id = created["id"].as_str().expect("rule id").to_string();
 
     let (status, body) = server
-        .get_auth(&format!("/api/v5/rules/{rule_id}/metrics"), &token)
+        .get_auth(&format!("/api/v1/rules/{rule_id}/metrics"), &token)
         .await;
     assert_eq!(status, 200);
     let metrics = body["metrics"].as_object().expect("metrics object");
@@ -1233,14 +1235,14 @@ async fn rule_metrics_move_on_real_traffic_and_reset_zeroes() {
     let token = server.login_as_admin().await;
     // Unknown ids miss with the documented shape, not an empty body.
     let (status, body) = server
-        .get_auth("/api/v5/rules/no-such-rule-metrics/metrics", &token)
+        .get_auth("/api/v1/rules/no-such-rule-metrics/metrics", &token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["code"], json!("NOT_FOUND"));
     let (status, body) = server
         .send(
             "PUT",
-            "/api/v5/rules/no-such-rule-metrics/metrics/reset",
+            "/api/v1/rules/no-such-rule-metrics/metrics/reset",
             Some(json!({})),
             Some(&token),
         )
@@ -1252,7 +1254,7 @@ async fn rule_metrics_move_on_real_traffic_and_reset_zeroes() {
     // while `passed`/`failed` still move.
     let (status, created) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({"name": "w3-15-metrics",
                        "sql": "SELECT * FROM \"w3/15/metrics\" WHERE k > 10",
                        "enable": true,
@@ -1265,7 +1267,7 @@ async fn rule_metrics_move_on_real_traffic_and_reset_zeroes() {
     // Fresh rule reads zeroes; unknown query keys are ignored.
     let (status, body) = server
         .get_auth(
-            &format!("/api/v5/rules/{rule_id}/metrics?unknown=param"),
+            &format!("/api/v1/rules/{rule_id}/metrics?unknown=param"),
             &token,
         )
         .await;
@@ -1308,7 +1310,7 @@ async fn rule_metrics_move_on_real_traffic_and_reset_zeroes() {
         .await;
     // Counters moved only through real evaluation.
     let (status, body) = server
-        .get_auth(&format!("/api/v5/rules/{rule_id}/metrics"), &token)
+        .get_auth(&format!("/api/v1/rules/{rule_id}/metrics"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["matched"], json!(3));
@@ -1319,21 +1321,21 @@ async fn rule_metrics_move_on_real_traffic_and_reset_zeroes() {
     let (status, _) = server
         .send(
             "PUT",
-            &format!("/api/v5/rules/{rule_id}/metrics/reset?unknown=param"),
+            &format!("/api/v1/rules/{rule_id}/metrics/reset?unknown=param"),
             Some(json!({})),
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth(&format!("/api/v5/rules/{rule_id}/metrics"), &token)
+        .get_auth(&format!("/api/v1/rules/{rule_id}/metrics"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["matched"], json!(0));
     assert_eq!(body["metrics"]["passed"], json!(0));
     assert_eq!(body["metrics"]["failed"], json!(0));
     let (status, _) = server
-        .delete_auth(&format!("/api/v5/rules/{rule_id}"), &token)
+        .delete_auth(&format!("/api/v1/rules/{rule_id}"), &token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1362,7 +1364,7 @@ async fn rule_metrics_tracks_failed_exception_and_no_result_independently() {
     // Rule 1: WHERE false increments failed.no_result, leaving failed.exception at 0.
     let (status, created_nores) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "df26-no-result",
                 "sql": r#"SELECT 1 FROM "df26/nores" WHERE false"#,
@@ -1386,7 +1388,7 @@ async fn rule_metrics_tracks_failed_exception_and_no_result_independently() {
         .await;
 
     let (status, body) = server
-        .get_auth(&format!("/api/v5/rules/{nores_id}/metrics"), &token)
+        .get_auth(&format!("/api/v1/rules/{nores_id}/metrics"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["matched"], json!(1));
@@ -1398,7 +1400,7 @@ async fn rule_metrics_tracks_failed_exception_and_no_result_independently() {
     // Rule 2: map_get(1, 1) raises an evaluation exception, leaving failed.no_result at 0.
     let (status, created_exc) = server
         .post_auth(
-            "/api/v5/rules",
+            "/api/v1/rules",
             json!({
                 "name": "df26-exception",
                 "sql": r#"SELECT map_get(1, 1) FROM "df26/exc""#,
@@ -1422,7 +1424,7 @@ async fn rule_metrics_tracks_failed_exception_and_no_result_independently() {
         .await;
 
     let (status, body) = server
-        .get_auth(&format!("/api/v5/rules/{exc_id}/metrics"), &token)
+        .get_auth(&format!("/api/v1/rules/{exc_id}/metrics"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["matched"], json!(1));
@@ -1435,14 +1437,14 @@ async fn rule_metrics_tracks_failed_exception_and_no_result_independently() {
     let (status, _) = server
         .send(
             "PUT",
-            &format!("/api/v5/rules/{exc_id}/metrics/reset"),
+            &format!("/api/v1/rules/{exc_id}/metrics/reset"),
             Some(json!({})),
             Some(&token),
         )
         .await;
     assert_eq!(status, 204);
     let (status, body) = server
-        .get_auth(&format!("/api/v5/rules/{exc_id}/metrics"), &token)
+        .get_auth(&format!("/api/v1/rules/{exc_id}/metrics"), &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["metrics"]["failed.exception"], json!(0));
@@ -1575,7 +1577,7 @@ async fn rule_events_lists_schema_validation_failed_with_eleven_entries() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
 
-    let (status, body) = server.get_auth("/api/v5/rule_events", &token).await;
+    let (status, body) = server.get_auth("/api/v1/rule_events", &token).await;
     assert_eq!(status, 200, "rule_events answered {body}");
     let events = body.as_array().expect("rule_events array");
     assert_eq!(events.len(), 11);
@@ -1585,4 +1587,48 @@ async fn rule_events_lists_schema_validation_failed_with_eleven_entries() {
             .any(|entry| entry["event"] == json!("$events/schema_validation_failed")),
         "schema_validation_failed in rule_events: {body}"
     );
+}
+
+#[tokio::test]
+async fn test_v1_consolidated_rules_crud() {
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    let (status, body) = server.get_auth("/api/v1/rules", &token).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["data"], json!([]));
+
+    let (status, created) = server
+        .post_auth(
+            "/api/v1/rules",
+            json!({
+                "name": "v1-consolidated-rule",
+                "sql": "SELECT * FROM \"sensors/#\"",
+                "actions": [{"function": "console"}]
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 201, "consolidated rule create: {created}");
+    let id = created["id"].as_str().expect("rule id").to_string();
+
+    let (status, fetched) = server
+        .get_auth(&format!("/api/v1/rules/{id}"), &token)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(fetched["id"], json!(id));
+
+    let (status, _) = server
+        .put_auth(
+            &format!("/api/v1/rules/{id}"),
+            json!({"enable": false}),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    let (status, _) = server
+        .delete_auth(&format!("/api/v1/rules/{id}"), &token)
+        .await;
+    assert_eq!(status, 204);
 }

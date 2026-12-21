@@ -256,7 +256,7 @@ async fn authz_deny_action_disconnect_over_socket() {
     // Apply `no_match = "deny"` and `deny_action = "disconnect"` via the API.
     let settings_resp = tokio::time::timeout(
         STEP_TIMEOUT,
-        http.put(format!("{base}/api/v5/authorization/settings"))
+        http.put(format!("{base}/api/v1/authorization/settings"))
             .bearer_auth(API_KEY)
             .json(&serde_json::json!({
                 "no_match": "deny",
@@ -273,7 +273,7 @@ async fn authz_deny_action_disconnect_over_socket() {
     let rule_resp = tokio::time::timeout(
         STEP_TIMEOUT,
         http.post(format!(
-            "{base}/api/v5/authorization/sources/built_in_database/rules"
+            "{base}/api/v1/authorization/sources/built_in_database/rules"
         ))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({

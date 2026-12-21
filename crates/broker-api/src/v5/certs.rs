@@ -815,10 +815,10 @@ mod tests {
     fn cert_paths_need_system_scope() {
         use crate::v5::api_keys::{access_for_path, PathAccess};
         for path in [
-            "/api/v5/certs/global/list",
-            "/api/v5/certs/global/name/b1",
-            "/api/v5/certs/ns/ns1/list",
-            "/api/v5/certs/ns/ns1/name/b1",
+            "/api/v1/certs/global/list",
+            "/api/v1/certs/global/name/b1",
+            "/api/v1/certs/ns/ns1/list",
+            "/api/v1/certs/ns/ns1/name/b1",
         ] {
             assert_eq!(access_for_path(path), PathAccess::Scope("system"));
         }

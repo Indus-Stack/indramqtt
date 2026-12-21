@@ -631,14 +631,14 @@ pub fn outcome_for_status(status: u16) -> &'static str {
 }
 
 /// Operation group for an audited request path: the first segment after
-/// the `/api/v5` prefix (or after `/api/v1` for the native API), or the
-/// full trimmed path when there is no such prefix. Lowercase paths stay
-/// lowercase; nothing is invented beyond splitting on `/`.
+/// the `/api/v1` prefix, or the full trimmed path when there is no such
+/// prefix. Lowercase paths stay lowercase; nothing is invented beyond
+/// splitting on `/`.
 pub fn operation_type_for_path(path: &str) -> String {
     let trimmed = path.trim();
     let without_prefix = trimmed
-        .strip_prefix("/api/v5")
-        .or_else(|| trimmed.strip_prefix("/api/v1"))
+        .strip_prefix("/api/v1")
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
         .unwrap_or(trimmed);
     let first = without_prefix
         .split('/')
@@ -725,12 +725,12 @@ mod tests {
         log.record(entry_at(
             1_700_000_000_000_000,
             OUTCOME_SUCCESS,
-            "/api/v5/api_key",
+            "/api/v1/api_key",
         ));
         log.record(entry_at(
             1_700_000_000_100_000,
             OUTCOME_SUCCESS,
-            "/api/v5/users",
+            "/api/v1/users",
         ));
         assert_eq!(log.len(), 2);
         let all = log.query(&AuditFilter::default());
@@ -762,7 +762,7 @@ mod tests {
             log.record(entry_at(
                 1_700_000_000_000_000 + index as u64,
                 OUTCOME_SUCCESS,
-                "/api/v5/api_key",
+                "/api/v1/api_key",
             ));
         }
         assert_eq!(log.len(), MAX_AUDIT_ENTRIES);
@@ -774,7 +774,7 @@ mod tests {
     #[test]
     fn entry_json_has_documented_shape() {
         let log = AuditLog::new();
-        let mut input = entry_at(1_700_000_000_000_000, OUTCOME_SUCCESS, "/api/v5/api_key");
+        let mut input = entry_at(1_700_000_000_000_000, OUTCOME_SUCCESS, "/api/v1/api_key");
         input.source_ip = "127.0.0.1".to_string();
         log.record(input);
         let all = log.query(&AuditFilter::default());
@@ -811,7 +811,7 @@ mod tests {
         log.record(entry_at(
             1_700_000_000_000_000,
             OUTCOME_SUCCESS,
-            "/api/v5/api_key",
+            "/api/v1/api_key",
         ));
         let all = log.query(&AuditFilter::default());
         assert_eq!(all.len(), 1);
@@ -827,7 +827,7 @@ mod tests {
         log.record(entry_at(
             1_700_000_000_000_000,
             OUTCOME_SUCCESS,
-            "/api/v5/users",
+            "/api/v1/users",
         ));
         let all = log.query(&AuditFilter::default());
         assert_eq!(all.len(), 1);
@@ -865,9 +865,9 @@ mod tests {
     #[test]
     fn entries_stay_in_their_own_tenant() {
         let log = AuditLog::new();
-        let mut first = entry_at(1_700_000_000_000_000, OUTCOME_SUCCESS, "/api/v5/api_key");
+        let mut first = entry_at(1_700_000_000_000_000, OUTCOME_SUCCESS, "/api/v1/api_key");
         first.tenant = broker_session::tenant::DEFAULT_TENANT_ID.to_string();
-        let mut second = entry_at(1_700_000_000_000_001, OUTCOME_SUCCESS, "/api/v5/api_key");
+        let mut second = entry_at(1_700_000_000_000_001, OUTCOME_SUCCESS, "/api/v1/api_key");
         second.tenant = "tenant-b".to_string();
         log.record(first);
         log.record(second);
@@ -894,13 +894,24 @@ mod tests {
 
     #[test]
     fn operation_type_comes_from_first_path_segment() {
-        assert_eq!(operation_type_for_path("/api/v5/api_key"), "api_key");
-        assert_eq!(operation_type_for_path("/api/v5/login"), "login");
+        assert_eq!(operation_type_for_path("/api/v1/api_key"), "api_key");
         assert_eq!(
-            operation_type_for_path("/api/v5/users/admin/change_pwd"),
+            operation_type_for_path(&format!("{}/api_key", concat!("/api/", "v5"))),
+            "api"
+        );
+        assert_eq!(operation_type_for_path("/api/v1/login"), "login");
+        assert_eq!(
+            operation_type_for_path("/api/v1/users/admin/change_pwd"),
             "users"
         );
         assert_eq!(operation_type_for_path("/api/v1/rules"), "rules");
+        assert_eq!(operation_type_for_path("/api/v1/mt/ns/acme"), "mt");
+        assert_eq!(
+            operation_type_for_path("/api/v1/prometheus/node"),
+            "prometheus"
+        );
+        assert_eq!(operation_type_for_path("/api/v1/data/export"), "data");
+        assert_eq!(operation_type_for_path("/api/v10/mt/ns/acme"), "api");
         assert_eq!(outcome_for_status(200), OUTCOME_SUCCESS);
         assert_eq!(outcome_for_status(404), OUTCOME_FAILURE);
     }

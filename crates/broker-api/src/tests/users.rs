@@ -164,7 +164,7 @@ async fn admin_users_api_does_not_touch_mqtt_store() {
 
     let (status, created) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "ops", "password": "Ops-passw0rd", "role": "viewer",
                        "description": "read-only"}),
             &admin_token,
@@ -178,7 +178,7 @@ async fn admin_users_api_does_not_touch_mqtt_store() {
 
     // Listing serves the admin store with roles, sorted by username,
     // as a bare array, as the reference API documents (C05-25).
-    let (status, body) = server.get_auth("/api/v5/users", &admin_token).await;
+    let (status, body) = server.get_auth("/api/v1/users", &admin_token).await;
     assert_eq!(status, 200);
     assert_eq!(body.as_array().map(Vec::len), Some(2));
     assert_eq!(body[0]["backend"], json!("local"));
@@ -194,7 +194,7 @@ async fn admin_users_api_does_not_touch_mqtt_store() {
     // Role/description update and delete stay out of the MQTT store.
     let (status, updated) = server
         .put_auth(
-            "/api/v5/users/ops",
+            "/api/v1/users/ops",
             json!({"role": "administrator", "description": "on-call"}),
             &admin_token,
         )
@@ -202,7 +202,7 @@ async fn admin_users_api_does_not_touch_mqtt_store() {
     assert_eq!(status, 200);
     assert_eq!(updated["role"], json!("administrator"));
     assert_eq!(updated["description"], json!("on-call"));
-    let (status, _) = server.delete_auth("/api/v5/users/ops", &admin_token).await;
+    let (status, _) = server.delete_auth("/api/v1/users/ops", &admin_token).await;
     assert_eq!(status, 204);
     assert_eq!(state.auth.user_count(), 0);
 }
@@ -222,7 +222,7 @@ async fn poisoned_admin_user_store_lock_keeps_http_api_answering() {
     assert!(poisoned.is_err(), "the poison thread must panic");
 
     // A read through the poisoned lock still answers over HTTP.
-    let (status, body) = server.get_auth("/api/v5/users", &admin_token).await;
+    let (status, body) = server.get_auth("/api/v1/users", &admin_token).await;
     assert_eq!(status, 200);
     let names: Vec<&str> = body
         .as_array()
@@ -235,7 +235,7 @@ async fn poisoned_admin_user_store_lock_keeps_http_api_answering() {
     // A write through the poisoned lock also recovers.
     let (status, created) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "after-poison", "password": "P0ison-pass", "role": "viewer"}),
             &admin_token,
         )
@@ -244,7 +244,7 @@ async fn poisoned_admin_user_store_lock_keeps_http_api_answering() {
     assert_eq!(created["username"], json!("after-poison"));
 
     // The broker stays up: the next read sees the new user.
-    let (status, body) = server.get_auth("/api/v5/users", &admin_token).await;
+    let (status, body) = server.get_auth("/api/v1/users", &admin_token).await;
     assert_eq!(status, 200);
     let names: Vec<&str> = body
         .as_array()
@@ -262,7 +262,7 @@ async fn demoted_admin_token_loses_admin_rights() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "b-admin", "password": "B-passw0rd!", "role": "administrator"}),
             &admin_token,
         )
@@ -271,7 +271,7 @@ async fn demoted_admin_token_loses_admin_rights() {
 
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "b-admin", "password": "B-passw0rd!"}),
         )
         .await;
@@ -280,7 +280,7 @@ async fn demoted_admin_token_loses_admin_rights() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "probe", "password": "Probe-pass1", "role": "viewer"}),
             &b_token,
         )
@@ -289,7 +289,7 @@ async fn demoted_admin_token_loses_admin_rights() {
 
     let (status, _) = server
         .put_auth(
-            "/api/v5/users/b-admin",
+            "/api/v1/users/b-admin",
             json!({"role": "viewer", "scopes": "unset"}),
             &admin_token,
         )
@@ -298,7 +298,7 @@ async fn demoted_admin_token_loses_admin_rights() {
 
     let (status, body) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "probe2", "password": "Probe-pass1", "role": "viewer"}),
             &b_token,
         )
@@ -314,7 +314,7 @@ async fn deleted_user_token_is_rejected() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "viewer-v", "password": "V-passw0rd!", "role": "viewer"}),
             &admin_token,
         )
@@ -323,22 +323,22 @@ async fn deleted_user_token_is_rejected() {
 
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "viewer-v", "password": "V-passw0rd!"}),
         )
         .await;
     assert_eq!(status, 200);
     let v_token = body["token"].as_str().expect("viewer token").to_string();
 
-    let (status, _) = server.get_auth("/api/v5/current_user", &v_token).await;
+    let (status, _) = server.get_auth("/api/v1/current_user", &v_token).await;
     assert_eq!(status, 200);
 
     let (status, _) = server
-        .delete_auth("/api/v5/users/viewer-v", &admin_token)
+        .delete_auth("/api/v1/users/viewer-v", &admin_token)
         .await;
     assert_eq!(status, 204);
 
-    let (status, body) = server.get_auth("/api/v5/current_user", &v_token).await;
+    let (status, body) = server.get_auth("/api/v1/current_user", &v_token).await;
     assert_eq!(status, 401);
     assert_eq!(body["code"], json!("UNAUTHORIZED"));
 }
@@ -355,7 +355,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     // An omitted scope list on create stores the role default.
     let (status, created) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-admin-default", "password": "Scope-pass-1a",
                        "role": "administrator"}),
             &admin_token,
@@ -366,7 +366,7 @@ async fn dashboard_user_scope_contract_round_trip() {
 
     let (status, created) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-viewer-default", "password": "Scope-pass-1a",
                        "role": "viewer"}),
             &admin_token,
@@ -378,7 +378,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     // An empty list denies each management scope.
     let (status, created) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-deny", "password": "Scope-pass-1a",
                        "role": "viewer", "scopes": []}),
             &admin_token,
@@ -391,7 +391,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     // list, and the read renders the sentinel.
     let (status, created) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-unset", "password": "Scope-pass-1a",
                        "role": "administrator", "scopes": "unset"}),
             &admin_token,
@@ -402,7 +402,7 @@ async fn dashboard_user_scope_contract_round_trip() {
 
     let (status, created) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-default-list", "password": "Scope-pass-1a",
                        "role": "viewer", "scopes": broker_config::GENERIC_USER_SCOPES}),
             &admin_token,
@@ -414,7 +414,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     // A restricted list stores and renders as written.
     let (status, created) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-monitor", "password": "Scope-pass-1a",
                        "role": "viewer", "scopes": ["monitoring"]}),
             &admin_token,
@@ -433,7 +433,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     ambiguous.push("connections".to_string());
     let (status, body) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-duplicate", "password": "Scope-pass-1a",
                        "role": "viewer", "scopes": ambiguous}),
             &admin_token,
@@ -444,7 +444,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     // Unknown and role-forbidden scopes fail closed.
     let (status, body) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-unknown", "password": "Scope-pass-1a",
                        "role": "viewer", "scopes": ["not_a_scope"]}),
             &admin_token,
@@ -453,7 +453,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     assert_eq!(status, 400, "unknown scope: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-forbidden", "password": "Scope-pass-1a",
                        "role": "viewer", "scopes": ["user_management"]}),
             &admin_token,
@@ -464,7 +464,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     // mfa_management is valid for a viewer.
     let (status, created) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-mfa", "password": "Scope-pass-1a",
                        "role": "viewer", "scopes": ["mfa_management"]}),
             &admin_token,
@@ -476,7 +476,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     // Own MFA stays public. Another user's MFA needs mfa_management.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "scope-mfa", "password": "Scope-pass-1a"}),
         )
         .await;
@@ -484,7 +484,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     let mfa_token = body["token"].as_str().expect("mfa token").to_string();
     let (status, body) = server
         .post_auth(
-            "/api/v5/sso/mfa/setup",
+            "/api/v1/sso/mfa/setup",
             json!({"username": "scope-mfa"}),
             &mfa_token,
         )
@@ -492,7 +492,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     assert_eq!(status, 200, "own MFA: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/sso/mfa/setup",
+            "/api/v1/sso/mfa/setup",
             json!({"username": "admin"}),
             &mfa_token,
         )
@@ -505,7 +505,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     ] {
         let (status, created) = server
             .post_auth(
-                "/api/v5/users",
+                "/api/v1/users",
                 json!({"username": name, "password": "Scope-pass-1a",
                            "role": "administrator", "scopes": scopes}),
                 &admin_token,
@@ -515,7 +515,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     }
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "scope-limited-admin", "password": "Scope-pass-1a"}),
         )
         .await;
@@ -523,7 +523,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     let limited_token = body["token"].as_str().expect("limited token").to_string();
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "scope-mfa-admin", "password": "Scope-pass-1a"}),
         )
         .await;
@@ -533,7 +533,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     // A limited administrator cannot target another user.
     let (status, body) = server
         .put_auth(
-            "/api/v5/users/admin/change_pwd",
+            "/api/v1/users/admin/change_pwd",
             json!({"old_pwd": "unused", "new_pwd": "Unused-pass-1a"}),
             &limited_token,
         )
@@ -544,7 +544,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     );
     let (status, body) = server
         .post_auth(
-            "/api/v5/sso/mfa/setup",
+            "/api/v1/sso/mfa/setup",
             json!({"username": "admin"}),
             &limited_token,
         )
@@ -554,24 +554,24 @@ async fn dashboard_user_scope_contract_round_trip() {
     // mfa_management allows another user's MFA, not another password.
     let (status, body) = server
         .post_auth(
-            "/api/v5/sso/mfa/setup",
+            "/api/v1/sso/mfa/setup",
             json!({"username": "admin"}),
             &mfa_admin_token,
         )
         .await;
     assert_eq!(status, 200, "mfa_management targets another MFA: {body}");
     let (status, body) = server
-        .post_auth("/api/v5/users/admin/mfa", json!({}), &mfa_admin_token)
+        .post_auth("/api/v1/users/admin/mfa", json!({}), &mfa_admin_token)
         .await;
     assert_eq!(status, 204, "mfa_management enrols another user: {body}");
     let (status, body) = server
-        .post_auth("/api/v5/users/admin/mfa", json!({}), &limited_token)
+        .post_auth("/api/v1/users/admin/mfa", json!({}), &limited_token)
         .await;
     assert_eq!(status, 403, "limited admin enrols another user: {body}");
 
     // GET /users shows the stored value, and a read-modify-write
     // succeeds with the body that the read returned.
-    let (status, users) = server.get_auth("/api/v5/users", &admin_token).await;
+    let (status, users) = server.get_auth("/api/v1/users", &admin_token).await;
     assert_eq!(status, 200);
     let users = users.as_array().expect("users is an array");
     let monitor = users
@@ -586,7 +586,7 @@ async fn dashboard_user_scope_contract_round_trip() {
     assert_eq!(unset["scopes"], json!("unset"));
     let (status, updated) = server
         .put_auth(
-            "/api/v5/users/scope-monitor",
+            "/api/v1/users/scope-monitor",
             json!({
                 "role": monitor["role"],
                 "description": monitor["description"],
@@ -606,7 +606,7 @@ async fn dashboard_user_deny_all_keeps_public_paths() {
     let admin_token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-deny-all", "password": "Deny-pass-1a",
                        "role": "viewer", "scopes": []}),
             &admin_token,
@@ -615,7 +615,7 @@ async fn dashboard_user_deny_all_keeps_public_paths() {
     assert_eq!(status, 200);
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "scope-deny-all", "password": "Deny-pass-1a"}),
         )
         .await;
@@ -623,22 +623,22 @@ async fn dashboard_user_deny_all_keeps_public_paths() {
     let token = body["token"].as_str().expect("token").to_string();
 
     for path in [
-        "/api/v5/metrics",
-        "/api/v5/clients",
-        "/api/v5/users",
-        "/api/v5/api_key",
+        "/api/v1/metrics",
+        "/api/v1/clients",
+        "/api/v1/users",
+        "/api/v1/api_key",
     ] {
         let (status, body) = server.get_auth(path, &token).await;
         assert_eq!(status, 403, "deny-all GET {path}: {body}");
     }
-    let (status, _) = server.post_auth("/api/v5/users", json!({}), &token).await;
+    let (status, _) = server.post_auth("/api/v1/users", json!({}), &token).await;
     assert_eq!(status, 403, "deny-all write");
 
     for path in [
-        "/api/v5/current_user",
-        "/api/v5/user_scopes",
-        "/api/v5/api_key_scopes",
-        "/api/v5/status?format=json",
+        "/api/v1/current_user",
+        "/api/v1/user_scopes",
+        "/api/v1/api_key_scopes",
+        "/api/v1/status?format=json",
         "/schemas/hotconf",
     ] {
         let (status, body) = server.get_auth(path, &token).await;
@@ -648,7 +648,7 @@ async fn dashboard_user_deny_all_keeps_public_paths() {
     // The own password change and MFA self-service stay open.
     let (status, body) = server
         .put_auth(
-            "/api/v5/users/scope-deny-all/change_pwd",
+            "/api/v1/users/scope-deny-all/change_pwd",
             json!({"old_pwd": "Deny-pass-1a", "new_pwd": "Deny-pass-2b"}),
             &token,
         )
@@ -656,7 +656,7 @@ async fn dashboard_user_deny_all_keeps_public_paths() {
     assert_eq!(status, 204, "own password change: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/sso/mfa/setup",
+            "/api/v1/sso/mfa/setup",
             json!({"username": "scope-deny-all"}),
             &token,
         )
@@ -664,7 +664,7 @@ async fn dashboard_user_deny_all_keeps_public_paths() {
     assert_eq!(status, 200, "own MFA setup: {body}");
     assert!(body["secret"].is_string());
 
-    let (status, _) = server.post_auth("/api/v5/logout", json!({}), &token).await;
+    let (status, _) = server.post_auth("/api/v1/logout", json!({}), &token).await;
     assert_eq!(status, 204, "logout");
 }
 
@@ -676,7 +676,7 @@ async fn dashboard_user_scope_and_role_changes_reach_existing_tokens() {
     let admin_token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-live", "password": "Live-pass-1a",
                        "role": "viewer", "scopes": ["monitoring"]}),
             &admin_token,
@@ -685,35 +685,35 @@ async fn dashboard_user_scope_and_role_changes_reach_existing_tokens() {
     assert_eq!(status, 200);
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "scope-live", "password": "Live-pass-1a"}),
         )
         .await;
     assert_eq!(status, 200);
     let token = body["token"].as_str().expect("token").to_string();
-    let (status, _) = server.get_auth("/api/v5/metrics", &token).await;
+    let (status, _) = server.get_auth("/api/v1/metrics", &token).await;
     assert_eq!(status, 200);
-    let (status, _) = server.get_auth("/api/v5/listeners", &token).await;
+    let (status, _) = server.get_auth("/api/v1/listeners", &token).await;
     assert_eq!(status, 403);
 
     // The same token sees the new scope on its next request.
     let (status, body) = server
         .put_auth(
-            "/api/v5/users/scope-live",
+            "/api/v1/users/scope-live",
             json!({"scopes": ["system"]}),
             &admin_token,
         )
         .await;
     assert_eq!(status, 200, "scope change: {body}");
-    let (status, _) = server.get_auth("/api/v5/metrics", &token).await;
+    let (status, _) = server.get_auth("/api/v1/metrics", &token).await;
     assert_eq!(status, 403);
-    let (status, body) = server.get_auth("/api/v5/listeners", &token).await;
+    let (status, body) = server.get_auth("/api/v1/listeners", &token).await;
     assert_eq!(status, 200, "new scope on old token: {body}");
 
     // Role demotion also applies to the existing token.
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-role", "password": "Role-pass-1a",
                        "role": "administrator", "scopes": "unset"}),
             &admin_token,
@@ -722,7 +722,7 @@ async fn dashboard_user_scope_and_role_changes_reach_existing_tokens() {
     assert_eq!(status, 200);
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "scope-role", "password": "Role-pass-1a"}),
         )
         .await;
@@ -730,7 +730,7 @@ async fn dashboard_user_scope_and_role_changes_reach_existing_tokens() {
     let role_token = body["token"].as_str().expect("role token").to_string();
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-role-probe", "password": "Probe-pass-1a"}),
             &role_token,
         )
@@ -738,7 +738,7 @@ async fn dashboard_user_scope_and_role_changes_reach_existing_tokens() {
     assert_eq!(status, 200);
     let (status, body) = server
         .put_auth(
-            "/api/v5/users/scope-role",
+            "/api/v1/users/scope-role",
             json!({"role": "viewer", "scopes": "unset"}),
             &admin_token,
         )
@@ -746,7 +746,7 @@ async fn dashboard_user_scope_and_role_changes_reach_existing_tokens() {
     assert_eq!(status, 200, "demotion: {body}");
     let (status, body) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-role-probe2", "password": "Probe-pass-1a"}),
             &role_token,
         )
@@ -763,7 +763,7 @@ async fn dashboard_user_scopes_survive_restart() {
     let admin_token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-restart", "password": "Restart-pass-1a",
                        "role": "viewer", "scopes": ["monitoring"]}),
             &admin_token,
@@ -777,25 +777,25 @@ async fn dashboard_user_scopes_survive_restart() {
     let (server, _state) = TestServer::start_with_registry(reloaded).await;
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "scope-restart", "password": "Restart-pass-1a"}),
         )
         .await;
     assert_eq!(status, 200, "login after restart: {body}");
     let token = body["token"].as_str().expect("token").to_string();
-    let (status, _) = server.get_auth("/api/v5/metrics", &token).await;
+    let (status, _) = server.get_auth("/api/v1/metrics", &token).await;
     assert_eq!(status, 200);
-    let (status, _) = server.get_auth("/api/v5/clients", &token).await;
+    let (status, _) = server.get_auth("/api/v1/clients", &token).await;
     assert_eq!(status, 403);
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let admin_token = body["token"].as_str().expect("admin token").to_string();
-    let (status, users) = server.get_auth("/api/v5/users", &admin_token).await;
+    let (status, users) = server.get_auth("/api/v1/users", &admin_token).await;
     assert_eq!(status, 200);
     let row = users
         .as_array()
@@ -816,7 +816,7 @@ async fn dashboard_user_scope_paths_are_normalized() {
     let admin_token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-url", "password": "Url-pass-1a",
                        "role": "viewer", "scopes": ["monitoring"]}),
             &admin_token,
@@ -825,7 +825,7 @@ async fn dashboard_user_scope_paths_are_normalized() {
     assert_eq!(status, 200);
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "scope-url", "password": "Url-pass-1a"}),
         )
         .await;
@@ -835,10 +835,10 @@ async fn dashboard_user_scope_paths_are_normalized() {
     // An encoded path that reaches the user route must not pass the
     // monitoring scope. A route miss is also a denial.
     for path in [
-        "/api/v5/%75sers",
-        "/api/v5/metrics/../users",
-        "/api/v5/users/",
-        "/api/v5/%2e%2e/users",
+        "/api/v1/%75sers",
+        "/api/v1/metrics/../users",
+        "/api/v1/users/",
+        "/api/v1/%2e%2e/users",
     ] {
         let (status, body) = server.get_auth(path, &token).await;
         assert!(
@@ -848,7 +848,7 @@ async fn dashboard_user_scope_paths_are_normalized() {
     }
     // The monitoring scope still opens its own encoded path when the
     // router resolves it.
-    let (status, _) = server.get_auth("/api/v5/stat%73", &token).await;
+    let (status, _) = server.get_auth("/api/v1/stat%73", &token).await;
     assert!(status == 200 || status == 404, "encoded stats: {status}");
 
     // MCP accepts API keys only, so a login token cannot bypass scopes
@@ -875,7 +875,7 @@ async fn dashboard_user_scope_paths_are_normalized() {
         &server,
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "get_api_v5_users", "arguments": {}}, "id": 2}),
+                "params": {"name": "get_api_v1_users", "arguments": {}}, "id": 2}),
     )
     .await;
     assert_eq!(status, 200, "MCP users call answers: {body}");
@@ -895,7 +895,7 @@ async fn dashboard_user_scope_paths_are_normalized() {
         &server,
         &bearer,
         json!({"jsonrpc": "2.0", "method": "tools/call",
-                "params": {"name": "get_api_v5_metrics", "arguments": {}}, "id": 3}),
+                "params": {"name": "get_api_v1_metrics", "arguments": {}}, "id": 3}),
     )
     .await;
     assert_eq!(status, 200, "MCP metrics call answers: {body}");
@@ -910,7 +910,7 @@ async fn dashboard_user_scope_paths_are_normalized() {
 async fn default_administrator_keeps_bearer_management_routes() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
-    for path in ["/api/v5/users", "/api/v5/user_scopes"] {
+    for path in ["/api/v1/users", "/api/v1/user_scopes"] {
         let (status, body) = server.get_auth(path, &token).await;
         assert_eq!(status, 200, "default admin GET {path}: {body}");
     }
@@ -926,7 +926,7 @@ async fn dashboard_user_scopes_keep_tenant_checks() {
     let admin_token = server.login_as_admin().await;
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "scope-tenant", "password": "Tenant-pass-1a",
                        "role": "administrator", "scopes": ["system"]}),
             &admin_token,
@@ -935,7 +935,7 @@ async fn dashboard_user_scopes_keep_tenant_checks() {
     assert_eq!(status, 200);
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "scope-tenant", "password": "Tenant-pass-1a"}),
         )
         .await;
@@ -943,16 +943,16 @@ async fn dashboard_user_scopes_keep_tenant_checks() {
     let token = body["token"].as_str().expect("token").to_string();
 
     // The limited administrator cannot manage users.
-    let (status, _) = server.get_auth("/api/v5/users", &token).await;
+    let (status, _) = server.get_auth("/api/v1/users", &token).await;
     assert_eq!(status, 403);
 
     let (status, body) = server
-        .post_auth("/api/v5/mt/ns/scope-tenant", json!({}), &token)
+        .post_auth("/api/v1/mt/ns/scope-tenant", json!({}), &token)
         .await;
     assert_eq!(status, 204, "create tenant: {body}");
     let (status, body) = server
         .put_auth(
-            "/api/v5/mt/ns/scope-tenant/config",
+            "/api/v1/mt/ns/scope-tenant/config",
             json!({"limits": {"max_sessions": 1}}),
             &token,
         )
@@ -960,13 +960,13 @@ async fn dashboard_user_scopes_keep_tenant_checks() {
     assert_eq!(status, 200, "set tenant limit: {body}");
     assert_eq!(body["limits"]["max_sessions"], json!(1));
     let (status, body) = server
-        .get_auth("/api/v5/mt/ns/scope-tenant/config", &token)
+        .get_auth("/api/v1/mt/ns/scope-tenant/config", &token)
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["limits"]["max_sessions"], json!(1));
     // A missing tenant still fails, whatever the scope.
     let (status, body) = server
-        .get_auth("/api/v5/mt/ns/scope-tenant-missing/config", &token)
+        .get_auth("/api/v1/mt/ns/scope-tenant-missing/config", &token)
         .await;
     assert_eq!(status, 404, "missing tenant: {body}");
 }
@@ -981,7 +981,7 @@ async fn admin_users_survive_restart() {
     // Create `w0keep` through the API, then change its password.
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "w0keep", "password": "W0keep-pass1", "role": "viewer"}),
             &admin_token,
         )
@@ -989,7 +989,7 @@ async fn admin_users_survive_restart() {
     assert_eq!(status, 200);
     let (status, _) = server
         .put_auth(
-            "/api/v5/users/w0keep/change_pwd",
+            "/api/v1/users/w0keep/change_pwd",
             json!({"new_pwd": "W0keep-new-pass2"}),
             &admin_token,
         )
@@ -1005,7 +1005,7 @@ async fn admin_users_survive_restart() {
     // The new password logs in; the old one is rejected.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "w0keep", "password": "W0keep-new-pass2"}),
         )
         .await;
@@ -1013,7 +1013,7 @@ async fn admin_users_survive_restart() {
     assert_eq!(body["role"], json!("viewer"));
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "w0keep", "password": "W0keep-pass1"}),
         )
         .await;
@@ -1032,7 +1032,7 @@ async fn admin_users_delete_survives_restart() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "w0keep", "password": "W0keep-pass1", "role": "viewer"}),
             &admin_token,
         )
@@ -1041,13 +1041,13 @@ async fn admin_users_delete_survives_restart() {
     // Sanity: the user logs in before the delete.
     let (status, _) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "w0keep", "password": "W0keep-pass1"}),
         )
         .await;
     assert_eq!(status, 200);
     let (status, _) = server
-        .delete_auth("/api/v5/users/w0keep", &admin_token)
+        .delete_auth("/api/v1/users/w0keep", &admin_token)
         .await;
     assert_eq!(status, 204);
     drop(server);
@@ -1059,7 +1059,7 @@ async fn admin_users_delete_survives_restart() {
     // The deleted user can no longer log in ...
     let (status, _) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "w0keep", "password": "W0keep-pass1"}),
         )
         .await;
@@ -1068,13 +1068,13 @@ async fn admin_users_delete_survives_restart() {
     // persisted too, so the rebooted node logs in with it.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
     assert_eq!(status, 200);
     let admin_token = body["token"].as_str().expect("admin token").to_string();
-    let (status, body) = server.get_auth("/api/v5/users", &admin_token).await;
+    let (status, body) = server.get_auth("/api/v1/users", &admin_token).await;
     assert_eq!(status, 200);
     let names: Vec<&str> = body
         .as_array()
@@ -1102,7 +1102,7 @@ async fn dashboard_user_mfa_enrol_disable_round_trip() {
 
     let (status, _) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "w244-http", "password": "W244-http-pass1", "role": "viewer"}),
             &admin_token,
         )
@@ -1112,7 +1112,7 @@ async fn dashboard_user_mfa_enrol_disable_round_trip() {
     // Enrol answers 204 with no body, as the reference API documents.
     let (status, enrolled) = server
         .post_auth(
-            "/api/v5/users/w244-http/mfa",
+            "/api/v1/users/w244-http/mfa",
             json!({"mechanism": "totp"}),
             &admin_token,
         )
@@ -1124,7 +1124,7 @@ async fn dashboard_user_mfa_enrol_disable_round_trip() {
     // The secret and the provisioning URI come from the setup route.
     let (status, provisioning) = server
         .post_auth(
-            "/api/v5/sso/mfa/setup",
+            "/api/v1/sso/mfa/setup",
             json!({"username": "w244-http"}),
             &admin_token,
         )
@@ -1147,7 +1147,7 @@ async fn dashboard_user_mfa_enrol_disable_round_trip() {
     // fails with 400. A full body fails with 401.
     let (status, err) = server
         .post_auth(
-            "/api/v5/sso/mfa/setup_info",
+            "/api/v1/sso/mfa/setup_info",
             json!({"username": "w244-http"}),
             &admin_token,
         )
@@ -1156,7 +1156,7 @@ async fn dashboard_user_mfa_enrol_disable_round_trip() {
     assert_eq!(err["code"], json!("BAD_REQUEST"));
     let (status, err) = server
         .post_auth(
-            "/api/v5/sso/mfa/setup_info",
+            "/api/v1/sso/mfa/setup_info",
             json!({
                 "backend": "oidc",
                 "setup_token": "w244-token",
@@ -1171,7 +1171,7 @@ async fn dashboard_user_mfa_enrol_disable_round_trip() {
     // A second enrol resets with a fresh secret.
     let (status, _) = server
         .post_auth(
-            "/api/v5/users/w244-http/mfa",
+            "/api/v1/users/w244-http/mfa",
             json!({"mechanism": "totp"}),
             &admin_token,
         )
@@ -1179,7 +1179,7 @@ async fn dashboard_user_mfa_enrol_disable_round_trip() {
     assert_eq!(status, 204);
     let (status, second) = server
         .post_auth(
-            "/api/v5/sso/mfa/setup",
+            "/api/v1/sso/mfa/setup",
             json!({"username": "w244-http"}),
             &admin_token,
         )
@@ -1193,18 +1193,18 @@ async fn dashboard_user_mfa_enrol_disable_round_trip() {
 
     // Delete disables; a second delete changes nothing and answers 204.
     let (status, _) = server
-        .delete_auth("/api/v5/users/w244-http/mfa", &admin_token)
+        .delete_auth("/api/v1/users/w244-http/mfa", &admin_token)
         .await;
     assert_eq!(status, 204);
     let (status, _) = server
-        .delete_auth("/api/v5/users/w244-http/mfa", &admin_token)
+        .delete_auth("/api/v1/users/w244-http/mfa", &admin_token)
         .await;
     assert_eq!(status, 204);
 
     // Unknown users are 404 on both routes.
     let (status, err) = server
         .post_auth(
-            "/api/v5/users/w244-ghost/mfa",
+            "/api/v1/users/w244-ghost/mfa",
             json!({"mechanism": "totp"}),
             &admin_token,
         )
@@ -1212,14 +1212,14 @@ async fn dashboard_user_mfa_enrol_disable_round_trip() {
     assert_eq!(status, 404);
     assert_eq!(err["code"], json!("USER_NOT_FOUND"));
     let (status, err) = server
-        .delete_auth("/api/v5/users/w244-ghost/mfa", &admin_token)
+        .delete_auth("/api/v1/users/w244-ghost/mfa", &admin_token)
         .await;
     assert_eq!(status, 404);
     assert_eq!(err["code"], json!("USER_NOT_FOUND"));
     assert_eq!(state.auth.user_count(), 0);
 
     let (status, _) = server
-        .delete_auth("/api/v5/users/w244-http", &admin_token)
+        .delete_auth("/api/v1/users/w244-http", &admin_token)
         .await;
     assert_eq!(status, 204);
 }
@@ -1261,7 +1261,7 @@ async fn mqtt_users_and_quotas_survive_restart() {
     // with it; both MQTT users and the configured quotas are intact.
     let (status, body) = server
         .post(
-            "/api/v5/login",
+            "/api/v1/login",
             json!({"username": "admin", "password": "Adm1n-test-pass!"}),
         )
         .await;
@@ -1303,7 +1303,7 @@ async fn user_scopes_catalogue_is_stable_and_unpaged() {
     let (server, _state) = TestServer::start().await;
     let token = server.login_as_admin().await;
 
-    let (status, first) = server.get_auth("/api/v5/user_scopes", &token).await;
+    let (status, first) = server.get_auth("/api/v1/user_scopes", &token).await;
     assert_eq!(status, 200);
     let scopes = first["scopes"].as_array().expect("scopes is a list");
     assert_eq!(scopes.len(), 14);
@@ -1356,7 +1356,7 @@ async fn user_scopes_catalogue_is_stable_and_unpaged() {
     }
 
     // Stable across two reads.
-    let (status, second) = server.get_auth("/api/v5/user_scopes", &token).await;
+    let (status, second) = server.get_auth("/api/v1/user_scopes", &token).await;
     assert_eq!(status, 200);
     assert_eq!(first, second);
 
@@ -1365,7 +1365,7 @@ async fn user_scopes_catalogue_is_stable_and_unpaged() {
     let (status, tolerated) = server
         .send(
             "GET",
-            "/api/v5/user_scopes?unexpected_param=1&page=2&limit=1",
+            "/api/v1/user_scopes?unexpected_param=1&page=2&limit=1",
             None,
             Some(&token),
         )
@@ -1380,7 +1380,7 @@ async fn dashboard_user_create_returns_documented_status() {
     let token = server.login_as_admin().await;
     let (status, created) = server
         .post_auth(
-            "/api/v5/users",
+            "/api/v1/users",
             json!({"username": "tk02-user", "password": "Tk02-passw0rd!"}),
             &token,
         )

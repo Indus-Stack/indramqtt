@@ -37,7 +37,7 @@ async fn start_server() -> (String, ApiState) {
 /// Change the default password first, then log in with the new password.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -47,7 +47,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -56,7 +56,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -85,7 +85,7 @@ async fn tr_024_empty_history_reads_as_empty_list() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let plain_res = client
-        .get(format!("{base_url}/api/v5/monitor"))
+        .get(format!("{base_url}/api/v1/monitor"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -95,7 +95,7 @@ async fn tr_024_empty_history_reads_as_empty_list() {
     assert_eq!(plain_body, json!([]));
 
     let window_res = client
-        .get(format!("{base_url}/api/v5/monitor?latest=20000"))
+        .get(format!("{base_url}/api/v1/monitor?latest=20000"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -146,7 +146,7 @@ async fn tr_024_clear_drops_every_stored_point() {
         ));
 
     let filled_res = client
-        .get(format!("{base_url}/api/v5/monitor"))
+        .get(format!("{base_url}/api/v1/monitor"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -158,7 +158,7 @@ async fn tr_024_clear_drops_every_stored_point() {
     assert_eq!(filled_body[1]["time_stamp"], json!(second_stamp));
 
     let clear_res = client
-        .delete(format!("{base_url}/api/v5/monitor"))
+        .delete(format!("{base_url}/api/v1/monitor"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -166,7 +166,7 @@ async fn tr_024_clear_drops_every_stored_point() {
     assert_eq!(clear_res.status(), StatusCode::NO_CONTENT);
 
     let empty_res = client
-        .get(format!("{base_url}/api/v5/monitor"))
+        .get(format!("{base_url}/api/v1/monitor"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -192,7 +192,7 @@ async fn tr_024_unknown_role_fails_with_bad_request() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let bad_res = client
-        .post(format!("{base_url}/api/v5/users"))
+        .post(format!("{base_url}/api/v1/users"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "username": "tr024-bad-role",

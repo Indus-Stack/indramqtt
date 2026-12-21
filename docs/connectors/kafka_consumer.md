@@ -28,7 +28,7 @@ flowchart LR
 
 ## Connector settings
 
-Create a connector with `type` set to `kafka_consumer` via `POST /api/v5/connectors`.
+Create a connector with `type` set to `kafka_consumer` via `POST /api/v1/connectors`.
 
 | Setting | Required | Meaning |
 |---|---|---|
@@ -40,7 +40,7 @@ Create a connector with `type` set to `kafka_consumer` via `POST /api/v5/connect
 
 ## Source settings
 
-Create a source with `type` set to `kafka_consumer` via `POST /api/v5/sources`. Each Kafka topic can belong to only one source on the same connector.
+Create a source with `type` set to `kafka_consumer` via `POST /api/v1/sources`. Each Kafka topic can belong to only one source on the same connector.
 
 | Setting | Required | Default | Meaning |
 |---|---|---|---|
@@ -59,7 +59,7 @@ Create a source with `type` set to `kafka_consumer` via `POST /api/v5/sources`. 
 
 - The reader reserves a slot in the `1024`-entry channel before polling `rdkafka`. When the channel is full, polling pauses without committing offsets.
 - Invalid expanded MQTT topics drop the publish, increment the source `received` metric, and commit the offset so the partition does not stall.
-- Disabling the source (`PUT /api/v5/sources/{id}` with `"enable": false`) or its connector stops the reader loop and sets status to `disconnected`.
+- Disabling the source (`PUT /api/v1/sources/{id}` with `"enable": false`) or its connector stops the reader loop and sets status to `disconnected`.
 
 ## Verification
 
@@ -67,7 +67,7 @@ Create a source with `type` set to `kafka_consumer` via `POST /api/v5/sources`. 
 
 ```bash no-test
 # Illustrative call; requires a running broker on port 18083.
-curl -s http://127.0.0.1:18083/api/v5/source_types
+curl -s http://127.0.0.1:18083/api/v1/source_types
 ```
 
 Expected response (`200 OK`):
@@ -80,7 +80,7 @@ Expected response (`200 OK`):
 
 ```bash no-test
 # Illustrative call; requires a live broker and reachable Kafka cluster.
-curl -i -X POST http://127.0.0.1:18083/api/v5/sources_probe \
+curl -i -X POST http://127.0.0.1:18083/api/v1/sources_probe \
   -H "Content-Type: application/json" \
   -d '{"type":"kafka_consumer","bootstrap_hosts":"127.0.0.1:9092","parameters":{"topic":"kafka-ingress-test"}}'
 ```
@@ -91,11 +91,11 @@ Expected response: `HTTP/1.1 204 No Content` when partition 0 is reachable, or `
 
 ```bash no-test
 # Illustrative call; requires a live broker and reachable Kafka cluster.
-curl -i -X POST http://127.0.0.1:18083/api/v5/connectors \
+curl -i -X POST http://127.0.0.1:18083/api/v1/connectors \
   -H "Content-Type: application/json" \
   -d '{"type":"kafka_consumer","name":"kafka-in","bootstrap_hosts":"127.0.0.1:9092"}'
 
-curl -i -X POST http://127.0.0.1:18083/api/v5/sources \
+curl -i -X POST http://127.0.0.1:18083/api/v1/sources \
   -H "Content-Type: application/json" \
   -d '{"name":"src-in","type":"kafka_consumer","connector":"kafka-in","parameters":{"topic":"kafka-ingress-test","mqtt_topic":"ingress/${topic}"}}'
 ```

@@ -12,7 +12,7 @@ async fn create_disconnect_rule(api_port: u16, name: &str, repub_topic: &str) {
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{api_port}");
     let res = http
-        .post(format!("{base}/api/v5/rules"))
+        .post(format!("{base}/api/v1/rules"))
         .bearer_auth(API_KEY)
         .json(&serde_json::json!({
             "name": name,
@@ -36,7 +36,7 @@ async fn create_disconnect_rule(api_port: u16, name: &str, repub_topic: &str) {
     assert_eq!(
         res.status(),
         reqwest::StatusCode::CREATED,
-        "POST /api/v5/rules must return 201 Created"
+        "POST /api/v1/rules must return 201 Created"
     );
 }
 

@@ -90,12 +90,12 @@ Create a SCRAM authenticator and add a user:
 
 ```curl
 # Illustrative request. The verified flow below runs these calls on a live broker.
-curl -sS -X POST 'http://127.0.0.1:18083/api/v5/authentication' \
+curl -sS -X POST 'http://127.0.0.1:18083/api/v1/authentication' \
   -H "Authorization: Bearer $INDRA_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"mechanism":"scram","backend":"built_in_database","algorithm":"sha256"}'
 
-curl -sS -X POST 'http://127.0.0.1:18083/api/v5/authentication/scram:built_in_database/users' \
+curl -sS -X POST 'http://127.0.0.1:18083/api/v1/authentication/scram:built_in_database/users' \
   -H "Authorization: Bearer $INDRA_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"user_id":"user1","password":"secretpass"}'
@@ -122,13 +122,13 @@ def call(method, path, body):
         return res.status, json.loads(res.read().decode())
 
 status, entry = call(
-    "POST", "/api/v5/authentication",
+    "POST", "/api/v1/authentication",
     {"mechanism": "scram", "backend": "built_in_database", "algorithm": "sha256"},
 )
 print(status)
 print(entry["id"])
 status, user = call(
-    "POST", "/api/v5/authentication/scram:built_in_database/users",
+    "POST", "/api/v1/authentication/scram:built_in_database/users",
     {"user_id": "user1", "password": "secretpass"},
 )
 print(status)

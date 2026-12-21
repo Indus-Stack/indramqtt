@@ -369,20 +369,24 @@ def mcp_exclusions():
 def build_mcp():
     """List every live MCP tool from the router and catalog definitions."""
     api = ROOT / "crates" / "broker-api" / "src"
-    v5_routes = scan_axum_routes(
-        (api / "v5" / "mod.rs").read_text(encoding="utf-8"), "/api/v5"
-    )
+    v1_routes = []
+    for name in ("mod.rs", "access.rs", "mqtt.rs", "integration.rs", "ops.rs"):
+        v1_routes.extend(
+            scan_axum_routes(
+                (api / "v1" / name).read_text(encoding="utf-8"), "/api/v1"
+            )
+        )
     lib_routes = scan_axum_routes(
         (api / "lib.rs").read_text(encoding="utf-8"), ""
     )
     exclusions = mcp_exclusions()
     tools = [
-        {"method": "GET", "name": "broker_status", "path": "/api/v5/status"},
+        {"method": "GET", "name": "broker_status", "path": "/api/v1/status"},
         {"method": "POST", "name": "list_toolsets", "path": "/mcp"},
         {"method": "POST", "name": "subscribe_collect", "path": "/mcp"},
     ]
     seen_routes = set()
-    for method, path in v5_routes + lib_routes:
+    for method, path in v1_routes + lib_routes:
         if (method, path) in exclusions or (method, path) in seen_routes:
             continue
         seen_routes.add((method, path))

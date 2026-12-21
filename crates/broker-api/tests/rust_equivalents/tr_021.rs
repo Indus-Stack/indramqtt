@@ -37,7 +37,7 @@ async fn start_server() -> (String, ApiState) {
 /// Change the default password first, then log in with the new password.
 async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "public"}))
         .send()
         .await
@@ -47,7 +47,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     let fresh_token = fresh_body["token"].as_str().expect("fresh token");
 
     let change_pwd_res = client
-        .put(format!("{base_url}/api/v5/users/admin/change_pwd"))
+        .put(format!("{base_url}/api/v1/users/admin/change_pwd"))
         .bearer_auth(fresh_token)
         .json(&json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}))
         .send()
@@ -56,7 +56,7 @@ async fn login_admin(client: &reqwest::Client, base_url: &str) -> String {
     assert_eq!(change_pwd_res.status(), StatusCode::NO_CONTENT);
 
     let login_res = client
-        .post(format!("{base_url}/api/v5/login"))
+        .post(format!("{base_url}/api/v1/login"))
         .json(&json!({"username": "admin", "password": "Adm1n-test-pass!"}))
         .send()
         .await
@@ -85,7 +85,7 @@ async fn tr_021_raw_config_enable_defaults_true() {
     let admin_token = login_admin(&client, &base_url).await;
 
     let action_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "tr021-raw-action",
@@ -100,7 +100,7 @@ async fn tr_021_raw_config_enable_defaults_true() {
     assert_eq!(action_body["enable"], json!(true));
 
     let action_get = client
-        .get(format!("{base_url}/api/v5/actions/tr021-raw-action"))
+        .get(format!("{base_url}/api/v1/actions/tr021-raw-action"))
         .bearer_auth(&admin_token)
         .send()
         .await
@@ -110,7 +110,7 @@ async fn tr_021_raw_config_enable_defaults_true() {
     assert_eq!(action_read["enable"], json!(true));
 
     let source_res = client
-        .post(format!("{base_url}/api/v5/sources"))
+        .post(format!("{base_url}/api/v1/sources"))
         .bearer_auth(&admin_token)
         .json(&json!({
             "name": "tr021-raw-source",
@@ -126,7 +126,7 @@ async fn tr_021_raw_config_enable_defaults_true() {
     assert_eq!(source_body["enable"], json!(true));
 
     let source_get = client
-        .get(format!("{base_url}/api/v5/sources/tr021-raw-source"))
+        .get(format!("{base_url}/api/v1/sources/tr021-raw-source"))
         .bearer_auth(&admin_token)
         .send()
         .await

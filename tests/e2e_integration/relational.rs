@@ -18,7 +18,7 @@ async fn mv02a_ready_kinds_probe_without_target_reads_no_content() {
         let (status, _) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             serde_json::json!({ "type": kind }),
         )
         .await;
@@ -45,7 +45,7 @@ async fn mv02a_ready_kinds_probe_dead_target_fails() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/connectors_probe",
+            "/api/v1/connectors_probe",
             serde_json::json!({ "type": kind, "server": "127.0.0.1:9" }),
         )
         .await;
@@ -81,7 +81,7 @@ async fn mv02a_ready_kinds_create_stores() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "name": name,
                 "type": connector_type,
@@ -96,7 +96,7 @@ async fn mv02a_ready_kinds_create_stores() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/connectors/{name}"),
+            &format!("/api/v1/connectors/{name}"),
             serde_json::Value::Null,
         )
         .await;
@@ -192,7 +192,7 @@ async fn mv02a_ready_kinds_action_create_stores() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             connector_body,
         )
         .await;
@@ -201,7 +201,7 @@ async fn mv02a_ready_kinds_action_create_stores() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "name": name,
                 "type": action_type,
@@ -214,7 +214,7 @@ async fn mv02a_ready_kinds_action_create_stores() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/actions/{name}"),
+            &format!("/api/v1/actions/{name}"),
             serde_json::Value::Null,
         )
         .await;
@@ -306,7 +306,7 @@ async fn mv02a_ready_kinds_action_builders_refuse_bad_options() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             connector_body,
         )
         .await;
@@ -314,7 +314,7 @@ async fn mv02a_ready_kinds_action_builders_refuse_bad_options() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "name": format!("mv02a-opt-act-{kind}"),
                 "type": action_type,
@@ -364,7 +364,7 @@ async fn mv02a_pg_family_delivers_bound_rows_through_broker() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             serde_json::json!({
                 "name": connector,
                 "type": action_type,
@@ -382,7 +382,7 @@ async fn mv02a_pg_family_delivers_bound_rows_through_broker() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "name": action,
                 "type": action_type,
@@ -397,7 +397,7 @@ async fn mv02a_pg_family_delivers_bound_rows_through_broker() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             serde_json::json!({
                 "id": rule,
                 "sql": format!("SELECT * FROM \"{topic}\""),
@@ -447,7 +447,7 @@ async fn mv02a_pg_family_delivers_bound_rows_through_broker() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/actions/{action}/metrics"),
+            &format!("/api/v1/actions/{action}/metrics"),
             serde_json::Value::Null,
         )
         .await;
@@ -675,7 +675,7 @@ async fn mv02a_mysql_delivers_bound_rows_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv02a-my",
             "type": "mysql",
@@ -692,7 +692,7 @@ async fn mv02a_mysql_delivers_bound_rows_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv02a-my-act",
             "type": "mysql",
@@ -706,7 +706,7 @@ async fn mv02a_mysql_delivers_bound_rows_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv02a-my-rule",
             "sql": format!("SELECT * FROM \"{topic}\""),
@@ -751,7 +751,7 @@ async fn mv02a_mysql_delivers_bound_rows_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/mv02a-my-act/metrics",
+        "/api/v1/actions/mv02a-my-act/metrics",
         serde_json::Value::Null,
     )
     .await;
@@ -887,7 +887,7 @@ async fn mv02a_mssql_delivers_bound_rows_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv02a-ms",
             "type": "mssql",
@@ -904,7 +904,7 @@ async fn mv02a_mssql_delivers_bound_rows_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv02a-ms-act",
             "type": "mssql",
@@ -918,7 +918,7 @@ async fn mv02a_mssql_delivers_bound_rows_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv02a-ms-rule",
             "sql": format!("SELECT * FROM \"{topic}\""),
@@ -967,7 +967,7 @@ async fn mv02a_mssql_delivers_bound_rows_through_broker() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/mv02a-ms-act/metrics",
+        "/api/v1/actions/mv02a-ms-act/metrics",
         serde_json::Value::Null,
     )
     .await;
@@ -993,7 +993,7 @@ async fn mv02a_oracle_down_server_counts_failure_and_keeps_state() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "mv02a-ora-down",
             "type": "oracle",
@@ -1009,7 +1009,7 @@ async fn mv02a_oracle_down_server_counts_failure_and_keeps_state() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "mv02a-ora-down-act",
             "type": "oracle",
@@ -1022,7 +1022,7 @@ async fn mv02a_oracle_down_server_counts_failure_and_keeps_state() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/mv02a-ora-down-act",
+        "/api/v1/actions/mv02a-ora-down-act",
         serde_json::Value::Null,
     )
     .await;
@@ -1032,7 +1032,7 @@ async fn mv02a_oracle_down_server_counts_failure_and_keeps_state() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": "mv02a-ora-down-rule",
             "sql": format!("SELECT * FROM \"{topic}\""),
@@ -1052,7 +1052,7 @@ async fn mv02a_oracle_down_server_counts_failure_and_keeps_state() {
         let (_, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            "/api/v5/actions/mv02a-ora-down-act/metrics",
+            "/api/v1/actions/mv02a-ora-down-act/metrics",
             serde_json::Value::Null,
         )
         .await;
@@ -1068,7 +1068,7 @@ async fn mv02a_oracle_down_server_counts_failure_and_keeps_state() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::GET,
-        "/api/v5/actions/mv02a-ora-down-act/metrics",
+        "/api/v1/actions/mv02a-ora-down-act/metrics",
         serde_json::Value::Null,
     )
     .await;
@@ -1167,7 +1167,7 @@ async fn mv02a_relational_dead_server_counts_failed_for_all_kinds() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             connector_body,
         )
         .await;
@@ -1176,7 +1176,7 @@ async fn mv02a_relational_dead_server_counts_failed_for_all_kinds() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "name": action,
                 "type": *action_type,
@@ -1191,7 +1191,7 @@ async fn mv02a_relational_dead_server_counts_failed_for_all_kinds() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             serde_json::json!({
                 "id": rule,
                 "sql": format!("SELECT * FROM \"{topic}\""),
@@ -1211,7 +1211,7 @@ async fn mv02a_relational_dead_server_counts_failed_for_all_kinds() {
             let (_, body) = mv00_api(
                 &kernel,
                 reqwest::Method::GET,
-                &format!("/api/v5/actions/{action}/metrics"),
+                &format!("/api/v1/actions/{action}/metrics"),
                 serde_json::Value::Null,
             )
             .await;
@@ -1227,7 +1227,7 @@ async fn mv02a_relational_dead_server_counts_failed_for_all_kinds() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/actions/{action}/metrics"),
+            &format!("/api/v1/actions/{action}/metrics"),
             serde_json::Value::Null,
         )
         .await;
@@ -1329,7 +1329,7 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             connector_body,
         )
         .await;
@@ -1338,7 +1338,7 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/actions",
+            "/api/v1/actions",
             serde_json::json!({
                 "name": action,
                 "type": *action_type,
@@ -1353,7 +1353,7 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::POST,
-            "/api/v5/rules",
+            "/api/v1/rules",
             serde_json::json!({
                 "id": rule,
                 "sql": format!("SELECT * FROM \"{topic}\""),
@@ -1373,7 +1373,7 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
             let (_, body) = mv00_api(
                 &kernel,
                 reqwest::Method::GET,
-                &format!("/api/v5/actions/{action}/metrics"),
+                &format!("/api/v1/actions/{action}/metrics"),
                 serde_json::Value::Null,
             )
             .await;
@@ -1389,7 +1389,7 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::PUT,
-            &format!("/api/v5/actions/{action}"),
+            &format!("/api/v1/actions/{action}"),
             serde_json::json!({
                 "name": action,
                 "type": *action_type,
@@ -1402,7 +1402,7 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/actions/{action}"),
+            &format!("/api/v1/actions/{action}"),
             serde_json::Value::Null,
         )
         .await;
@@ -1422,7 +1422,7 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
             let (_, body) = mv00_api(
                 &kernel,
                 reqwest::Method::GET,
-                &format!("/api/v5/actions/{action}/metrics"),
+                &format!("/api/v1/actions/{action}/metrics"),
                 serde_json::Value::Null,
             )
             .await;
@@ -1438,7 +1438,7 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::PUT,
-            &format!("/api/v5/actions/{action}"),
+            &format!("/api/v1/actions/{action}"),
             serde_json::json!({
                 "name": action,
                 "type": *action_type,
@@ -1466,7 +1466,7 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
             let (_, body) = mv00_api(
                 &kernel,
                 reqwest::Method::GET,
-                &format!("/api/v5/actions/{action}/metrics"),
+                &format!("/api/v1/actions/{action}/metrics"),
                 serde_json::Value::Null,
             )
             .await;
@@ -1483,7 +1483,7 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
         let (status, body) = mv00_api(
             &kernel,
             reqwest::Method::GET,
-            &format!("/api/v5/actions/{action}"),
+            &format!("/api/v1/actions/{action}"),
             serde_json::Value::Null,
         )
         .await;
@@ -1504,7 +1504,7 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
             let (_, body) = mv00_api(
                 &kernel,
                 reqwest::Method::GET,
-                &format!("/api/v5/actions/{action}/metrics"),
+                &format!("/api/v1/actions/{action}/metrics"),
                 serde_json::Value::Null,
             )
             .await;
@@ -1549,7 +1549,7 @@ async fn cx08_oltp_tls_operator_http_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "cx08-my-tls",
             "type": "mysql",
@@ -1565,7 +1565,7 @@ async fn cx08_oltp_tls_operator_http_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "cx08-my-tls-act",
             "type": "mysql",
@@ -1580,7 +1580,7 @@ async fn cx08_oltp_tls_operator_http_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "cx08-my-bad",
             "type": "mysql",
@@ -1599,7 +1599,7 @@ async fn cx08_oltp_tls_operator_http_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "cx08-pg-mtls",
             "type": "postgres",
@@ -1621,7 +1621,7 @@ async fn cx08_oltp_tls_operator_http_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "cx08-pg-mtls-act",
             "type": "pgsql",
@@ -1636,7 +1636,7 @@ async fn cx08_oltp_tls_operator_http_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "cx08-pg-bad-mtls",
             "type": "postgres",
@@ -1655,7 +1655,7 @@ async fn cx08_oltp_tls_operator_http_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "cx08-ora-mtls",
             "type": "oracle",
@@ -1677,7 +1677,7 @@ async fn cx08_oltp_tls_operator_http_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "cx08-ora-mtls-act",
             "type": "oracle",
@@ -1692,7 +1692,7 @@ async fn cx08_oltp_tls_operator_http_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "cx08-ora-bad-mtls",
             "type": "oracle",
@@ -1711,7 +1711,7 @@ async fn cx08_oltp_tls_operator_http_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "cx08-ms-default",
             "type": "mssql",
@@ -1731,7 +1731,7 @@ async fn cx08_oltp_tls_operator_http_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/actions",
+        "/api/v1/actions",
         serde_json::json!({
             "name": "cx08-ms-default-act",
             "type": "mssql",
@@ -1746,7 +1746,7 @@ async fn cx08_oltp_tls_operator_http_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "cx08-ms-off",
             "type": "mssql",
@@ -1763,7 +1763,7 @@ async fn cx08_oltp_tls_operator_http_api() {
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
-        "/api/v5/connectors",
+        "/api/v1/connectors",
         serde_json::json!({
             "name": "cx08-ms-bad-mtls",
             "type": "mssql",

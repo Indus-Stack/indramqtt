@@ -60,7 +60,7 @@ async fn tenant_admin_cannot_delete_another_tenant() {
         "admin_a",
         AdminRole::TenantAdministrator("tenantA".into()),
     );
-    let status = call(&base, &a, Method::DELETE, "/api/v5/mt/ns/tenantB", None).await;
+    let status = call(&base, &a, Method::DELETE, "/api/v1/mt/ns/tenantB", None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(
         state.namespaces.contains("tenantB"),
@@ -77,11 +77,11 @@ async fn tenant_admin_cannot_create_or_delete_its_own_namespace() {
         AdminRole::TenantAdministrator("tenantA".into()),
     );
     assert_eq!(
-        call(&base, &a, Method::DELETE, "/api/v5/mt/ns/tenantA", None).await,
+        call(&base, &a, Method::DELETE, "/api/v1/mt/ns/tenantA", None).await,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        call(&base, &a, Method::POST, "/api/v5/mt/ns/tenantC", None).await,
+        call(&base, &a, Method::POST, "/api/v1/mt/ns/tenantC", None).await,
         StatusCode::FORBIDDEN
     );
     assert!(state.namespaces.contains("tenantA"));
@@ -99,28 +99,28 @@ async fn tenant_admin_cannot_use_organization_wide_namespace_routes() {
     let cases = [
         (
             Method::DELETE,
-            "/api/v5/mt/bulk_delete_ns",
+            "/api/v1/mt/bulk_delete_ns",
             Some(json!(["tenantB"])),
         ),
         (
             Method::POST,
-            "/api/v5/mt/bulk_export_ns_configs",
+            "/api/v1/mt/bulk_export_ns_configs",
             Some(json!(["tenantB"])),
         ),
         (
             Method::POST,
-            "/api/v5/mt/bulk_import_configs",
+            "/api/v1/mt/bulk_import_configs",
             Some(json!({})),
         ),
         (
             Method::POST,
-            "/api/v5/mt/bulk_import_ns_configs",
+            "/api/v1/mt/bulk_import_ns_configs",
             Some(json!({})),
         ),
-        (Method::GET, "/api/v5/mt/ns_list", None),
-        (Method::GET, "/api/v5/mt/ns_list_details", None),
-        (Method::GET, "/api/v5/mt/managed_ns_list", None),
-        (Method::GET, "/api/v5/mt/managed_ns_list_details", None),
+        (Method::GET, "/api/v1/mt/ns_list", None),
+        (Method::GET, "/api/v1/mt/ns_list_details", None),
+        (Method::GET, "/api/v1/mt/managed_ns_list", None),
+        (Method::GET, "/api/v1/mt/managed_ns_list_details", None),
     ];
     for (method, path, body) in cases {
         let status = call(&base, &a, method.clone(), path, body).await;
@@ -142,7 +142,7 @@ async fn tenant_admin_reaches_only_its_own_namespace_routes() {
             &base,
             &a,
             Method::GET,
-            &format!("/api/v5/mt/ns/tenantA/{sub}"),
+            &format!("/api/v1/mt/ns/tenantA/{sub}"),
             None,
         )
         .await;
@@ -152,7 +152,7 @@ async fn tenant_admin_reaches_only_its_own_namespace_routes() {
             &base,
             &a,
             Method::GET,
-            &format!("/api/v5/mt/ns/tenantB/{sub}"),
+            &format!("/api/v1/mt/ns/tenantB/{sub}"),
             None,
         )
         .await;
@@ -163,7 +163,7 @@ async fn tenant_admin_reaches_only_its_own_namespace_routes() {
             &base,
             &a,
             Method::POST,
-            "/api/v5/mt/ns/tenantB/kick_all_clients",
+            "/api/v1/mt/ns/tenantB/kick_all_clients",
             None
         )
         .await,
@@ -174,7 +174,7 @@ async fn tenant_admin_reaches_only_its_own_namespace_routes() {
             &base,
             &a,
             Method::POST,
-            "/api/v5/mt/ns/tenantA/kick_all_clients",
+            "/api/v1/mt/ns/tenantA/kick_all_clients",
             None
         )
         .await,
@@ -186,7 +186,7 @@ async fn tenant_admin_reaches_only_its_own_namespace_routes() {
             &base,
             &a,
             Method::PUT,
-            "/api/v5/mt/ns/tenantA/config",
+            "/api/v1/mt/ns/tenantA/config",
             Some(json!({}))
         )
         .await,
@@ -208,18 +208,18 @@ async fn tenant_roles_cannot_read_or_mutate_global_management_state() {
         AdminRole::TenantViewer("tenantA".into()),
     );
     for (method, path) in [
-        (Method::GET, "/api/v5/clients"),
-        (Method::GET, "/api/v5/clients_v2"),
-        (Method::DELETE, "/api/v5/clients/tenantB-client"),
-        (Method::DELETE, "/api/v5/gateways/coap/authentication"),
-        (Method::GET, "/api/v5/data/files"),
-        (Method::GET, "/api/v5/listeners"),
-        (Method::PUT, "/api/v5/listeners/tcp:default"),
-        (Method::GET, "/api/v5/configs"),
-        (Method::DELETE, "/api/v5/users/global/mfa"),
-        (Method::GET, "/api/v5/rules/global-rule/metrics"),
-        (Method::PUT, "/api/v5/actions/global-action/enable/false"),
-        (Method::POST, "/api/v5/actions/global-action/start"),
+        (Method::GET, "/api/v1/clients"),
+        (Method::GET, "/api/v1/clients_v2"),
+        (Method::DELETE, "/api/v1/clients/tenantB-client"),
+        (Method::DELETE, "/api/v1/gateways/coap/authentication"),
+        (Method::GET, "/api/v1/data/files"),
+        (Method::GET, "/api/v1/listeners"),
+        (Method::PUT, "/api/v1/listeners/tcp:default"),
+        (Method::GET, "/api/v1/configs"),
+        (Method::DELETE, "/api/v1/users/global/mfa"),
+        (Method::GET, "/api/v1/rules/global-rule/metrics"),
+        (Method::PUT, "/api/v1/actions/global-action/enable/false"),
+        (Method::POST, "/api/v1/actions/global-action/start"),
     ] {
         for bearer in [&admin, &viewer] {
             let status = call(&base, bearer, method.clone(), path, None).await;
@@ -227,7 +227,7 @@ async fn tenant_roles_cannot_read_or_mutate_global_management_state() {
         }
     }
     assert_ne!(
-        call(&base, &admin, Method::GET, "/api/v5/rules", None).await,
+        call(&base, &admin, Method::GET, "/api/v1/rules", None).await,
         StatusCode::FORBIDDEN
     );
     assert_ne!(
@@ -235,7 +235,7 @@ async fn tenant_roles_cannot_read_or_mutate_global_management_state() {
             &base,
             &admin,
             Method::GET,
-            "/api/v5/mt/ns/tenantA/client_list",
+            "/api/v1/mt/ns/tenantA/client_list",
             None
         )
         .await,
@@ -248,7 +248,7 @@ async fn global_admin_still_manages_namespaces() {
     let (base, state) = start_server().await;
     let g = token(&state, "global", AdminRole::Administrator);
     assert_eq!(
-        call(&base, &g, Method::DELETE, "/api/v5/mt/ns/tenantB", None).await,
+        call(&base, &g, Method::DELETE, "/api/v1/mt/ns/tenantB", None).await,
         StatusCode::NO_CONTENT
     );
     assert!(!state.namespaces.contains("tenantB"));
@@ -268,27 +268,27 @@ async fn tenant_admin_cannot_manage_schema_validation_or_registry() {
         "checks": [{"type": "external_http", "url": "http://127.0.0.1:9/x"}]
     });
     let cases = [
-        (Method::GET, "/api/v5/schema_validations", None),
+        (Method::GET, "/api/v1/schema_validations", None),
         (
             Method::POST,
-            "/api/v5/schema_validations",
+            "/api/v1/schema_validations",
             Some(validation.clone()),
         ),
-        (Method::PUT, "/api/v5/schema_validations", Some(validation)),
+        (Method::PUT, "/api/v1/schema_validations", Some(validation)),
         (
             Method::DELETE,
-            "/api/v5/schema_validations/validation/steal",
+            "/api/v1/schema_validations/validation/steal",
             None,
         ),
-        (Method::GET, "/api/v5/schema_registry", None),
+        (Method::GET, "/api/v1/schema_registry", None),
         (
             Method::POST,
-            "/api/v5/schema_registry",
+            "/api/v1/schema_registry",
             Some(json!({"name": "s", "type": "json", "source": "{}"})),
         ),
         (
             Method::POST,
-            "/api/v5/schema_registry_protobuf/bundle",
+            "/api/v1/schema_registry_protobuf/bundle",
             None,
         ),
     ];
@@ -303,7 +303,7 @@ async fn global_admin_still_reads_schema_validations() {
     let (base, state) = start_server().await;
     let g = token(&state, "global", AdminRole::Administrator);
     assert_eq!(
-        call(&base, &g, Method::GET, "/api/v5/schema_validations", None).await,
+        call(&base, &g, Method::GET, "/api/v1/schema_validations", None).await,
         StatusCode::OK
     );
 }
@@ -320,7 +320,7 @@ async fn tenant_action_responses_hide_global_rule_ids() {
     let http = reqwest::Client::new();
 
     let response = http
-        .post(format!("{base}/api/v5/actions"))
+        .post(format!("{base}/api/v1/actions"))
         .bearer_auth(&tenant)
         .json(&json!({"name": "tenant-action", "type": "console"}))
         .send()
@@ -331,7 +331,7 @@ async fn tenant_action_responses_hide_global_rule_ids() {
     // A global administrator can reference a tenant action from a global
     // rule. That dependency must prevent deletion without exposing its ID.
     let response = http
-        .post(format!("{base}/api/v5/rules"))
+        .post(format!("{base}/api/v1/rules"))
         .bearer_auth(&global)
         .json(&json!({
             "name": "private-global-rule",
@@ -344,7 +344,7 @@ async fn tenant_action_responses_hide_global_rule_ids() {
     assert_eq!(response.status(), StatusCode::CREATED);
 
     let response = http
-        .get(format!("{base}/api/v5/actions_summary"))
+        .get(format!("{base}/api/v1/actions_summary"))
         .bearer_auth(&tenant)
         .send()
         .await
@@ -360,7 +360,7 @@ async fn tenant_action_responses_hide_global_rule_ids() {
     assert_eq!(row["rules"], json!([]));
 
     let response = http
-        .delete(format!("{base}/api/v5/actions/tenant-action"))
+        .delete(format!("{base}/api/v1/actions/tenant-action"))
         .bearer_auth(&tenant)
         .send()
         .await

@@ -26,11 +26,11 @@ flowchart LR
 
 Streaming SQL rules and analytical functions
 
-### `GET /api/v1/rules`
+### `GET /api/v1/direct/rules`
 
-List all streaming SQL rules
+List super-admin direct sink rules
 
-Operation id: `listRules`.
+Operation id: `listDirectRules`.
 
 Parameters:
 
@@ -44,7 +44,7 @@ Responses:
 
 | Status | Description |
 |---|---|
-| 200 | Array of configured rules |
+| 200 | Direct rule list |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
 
@@ -54,30 +54,747 @@ Media type `application/json`:
 
 ```json
 {
-  "type": "array",
   "items": {
-    "type": "object",
-    "properties": {
-      "id": {
-        "type": "string"
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/direct/rules' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/direct/rules`
+
+Create super-admin direct sink rule
+
+Operation id: `createDirectRule`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 201 | Direct rule created |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 500 | Internal broker error |
+
+Response `201` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `500` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 201 with the stored row.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/direct/rules' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `DELETE /api/v1/direct/rules/{id}`
+
+Delete super-admin direct sink rule
+
+Operation id: `deleteDirectRule`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Rule identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Direct rule deleted |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/direct/rules/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/direct/rules/{id}`
+
+Get super-admin direct sink rule
+
+Operation id: `getDirectRule`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Rule identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Direct rule details |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/direct/rules/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `GET /api/v1/rule_engine`
+
+Get rule engine configuration
+
+Operation id: `getRuleEngine`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Rule engine config |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "properties": {
+    "ignore_sys_message": {
+      "type": "boolean"
+    },
+    "jq_function_default_timeout": {
+      "type": "string"
+    },
+    "ssrf": {
+      "properties": {
+        "allow_cidrs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deny_cidrs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deny_hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enable": {
+          "type": "boolean"
+        }
       },
-      "name": {
-        "type": "string"
-      },
-      "tenant": {
-        "type": "string"
-      },
-      "topic_filter": {
-        "type": "string"
-      },
-      "sql_query": {
-        "type": "string"
-      },
-      "enabled": {
-        "type": "boolean"
-      }
+      "type": "object"
     }
-  }
+  },
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/rule_engine' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/rule_engine`
+
+Update rule engine configuration
+
+Operation id: `putRuleEngine`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+| Field | Type | Description |
+|---|---|---|
+| `ignore_sys_message` | boolean |  |
+| `jq_function_default_timeout` | string |  |
+| `ssrf` | object |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Updated config |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "properties": {
+    "ignore_sys_message": {
+      "type": "boolean"
+    },
+    "jq_function_default_timeout": {
+      "type": "string"
+    },
+    "ssrf": {
+      "properties": {
+        "allow_cidrs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deny_cidrs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deny_hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enable": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/rule_engine' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "ignore_sys_message": true,
+  "jq_function_default_timeout": "",
+  "ssrf": {}
+}'
+```
+
+### `GET /api/v1/rule_events`
+
+List rule trigger events
+
+Operation id: `listRuleEvents`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Rule events |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "items": {
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/rule_events' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/rule_test`
+
+Test rule SQL against sample payload
+
+Operation id: `testRuleOffline`.
+
+Parameters:
+
+No parameters.
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Evaluation output |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/rule_test' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### `GET /api/v1/rules`
+
+List rules
+
+Operation id: `listRules`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `page` | query | false | integer | 1-based page number |
+| `limit` | query | false | integer | Maximum items per page |
+| `tenant` | query | false | string | Optional tenant namespace filter |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | List of rules |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "properties": {
+    "data": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "meta": {
+      "$ref": "#/components/schemas/PageMeta"
+    }
+  },
+  "required": [
+    "data",
+    "meta"
+  ],
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
 }
 ```
 
@@ -93,52 +810,106 @@ Example:
 ```curl
 # Illustrative request. Values come from the schema above.
 # The example flow below runs verified calls on a live broker.
-curl -s -X GET 'http://127.0.0.1:18083/api/v1/rules' \
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/rules?page=1&limit=100' \
   -H "Authorization: Bearer $INDRA_API_KEY"
 ```
 
 ### `POST /api/v1/rules`
 
-Create new streaming SQL rule
+Create rule
 
 Operation id: `createRule`.
 
 Parameters:
 
-No parameters.
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `tenant` | query | false | string | Optional tenant namespace filter |
 
 Request body:
 
 Media type `application/json`:
 
-Required: `name`, `topic_filter`.
+Required: `sql`.
 
 | Field | Type | Description |
 |---|---|---|
-| `name` | string |  |
-| `tenant` | string |  |
-| `topic_filter` | string |  |
-| `sql_query` | string |  |
 | `actions` | array |  |
-| `enabled` | boolean |  |
+| `description` | string |  |
+| `enable` | boolean |  |
+| `id` | string |  |
+| `name` | string |  |
+| `sql` | string |  |
 
 
 Responses:
 
 | Status | Description |
 |---|---|
-| 201 | Rule created |
-| 400 | Invalid rule |
+| 201 | Created rule |
+| 400 | Invalid request parameter or payload |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
-| 500 | Rule save failed after the in-memory write |
+| 409 | Resource conflict or duplicate entry |
+
+Response `201` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `409` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
 
 
 Notes:
 
-- Send `name`, `topic_filter`. An empty required string fails with 400.
+- Send `sql`. An empty required string fails with 400.
 
 - Success answers 201 with the stored row.
+
+- A token for another installation fails with 409.
 
 - Related calls sit on the same tag page.
 
@@ -153,18 +924,18 @@ curl -s -X POST 'http://127.0.0.1:18083/api/v1/rules' \
   -H "Authorization: Bearer $INDRA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-  "name": "doc-rule-1",
-  "tenant": "",
-  "topic_filter": "sensors/#",
-  "sql_query": "",
   "actions": [],
-  "enabled": true
+  "description": "",
+  "enable": true,
+  "id": "",
+  "name": "",
+  "sql": ""
 }'
 ```
 
 ### `GET /api/v1/rules/functions`
 
-List catalog of analytical SQL functions
+List available rule SQL functions
 
 Operation id: `listFunctions`.
 
@@ -180,7 +951,7 @@ Responses:
 
 | Status | Description |
 |---|---|
-| 200 | Catalog of supported streaming functions |
+| 200 | Function catalog |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
 
@@ -190,30 +961,30 @@ Media type `application/json`:
 
 ```json
 {
-  "type": "array",
   "items": {
-    "type": "object",
-    "properties": {
-      "name": {
-        "type": "string"
-      },
-      "category": {
-        "type": "string"
-      },
-      "description": {
-        "type": "string"
-      },
-      "aggregate": {
-        "type": "boolean"
-      },
-      "arity": {
-        "type": "string"
-      },
-      "example": {
-        "type": "string"
-      }
-    }
-  }
+    "type": "object"
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
 }
 ```
 
@@ -249,7 +1020,7 @@ Responses:
 
 | Status | Description |
 |---|---|
-| 200 | List of event sources |
+| 200 | Rule source catalog |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
 
@@ -259,10 +1030,30 @@ Media type `application/json`:
 
 ```json
 {
-  "type": "array",
   "items": {
     "type": "object"
-  }
+  },
+  "type": "array"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
 }
 ```
 
@@ -282,7 +1073,7 @@ curl -s -X GET 'http://127.0.0.1:18083/api/v1/rules/sources' \
 
 ### `POST /api/v1/rules/test`
 
-Test streaming SQL query against mock payload
+Test SQL rule against mock payload
 
 Operation id: `testRule`.
 
@@ -298,18 +1089,18 @@ Required: `topic`, `payload`.
 
 | Field | Type | Description |
 |---|---|---|
-| `sql_query` | string |  |
-| `topic_filter` | string |  |
-| `topic` | string |  |
 | `payload` | string |  |
+| `sql_query` | string |  |
+| `topic` | string |  |
+| `topic_filter` | string |  |
 
 
 Responses:
 
 | Status | Description |
 |---|---|
-| 200 | Rule test evaluation result |
-| 400 | Invalid SQL query, topic, or topic filter |
+| 200 | Rule evaluation result |
+| 400 | Invalid request parameter or payload |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
 
@@ -319,13 +1110,43 @@ Media type `application/json`:
 
 ```json
 {
-  "type": "object",
   "properties": {
     "matched": {
       "type": "boolean"
     },
     "projected": {}
-  }
+  },
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
 }
 ```
 
@@ -345,16 +1166,16 @@ curl -s -X POST 'http://127.0.0.1:18083/api/v1/rules/test' \
   -H "Authorization: Bearer $INDRA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-  "sql_query": "SELECT * FROM \"sensors/#\"",
-  "topic_filter": "sensors/#",
-  "topic": "sensors/1",
-  "payload": "{\"temp\": 21}"
+  "payload": "",
+  "sql_query": "",
+  "topic": "",
+  "topic_filter": ""
 }'
 ```
 
 ### `DELETE /api/v1/rules/{id}`
 
-Delete rule by ID
+Delete rule
 
 Operation id: `deleteRule`.
 
@@ -363,6 +1184,7 @@ Parameters:
 | Name | In | Required | Type | Description |
 |---|---|---|---|---|
 | `id` | path | true | string | Rule id |
+| `tenant` | query | false | string | Optional tenant namespace filter |
 
 Request body:
 
@@ -375,8 +1197,37 @@ Responses:
 | 204 | Rule deleted |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
-| 404 | Rule not found |
-| 500 | Rule save failed after the in-memory write |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
 
 
 Notes:
@@ -400,7 +1251,7 @@ curl -s -X DELETE 'http://127.0.0.1:18083/api/v1/rules/1' \
 
 ### `GET /api/v1/rules/{id}`
 
-Get rule by ID
+Get rule
 
 Operation id: `getRule`.
 
@@ -409,6 +1260,7 @@ Parameters:
 | Name | In | Required | Type | Description |
 |---|---|---|---|---|
 | `id` | path | true | string | Rule id |
+| `tenant` | query | false | string | Optional tenant namespace filter |
 
 Request body:
 
@@ -421,7 +1273,47 @@ Responses:
 | 200 | Rule details |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
-| 404 | Rule not found |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
 
 
 Notes:
@@ -439,6 +1331,380 @@ Example:
 # The example flow below runs verified calls on a live broker.
 curl -s -X GET 'http://127.0.0.1:18083/api/v1/rules/1' \
   -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/rules/{id}`
+
+Update rule
+
+Operation id: `updateRule`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Rule id |
+| `tenant` | query | false | string | Optional tenant namespace filter |
+
+Request body:
+
+Media type `application/json`:
+
+Required: `sql`.
+
+| Field | Type | Description |
+|---|---|---|
+| `actions` | array |  |
+| `description` | string |  |
+| `enable` | boolean |  |
+| `id` | string |  |
+| `name` | string |  |
+| `sql` | string |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Updated rule |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Send `sql`. An empty required string fails with 400.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/rules/1' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "actions": [],
+  "description": "",
+  "enable": true,
+  "id": "",
+  "name": "",
+  "sql": ""
+}'
+```
+
+### `GET /api/v1/rules/{id}/metrics`
+
+Get rule metrics
+
+Operation id: `getRuleMetrics`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Rule id |
+| `tenant` | query | false | string | Optional tenant namespace filter |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Rule metrics |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/rules/1/metrics' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `PUT /api/v1/rules/{id}/metrics/reset`
+
+Reset rule metrics
+
+Operation id: `resetRuleMetrics`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Rule id |
+| `tenant` | query | false | string | Optional tenant namespace filter |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 204 | Metrics reset |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Success answers 204 with no body.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/rules/1/metrics/reset' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
+### `POST /api/v1/rules/{id}/test`
+
+Test stored rule by ID
+
+Operation id: `testStoredRule`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `id` | path | true | string | Rule id |
+| `tenant` | query | false | string | Optional tenant namespace filter |
+
+Request body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Evaluation output |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X POST 'http://127.0.0.1:18083/api/v1/rules/1/test' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}'
 ```
 
 ## Example flow
@@ -462,7 +1728,7 @@ def call(method, path, body=None):
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
-s, b = call("POST", "/api/v1/rules", {"name": "doc-rule-1", "topic_filter": "sensors/#"})
+s, b = call("POST", "/api/v1/rules", {"name": "doc-rule-1", "sql": 'SELECT * FROM "sensors/#"', "actions": [{"function": "console"}]})
 assert s == 201, b
 rule_id = json.loads(b).get("id")
 assert rule_id, b
@@ -535,7 +1801,7 @@ req.add_header("Authorization", f"Bearer {key}")
 with urllib.request.urlopen(req, timeout=5) as r:
     body = r.read().decode()
     assert r.status == 200, body
-assert len(body.strip()) > 0, body
+assert "data" in body, body
 print("OK")
 PY
 ```

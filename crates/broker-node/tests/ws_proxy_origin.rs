@@ -1,6 +1,6 @@
 //! Real WebSocket (`ws` and `wss`) integration tests for Origin checks,
 //! trusted proxy header IP resolution, `indra.toml` startup config, and
-//! live updates via `/api/v5/listeners/{id}`.
+//! live updates via `/api/v1/listeners/{id}`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -227,7 +227,7 @@ async fn put_ws(k: &Kernel, ws: serde_json::Value) {
     let r = api(
         k.api,
         reqwest::Method::PUT,
-        "/api/v5/listeners/ws:default",
+        "/api/v1/listeners/ws:default",
         Some(json!({ "websocket": ws })),
     )
     .await;
@@ -248,7 +248,7 @@ async fn conn_ip<S: AsyncReadExt + AsyncWriteExt + Unpin>(
     let r = api(
         api_port,
         reqwest::Method::GET,
-        &format!("/api/v5/clients/{cid}"),
+        &format!("/api/v1/clients/{cid}"),
         None,
     )
     .await;
@@ -358,7 +358,7 @@ async fn ws_proxy_header_resolution_modes_and_ip_ban() {
     let ban = api(
         k.api,
         reqwest::Method::POST,
-        "/api/v5/banned",
+        "/api/v1/banned",
         Some(json!({ "as": "peerhost", "who": "198.51.100.99" })),
     )
     .await;

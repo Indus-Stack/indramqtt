@@ -32,7 +32,7 @@ async fn eval_rule_once(
     let (st, body) = mv00_api(
         kernel,
         reqwest::Method::POST,
-        "/api/v5/rules",
+        "/api/v1/rules",
         serde_json::json!({
             "id": rid,
             "name": rid,
@@ -66,7 +66,7 @@ async fn eval_rule_once(
     let (del_st, _) = mv00_api(
         kernel,
         reqwest::Method::DELETE,
-        &format!("/api/v5/rules/{rid}"),
+        &format!("/api/v1/rules/{rid}"),
         serde_json::Value::Null,
     )
     .await;
@@ -596,7 +596,7 @@ async fn rf2_01_username_through_broker() {
 }
 
 /// Runs all RF2-01 recorded expectations (`fn_*`) in `tests/e2e/rules/expected.json`
-/// through real MQTT sockets and `/api/v5/rules`.
+/// through real MQTT sockets and `/api/v1/rules`.
 #[tokio::test]
 async fn rf2_01_expected_differential_cases_through_broker() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -22,7 +22,7 @@ use super::{publish_session_last_will, Shared};
 /// Default capacity bound for pending delayed wills (R-CLARIFY-1121 / PV-02).
 pub const MAX_PENDING_WILLS: usize = 10_000;
 
-/// Payload sent from management API client kick (`DELETE /api/v5/clients/{id}`)
+/// Payload sent from management API client kick (`DELETE /api/v1/clients/{id}`)
 /// to arm a delayed will without blocking the HTTP handler.
 pub type ApiDelayedWillMsg = (Arc<Session>, StoredWill, u32);
 
@@ -352,7 +352,7 @@ pub(crate) async fn finish_incumbent_takeover_will(
 }
 
 /// Spawns the background reaper that fires expired delayed wills and processes
-/// delayed wills queued by `DELETE /api/v5/clients/{clientid}`.
+/// delayed wills queued by `DELETE /api/v1/clients/{clientid}`.
 pub(crate) fn spawn(shared: Shared) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;

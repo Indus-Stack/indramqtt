@@ -283,8 +283,8 @@ fn tenancy_pages_cover_model_and_bounds() {
         "tenants.rules",
         "default",
         "t-${username}",
-        "/api/v5/mt/ns/",
-        "/api/v5/mt/ns_list",
+        "/api/v1/mt/ns/",
+        "/api/v1/mt/ns_list",
     ] {
         assert!(
             model.contains(item),

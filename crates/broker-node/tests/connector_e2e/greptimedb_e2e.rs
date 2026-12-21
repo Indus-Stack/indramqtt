@@ -1213,11 +1213,11 @@ async fn greptimedb_duplicate_through_broker() {
         "precision": "ms",
     });
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body.clone())
+        .api(reqwest::Method::POST, "/api/v1/connectors", body.clone())
         .await;
     assert_eq!(status, 201, "v5 connector creates: {answer}");
     let (status, answer) = broker
-        .api(reqwest::Method::POST, "/api/v5/connectors", body)
+        .api(reqwest::Method::POST, "/api/v1/connectors", body)
         .await;
     assert_eq!(status, 400, "v5 duplicate fails: {answer}");
     assert_eq!(
@@ -1254,7 +1254,7 @@ async fn greptimedb_unknown_nomatch_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::GET,
-            "/api/v5/connectors/ce2-greptime-no-such-connector",
+            "/api/v1/connectors/ce2-greptime-no-such-connector",
             Value::Null,
         )
         .await;
@@ -1345,7 +1345,7 @@ async fn greptimedb_persist_across_restart_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-greptime-restart",
                 "type": "greptimedb",
@@ -1426,7 +1426,7 @@ async fn greptimedb_collision_seq_column_through_broker() {
     let (status, body) = broker
         .api(
             reqwest::Method::POST,
-            "/api/v5/connectors",
+            "/api/v1/connectors",
             json!({
                 "name": "ce2-greptime-collision-seq",
                 "type": "greptimedb",

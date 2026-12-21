@@ -88,7 +88,7 @@ async fn wait_for_action_metric(
 ) -> serde_json::Value {
     for _ in 0..100 {
         let res = client
-            .get(format!("{base_url}/api/v5/actions/{action_id}/metrics"))
+            .get(format!("{base_url}/api/v1/actions/{action_id}/metrics"))
             .bearer_auth(token)
             .send()
             .await
@@ -111,7 +111,7 @@ async fn tr_080_datalayers_start_stop() {
     let client = http_client();
 
     let conn_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "datalayers",
@@ -126,7 +126,7 @@ async fn tr_080_datalayers_start_stop() {
     assert_eq!(conn_res.status(), StatusCode::CREATED);
 
     let probe_res = client
-        .post(format!("{base_url}/api/v5/actions_probe"))
+        .post(format!("{base_url}/api/v1/actions_probe"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "datalayers",
@@ -143,7 +143,7 @@ async fn tr_080_datalayers_start_stop() {
     assert_eq!(probe_res.status(), StatusCode::NO_CONTENT);
 
     let act_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "datalayers",
@@ -159,7 +159,7 @@ async fn tr_080_datalayers_start_stop() {
     assert_eq!(act_body["status"], json!("connected"));
 
     let start_res = client
-        .post(format!("{base_url}/api/v5/actions/tr080-dl-ss-act/start"))
+        .post(format!("{base_url}/api/v1/actions/tr080-dl-ss-act/start"))
         .bearer_auth(&token)
         .send()
         .await
@@ -167,7 +167,7 @@ async fn tr_080_datalayers_start_stop() {
     assert_eq!(start_res.status(), StatusCode::NO_CONTENT);
 
     let get_act = client
-        .get(format!("{base_url}/api/v5/actions/tr080-dl-ss-act"))
+        .get(format!("{base_url}/api/v1/actions/tr080-dl-ss-act"))
         .bearer_auth(&token)
         .send()
         .await
@@ -178,7 +178,7 @@ async fn tr_080_datalayers_start_stop() {
     assert_eq!(get_act_body["status"], json!("connected"));
 
     let stop_res = client
-        .post(format!("{base_url}/api/v5/actions/tr080-dl-ss-act/stop"))
+        .post(format!("{base_url}/api/v1/actions/tr080-dl-ss-act/stop"))
         .bearer_auth(&token)
         .send()
         .await
@@ -186,7 +186,7 @@ async fn tr_080_datalayers_start_stop() {
     assert_eq!(stop_res.status(), StatusCode::NO_CONTENT);
 
     let stopped_act = client
-        .get(format!("{base_url}/api/v5/actions/tr080-dl-ss-act"))
+        .get(format!("{base_url}/api/v1/actions/tr080-dl-ss-act"))
         .bearer_auth(&token)
         .send()
         .await
@@ -197,7 +197,7 @@ async fn tr_080_datalayers_start_stop() {
     assert_eq!(stopped_act_body["enable"], json!(false));
 
     let restart_res = client
-        .post(format!("{base_url}/api/v5/actions/tr080-dl-ss-act/start"))
+        .post(format!("{base_url}/api/v1/actions/tr080-dl-ss-act/start"))
         .bearer_auth(&token)
         .send()
         .await
@@ -205,7 +205,7 @@ async fn tr_080_datalayers_start_stop() {
     assert_eq!(restart_res.status(), StatusCode::NO_CONTENT);
 
     let restarted_act = client
-        .get(format!("{base_url}/api/v5/actions/tr080-dl-ss-act"))
+        .get(format!("{base_url}/api/v1/actions/tr080-dl-ss-act"))
         .bearer_auth(&token)
         .send()
         .await
@@ -218,7 +218,7 @@ async fn tr_080_datalayers_start_stop() {
 
     let disable_res = client
         .put(format!(
-            "{base_url}/api/v5/connectors/tr080-dl-ss/enable/false"
+            "{base_url}/api/v1/connectors/tr080-dl-ss/enable/false"
         ))
         .bearer_auth(&token)
         .send()
@@ -227,7 +227,7 @@ async fn tr_080_datalayers_start_stop() {
     assert_eq!(disable_res.status(), StatusCode::NO_CONTENT);
 
     let get_conn = client
-        .get(format!("{base_url}/api/v5/connectors/tr080-dl-ss"))
+        .get(format!("{base_url}/api/v1/connectors/tr080-dl-ss"))
         .bearer_auth(&token)
         .send()
         .await
@@ -245,7 +245,7 @@ async fn tr_080_datalayers_lifecycle() {
     let client = http_client();
 
     let conn_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "datalayers",
@@ -264,7 +264,7 @@ async fn tr_080_datalayers_lifecycle() {
     assert_eq!(conn_body["enable"], json!(true));
 
     let act_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "datalayers",
@@ -278,7 +278,7 @@ async fn tr_080_datalayers_lifecycle() {
     assert_eq!(act_res.status(), StatusCode::CREATED);
 
     let rule_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "tr080-dl-lc-rule",
@@ -292,7 +292,7 @@ async fn tr_080_datalayers_lifecycle() {
     assert_eq!(rule_res.status(), StatusCode::CREATED);
 
     let pub1 = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr080/lc",
@@ -307,7 +307,7 @@ async fn tr_080_datalayers_lifecycle() {
     assert_eq!(bodies.lock().len(), 1);
 
     let stop1 = client
-        .post(format!("{base_url}/api/v5/connectors/tr080-dl-lc/stop"))
+        .post(format!("{base_url}/api/v1/connectors/tr080-dl-lc/stop"))
         .bearer_auth(&token)
         .send()
         .await
@@ -315,7 +315,7 @@ async fn tr_080_datalayers_lifecycle() {
     assert_eq!(stop1.status(), StatusCode::NO_CONTENT);
 
     let get_stopped = client
-        .get(format!("{base_url}/api/v5/connectors/tr080-dl-lc"))
+        .get(format!("{base_url}/api/v1/connectors/tr080-dl-lc"))
         .bearer_auth(&token)
         .send()
         .await
@@ -325,7 +325,7 @@ async fn tr_080_datalayers_lifecycle() {
     assert_eq!(stopped_body["enable"], json!(false));
 
     let stop2 = client
-        .post(format!("{base_url}/api/v5/connectors/tr080-dl-lc/stop"))
+        .post(format!("{base_url}/api/v1/connectors/tr080-dl-lc/stop"))
         .bearer_auth(&token)
         .send()
         .await
@@ -333,7 +333,7 @@ async fn tr_080_datalayers_lifecycle() {
     assert_eq!(stop2.status(), StatusCode::NO_CONTENT);
 
     let pub_while_stopped = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr080/lc",
@@ -352,7 +352,7 @@ async fn tr_080_datalayers_lifecycle() {
     );
 
     let restart = client
-        .post(format!("{base_url}/api/v5/connectors/tr080-dl-lc/restart"))
+        .post(format!("{base_url}/api/v1/connectors/tr080-dl-lc/restart"))
         .bearer_auth(&token)
         .send()
         .await
@@ -360,7 +360,7 @@ async fn tr_080_datalayers_lifecycle() {
     assert_eq!(restart.status(), StatusCode::NO_CONTENT);
 
     let get_restarted = client
-        .get(format!("{base_url}/api/v5/connectors/tr080-dl-lc"))
+        .get(format!("{base_url}/api/v1/connectors/tr080-dl-lc"))
         .bearer_auth(&token)
         .send()
         .await
@@ -371,7 +371,7 @@ async fn tr_080_datalayers_lifecycle() {
     assert_eq!(restarted_body["status"], json!("connected"));
 
     let pub2 = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr080/lc",
@@ -386,7 +386,7 @@ async fn tr_080_datalayers_lifecycle() {
     assert_eq!(bodies.lock().len(), 2);
 
     let del_rule = client
-        .delete(format!("{base_url}/api/v5/rules/tr080-dl-lc-rule"))
+        .delete(format!("{base_url}/api/v1/rules/tr080-dl-lc-rule"))
         .bearer_auth(&token)
         .send()
         .await
@@ -394,7 +394,7 @@ async fn tr_080_datalayers_lifecycle() {
     assert_eq!(del_rule.status(), StatusCode::NO_CONTENT);
 
     let del_act = client
-        .delete(format!("{base_url}/api/v5/actions/tr080-dl-lc-act"))
+        .delete(format!("{base_url}/api/v1/actions/tr080-dl-lc-act"))
         .bearer_auth(&token)
         .send()
         .await
@@ -402,7 +402,7 @@ async fn tr_080_datalayers_lifecycle() {
     assert_eq!(del_act.status(), StatusCode::NO_CONTENT);
 
     let del_conn = client
-        .delete(format!("{base_url}/api/v5/connectors/tr080-dl-lc"))
+        .delete(format!("{base_url}/api/v1/connectors/tr080-dl-lc"))
         .bearer_auth(&token)
         .send()
         .await
@@ -410,7 +410,7 @@ async fn tr_080_datalayers_lifecycle() {
     assert_eq!(del_conn.status(), StatusCode::NO_CONTENT);
 
     let get_gone = client
-        .get(format!("{base_url}/api/v5/connectors/tr080-dl-lc"))
+        .get(format!("{base_url}/api/v1/connectors/tr080-dl-lc"))
         .bearer_auth(&token)
         .send()
         .await
@@ -427,7 +427,7 @@ async fn tr_080_doris_start_stop() {
     let client = http_client();
 
     let conn_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "doris",
@@ -442,7 +442,7 @@ async fn tr_080_doris_start_stop() {
     assert_eq!(conn_res.status(), StatusCode::CREATED);
 
     let probe_res = client
-        .post(format!("{base_url}/api/v5/actions_probe"))
+        .post(format!("{base_url}/api/v1/actions_probe"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "doris",
@@ -459,7 +459,7 @@ async fn tr_080_doris_start_stop() {
     assert_eq!(probe_res.status(), StatusCode::NO_CONTENT);
 
     let act_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "doris",
@@ -476,7 +476,7 @@ async fn tr_080_doris_start_stop() {
 
     let start_res = client
         .post(format!(
-            "{base_url}/api/v5/actions/tr080-doris-ss-act/start"
+            "{base_url}/api/v1/actions/tr080-doris-ss-act/start"
         ))
         .bearer_auth(&token)
         .send()
@@ -485,7 +485,7 @@ async fn tr_080_doris_start_stop() {
     assert_eq!(start_res.status(), StatusCode::NO_CONTENT);
 
     let get_act = client
-        .get(format!("{base_url}/api/v5/actions/tr080-doris-ss-act"))
+        .get(format!("{base_url}/api/v1/actions/tr080-doris-ss-act"))
         .bearer_auth(&token)
         .send()
         .await
@@ -496,7 +496,7 @@ async fn tr_080_doris_start_stop() {
     assert_eq!(get_act_body["status"], json!("connected"));
 
     let stop_res = client
-        .post(format!("{base_url}/api/v5/actions/tr080-doris-ss-act/stop"))
+        .post(format!("{base_url}/api/v1/actions/tr080-doris-ss-act/stop"))
         .bearer_auth(&token)
         .send()
         .await
@@ -504,7 +504,7 @@ async fn tr_080_doris_start_stop() {
     assert_eq!(stop_res.status(), StatusCode::NO_CONTENT);
 
     let stopped_act = client
-        .get(format!("{base_url}/api/v5/actions/tr080-doris-ss-act"))
+        .get(format!("{base_url}/api/v1/actions/tr080-doris-ss-act"))
         .bearer_auth(&token)
         .send()
         .await
@@ -516,7 +516,7 @@ async fn tr_080_doris_start_stop() {
 
     let restart_res = client
         .post(format!(
-            "{base_url}/api/v5/actions/tr080-doris-ss-act/start"
+            "{base_url}/api/v1/actions/tr080-doris-ss-act/start"
         ))
         .bearer_auth(&token)
         .send()
@@ -525,7 +525,7 @@ async fn tr_080_doris_start_stop() {
     assert_eq!(restart_res.status(), StatusCode::NO_CONTENT);
 
     let restarted_act = client
-        .get(format!("{base_url}/api/v5/actions/tr080-doris-ss-act"))
+        .get(format!("{base_url}/api/v1/actions/tr080-doris-ss-act"))
         .bearer_auth(&token)
         .send()
         .await
@@ -538,7 +538,7 @@ async fn tr_080_doris_start_stop() {
 
     let disable_res = client
         .put(format!(
-            "{base_url}/api/v5/connectors/tr080-doris-ss/enable/false"
+            "{base_url}/api/v1/connectors/tr080-doris-ss/enable/false"
         ))
         .bearer_auth(&token)
         .send()
@@ -547,7 +547,7 @@ async fn tr_080_doris_start_stop() {
     assert_eq!(disable_res.status(), StatusCode::NO_CONTENT);
 
     let get_conn = client
-        .get(format!("{base_url}/api/v5/connectors/tr080-doris-ss"))
+        .get(format!("{base_url}/api/v1/connectors/tr080-doris-ss"))
         .bearer_auth(&token)
         .send()
         .await
@@ -565,7 +565,7 @@ async fn tr_080_datalayers_sync_query() {
     let client = http_client();
 
     let conn_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "datalayers",
@@ -581,7 +581,7 @@ async fn tr_080_datalayers_sync_query() {
     assert_eq!(conn_res.status(), StatusCode::CREATED);
 
     let act_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "datalayers",
@@ -595,7 +595,7 @@ async fn tr_080_datalayers_sync_query() {
     assert_eq!(act_res.status(), StatusCode::CREATED);
 
     let rule_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "tr080-dl-sq-rule",
@@ -609,7 +609,7 @@ async fn tr_080_datalayers_sync_query() {
     assert_eq!(rule_res.status(), StatusCode::CREATED);
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr080/sq",

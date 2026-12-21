@@ -1116,7 +1116,7 @@ mod tests {
             let (status, body) = self
                 .send(
                     "POST",
-                    "/api/v5/login",
+                    "/api/v1/login",
                     Some(json!({"username": "admin", "password": "public"})),
                     None,
                 )
@@ -1126,7 +1126,7 @@ mod tests {
             let (status, _) = self
                 .send(
                     "PUT",
-                    "/api/v5/users/admin/change_pwd",
+                    "/api/v1/users/admin/change_pwd",
                     Some(json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"})),
                     Some(&fresh),
                 )
@@ -1135,7 +1135,7 @@ mod tests {
             let (status, body) = self
                 .send(
                     "POST",
-                    "/api/v5/login",
+                    "/api/v1/login",
                     Some(json!({"username": "admin", "password": "Adm1n-test-pass!"})),
                     None,
                 )
@@ -1868,7 +1868,7 @@ mod tests {
         let data_dir = harness.state.config.dir().to_path_buf();
         let state_text = std::fs::read_to_string(data_dir.join(broker_config::STATE_FILE_NAME))
             .expect("state.toml readable");
-        let (status, connectors) = harness.get_auth("/api/v5/connectors", &token).await;
+        let (status, connectors) = harness.get_auth("/api/v1/connectors", &token).await;
         assert_eq!(status, 200);
         let connectors_text = serde_json::to_string(&connectors).expect("encode");
         // Boot-style log lines redact through the same helper the kernel
@@ -2148,7 +2148,7 @@ mod tests {
         assert_eq!(status, 200, "reload keeps pending record: {body}");
         let pending = body["pending_live"].as_array().expect("pending list");
         assert!(pending.iter().any(|id| id == "sb27-mysql"), "{body:?}");
-        let (status, connectors) = harness.get_auth("/api/v5/connectors", &token).await;
+        let (status, connectors) = harness.get_auth("/api/v1/connectors", &token).await;
         assert_eq!(status, 200);
         let row = connectors
             .as_array()
@@ -2157,7 +2157,7 @@ mod tests {
             .find(|row| row["id"] == json!("sb27-mysql"))
             .expect("pending record stays listed");
         assert_eq!(row["status"], json!("disconnected"));
-        let (status, alarms) = harness.get_auth("/api/v5/alarms", &token).await;
+        let (status, alarms) = harness.get_auth("/api/v1/alarms", &token).await;
         assert_eq!(status, 200);
         let names: Vec<&str> = alarms["data"]
             .as_array()
@@ -2225,7 +2225,7 @@ mod tests {
                 .any(|entry| entry.id == "sb27-mysql"),
             "restored snapshot keeps the record"
         );
-        let (status, alarms) = harness.get_auth("/api/v5/alarms", &token).await;
+        let (status, alarms) = harness.get_auth("/api/v1/alarms", &token).await;
         assert_eq!(status, 200);
         let names: Vec<&str> = alarms["data"]
             .as_array()
@@ -2299,7 +2299,7 @@ mod tests {
         let (status, body) = harness
             .send(
                 "PUT",
-                "/api/v5/rule_engine",
+                "/api/v1/rule_engine",
                 Some(json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"]}})),
                 Some(&token),
             )
@@ -2311,7 +2311,7 @@ mod tests {
         std::fs::write(&secret, format!("http://{address}")).expect("secret file");
         let (status, body) = harness
             .post_auth(
-                "/api/v5/connectors",
+                "/api/v1/connectors",
                 json!({
                     "name": "mv01-reload-link",
                     "type": "webhook",
@@ -2323,7 +2323,7 @@ mod tests {
         assert_eq!(status, 201, "connector create: {body}");
         let (status, body) = harness
             .post_auth(
-                "/api/v5/actions",
+                "/api/v1/actions",
                 json!({
                     "name": "mv01-reload-action",
                     "type": "webhook",
@@ -2336,7 +2336,7 @@ mod tests {
         assert_eq!(status, 201, "action create: {body}");
         let (status, body) = harness
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({
                     "id": "mv01-reload-rule",
                     "sql": "SELECT * FROM \"mv01/reload\"",
@@ -2348,7 +2348,7 @@ mod tests {
         assert_eq!(status, 201, "rule create: {body}");
         let (status, body) = harness
             .post_auth(
-                "/api/v5/publish",
+                "/api/v1/publish",
                 json!({"topic": "mv01/reload", "payload": "one"}),
                 &token,
             )
@@ -2382,7 +2382,7 @@ mod tests {
         assert_eq!(status, 200, "the reload itself commits: {body}");
         let (status, body) = harness
             .post_auth(
-                "/api/v5/rules",
+                "/api/v1/rules",
                 json!({
                     "id": "mv01-reload-rule",
                     "sql": "SELECT * FROM \"mv01/reload\"",
@@ -2393,7 +2393,7 @@ mod tests {
             .await;
         assert_eq!(status, 201, "rule re-create: {body}");
         let (status, body) = harness
-            .get_auth("/api/v5/actions/mv01-reload-action", &token)
+            .get_auth("/api/v1/actions/mv01-reload-action", &token)
             .await;
         assert_eq!(status, 200, "the action stays readable: {body}");
         assert_eq!(
@@ -2402,7 +2402,7 @@ mod tests {
         );
         let (status, body) = harness
             .post_auth(
-                "/api/v5/publish",
+                "/api/v1/publish",
                 json!({"topic": "mv01/reload", "payload": "two"}),
                 &token,
             )
@@ -2456,7 +2456,7 @@ mod tests {
         let harness = Harness::start().await;
         let token = harness.login_as_admin().await;
 
-        let (status, initial) = harness.get_auth("/api/v5/mqtt/retainer", &token).await;
+        let (status, initial) = harness.get_auth("/api/v1/mqtt/retainer", &token).await;
         assert_eq!(status, 200);
         assert_eq!(initial["enable"], json!(true));
         assert_eq!(initial["max_payload_size"], json!("1MB"));
@@ -2507,7 +2507,7 @@ mod tests {
         assert_eq!(status, 200, "reload A must succeed: {body_a}");
         let version_a = body_a["version"].as_u64().expect("version A");
 
-        let (status, after_a) = harness.get_auth("/api/v5/mqtt/retainer", &token).await;
+        let (status, after_a) = harness.get_auth("/api/v1/mqtt/retainer", &token).await;
         assert_eq!(status, 200);
         assert_eq!(after_a["enable"], json!(false));
         assert_eq!(after_a["max_payload_size"], json!("2MB"));
@@ -2527,7 +2527,7 @@ mod tests {
             )
             .await;
         assert_eq!(status, 200, "reload B must succeed: {body_b}");
-        let (status, after_b) = harness.get_auth("/api/v5/mqtt/retainer", &token).await;
+        let (status, after_b) = harness.get_auth("/api/v1/mqtt/retainer", &token).await;
         assert_eq!(status, 200);
         assert_eq!(after_b["enable"], json!(true));
         assert_eq!(after_b["max_payload_size"], json!("4MB"));
@@ -2543,7 +2543,7 @@ mod tests {
             .await;
         assert_eq!(status, 200, "restore A must succeed: {body_rst}");
 
-        let (status, restored) = harness.get_auth("/api/v5/mqtt/retainer", &token).await;
+        let (status, restored) = harness.get_auth("/api/v1/mqtt/retainer", &token).await;
         assert_eq!(status, 200);
         assert_eq!(restored["enable"], json!(false));
         assert_eq!(restored["max_payload_size"], json!("2MB"));

@@ -117,7 +117,7 @@ fn test_e2e_session_lifecycle_and_offline_queue() {
 /// Kick closes the socket of a live client through the kernel listener.
 ///
 /// A real 3.1.1 client connects to the booted kernel. The test kicks it
-/// with `DELETE /api/v5/clients/{id}` and bearer auth. The client then
+/// with `DELETE /api/v1/clients/{id}` and bearer auth. The client then
 /// observes TCP close. The kick sends `ConnClose` with empty metadata,
 /// so a version-5 client gets no DISCONNECT either. A regressed
 /// unregister-first order drops the close and the final read times out
@@ -139,7 +139,7 @@ async fn kicked_mqtt_client_sees_disconnect() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let kick = tokio::time::timeout(
         STEP,
-        http.delete(format!("{base}/api/v5/clients/{CLIENT_ID}"))
+        http.delete(format!("{base}/api/v1/clients/{CLIENT_ID}"))
             .bearer_auth(API_KEY)
             .send(),
     )
@@ -157,7 +157,7 @@ async fn kicked_mqtt_client_sees_disconnect() {
 
     let again = tokio::time::timeout(
         STEP,
-        http.delete(format!("{base}/api/v5/clients/{CLIENT_ID}"))
+        http.delete(format!("{base}/api/v1/clients/{CLIENT_ID}"))
             .bearer_auth(API_KEY)
             .send(),
     )

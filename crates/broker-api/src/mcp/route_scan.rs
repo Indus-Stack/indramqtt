@@ -20,7 +20,7 @@
 pub struct ScannedRoute {
     /// Uppercase HTTP method (`GET`, `POST`, `PUT`, `DELETE`).
     pub method: String,
-    /// Full path template (`/api/v5/users/:username`).
+    /// Full path template (`/api/v1/users/:username`).
     pub path: String,
     /// Dotted handler path, or empty when unknown.
     pub handler: String,
@@ -31,7 +31,7 @@ const METHODS: [&str; 7] = ["get", "post", "put", "delete", "patch", "head", "op
 
 /// Scan `source` for `.route(...)` registrations.
 ///
-/// `prefix` prepends to every path (`/api/v5` for `src/v5/mod.rs`,
+/// `prefix` prepends to every path (`/api/v1` for `src/v5/mod.rs`,
 /// empty for `src/lib.rs`, whose paths are already full). The output
 /// holds one row per `(method, path)` pair, sorted by `(path, method)`
 /// with no duplicates.
@@ -412,17 +412,17 @@ mod tests {
     fn single_line_route_scans() {
         let routes = scan_routes(
             r#".route("/users", get(auth::list_users).post(auth::create_user))"#,
-            "/api/v5",
+            "/api/v1",
         );
         assert_eq!(routes.len(), 2);
         assert!(routes.contains(&ScannedRoute {
             method: "GET".to_string(),
-            path: "/api/v5/users".to_string(),
+            path: "/api/v1/users".to_string(),
             handler: "auth::list_users".to_string(),
         }));
         assert!(routes.contains(&ScannedRoute {
             method: "POST".to_string(),
-            path: "/api/v5/users".to_string(),
+            path: "/api/v1/users".to_string(),
             handler: "auth::create_user".to_string(),
         }));
     }
@@ -430,10 +430,10 @@ mod tests {
     #[test]
     fn multi_line_route_with_comments_scans() {
         let source = "// .route(\"/old\", get(old::gone))\n.route(\n\"/cluster\",\n// a comment with post( inside\nget(cluster::get_cluster).put(cluster::put_cluster),\n)";
-        let routes = scan_routes(source, "/api/v5");
+        let routes = scan_routes(source, "/api/v1");
         assert_eq!(routes.len(), 2);
         assert_eq!(routes[0].method, "GET");
-        assert_eq!(routes[0].path, "/api/v5/cluster");
+        assert_eq!(routes[0].path, "/api/v1/cluster");
         assert_eq!(routes[0].handler, "cluster::get_cluster");
         assert_eq!(routes[1].method, "PUT");
     }
@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn nest_merge_layer_and_use_lines_are_ignored() {
-        let source = "use axum::{routing::{delete, get, post}};\n.nest(\"/api/v5\", v5::protected_router())\n.merge(protected)\n.layer(foo)\n";
+        let source = "use axum::{routing::{delete, get, post}};\n.nest(\"/api/v1\", v5::protected_router())\n.merge(protected)\n.layer(foo)\n";
         assert!(scan_routes(source, "").is_empty());
     }
 
@@ -465,28 +465,28 @@ mod tests {
     #[test]
     fn tool_names_are_stable_snake() {
         assert_eq!(
-            tool_name_for("GET", "/api/v5/clients/:clientid/subscriptions"),
-            "get_api_v5_clients_by_clientid_subscriptions"
+            tool_name_for("GET", "/api/v1/clients/:clientid/subscriptions"),
+            "get_api_v1_clients_by_clientid_subscriptions"
         );
         assert_eq!(
-            tool_name_for("DELETE", "/api/v5/rules/:id"),
-            "delete_api_v5_rules_by_id"
+            tool_name_for("DELETE", "/api/v1/rules/:id"),
+            "delete_api_v1_rules_by_id"
         );
         assert_eq!(tool_name_for("GET", "/assets/*path"), "get_assets_all_path");
         assert_eq!(
-            tool_name_for("POST", "/api/v5/clients/kickout/bulk"),
-            "post_api_v5_clients_kickout_bulk"
+            tool_name_for("POST", "/api/v1/clients/kickout/bulk"),
+            "post_api_v1_clients_kickout_bulk"
         );
     }
 
     #[test]
     fn path_params_finds_named_and_wildcard_segments() {
         assert_eq!(
-            path_params("/api/v5/users/:username/mfa"),
+            path_params("/api/v1/users/:username/mfa"),
             vec!["username".to_string()]
         );
         assert_eq!(path_params("/assets/*path"), vec!["path".to_string()]);
-        assert!(path_params("/api/v5/status").is_empty());
+        assert!(path_params("/api/v1/status").is_empty());
     }
 
     #[test]

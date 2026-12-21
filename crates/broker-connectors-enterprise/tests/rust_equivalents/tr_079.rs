@@ -84,7 +84,7 @@ async fn wait_for_action_metric(
 ) -> serde_json::Value {
     for _ in 0..100 {
         let res = client
-            .get(format!("{base_url}/api/v5/actions/{action_id}/metrics"))
+            .get(format!("{base_url}/api/v1/actions/{action_id}/metrics"))
             .bearer_auth(token)
             .send()
             .await
@@ -107,7 +107,7 @@ async fn tr_079_start_ok() {
     let client = http_client();
 
     let conn_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "datalayers",
@@ -125,7 +125,7 @@ async fn tr_079_start_ok() {
     assert_eq!(conn_res.status(), StatusCode::CREATED);
 
     let act_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "datalayers",
@@ -139,7 +139,7 @@ async fn tr_079_start_ok() {
     assert_eq!(act_res.status(), StatusCode::CREATED);
 
     let rule_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "tr079-dl-ok-rule",
@@ -163,7 +163,7 @@ async fn tr_079_start_ok() {
     })
     .to_string();
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr079/ok",
@@ -196,7 +196,7 @@ async fn tr_079_missing_field() {
     let client = http_client();
 
     let conn_res = client
-        .post(format!("{base_url}/api/v5/connectors"))
+        .post(format!("{base_url}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "datalayers",
@@ -212,7 +212,7 @@ async fn tr_079_missing_field() {
     assert_eq!(conn_res.status(), StatusCode::CREATED);
 
     let act_res = client
-        .post(format!("{base_url}/api/v5/actions"))
+        .post(format!("{base_url}/api/v1/actions"))
         .bearer_auth(&token)
         .json(&json!({
             "type": "datalayers",
@@ -226,7 +226,7 @@ async fn tr_079_missing_field() {
     assert_eq!(act_res.status(), StatusCode::CREATED);
 
     let rule_res = client
-        .post(format!("{base_url}/api/v5/rules"))
+        .post(format!("{base_url}/api/v1/rules"))
         .bearer_auth(&token)
         .json(&json!({
             "id": "tr079-dl-missing-rule",
@@ -240,7 +240,7 @@ async fn tr_079_missing_field() {
     assert_eq!(rule_res.status(), StatusCode::CREATED);
 
     let pub_res = client
-        .post(format!("{base_url}/api/v5/publish"))
+        .post(format!("{base_url}/api/v1/publish"))
         .bearer_auth(&token)
         .json(&json!({
             "topic": "tr079/missing",

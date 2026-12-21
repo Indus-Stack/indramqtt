@@ -1,5 +1,5 @@
 {
-  "action": "Run one secure WebSocket upgrade, then read `GET /api/v5/listeners/wss:default`.",
+  "action": "Run one secure WebSocket upgrade, then read `GET /api/v1/listeners/wss:default`.",
   "config": "[listeners.wss]\nenabled = true\nbind = \"127.0.0.1:28884\"\ncert_file = \"${TLS_DIR}/server-cert.pem\"\nkey_file = \"${TLS_DIR}/server-key.pem\"\n",
   "item": "listeners.wss.enabled",
   "kind": "setting",

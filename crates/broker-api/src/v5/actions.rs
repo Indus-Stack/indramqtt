@@ -711,7 +711,7 @@ fn is_known_action_type(kind: &str) -> bool {
     broker_config::is_known_action_type(kind)
 }
 
-/// `GET /api/v5/actions`: every action as a bare JSON array, as the
+/// `GET /api/v1/actions`: every action as a bare JSON array, as the
 /// reference API and the management console expect. An empty store reads
 /// as `[]`, never an error. The reference API documents no paging, so the
 /// route takes none. Unknown query parameters are ignored.
@@ -751,7 +751,7 @@ fn action_health(state: &ApiState, id: &str) -> Option<broker_connectors::SinkHe
         .and_then(|sink| sink.health())
 }
 
-/// `POST /api/v5/actions`: validate the body against the named action
+/// `POST /api/v1/actions`: validate the body against the named action
 /// kind (unknown kind rejected with the documented error shape); a
 /// duplicate id is rejected cleanly, never overwritten. The body
 /// carries the documented envelope (`type`, `name`, `connector`,
@@ -960,7 +960,7 @@ pub async fn create_action(
     }
 }
 
-/// `DELETE /api/v5/actions/:id`: drop one action. An unknown id returns
+/// `DELETE /api/v1/actions/:id`: drop one action. An unknown id returns
 /// 404 with the documented error code, not an empty body; an action
 /// still referenced by a rule is rejected with a client-error status.
 /// Management-plane only; publish and deliver never touch this store.
@@ -1081,7 +1081,7 @@ pub async fn delete_action(
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// `GET /api/v5/actions/:id`: read one action (C06-05).
+/// `GET /api/v1/actions/:id`: read one action (C06-05).
 ///
 /// A known id returns the documented action fields (`id`, `type`,
 /// `enable` plus the kind-specific fields stored opaquely); an unknown
@@ -1116,7 +1116,7 @@ pub async fn get_action(
     }
 }
 
-/// `PUT /api/v5/actions/:id`: validated replace of one action (C06-06).
+/// `PUT /api/v1/actions/:id`: validated replace of one action (C06-06).
 ///
 /// The body gets the same validation as create: it must be a JSON
 /// object carrying a known `type` (unknown kind or a missing `type` is
@@ -1335,7 +1335,7 @@ pub async fn update_action(
         .into_response()
 }
 
-/// `PUT /api/v5/actions/:id/enable/:enable`: flip one action's enable
+/// `PUT /api/v1/actions/:id/enable/:enable`: flip one action's enable
 /// flag (W3-04, C06-07).
 ///
 /// An unknown id returns 404 with the documented `{code, message}` shape
@@ -1409,7 +1409,7 @@ pub async fn set_action_enabled(
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// `GET /api/v5/actions/:id/metrics`: live per-action counters (W3-05,
+/// `GET /api/v1/actions/:id/metrics`: live per-action counters (W3-05,
 /// C06-08).
 ///
 /// A known id returns the live counters attributed on the rule-fire path
@@ -1467,7 +1467,7 @@ pub async fn get_action_metrics(
         .into_response()
 }
 
-/// `PUT /api/v5/actions/:id/metrics/reset`: zero one action's counters
+/// `PUT /api/v1/actions/:id/metrics/reset`: zero one action's counters
 /// (W3-05, C06-09).
 ///
 /// Resets the live counters to zero and reports success with 204 and no
@@ -1502,7 +1502,7 @@ pub async fn reset_action_metrics(
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// `POST /api/v5/actions/:id/:operation`: run one named lifecycle
+/// `POST /api/v1/actions/:id/:operation`: run one named lifecycle
 /// operation against one action (W3-06, C06-10).
 ///
 /// Only the operations the lifecycle supports are served: `start`
@@ -1554,7 +1554,7 @@ pub async fn run_action_operation(
     apply_action_operation(&state, &id, &operation).await
 }
 
-/// `POST /api/v5/nodes/:node/actions/:id/:operation`: run one named
+/// `POST /api/v1/nodes/:node/actions/:id/:operation`: run one named
 /// lifecycle operation against one action on one named node (W3-09,
 /// C06-13).
 ///
@@ -1656,7 +1656,7 @@ async fn apply_action_operation(state: &ApiState, id: &str, operation: &str) -> 
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// `GET /api/v5/actions_summary` (W3-08, C06-12): a bare JSON array with
+/// `GET /api/v1/actions_summary` (W3-08, C06-12): a bare JSON array with
 /// one summary row per action, as the reference API documents.
 ///
 /// Each row carries `name`, `type`, `enable`, `status`,

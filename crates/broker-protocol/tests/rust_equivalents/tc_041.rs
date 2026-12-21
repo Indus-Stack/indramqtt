@@ -12,6 +12,7 @@ fn tc_041_varint_round_trip_and_range() {
         16_383,
         16_384,
         2_097_151,
+        2_097_152,
         MAX_REMAINING as u32,
     ];
     for &value in cases {
@@ -33,6 +34,10 @@ fn tc_041_varint_round_trip_and_range() {
             Err(_) => panic!("decode_varint errored for value {value}"),
         }
     }
+    assert!(
+        wire::decode_varint(&[0x80, 0x80, 0x80, 0x80, 0x01]).is_err(),
+        "5-byte varint above MAX_REMAINING must be rejected"
+    );
 }
 
 /// Protocol level 3 forces CONNACK flags to `0x00`, level 4 preserves `session_present`,
@@ -57,6 +62,7 @@ fn tc_041_connack_protocol_level_flags() {
 
     let mut out = Vec::new();
     wire::encode_connack_v5(false, 0, &Default::default(), &mut out);
+    assert_eq!(out.len(), 5, "v5 CONNACK byte count");
     assert_eq!(out[0], 0x20, "v5 CONNACK packet type");
     assert_eq!(out[1], 0x03, "v5 CONNACK remaining length");
     assert_eq!(out[2], 0x00, "v5 CONNACK session present");
@@ -78,10 +84,14 @@ fn tc_041_qos_min_first_smaller_returns_first() {
         std::cmp::min(QoS::AtMostOnce, QoS::AtLeastOnce),
         QoS::AtMostOnce
     );
+    assert_eq!(
+        std::cmp::min(QoS::AtMostOnce, QoS::ExactlyOnce),
+        QoS::AtMostOnce
+    );
 }
 
 #[test]
-fn tc_041_qos_min_first_smaller_returns_first_qos2_vs_qos1() {
+fn tc_041_qos_min_first_smaller_returns_first_qos1_vs_qos2() {
     assert_eq!(
         std::cmp::min(QoS::AtLeastOnce, QoS::ExactlyOnce),
         QoS::AtLeastOnce
@@ -94,10 +104,14 @@ fn tc_041_qos_min_second_smaller_returns_second() {
         std::cmp::min(QoS::AtLeastOnce, QoS::AtMostOnce),
         QoS::AtMostOnce
     );
+    assert_eq!(
+        std::cmp::min(QoS::ExactlyOnce, QoS::AtMostOnce),
+        QoS::AtMostOnce
+    );
 }
 
 #[test]
-fn tc_041_qos_min_second_smaller_returns_second_qos1_vs_qos2() {
+fn tc_041_qos_min_second_smaller_returns_second_qos2_vs_qos1() {
     assert_eq!(
         std::cmp::min(QoS::ExactlyOnce, QoS::AtLeastOnce),
         QoS::AtLeastOnce
