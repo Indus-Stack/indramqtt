@@ -369,6 +369,7 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(windows)]
 fn windows_current_sid() -> Result<String, String> {
     let output = std::process::Command::new("powershell.exe")
+        .env("PSModulePath", "")
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -413,27 +414,38 @@ fn verify_windows_private_path(target: &Path, label: &str) -> Result<(), String>
     let script = r#"
 $ErrorActionPreference = 'Stop'
 $cur = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$acl = Get-Acl -LiteralPath $env:INDRA_ACL_TARGET
-$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+$p = $env:INDRA_ACL_TARGET
+if ([System.IO.Directory]::Exists($p)) {
+    $acl = [System.IO.Directory]::GetAccessControl($p)
+} elseif ([System.IO.File]::Exists($p)) {
+    $acl = [System.IO.File]::GetAccessControl($p)
+} else {
+    [Console]::Error.WriteLine('path does not exist: ' + $p)
+    exit 1
+}
+$sidType = [System.Security.Principal.SecurityIdentifier]
+$owner = $acl.GetOwner($sidType).Value
 if ($owner -ne $cur -and $owner -ne 'S-1-5-18') {
-    Write-Error "owner SID mismatch: expected $cur or S-1-5-18, found $owner"
+    [Console]::Error.WriteLine('owner SID mismatch: expected ' + $cur + ' or S-1-5-18, found ' + $owner)
     exit 2
 }
+$rules = $acl.GetAccessRules($true, $true, $sidType)
 $found = $false
-foreach ($rule in $acl.Access) {
-    $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+foreach ($rule in $rules) {
+    $sid = $rule.IdentityReference.Value
     if ($sid -ne $cur -and $sid -ne 'S-1-5-18') {
-        Write-Error "unexpected ACL SID entry: $sid"
+        [Console]::Error.WriteLine('unexpected ACL SID entry: ' + $sid)
         exit 3
     }
     $found = $true
 }
 if (-not $found) {
-    Write-Error "no ACL entries found"
+    [Console]::Error.WriteLine('no ACL entries found')
     exit 4
 }
 "#;
     let output = std::process::Command::new("powershell.exe")
+        .env("PSModulePath", "")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("INDRA_ACL_TARGET", target)
         .output()

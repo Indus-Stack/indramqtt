@@ -196,3 +196,19 @@ jobs:
       # follows every link and anchor of the built site.
       - name: Check every link of the built site
         run: python3 tools/check_site_links.py docs-site/dist
+
+  byoc-agent-windows:
+    name: BYOC Agent (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run BYOC agent tests on Windows
+        run: cargo test -p indra-byoc-agent --verbose
