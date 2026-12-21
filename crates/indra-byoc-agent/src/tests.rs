@@ -86,6 +86,7 @@ fn dto_wire_json_field_names_match_contract() {
         exit_code: 0,
         outputs: json!({"nodes": 3}),
         error: None,
+        log_delivery_error: None,
     })
     .unwrap();
     assert_eq!(

@@ -261,6 +261,7 @@ async fn test_register_heartbeat_execute_and_stream_logs() {
             exit_code: 0,
             outputs: json!({"healthy": true}),
             error: None,
+            log_delivery_error: None,
         },
     );
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -321,6 +322,7 @@ async fn test_paused_kill_switch_blocks_command_execution() {
             exit_code: 0,
             outputs: json!({"replicas": 3}),
             error: None,
+            log_delivery_error: None,
         },
     );
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -371,6 +373,7 @@ async fn test_invalid_command_id_drops_without_http() {
             exit_code: 0,
             outputs: json!({}),
             error: None,
+            log_delivery_error: None,
         },
     );
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -412,6 +415,7 @@ async fn test_unknown_action_fails_closed() {
             exit_code: 0,
             outputs: json!({}),
             error: None,
+            log_delivery_error: None,
         },
     );
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -458,6 +462,7 @@ async fn test_unauthorized_401_triggers_bounded_backoff() {
             exit_code: 0,
             outputs: json!({}),
             error: None,
+            log_delivery_error: None,
         },
     );
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -526,6 +531,7 @@ async fn test_transient_500_recovers_after_backoff() {
             exit_code: 0,
             outputs: json!({"recovered": true}),
             error: None,
+            log_delivery_error: None,
         },
     );
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -584,6 +590,7 @@ async fn failed_result_upload_retries_without_reexecuting_command() {
             exit_code: 0,
             outputs: json!({"ok": true}),
             error: None,
+            log_delivery_error: None,
         },
     );
     let cfg = test_agent_config(base_url);
@@ -654,15 +661,21 @@ async fn completed_command_deduplicated_across_restart() {
             exit_code: 0,
             outputs: json!({"version": "2"}),
             error: None,
+            log_delivery_error: None,
         },
     );
     let mut cfg = test_agent_config(base_url);
     cfg.state_path = Some(tmp_path.clone());
     let client = reqwest::Client::new();
 
-    let mut runner_state_1 =
-        runner::RunnerState::with_state_path(AGENT_TOKEN.to_string(), 1, Some(tmp_path.clone()))
-            .expect("create initial runner state");
+    let identity = runner::StateIdentity::from_config(&cfg);
+    let mut runner_state_1 = runner::RunnerState::with_state_path(
+        AGENT_TOKEN.to_string(),
+        1,
+        Some(tmp_path.clone()),
+        Some(identity.clone()),
+    )
+    .expect("create initial runner state");
     runner::run_once(
         &client,
         &cfg.control_plane_url,
@@ -674,9 +687,23 @@ async fn completed_command_deduplicated_across_restart() {
     .expect("first run_once succeeds");
     assert_eq!(lock_or_panic(&executor.executed).len(), 1);
 
-    let mut runner_state_2 =
-        runner::RunnerState::with_state_path(AGENT_TOKEN.to_string(), 1, Some(tmp_path.clone()))
-            .expect("reload runner state after restart");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&tmp_path)
+            .expect("stat state file")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "state file must be owner-only (0600)");
+    }
+    let mut runner_state_2 = runner::RunnerState::with_state_path(
+        AGENT_TOKEN.to_string(),
+        1,
+        Some(tmp_path.clone()),
+        Some(identity),
+    )
+    .expect("reload runner state after restart");
     runner::run_once(
         &client,
         &cfg.control_plane_url,
@@ -728,6 +755,7 @@ async fn log_upload_http_error_retries_and_reports_failure() {
             exit_code: 0,
             outputs: json!({}),
             error: None,
+            log_delivery_error: None,
         },
     );
     let cfg = test_agent_config(base_url);
@@ -766,11 +794,92 @@ async fn log_upload_http_error_retries_and_reports_failure() {
     let results = lock_or_panic(&state.result_calls);
     assert_eq!(results.len(), 2);
     assert_eq!(results[1].0, "cmd-log-fail-1");
-    assert_eq!(results[1].1.status, "failed");
-    assert_ne!(results[1].1.exit_code, 0);
+    assert_eq!(results[1].1.status, "succeeded");
+    assert_eq!(results[1].1.exit_code, 0);
+    assert!(results[1].1.error.is_none());
     assert!(results[1]
         .1
-        .error
+        .log_delivery_error
         .as_deref()
         .is_some_and(|e| e.contains("command log delivery failed")));
+}
+
+#[tokio::test]
+async fn state_file_rejects_mismatched_identity() {
+    let cmd = QueuedCommand {
+        command_id: "cmd-id-check-1".to_string(),
+        action: "health".to_string(),
+        params: json!({}),
+    };
+    let state = MockControlPlane::new(vec![HeartbeatReply::Ok(HeartbeatResponse {
+        paused: false,
+        next_command: Some(cmd),
+    })]);
+    let base_url = spawn_mock_server(state).await;
+
+    let tmp_dir =
+        std::env::temp_dir().join(format!("indra-byoc-agent-id-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let tmp_path = tmp_dir.join("state.json");
+
+    let executor = MockExecutor::new(
+        vec!["ok"],
+        CommandResult {
+            status: "succeeded".to_string(),
+            exit_code: 0,
+            outputs: json!({}),
+            error: None,
+            log_delivery_error: None,
+        },
+    );
+    let mut cfg = test_agent_config(base_url);
+    cfg.state_path = Some(tmp_path.clone());
+    let client = reqwest::Client::new();
+    let base_id = runner::StateIdentity::from_config(&cfg);
+    let mut rs = runner::RunnerState::with_state_path(
+        AGENT_TOKEN.to_string(),
+        1,
+        Some(tmp_path.clone()),
+        Some(base_id.clone()),
+    )
+    .expect("create state");
+    runner::run_once(&client, &cfg.control_plane_url, &cfg, &mut rs, &executor)
+        .await
+        .expect("persist state");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = std::fs::metadata(&tmp_dir)
+            .expect("stat state dir")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700, "state dir must be owner-only (0700)");
+    }
+
+    let wrong_url = runner::StateIdentity {
+        control_plane_url: "https://other.example.com".to_string(),
+        ..base_id.clone()
+    };
+    let wrong_cluster = runner::StateIdentity {
+        cluster_id: "cl-other".to_string(),
+        ..base_id.clone()
+    };
+    let wrong_agent = runner::StateIdentity {
+        agent_id: "ag-other".to_string(),
+        ..base_id
+    };
+
+    for wrong in [wrong_url, wrong_cluster, wrong_agent] {
+        let res = runner::RunnerState::with_state_path(
+            AGENT_TOKEN.to_string(),
+            1,
+            Some(tmp_path.clone()),
+            Some(wrong),
+        );
+        assert!(res.is_err(), "expected identity mismatch error");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

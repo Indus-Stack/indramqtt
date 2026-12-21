@@ -41,6 +41,7 @@ impl CommandExecutor for UnconfiguredExecutor {
             exit_code: 78,
             outputs: json!({}),
             error: Some("experimental protocol foundation: no production executor is configured in this build".to_string()),
+            log_delivery_error: None,
         }
     }
 }

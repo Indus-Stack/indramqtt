@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -33,8 +34,28 @@ pub struct AgentConfig {
     pub state_path: Option<PathBuf>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// Identity bound to a persisted agent state file to prevent cross-agent or
+/// cross-cluster result submission and command suppression after reconfiguration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateIdentity {
+    pub control_plane_url: String,
+    pub cluster_id: String,
+    pub agent_id: String,
+}
+
+impl StateIdentity {
+    pub fn from_config(cfg: &AgentConfig) -> Self {
+        Self {
+            control_plane_url: cfg.control_plane_url.trim_end_matches('/').to_string(),
+            cluster_id: cfg.cluster_id.clone(),
+            agent_id: cfg.agent_id.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 struct PersistedState {
+    identity: StateIdentity,
     pending_result: Option<(String, CommandResult)>,
     completed_order: VecDeque<String>,
     completed_commands: HashMap<String, CommandResult>,
@@ -50,6 +71,7 @@ pub struct RunnerState {
     pub completed_commands: HashMap<String, CommandResult>,
     completed_order: VecDeque<String>,
     state_path: Option<PathBuf>,
+    identity: Option<StateIdentity>,
 }
 
 impl RunnerState {
@@ -63,6 +85,7 @@ impl RunnerState {
             completed_commands: HashMap::new(),
             completed_order: VecDeque::new(),
             state_path: None,
+            identity: None,
         }
     }
 
@@ -70,19 +93,35 @@ impl RunnerState {
         agent_token: String,
         poll_interval_secs: u64,
         state_path: Option<PathBuf>,
+        identity: Option<StateIdentity>,
     ) -> Result<Self, String> {
         let mut state = Self::new(agent_token, poll_interval_secs);
         if let Some(path) = state_path {
+            let expected = identity
+                .ok_or_else(|| "state identity is required when state_path is set".to_string())?;
             if path.exists() {
                 let data = std::fs::read(&path)
                     .map_err(|e| format!("read state {}: {e}", path.display()))?;
                 let persisted: PersistedState = serde_json::from_slice(&data)
                     .map_err(|e| format!("parse state {}: {e}", path.display()))?;
+                if persisted.identity != expected {
+                    return Err(format!(
+                        "state file {} identity mismatch: expected ({}, {}, {}), found ({}, {}, {})",
+                        path.display(),
+                        expected.control_plane_url,
+                        expected.cluster_id,
+                        expected.agent_id,
+                        persisted.identity.control_plane_url,
+                        persisted.identity.cluster_id,
+                        persisted.identity.agent_id
+                    ));
+                }
                 state.pending_result = persisted.pending_result;
                 state.completed_order = persisted.completed_order;
                 state.completed_commands = persisted.completed_commands;
             }
             state.state_path = Some(path);
+            state.identity = Some(expected);
         }
         Ok(state)
     }
@@ -104,13 +143,18 @@ impl RunnerState {
         let Some(ref path) = self.state_path else {
             return Ok(());
         };
+        let identity = self
+            .identity
+            .clone()
+            .ok_or_else(|| "state identity missing while persisting state".to_string())?;
         let payload = PersistedState {
+            identity,
             pending_result: self.pending_result.clone(),
             completed_order: self.completed_order.clone(),
             completed_commands: self.completed_commands.clone(),
         };
         let bytes = serde_json::to_vec(&payload).map_err(|e| format!("encode state: {e}"))?;
-        write_atomic(path, &bytes)
+        write_atomic_private(path, &bytes)
     }
 
     pub fn heartbeat_status(&self) -> &'static str {
@@ -131,7 +175,41 @@ impl RunnerState {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+#[cfg(unix)]
+fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .map_err(|e| format!("create state dir {}: {e}", parent.display()))?;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("chmod state dir {}: {e}", parent.display()))?;
+        }
+    }
+    let tmp = path.with_extension("tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("open state {}: {e}", tmp.display()))?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("chmod state {}: {e}", tmp.display()))?;
+    file.write_all(bytes)
+        .map_err(|e| format!("write state {}: {e}", tmp.display()))?;
+    file.sync_all()
+        .map_err(|e| format!("sync state {}: {e}", tmp.display()))?;
+    drop(file);
+    std::fs::rename(&tmp, path).map_err(|e| format!("rename state {}: {e}", path.display()))
+}
+
+#[cfg(windows)]
+fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -139,7 +217,59 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         }
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("write state {}: {e}", tmp.display()))?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&tmp)
+        .map_err(|e| format!("open state {}: {e}", tmp.display()))?;
+    apply_windows_owner_acl(&tmp)?;
+    file.write_all(bytes)
+        .map_err(|e| format!("write state {}: {e}", tmp.display()))?;
+    file.sync_all()
+        .map_err(|e| format!("sync state {}: {e}", tmp.display()))?;
+    drop(file);
+    std::fs::rename(&tmp, path).map_err(|e| format!("rename state {}: {e}", path.display()))?;
+    apply_windows_owner_acl(path)
+}
+
+#[cfg(windows)]
+fn apply_windows_owner_acl(path: &Path) -> Result<(), String> {
+    let user = std::env::var("USERNAME")
+        .map_err(|_| "USERNAME environment variable missing for Windows ACL".to_string())?;
+    let owner = match std::env::var("USERDOMAIN") {
+        Ok(domain) if !domain.is_empty() => format!("{domain}\\{user}"),
+        _ => user,
+    };
+    let grant = format!("{owner}:(F)");
+    let status = std::process::Command::new("icacls")
+        .arg(path)
+        .arg("/inheritance:r")
+        .arg("/grant:r")
+        .arg(&grant)
+        .status()
+        .map_err(|e| format!("icacls {}: {e}", path.display()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("icacls {} exited with {status}", path.display()))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension("tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&tmp)
+        .map_err(|e| format!("open state {}: {e}", tmp.display()))?;
+    file.write_all(bytes)
+        .map_err(|e| format!("write state {}: {e}", tmp.display()))?;
+    file.sync_all()
+        .map_err(|e| format!("sync state {}: {e}", tmp.display()))?;
+    drop(file);
     std::fs::rename(&tmp, path).map_err(|e| format!("rename state {}: {e}", path.display()))
 }
 
@@ -205,19 +335,24 @@ async fn upload_log_chunk(client: &Client, url: &str, tok: &str, chunk: &LogChun
     false
 }
 
-fn mark_log_delivery_failure(res: &mut CommandResult, msg: String) {
-    if res.status == "succeeded" {
-        res.status = "failed".into();
-    }
-    if res.exit_code == 0 {
-        res.exit_code = 1;
-    }
-    res.error = match res.error.take() {
-        Some(existing) if !existing.is_empty() => Some(format!("{existing}; {msg}")),
-        _ => Some(msg),
+fn record_log_delivery_failure(res: &mut CommandResult, msg: String) {
+    let truncated = truncate_log_line(&msg, MAX_LOG_LINE_BYTES).to_string();
+    res.log_delivery_error = match res.log_delivery_error.take() {
+        Some(existing) if !existing.is_empty() => {
+            Some(truncate_log_line(&format!("{existing}; {truncated}"), MAX_LOG_LINE_BYTES).into())
+        }
+        _ => Some(truncated),
     };
 }
 
+/// Runs one heartbeat/poll/execute/report cycle.
+///
+/// Note: completed command state is persisted after `executor.execute` returns.
+/// This reduces duplicate execution on upload failures and restarts (when
+/// `--state-path` is configured), but does not eliminate duplicates caused by a
+/// crash between a side effect and state persistence. Before enabling a
+/// production executor, make actions idempotent by `command_id` or reconcile
+/// state with the control plane.
 pub async fn run_once<E: CommandExecutor>(
     client: &Client,
     base: &str,
@@ -259,6 +394,7 @@ pub async fn run_once<E: CommandExecutor>(
             exit_code: 2,
             outputs: json!({}),
             error: Some(format!("unsupported command action: {}", cmd.action)),
+            log_delivery_error: None,
         };
         let cmd_id = cmd.command_id.clone();
         state.record_completed(cmd_id.clone(), res.clone());
@@ -290,13 +426,13 @@ pub async fn run_once<E: CommandExecutor>(
     match log_task.await {
         Ok(0) => {}
         Ok(failed_chunks) => {
-            mark_log_delivery_failure(
+            record_log_delivery_failure(
                 &mut res,
                 format!("command log delivery failed ({failed_chunks} chunk(s) rejected)"),
             );
         }
         Err(err) => {
-            mark_log_delivery_failure(&mut res, format!("command log task failed: {err}"));
+            record_log_delivery_failure(&mut res, format!("command log task failed: {err}"));
         }
     }
     state.record_completed(cmd_id.clone(), res.clone());
@@ -327,10 +463,15 @@ pub async fn run<E: CommandExecutor>(
                     poll_interval_secs = reg.poll_interval_secs,
                     "agent registered"
                 );
+                let identity = cfg
+                    .state_path
+                    .as_ref()
+                    .map(|_| StateIdentity::from_config(&cfg));
                 break RunnerState::with_state_path(
                     reg.agent_token,
                     reg.poll_interval_secs,
                     cfg.state_path.clone(),
+                    identity,
                 )?;
             }
             Err(err) => {

@@ -57,6 +57,8 @@ pub struct CommandResult {
     pub exit_code: i32,
     pub outputs: serde_json::Value,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_delivery_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
