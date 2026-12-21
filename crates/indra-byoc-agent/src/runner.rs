@@ -367,45 +367,69 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn windows_current_sid() -> Result<String, String> {
+fn apply_windows_new_dir_acl(dir: &Path) -> Result<(), String> {
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$p = $env:INDRA_ACL_TARGET
+$acl = [System.IO.Directory]::GetAccessControl($p)
+$acl.SetOwner($sid)
+$acl.SetAccessRuleProtection($true, $false)
+$sidType = [System.Security.Principal.SecurityIdentifier]
+foreach ($rule in @($acl.GetAccessRules($true, $true, $sidType))) {
+    $null = $acl.RemoveAccessRuleSpecific($rule)
+}
+$inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+$prop = [System.Security.AccessControl.PropagationFlags]::None
+$rights = [System.Security.AccessControl.FileSystemRights]::FullControl
+$allow = [System.Security.AccessControl.AccessControlType]::Allow
+$newRule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, $rights, $inherit, $prop, $allow)
+$acl.AddAccessRule($newRule)
+[System.IO.Directory]::SetAccessControl($p, $acl)
+"#;
     let output = std::process::Command::new("powershell.exe")
         .env("PSModulePath", "")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-        ])
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("INDRA_ACL_TARGET", dir)
         .output()
-        .map_err(|e| format!("resolve current Windows SID: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "resolve current Windows SID exited with {}",
+        .map_err(|e| format!("set new state dir ACL/owner {}: {e}", dir.display()))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(format!(
+            "set new state dir ACL/owner {} exited with {}: {stderr}",
+            dir.display(),
             output.status
-        ));
+        ))
     }
-    let sid = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if sid.is_empty() || !sid.starts_with("S-1-") {
-        return Err(format!("unexpected Windows SID value: {sid}"));
-    }
-    Ok(sid)
 }
 
 #[cfg(windows)]
-fn apply_windows_new_dir_acl(dir: &Path) -> Result<(), String> {
-    let sid = windows_current_sid()?;
-    let grant = format!("*{sid}:(OI)(CI)(F)");
-    let status = std::process::Command::new("icacls")
-        .arg(dir)
-        .arg("/inheritance:r")
-        .arg("/grant:r")
-        .arg(&grant)
-        .status()
-        .map_err(|e| format!("icacls {}: {e}", dir.display()))?;
-    if status.success() {
+fn apply_windows_new_file_owner(file_path: &Path) -> Result<(), String> {
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$p = $env:INDRA_ACL_TARGET
+$acl = [System.IO.File]::GetAccessControl($p)
+$acl.SetOwner($sid)
+[System.IO.File]::SetAccessControl($p, $acl)
+"#;
+    let output = std::process::Command::new("powershell.exe")
+        .env("PSModulePath", "")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("INDRA_ACL_TARGET", file_path)
+        .output()
+        .map_err(|e| format!("set new state file owner {}: {e}", file_path.display()))?;
+    if output.status.success() {
         Ok(())
     } else {
-        Err(format!("icacls {} exited with {status}", dir.display()))
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(format!(
+            "set new state file owner {} exited with {}: {stderr}",
+            file_path.display(),
+            output.status
+        ))
     }
 }
 
@@ -562,6 +586,10 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })();
     drop(file);
     if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = apply_windows_new_file_owner(&tmp) {
         let _ = std::fs::remove_file(&tmp);
         return Err(err);
     }
