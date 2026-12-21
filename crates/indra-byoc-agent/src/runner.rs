@@ -1,7 +1,9 @@
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::{redirect::Policy, Client};
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
@@ -11,6 +13,10 @@ use crate::{
     CommandExecutor, CommandResult, HeartbeatRequest, HeartbeatResponse, LogChunk, QueuedCommand,
     RegisterRequest, RegisterResponse, MAX_LOG_LINE_BYTES,
 };
+
+const MAX_COMPLETED_COMMANDS: usize = 256;
+const LOG_UPLOAD_MAX_ATTEMPTS: usize = 3;
+const LOG_UPLOAD_RETRY_BASE: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentConfig {
@@ -24,6 +30,14 @@ pub struct AgentConfig {
     pub min_backoff: Duration,
     pub max_backoff: Duration,
     pub http_timeout: Duration,
+    pub state_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PersistedState {
+    pending_result: Option<(String, CommandResult)>,
+    completed_order: VecDeque<String>,
+    completed_commands: HashMap<String, CommandResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +46,10 @@ pub struct RunnerState {
     pub poll_interval: Duration,
     pub paused: bool,
     pub backoff: Option<Duration>,
+    pub pending_result: Option<(String, CommandResult)>,
+    pub completed_commands: HashMap<String, CommandResult>,
+    completed_order: VecDeque<String>,
+    state_path: Option<PathBuf>,
 }
 
 impl RunnerState {
@@ -41,8 +59,60 @@ impl RunnerState {
             poll_interval: clamp_poll_interval(poll_interval_secs),
             paused: false,
             backoff: None,
+            pending_result: None,
+            completed_commands: HashMap::new(),
+            completed_order: VecDeque::new(),
+            state_path: None,
         }
     }
+
+    pub fn with_state_path(
+        agent_token: String,
+        poll_interval_secs: u64,
+        state_path: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let mut state = Self::new(agent_token, poll_interval_secs);
+        if let Some(path) = state_path {
+            if path.exists() {
+                let data = std::fs::read(&path)
+                    .map_err(|e| format!("read state {}: {e}", path.display()))?;
+                let persisted: PersistedState = serde_json::from_slice(&data)
+                    .map_err(|e| format!("parse state {}: {e}", path.display()))?;
+                state.pending_result = persisted.pending_result;
+                state.completed_order = persisted.completed_order;
+                state.completed_commands = persisted.completed_commands;
+            }
+            state.state_path = Some(path);
+        }
+        Ok(state)
+    }
+
+    fn record_completed(&mut self, cmd_id: String, res: CommandResult) {
+        if !self.completed_commands.contains_key(&cmd_id) {
+            if self.completed_order.len() >= MAX_COMPLETED_COMMANDS {
+                if let Some(oldest) = self.completed_order.pop_front() {
+                    self.completed_commands.remove(&oldest);
+                }
+            }
+            self.completed_order.push_back(cmd_id.clone());
+        }
+        self.completed_commands.insert(cmd_id.clone(), res.clone());
+        self.pending_result = Some((cmd_id, res));
+    }
+
+    fn persist(&self) -> Result<(), String> {
+        let Some(ref path) = self.state_path else {
+            return Ok(());
+        };
+        let payload = PersistedState {
+            pending_result: self.pending_result.clone(),
+            completed_order: self.completed_order.clone(),
+            completed_commands: self.completed_commands.clone(),
+        };
+        let bytes = serde_json::to_vec(&payload).map_err(|e| format!("encode state: {e}"))?;
+        write_atomic(path, &bytes)
+    }
+
     pub fn heartbeat_status(&self) -> &'static str {
         if self.paused {
             "paused"
@@ -50,6 +120,7 @@ impl RunnerState {
             "idle"
         }
     }
+
     pub fn apply_heartbeat(&mut self, resp: HeartbeatResponse) -> Option<QueuedCommand> {
         self.paused = resp.paused;
         if self.paused {
@@ -58,6 +129,18 @@ impl RunnerState {
             resp.next_command
         }
     }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create state dir {}: {e}", parent.display()))?;
+        }
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("write state {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("rename state {}: {e}", path.display()))
 }
 
 pub fn clamp_poll_interval(secs: u64) -> Duration {
@@ -102,6 +185,39 @@ pub async fn heartbeat(
     post_json(client, &url, tok, req, "heartbeat").await
 }
 
+async fn upload_log_chunk(client: &Client, url: &str, tok: &str, chunk: &LogChunk) -> bool {
+    for attempt in 0..LOG_UPLOAD_MAX_ATTEMPTS {
+        match post_status(client, url, tok, chunk, "logs").await {
+            Ok(_) => return true,
+            Err(err) => {
+                warn!(
+                    attempt = attempt + 1,
+                    error = %err,
+                    "failed to stream command log chunk"
+                );
+                if attempt + 1 < LOG_UPLOAD_MAX_ATTEMPTS {
+                    let delay = LOG_UPLOAD_RETRY_BASE.saturating_mul((attempt as u32) + 1);
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn mark_log_delivery_failure(res: &mut CommandResult, msg: String) {
+    if res.status == "succeeded" {
+        res.status = "failed".into();
+    }
+    if res.exit_code == 0 {
+        res.exit_code = 1;
+    }
+    res.error = match res.error.take() {
+        Some(existing) if !existing.is_empty() => Some(format!("{existing}; {msg}")),
+        _ => Some(msg),
+    };
+}
+
 pub async fn run_once<E: CommandExecutor>(
     client: &Client,
     base: &str,
@@ -109,6 +225,12 @@ pub async fn run_once<E: CommandExecutor>(
     state: &mut RunnerState,
     executor: &E,
 ) -> Result<(), String> {
+    if let Some((cmd_id, res)) = state.pending_result.clone() {
+        post_result(client, base, &state.agent_token, &cmd_id, res).await?;
+        state.pending_result = None;
+        state.persist()?;
+    }
+
     let hb = HeartbeatRequest {
         agent_id: cfg.agent_id.clone(),
         status: state.heartbeat_status().into(),
@@ -123,6 +245,14 @@ pub async fn run_once<E: CommandExecutor>(
         warn!("dropping command with invalid command_id");
         return Ok(());
     }
+    if let Some(prev_res) = state.completed_commands.get(&cmd.command_id).cloned() {
+        state.pending_result = Some((cmd.command_id.clone(), prev_res.clone()));
+        state.persist()?;
+        post_result(client, base, &state.agent_token, &cmd.command_id, prev_res).await?;
+        state.pending_result = None;
+        state.persist()?;
+        return Ok(());
+    }
     if parse_action(&cmd.action).is_none() {
         let res = CommandResult {
             status: "failed".into(),
@@ -130,7 +260,13 @@ pub async fn run_once<E: CommandExecutor>(
             outputs: json!({}),
             error: Some(format!("unsupported command action: {}", cmd.action)),
         };
-        return post_result(client, base, &state.agent_token, &cmd.command_id, res).await;
+        let cmd_id = cmd.command_id.clone();
+        state.record_completed(cmd_id.clone(), res.clone());
+        state.persist()?;
+        post_result(client, base, &state.agent_token, &cmd_id, res).await?;
+        state.pending_result = None;
+        state.persist()?;
+        return Ok(());
     }
     let (log_tx, mut log_rx) = mpsc::channel::<LogChunk>(256);
     let (lc, lt) = (client.clone(), state.agent_token.clone());
@@ -140,17 +276,35 @@ pub async fn run_once<E: CommandExecutor>(
         cmd.command_id
     );
     let log_task = tokio::spawn(async move {
+        let mut failed_chunks: usize = 0;
         while let Some(mut chunk) = log_rx.recv().await {
             chunk.line = truncate_log_line(&chunk.line, MAX_LOG_LINE_BYTES).into();
-            if let Err(e) = lc.post(&lu).bearer_auth(&lt).json(&chunk).send().await {
-                warn!(error = %e, "failed to stream command log chunk");
+            if !upload_log_chunk(&lc, &lu, &lt, &chunk).await {
+                failed_chunks += 1;
             }
         }
+        failed_chunks
     });
     let cmd_id = cmd.command_id.clone();
-    let res = executor.execute(cmd, log_tx).await;
-    let _ = log_task.await;
-    post_result(client, base, &state.agent_token, &cmd_id, res).await
+    let mut res = executor.execute(cmd, log_tx).await;
+    match log_task.await {
+        Ok(0) => {}
+        Ok(failed_chunks) => {
+            mark_log_delivery_failure(
+                &mut res,
+                format!("command log delivery failed ({failed_chunks} chunk(s) rejected)"),
+            );
+        }
+        Err(err) => {
+            mark_log_delivery_failure(&mut res, format!("command log task failed: {err}"));
+        }
+    }
+    state.record_completed(cmd_id.clone(), res.clone());
+    state.persist()?;
+    post_result(client, base, &state.agent_token, &cmd_id, res).await?;
+    state.pending_result = None;
+    state.persist()?;
+    Ok(())
 }
 
 pub async fn run<E: CommandExecutor>(
@@ -173,7 +327,11 @@ pub async fn run<E: CommandExecutor>(
                     poll_interval_secs = reg.poll_interval_secs,
                     "agent registered"
                 );
-                break RunnerState::new(reg.agent_token, reg.poll_interval_secs);
+                break RunnerState::with_state_path(
+                    reg.agent_token,
+                    reg.poll_interval_secs,
+                    cfg.state_path.clone(),
+                )?;
             }
             Err(err) => {
                 let delay = next_backoff(reg_backoff, cfg.min_backoff, cfg.max_backoff);

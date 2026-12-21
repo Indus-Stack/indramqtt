@@ -10,12 +10,12 @@ use indra_byoc_agent::{
 };
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "indra-byoc-agent",
-    about = "Outbound-only IndraMQTT BYOC agent"
+    about = "Experimental outbound-only IndraMQTT BYOC control-plane protocol foundation (no production executor configured)"
 )]
 struct Cli {
     #[arg(long)]
@@ -28,6 +28,8 @@ struct Cli {
     cloud_provider: String,
     #[arg(long)]
     region: String,
+    #[arg(long)]
+    state_path: Option<std::path::PathBuf>,
 }
 
 struct UnconfiguredExecutor;
@@ -38,7 +40,7 @@ impl CommandExecutor for UnconfiguredExecutor {
             status: "failed".to_string(),
             exit_code: 78,
             outputs: json!({}),
-            error: Some("executor not configured in base agent build".to_string()),
+            error: Some("experimental protocol foundation: no production executor is configured in this build".to_string()),
         }
     }
 }
@@ -109,6 +111,7 @@ async fn main() -> ExitCode {
         region = %cli.region,
         "starting byoc agent pull loop"
     );
+    warn!("indra-byoc-agent is an experimental protocol foundation; no production cloud executor is configured in this build");
 
     let defaults = RunnerConfig::default();
     let config = AgentConfig {
@@ -122,6 +125,7 @@ async fn main() -> ExitCode {
         min_backoff: defaults.min_backoff,
         max_backoff: defaults.max_backoff,
         http_timeout: defaults.http_timeout,
+        state_path: cli.state_path,
     };
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);

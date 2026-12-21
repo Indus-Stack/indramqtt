@@ -34,7 +34,9 @@ struct MockControlPlane {
     heartbeat_replies: Mutex<VecDeque<HeartbeatReply>>,
     default_heartbeat: Mutex<HeartbeatResponse>,
     log_calls: Mutex<Vec<(String, LogChunk)>>,
+    log_statuses: Mutex<VecDeque<StatusCode>>,
     result_calls: Mutex<Vec<(String, CommandResult)>>,
+    result_statuses: Mutex<VecDeque<StatusCode>>,
     heartbeat_notify: Notify,
     result_notify: Notify,
 }
@@ -52,7 +54,9 @@ impl MockControlPlane {
                 next_command: None,
             }),
             log_calls: Mutex::new(Vec::new()),
+            log_statuses: Mutex::new(VecDeque::new()),
             result_calls: Mutex::new(Vec::new()),
+            result_statuses: Mutex::new(VecDeque::new()),
             heartbeat_notify: Notify::new(),
             result_notify: Notify::new(),
         })
@@ -113,6 +117,11 @@ async fn handle_logs(
     if bearer_token(&headers) != Some(state.agent_token.as_str()) {
         return StatusCode::UNAUTHORIZED;
     }
+    if let Some(status) = lock_or_panic(&state.log_statuses).pop_front() {
+        if !status.is_success() {
+            return status;
+        }
+    }
     lock_or_panic(&state.log_calls).push((command_id, chunk));
     StatusCode::NO_CONTENT
 }
@@ -125,6 +134,11 @@ async fn handle_result(
 ) -> StatusCode {
     if bearer_token(&headers) != Some(state.agent_token.as_str()) {
         return StatusCode::UNAUTHORIZED;
+    }
+    if let Some(status) = lock_or_panic(&state.result_statuses).pop_front() {
+        if !status.is_success() {
+            return status;
+        }
     }
     lock_or_panic(&state.result_calls).push((command_id, result));
     state.result_notify.notify_waiters();
@@ -175,6 +189,7 @@ fn test_agent_config(base_url: String) -> AgentConfig {
         min_backoff: runner_cfg.min_backoff,
         max_backoff: runner_cfg.max_backoff,
         http_timeout: runner_cfg.http_timeout,
+        state_path: None,
     }
 }
 
@@ -546,4 +561,216 @@ async fn test_transient_500_recovers_after_backoff() {
     assert_eq!(results[0].0, "cmd-recover-1");
     assert_eq!(results[0].1.status, "succeeded");
     assert_eq!(results[0].1.exit_code, 0);
+}
+
+#[tokio::test]
+async fn failed_result_upload_retries_without_reexecuting_command() {
+    let cmd = QueuedCommand {
+        command_id: "cmd-retry-res-1".to_string(),
+        action: "apply".to_string(),
+        params: json!({}),
+    };
+    let state = MockControlPlane::new(vec![HeartbeatReply::Ok(HeartbeatResponse {
+        paused: false,
+        next_command: Some(cmd.clone()),
+    })]);
+    lock_or_panic(&state.result_statuses).push_back(StatusCode::INTERNAL_SERVER_ERROR);
+    let base_url = spawn_mock_server(state.clone()).await;
+
+    let executor = MockExecutor::new(
+        vec!["applied"],
+        CommandResult {
+            status: "succeeded".to_string(),
+            exit_code: 0,
+            outputs: json!({"ok": true}),
+            error: None,
+        },
+    );
+    let cfg = test_agent_config(base_url);
+    let client = reqwest::Client::new();
+    let mut runner_state = runner::RunnerState::new(AGENT_TOKEN.to_string(), 1);
+
+    let first = runner::run_once(
+        &client,
+        &cfg.control_plane_url,
+        &cfg,
+        &mut runner_state,
+        &executor,
+    )
+    .await;
+    assert!(first.is_err(), "first result upload should fail with 500");
+    assert_eq!(lock_or_panic(&executor.executed).len(), 1);
+    assert!(runner_state.pending_result.is_some());
+
+    let second = runner::run_once(
+        &client,
+        &cfg.control_plane_url,
+        &cfg,
+        &mut runner_state,
+        &executor,
+    )
+    .await;
+    assert!(
+        second.is_ok(),
+        "second run_once should retry pending result and succeed"
+    );
+    assert_eq!(lock_or_panic(&executor.executed).len(), 1);
+    assert!(runner_state.pending_result.is_none());
+    let results = lock_or_panic(&state.result_calls);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].0, "cmd-retry-res-1");
+    assert_eq!(results[0].1.status, "succeeded");
+}
+
+#[tokio::test]
+async fn completed_command_deduplicated_across_restart() {
+    let cmd = QueuedCommand {
+        command_id: "cmd-dedup-restart-1".to_string(),
+        action: "upgrade".to_string(),
+        params: json!({}),
+    };
+    let state = MockControlPlane::new(vec![
+        HeartbeatReply::Ok(HeartbeatResponse {
+            paused: false,
+            next_command: Some(cmd.clone()),
+        }),
+        HeartbeatReply::Ok(HeartbeatResponse {
+            paused: false,
+            next_command: Some(cmd.clone()),
+        }),
+    ]);
+    let base_url = spawn_mock_server(state.clone()).await;
+
+    let tmp_path = std::env::temp_dir().join(format!(
+        "indra-byoc-agent-state-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&tmp_path);
+
+    let executor = MockExecutor::new(
+        vec!["upgraded"],
+        CommandResult {
+            status: "succeeded".to_string(),
+            exit_code: 0,
+            outputs: json!({"version": "2"}),
+            error: None,
+        },
+    );
+    let mut cfg = test_agent_config(base_url);
+    cfg.state_path = Some(tmp_path.clone());
+    let client = reqwest::Client::new();
+
+    let mut runner_state_1 =
+        runner::RunnerState::with_state_path(AGENT_TOKEN.to_string(), 1, Some(tmp_path.clone()))
+            .expect("create initial runner state");
+    runner::run_once(
+        &client,
+        &cfg.control_plane_url,
+        &cfg,
+        &mut runner_state_1,
+        &executor,
+    )
+    .await
+    .expect("first run_once succeeds");
+    assert_eq!(lock_or_panic(&executor.executed).len(), 1);
+
+    let mut runner_state_2 =
+        runner::RunnerState::with_state_path(AGENT_TOKEN.to_string(), 1, Some(tmp_path.clone()))
+            .expect("reload runner state after restart");
+    runner::run_once(
+        &client,
+        &cfg.control_plane_url,
+        &cfg,
+        &mut runner_state_2,
+        &executor,
+    )
+    .await
+    .expect("second run_once replays cached result without re-executing");
+
+    let _ = std::fs::remove_file(&tmp_path);
+    assert_eq!(lock_or_panic(&executor.executed).len(), 1);
+    let results = lock_or_panic(&state.result_calls);
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].0, "cmd-dedup-restart-1");
+    assert_eq!(results[1].0, "cmd-dedup-restart-1");
+    assert_eq!(results[1].1.outputs, json!({"version": "2"}));
+}
+
+#[tokio::test]
+async fn log_upload_http_error_retries_and_reports_failure() {
+    let cmd_retry = QueuedCommand {
+        command_id: "cmd-log-retry-1".to_string(),
+        action: "health".to_string(),
+        params: json!({}),
+    };
+    let cmd_fail = QueuedCommand {
+        command_id: "cmd-log-fail-1".to_string(),
+        action: "health".to_string(),
+        params: json!({}),
+    };
+    let state = MockControlPlane::new(vec![
+        HeartbeatReply::Ok(HeartbeatResponse {
+            paused: false,
+            next_command: Some(cmd_retry),
+        }),
+        HeartbeatReply::Ok(HeartbeatResponse {
+            paused: false,
+            next_command: Some(cmd_fail),
+        }),
+    ]);
+    lock_or_panic(&state.log_statuses).push_back(StatusCode::INTERNAL_SERVER_ERROR);
+    let base_url = spawn_mock_server(state.clone()).await;
+
+    let executor = MockExecutor::new(
+        vec!["chunk-1"],
+        CommandResult {
+            status: "succeeded".to_string(),
+            exit_code: 0,
+            outputs: json!({}),
+            error: None,
+        },
+    );
+    let cfg = test_agent_config(base_url);
+    let client = reqwest::Client::new();
+    let mut runner_state = runner::RunnerState::new(AGENT_TOKEN.to_string(), 1);
+
+    // (a) Single transient 500 on /logs -> retried and succeeds.
+    runner::run_once(
+        &client,
+        &cfg.control_plane_url,
+        &cfg,
+        &mut runner_state,
+        &executor,
+    )
+    .await
+    .expect("transient log 500 recovers");
+    assert_eq!(lock_or_panic(&state.log_calls).len(), 1);
+    assert_eq!(lock_or_panic(&state.result_calls)[0].1.status, "succeeded");
+
+    // (b) Persistent 500 on /logs -> command result reports failed log delivery.
+    {
+        let mut statuses = lock_or_panic(&state.log_statuses);
+        statuses.push_back(StatusCode::INTERNAL_SERVER_ERROR);
+        statuses.push_back(StatusCode::INTERNAL_SERVER_ERROR);
+        statuses.push_back(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    runner::run_once(
+        &client,
+        &cfg.control_plane_url,
+        &cfg,
+        &mut runner_state,
+        &executor,
+    )
+    .await
+    .expect("persistent log failure still posts failed result");
+    let results = lock_or_panic(&state.result_calls);
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[1].0, "cmd-log-fail-1");
+    assert_eq!(results[1].1.status, "failed");
+    assert_ne!(results[1].1.exit_code, 0);
+    assert!(results[1]
+        .1
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("command log delivery failed")));
 }

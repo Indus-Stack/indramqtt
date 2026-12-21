@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+description = "Experimental BYOC control-plane protocol foundation (no production cloud executor)"
 
 [dependencies]
 tokio = { workspace = true }
