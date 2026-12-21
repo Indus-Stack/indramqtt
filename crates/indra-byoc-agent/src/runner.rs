@@ -214,8 +214,17 @@ fn reject_symlink_target(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
+fn current_euid() -> u32 {
+    extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    unsafe { geteuid() }
+}
+
+#[cfg(unix)]
 fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
     let (parent, file_name) = require_parent_and_name(path)?;
     if !parent.exists() {
@@ -235,6 +244,15 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
             parent.display()
         ));
     }
+    let euid = current_euid();
+    if dir_meta.uid() != euid {
+        return Err(format!(
+            "state dir {} must be owned by effective uid {} (found uid {})",
+            parent.display(),
+            euid,
+            dir_meta.uid()
+        ));
+    }
     let dir_mode = dir_meta.permissions().mode() & 0o777;
     if dir_mode & 0o077 != 0 {
         return Err(format!(
@@ -244,6 +262,16 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
         ));
     }
     reject_symlink_target(path)?;
+    if let Ok(target_meta) = std::fs::symlink_metadata(path) {
+        if target_meta.uid() != euid {
+            return Err(format!(
+                "state file {} must be owned by effective uid {} (found uid {})",
+                path.display(),
+                euid,
+                target_meta.uid()
+            ));
+        }
+    }
 
     let mut last_err = None;
     let (tmp, mut file) = {
@@ -301,10 +329,13 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(windows)]
 fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let (parent, file_name) = require_parent_and_name(path)?;
-    if !parent.exists() {
+    let created = if !parent.exists() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("create state dir {}: {e}", parent.display()))?;
-    }
+        true
+    } else {
+        false
+    };
     let dir_meta = std::fs::symlink_metadata(parent)
         .map_err(|e| format!("stat state dir {}: {e}", parent.display()))?;
     if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
@@ -313,7 +344,11 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
             parent.display()
         ));
     }
-    apply_windows_owner_dir_acl(parent)?;
+    if created {
+        apply_windows_new_dir_acl(parent)?;
+    } else {
+        verify_windows_private_dir(parent)?;
+    }
     reject_symlink_target(path)?;
 
     let mut last_err = None;
@@ -367,25 +402,19 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn apply_windows_owner_dir_acl(dir: &Path) -> Result<(), String> {
+fn windows_current_owner() -> Result<String, String> {
     let user = std::env::var("USERNAME")
         .map_err(|_| "USERNAME environment variable missing for Windows ACL".to_string())?;
-    let owner = match std::env::var("USERDOMAIN") {
+    Ok(match std::env::var("USERDOMAIN") {
         Ok(domain) if !domain.is_empty() => format!("{domain}\\{user}"),
         _ => user,
-    };
+    })
+}
+
+#[cfg(windows)]
+fn apply_windows_new_dir_acl(dir: &Path) -> Result<(), String> {
+    let owner = windows_current_owner()?;
     let grant = format!("{owner}:(OI)(CI)(F)");
-    let reset = std::process::Command::new("icacls")
-        .arg(dir)
-        .arg("/reset")
-        .status()
-        .map_err(|e| format!("icacls /reset {}: {e}", dir.display()))?;
-    if !reset.success() {
-        return Err(format!(
-            "icacls /reset {} exited with {reset}",
-            dir.display()
-        ));
-    }
     let status = std::process::Command::new("icacls")
         .arg(dir)
         .arg("/inheritance:r")
@@ -398,6 +427,69 @@ fn apply_windows_owner_dir_acl(dir: &Path) -> Result<(), String> {
     } else {
         Err(format!("icacls {} exited with {status}", dir.display()))
     }
+}
+
+#[cfg(windows)]
+fn verify_windows_private_dir(dir: &Path) -> Result<(), String> {
+    let owner_full = windows_current_owner()?.to_ascii_lowercase();
+    let owner_short = owner_full
+        .rsplit('\\')
+        .next()
+        .unwrap_or(&owner_full)
+        .to_string();
+    let output = std::process::Command::new("icacls")
+        .arg(dir)
+        .output()
+        .map_err(|e| format!("icacls {}: {e}", dir.display()))?;
+    if !output.status.success() {
+        return Err(format!(
+            "icacls {} exited with {}",
+            dir.display(),
+            output.status
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let prefix = dir.to_string_lossy().to_ascii_lowercase();
+    let mut found_ace = false;
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("successfully processed") {
+            continue;
+        }
+        let ace = if lower.starts_with(&prefix) {
+            line[prefix.len()..].trim()
+        } else {
+            line
+        };
+        if ace.is_empty() {
+            continue;
+        }
+        let Some((principal, _rights)) = ace.split_once(':') else {
+            continue;
+        };
+        let p = principal.trim().to_ascii_lowercase();
+        let allowed =
+            p == owner_full || p == owner_short || p == "nt authority\\system" || p == "system";
+        if !allowed {
+            return Err(format!(
+                "state dir {} must be a dedicated private directory (unexpected ACL entry for '{}')",
+                dir.display(),
+                principal.trim()
+            ));
+        }
+        found_ace = true;
+    }
+    if !found_ace {
+        return Err(format!(
+            "unable to verify private ACL entries for state dir {}",
+            dir.display()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(not(any(unix, windows)))]
