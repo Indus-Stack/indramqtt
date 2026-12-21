@@ -100,7 +100,7 @@ impl RunnerState {
         if let Some(path) = state_path {
             let expected = identity
                 .ok_or_else(|| "state identity is required when state_path is set".to_string())?;
-            reject_symlink_target(&path)?;
+            verify_existing_state_location(&path)?;
             if path.exists() {
                 let data = std::fs::read(&path)
                     .map_err(|e| format!("read state {}: {e}", path.display()))?;
@@ -205,7 +205,7 @@ fn reject_symlink_target(path: &Path) -> Result<(), String> {
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
             return Err(format!(
-                "refusing to write state to symlink {}",
+                "refusing to access state symlink {}",
                 path.display()
             ));
         }
@@ -223,19 +223,9 @@ fn current_euid() -> u32 {
 }
 
 #[cfg(unix)]
-fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+fn verify_unix_private_dir(parent: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    let (parent, file_name) = require_parent_and_name(path)?;
-    if !parent.exists() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)
-            .map_err(|e| format!("create state dir {}: {e}", parent.display()))?;
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("chmod state dir {}: {e}", parent.display()))?;
-    }
     let dir_meta = std::fs::symlink_metadata(parent)
         .map_err(|e| format!("stat state dir {}: {e}", parent.display()))?;
     if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
@@ -261,17 +251,67 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
             dir_mode
         ));
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn verify_unix_private_file(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
     reject_symlink_target(path)?;
-    if let Ok(target_meta) = std::fs::symlink_metadata(path) {
-        if target_meta.uid() != euid {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if !meta.is_file() {
+            return Err(format!(
+                "state path {} must be a regular file",
+                path.display()
+            ));
+        }
+        let euid = current_euid();
+        if meta.uid() != euid {
             return Err(format!(
                 "state file {} must be owned by effective uid {} (found uid {})",
                 path.display(),
                 euid,
-                target_meta.uid()
+                meta.uid()
+            ));
+        }
+        let file_mode = meta.permissions().mode() & 0o777;
+        if file_mode & 0o077 != 0 {
+            return Err(format!(
+                "state file {} must have owner-only permissions (found {:04o})",
+                path.display(),
+                file_mode
             ));
         }
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn verify_existing_state_location(path: &Path) -> Result<(), String> {
+    let (parent, _file_name) = require_parent_and_name(path)?;
+    if parent.exists() || std::fs::symlink_metadata(parent).is_ok() {
+        verify_unix_private_dir(parent)?;
+    }
+    verify_unix_private_file(path)
+}
+
+#[cfg(unix)]
+fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+    let (parent, file_name) = require_parent_and_name(path)?;
+    if !parent.exists() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|e| format!("create state dir {}: {e}", parent.display()))?;
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("chmod state dir {}: {e}", parent.display()))?;
+    }
+    verify_unix_private_dir(parent)?;
+    verify_unix_private_file(path)?;
 
     let mut last_err = None;
     let (tmp, mut file) = {
@@ -327,6 +367,116 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(windows)]
+fn windows_current_sid() -> Result<String, String> {
+    let output = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+        ])
+        .output()
+        .map_err(|e| format!("resolve current Windows SID: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "resolve current Windows SID exited with {}",
+            output.status
+        ));
+    }
+    let sid = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if sid.is_empty() || !sid.starts_with("S-1-") {
+        return Err(format!("unexpected Windows SID value: {sid}"));
+    }
+    Ok(sid)
+}
+
+#[cfg(windows)]
+fn apply_windows_new_dir_acl(dir: &Path) -> Result<(), String> {
+    let sid = windows_current_sid()?;
+    let grant = format!("*{sid}:(OI)(CI)(F)");
+    let status = std::process::Command::new("icacls")
+        .arg(dir)
+        .arg("/inheritance:r")
+        .arg("/grant:r")
+        .arg(&grant)
+        .status()
+        .map_err(|e| format!("icacls {}: {e}", dir.display()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("icacls {} exited with {status}", dir.display()))
+    }
+}
+
+#[cfg(windows)]
+fn verify_windows_private_path(target: &Path, label: &str) -> Result<(), String> {
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$cur = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$acl = Get-Acl -LiteralPath $env:INDRA_ACL_TARGET
+$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+if ($owner -ne $cur -and $owner -ne 'S-1-5-18') {
+    Write-Error "owner SID mismatch: expected $cur or S-1-5-18, found $owner"
+    exit 2
+}
+$found = $false
+foreach ($rule in $acl.Access) {
+    $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+    if ($sid -ne $cur -and $sid -ne 'S-1-5-18') {
+        Write-Error "unexpected ACL SID entry: $sid"
+        exit 3
+    }
+    $found = $true
+}
+if (-not $found) {
+    Write-Error "no ACL entries found"
+    exit 4
+}
+"#;
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("INDRA_ACL_TARGET", target)
+        .output()
+        .map_err(|e| format!("verify {label} {}: {e}", target.display()))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(format!(
+            "{label} {} failed owner/ACL check: {stderr}",
+            target.display()
+        ))
+    }
+}
+
+#[cfg(windows)]
+fn verify_existing_state_location(path: &Path) -> Result<(), String> {
+    let (parent, _file_name) = require_parent_and_name(path)?;
+    if parent.exists() || std::fs::symlink_metadata(parent).is_ok() {
+        let dir_meta = std::fs::symlink_metadata(parent)
+            .map_err(|e| format!("stat state dir {}: {e}", parent.display()))?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+            return Err(format!(
+                "state dir {} must be a real directory (not a symlink)",
+                parent.display()
+            ));
+        }
+        verify_windows_private_path(parent, "state dir")?;
+    }
+    reject_symlink_target(path)?;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if !meta.is_file() {
+            return Err(format!(
+                "state path {} must be a regular file",
+                path.display()
+            ));
+        }
+        verify_windows_private_path(path, "state file")?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let (parent, file_name) = require_parent_and_name(path)?;
     let created = if !parent.exists() {
@@ -347,9 +497,18 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if created {
         apply_windows_new_dir_acl(parent)?;
     } else {
-        verify_windows_private_dir(parent)?;
+        verify_windows_private_path(parent, "state dir")?;
     }
     reject_symlink_target(path)?;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if !meta.is_file() {
+            return Err(format!(
+                "state path {} must be a regular file",
+                path.display()
+            ));
+        }
+        verify_windows_private_path(path, "state file")?;
+    }
 
     let mut last_err = None;
     let (tmp, mut file) = {
@@ -401,95 +560,10 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn windows_current_owner() -> Result<String, String> {
-    let user = std::env::var("USERNAME")
-        .map_err(|_| "USERNAME environment variable missing for Windows ACL".to_string())?;
-    Ok(match std::env::var("USERDOMAIN") {
-        Ok(domain) if !domain.is_empty() => format!("{domain}\\{user}"),
-        _ => user,
-    })
-}
-
-#[cfg(windows)]
-fn apply_windows_new_dir_acl(dir: &Path) -> Result<(), String> {
-    let owner = windows_current_owner()?;
-    let grant = format!("{owner}:(OI)(CI)(F)");
-    let status = std::process::Command::new("icacls")
-        .arg(dir)
-        .arg("/inheritance:r")
-        .arg("/grant:r")
-        .arg(&grant)
-        .status()
-        .map_err(|e| format!("icacls {}: {e}", dir.display()))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("icacls {} exited with {status}", dir.display()))
-    }
-}
-
-#[cfg(windows)]
-fn verify_windows_private_dir(dir: &Path) -> Result<(), String> {
-    let owner_full = windows_current_owner()?.to_ascii_lowercase();
-    let owner_short = owner_full
-        .rsplit('\\')
-        .next()
-        .unwrap_or(&owner_full)
-        .to_string();
-    let output = std::process::Command::new("icacls")
-        .arg(dir)
-        .output()
-        .map_err(|e| format!("icacls {}: {e}", dir.display()))?;
-    if !output.status.success() {
-        return Err(format!(
-            "icacls {} exited with {}",
-            dir.display(),
-            output.status
-        ));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let prefix = dir.to_string_lossy().to_ascii_lowercase();
-    let mut found_ace = false;
-    for raw_line in stdout.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let lower = line.to_ascii_lowercase();
-        if lower.starts_with("successfully processed") {
-            continue;
-        }
-        let ace = if lower.starts_with(&prefix) {
-            line[prefix.len()..].trim()
-        } else {
-            line
-        };
-        if ace.is_empty() {
-            continue;
-        }
-        let Some((principal, _rights)) = ace.split_once(':') else {
-            continue;
-        };
-        let p = principal.trim().to_ascii_lowercase();
-        let allowed =
-            p == owner_full || p == owner_short || p == "nt authority\\system" || p == "system";
-        if !allowed {
-            return Err(format!(
-                "state dir {} must be a dedicated private directory (unexpected ACL entry for '{}')",
-                dir.display(),
-                principal.trim()
-            ));
-        }
-        found_ace = true;
-    }
-    if !found_ace {
-        return Err(format!(
-            "unable to verify private ACL entries for state dir {}",
-            dir.display()
-        ));
-    }
-    Ok(())
+#[cfg(not(any(unix, windows)))]
+fn verify_existing_state_location(path: &Path) -> Result<(), String> {
+    let (_parent, _file_name) = require_parent_and_name(path)?;
+    reject_symlink_target(path)
 }
 
 #[cfg(not(any(unix, windows)))]

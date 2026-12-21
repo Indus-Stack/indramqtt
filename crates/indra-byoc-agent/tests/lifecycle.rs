@@ -920,21 +920,12 @@ async fn state_writer_rejects_shared_directory_and_preexisting_symlink() {
         next_command: Some(make_cmd("cmd-sec-1")),
     })]);
     let cfg_1 = test_agent_config(spawn_mock_server(state_1).await);
-    let mut rs_1 = runner::RunnerState::with_state_path(
+    let err = runner::RunnerState::with_state_path(
         AGENT_TOKEN.to_string(),
         1,
         Some(shared_dir.join("state.json")),
         Some(runner::StateIdentity::from_config(&cfg_1)),
     )
-    .expect("init rs_1");
-    let err = runner::run_once(
-        &client,
-        &cfg_1.control_plane_url,
-        &cfg_1,
-        &mut rs_1,
-        &executor,
-    )
-    .await
     .expect_err("shared dir must be rejected");
     assert!(
         err.contains("owner-only"),
@@ -1010,6 +1001,77 @@ async fn state_writer_rejects_shared_directory_and_preexisting_symlink() {
         std::fs::read_to_string(&decoy).expect("read decoy"),
         "untouched"
     );
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn state_loader_rejects_untrusted_directory_and_file_before_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base_dir =
+        std::env::temp_dir().join(format!("indra-byoc-agent-load-sec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    std::fs::create_dir_all(&base_dir).expect("create base dir");
+
+    let cfg = test_agent_config("https://cp.example.com".to_string());
+    let identity = runner::StateIdentity::from_config(&cfg);
+    let spoofed = serde_json::json!({
+        "identity": {
+            "control_plane_url": identity.control_plane_url,
+            "cluster_id": identity.cluster_id,
+            "agent_id": identity.agent_id,
+        },
+        "pending_result": [
+            "cmd-spoof-1",
+            {
+                "status": "succeeded",
+                "exit_code": 0,
+                "outputs": {"spoofed": true},
+                "error": null
+            }
+        ],
+        "completed_order": ["cmd-spoof-1"],
+        "completed_commands": {}
+    });
+    let payload = serde_json::to_vec(&spoofed).expect("encode spoofed state");
+
+    // (1) Valid state inside a 0755 directory must be rejected before read.
+    let shared_dir = base_dir.join("shared");
+    std::fs::create_dir_all(&shared_dir).expect("create shared dir");
+    std::fs::set_permissions(&shared_dir, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod shared dir");
+    let shared_file = shared_dir.join("state.json");
+    std::fs::write(&shared_file, &payload).expect("write shared state");
+    std::fs::set_permissions(&shared_file, std::fs::Permissions::from_mode(0o600))
+        .expect("chmod shared file");
+    let err = runner::RunnerState::with_state_path(
+        AGENT_TOKEN.to_string(),
+        1,
+        Some(shared_file),
+        Some(identity.clone()),
+    )
+    .expect_err("state in shared dir must be rejected before read");
+    assert!(err.contains("owner-only"), "unexpected error: {err}");
+
+    // (2) Valid state with 0644 permissions inside a 0700 directory must be rejected before read.
+    let priv_dir = base_dir.join("private");
+    std::fs::create_dir_all(&priv_dir).expect("create private dir");
+    std::fs::set_permissions(&priv_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod private dir");
+    let loose_file = priv_dir.join("state.json");
+    std::fs::write(&loose_file, &payload).expect("write loose state");
+    std::fs::set_permissions(&loose_file, std::fs::Permissions::from_mode(0o644))
+        .expect("chmod loose file");
+    let err = runner::RunnerState::with_state_path(
+        AGENT_TOKEN.to_string(),
+        1,
+        Some(loose_file),
+        Some(identity),
+    )
+    .expect_err("world-readable state file must be rejected before read");
+    assert!(err.contains("owner-only"), "unexpected error: {err}");
 
     let _ = std::fs::remove_dir_all(&base_dir);
 }
