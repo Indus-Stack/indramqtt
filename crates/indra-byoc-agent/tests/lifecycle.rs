@@ -648,11 +648,10 @@ async fn completed_command_deduplicated_across_restart() {
     ]);
     let base_url = spawn_mock_server(state.clone()).await;
 
-    let tmp_path = std::env::temp_dir().join(format!(
-        "indra-byoc-agent-state-{}.json",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&tmp_path);
+    let tmp_dir =
+        std::env::temp_dir().join(format!("indra-byoc-agent-state-dir-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let tmp_path = tmp_dir.join("state.json");
 
     let executor = MockExecutor::new(
         vec!["upgraded"],
@@ -714,7 +713,7 @@ async fn completed_command_deduplicated_across_restart() {
     .await
     .expect("second run_once replays cached result without re-executing");
 
-    let _ = std::fs::remove_file(&tmp_path);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
     assert_eq!(lock_or_panic(&executor.executed).len(), 1);
     let results = lock_or_panic(&state.result_calls);
     assert_eq!(results.len(), 2);
@@ -882,4 +881,135 @@ async fn state_file_rejects_mismatched_identity() {
     }
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn state_writer_rejects_shared_directory_and_preexisting_symlink() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let base_dir =
+        std::env::temp_dir().join(format!("indra-byoc-agent-sec-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    std::fs::create_dir_all(&base_dir).expect("create base dir");
+
+    let make_cmd = |id: &str| QueuedCommand {
+        command_id: id.to_string(),
+        action: "health".to_string(),
+        params: json!({}),
+    };
+    let executor = MockExecutor::new(
+        vec!["ok"],
+        CommandResult {
+            status: "succeeded".to_string(),
+            exit_code: 0,
+            outputs: json!({}),
+            error: None,
+            log_delivery_error: None,
+        },
+    );
+    let client = reqwest::Client::new();
+
+    // (1) Shared (0755) directory must be rejected.
+    let shared_dir = base_dir.join("shared");
+    std::fs::create_dir_all(&shared_dir).expect("create shared dir");
+    std::fs::set_permissions(&shared_dir, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod shared dir");
+    let state_1 = MockControlPlane::new(vec![HeartbeatReply::Ok(HeartbeatResponse {
+        paused: false,
+        next_command: Some(make_cmd("cmd-sec-1")),
+    })]);
+    let cfg_1 = test_agent_config(spawn_mock_server(state_1).await);
+    let mut rs_1 = runner::RunnerState::with_state_path(
+        AGENT_TOKEN.to_string(),
+        1,
+        Some(shared_dir.join("state.json")),
+        Some(runner::StateIdentity::from_config(&cfg_1)),
+    )
+    .expect("init rs_1");
+    let err = runner::run_once(
+        &client,
+        &cfg_1.control_plane_url,
+        &cfg_1,
+        &mut rs_1,
+        &executor,
+    )
+    .await
+    .expect_err("shared dir must be rejected");
+    assert!(
+        err.contains("owner-only"),
+        "expected owner-only permission error, got: {err}"
+    );
+
+    // (2) Pre-existing symlink at target state.json must be rejected.
+    let sym_dir = base_dir.join("sym-target");
+    std::fs::create_dir_all(&sym_dir).expect("create sym dir");
+    std::fs::set_permissions(&sym_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod sym dir");
+    let decoy = base_dir.join("decoy.txt");
+    std::fs::write(&decoy, "untouched").expect("write decoy");
+    symlink(&decoy, sym_dir.join("state.json")).expect("create target symlink");
+    let state_2 = MockControlPlane::new(vec![HeartbeatReply::Ok(HeartbeatResponse {
+        paused: false,
+        next_command: Some(make_cmd("cmd-sec-2")),
+    })]);
+    let cfg_2 = test_agent_config(spawn_mock_server(state_2).await);
+    let err = runner::RunnerState::with_state_path(
+        AGENT_TOKEN.to_string(),
+        1,
+        Some(sym_dir.join("state.json")),
+        Some(runner::StateIdentity::from_config(&cfg_2)),
+    )
+    .expect_err("symlink target must be rejected");
+    assert!(
+        err.contains("symlink"),
+        "expected symlink error, got: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&decoy).expect("read decoy"),
+        "untouched"
+    );
+
+    // (3) Pre-existing predictable state.tmp symlink must NOT be followed.
+    let tmp_sym_dir = base_dir.join("sym-tmp");
+    std::fs::create_dir_all(&tmp_sym_dir).expect("create sym-tmp dir");
+    std::fs::set_permissions(&tmp_sym_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod sym-tmp dir");
+    symlink(&decoy, tmp_sym_dir.join("state.tmp")).expect("create predictable state.tmp symlink");
+    let state_3 = MockControlPlane::new(vec![HeartbeatReply::Ok(HeartbeatResponse {
+        paused: false,
+        next_command: Some(make_cmd("cmd-sec-3")),
+    })]);
+    let cfg_3 = test_agent_config(spawn_mock_server(state_3).await);
+    let final_path = tmp_sym_dir.join("state.json");
+    let mut rs_3 = runner::RunnerState::with_state_path(
+        AGENT_TOKEN.to_string(),
+        1,
+        Some(final_path.clone()),
+        Some(runner::StateIdentity::from_config(&cfg_3)),
+    )
+    .expect("init rs_3");
+    runner::run_once(
+        &client,
+        &cfg_3.control_plane_url,
+        &cfg_3,
+        &mut rs_3,
+        &executor,
+    )
+    .await
+    .expect("predictable state.tmp symlink must be ignored");
+    assert_eq!(
+        std::fs::metadata(&final_path)
+            .expect("stat final state")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::read_to_string(&decoy).expect("read decoy"),
+        "untouched"
+    );
+
+    let _ = std::fs::remove_dir_all(&base_dir);
 }

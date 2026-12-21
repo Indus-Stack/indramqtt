@@ -1,7 +1,8 @@
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::{redirect::Policy, Client};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -99,6 +100,7 @@ impl RunnerState {
         if let Some(path) = state_path {
             let expected = identity
                 .ok_or_else(|| "state identity is required when state_path is set".to_string())?;
+            reject_symlink_target(&path)?;
             if path.exists() {
                 let data = std::fs::read(&path)
                     .map_err(|e| format!("read state {}: {e}", path.display()))?;
@@ -175,102 +177,256 @@ impl RunnerState {
     }
 }
 
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_temp_path(parent: &Path, file_name: &str, attempt: u64) -> PathBuf {
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".{file_name}.tmp.{pid}.{nanos}.{seq}.{attempt}"))
+}
+
+fn require_parent_and_name(path: &Path) -> Result<(&Path, String), String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| format!("state path {} must have a parent directory", path.display()))?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| format!("state path {} must have a valid file name", path.display()))?;
+    Ok((parent, name.to_string()))
+}
+
+fn reject_symlink_target(path: &Path) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing to write state to symlink {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .map_err(|e| format!("create state dir {}: {e}", parent.display()))?;
-            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-                .map_err(|e| format!("chmod state dir {}: {e}", parent.display()))?;
-        }
+    let (parent, file_name) = require_parent_and_name(path)?;
+    if !parent.exists() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|e| format!("create state dir {}: {e}", parent.display()))?;
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("chmod state dir {}: {e}", parent.display()))?;
     }
-    let tmp = path.with_extension("tmp");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| format!("open state {}: {e}", tmp.display()))?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| format!("chmod state {}: {e}", tmp.display()))?;
-    file.write_all(bytes)
-        .map_err(|e| format!("write state {}: {e}", tmp.display()))?;
-    file.sync_all()
-        .map_err(|e| format!("sync state {}: {e}", tmp.display()))?;
+    let dir_meta = std::fs::symlink_metadata(parent)
+        .map_err(|e| format!("stat state dir {}: {e}", parent.display()))?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Err(format!(
+            "state dir {} must be a real directory (not a symlink)",
+            parent.display()
+        ));
+    }
+    let dir_mode = dir_meta.permissions().mode() & 0o777;
+    if dir_mode & 0o077 != 0 {
+        return Err(format!(
+            "state dir {} must have owner-only permissions (found {:04o})",
+            parent.display(),
+            dir_mode
+        ));
+    }
+    reject_symlink_target(path)?;
+
+    let mut last_err = None;
+    let (tmp, mut file) = {
+        let mut opened = None;
+        for attempt in 0..16 {
+            let candidate = unique_temp_path(parent, &file_name, attempt);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&candidate)
+            {
+                Ok(f) => {
+                    opened = Some((candidate, f));
+                    break;
+                }
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                    last_err = Some(err);
+                }
+                Err(err) => {
+                    return Err(format!("open temp state {}: {err}", candidate.display()));
+                }
+            }
+        }
+        opened.ok_or_else(|| {
+            format!(
+                "failed to create unique temp state file in {}: {:?}",
+                parent.display(),
+                last_err
+            )
+        })?
+    };
+
+    let write_res = (|| -> Result<(), String> {
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod state {}: {e}", tmp.display()))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("write state {}: {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("sync state {}: {e}", tmp.display()))?;
+        Ok(())
+    })();
     drop(file);
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename state {}: {e}", path.display()))
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("rename state {}: {err}", path.display()));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
 fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("create state dir {}: {e}", parent.display()))?;
-        }
+    let (parent, file_name) = require_parent_and_name(path)?;
+    if !parent.exists() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("create state dir {}: {e}", parent.display()))?;
     }
-    let tmp = path.with_extension("tmp");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&tmp)
-        .map_err(|e| format!("open state {}: {e}", tmp.display()))?;
-    apply_windows_owner_acl(&tmp)?;
-    file.write_all(bytes)
-        .map_err(|e| format!("write state {}: {e}", tmp.display()))?;
-    file.sync_all()
-        .map_err(|e| format!("sync state {}: {e}", tmp.display()))?;
+    let dir_meta = std::fs::symlink_metadata(parent)
+        .map_err(|e| format!("stat state dir {}: {e}", parent.display()))?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Err(format!(
+            "state dir {} must be a real directory (not a symlink)",
+            parent.display()
+        ));
+    }
+    apply_windows_owner_dir_acl(parent)?;
+    reject_symlink_target(path)?;
+
+    let mut last_err = None;
+    let (tmp, mut file) = {
+        let mut opened = None;
+        for attempt in 0..16 {
+            let candidate = unique_temp_path(parent, &file_name, attempt);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(f) => {
+                    opened = Some((candidate, f));
+                    break;
+                }
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                    last_err = Some(err);
+                }
+                Err(err) => {
+                    return Err(format!("open temp state {}: {err}", candidate.display()));
+                }
+            }
+        }
+        opened.ok_or_else(|| {
+            format!(
+                "failed to create unique temp state file in {}: {:?}",
+                parent.display(),
+                last_err
+            )
+        })?
+    };
+
+    let write_res = (|| -> Result<(), String> {
+        file.write_all(bytes)
+            .map_err(|e| format!("write state {}: {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("sync state {}: {e}", tmp.display()))?;
+        Ok(())
+    })();
     drop(file);
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename state {}: {e}", path.display()))?;
-    apply_windows_owner_acl(path)
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("rename state {}: {err}", path.display()));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
-fn apply_windows_owner_acl(path: &Path) -> Result<(), String> {
+fn apply_windows_owner_dir_acl(dir: &Path) -> Result<(), String> {
     let user = std::env::var("USERNAME")
         .map_err(|_| "USERNAME environment variable missing for Windows ACL".to_string())?;
     let owner = match std::env::var("USERDOMAIN") {
         Ok(domain) if !domain.is_empty() => format!("{domain}\\{user}"),
         _ => user,
     };
-    let grant = format!("{owner}:(F)");
+    let grant = format!("{owner}:(OI)(CI)(F)");
+    let reset = std::process::Command::new("icacls")
+        .arg(dir)
+        .arg("/reset")
+        .status()
+        .map_err(|e| format!("icacls /reset {}: {e}", dir.display()))?;
+    if !reset.success() {
+        return Err(format!(
+            "icacls /reset {} exited with {reset}",
+            dir.display()
+        ));
+    }
     let status = std::process::Command::new("icacls")
-        .arg(path)
+        .arg(dir)
         .arg("/inheritance:r")
         .arg("/grant:r")
         .arg(&grant)
         .status()
-        .map_err(|e| format!("icacls {}: {e}", path.display()))?;
+        .map_err(|e| format!("icacls {}: {e}", dir.display()))?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("icacls {} exited with {status}", path.display()))
+        Err(format!("icacls {} exited with {status}", dir.display()))
     }
 }
 
 #[cfg(not(any(unix, windows)))]
 fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
+    let (parent, file_name) = require_parent_and_name(path)?;
+    reject_symlink_target(path)?;
+    let tmp = unique_temp_path(parent, &file_name, 0);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .open(&tmp)
         .map_err(|e| format!("open state {}: {e}", tmp.display()))?;
-    file.write_all(bytes)
-        .map_err(|e| format!("write state {}: {e}", tmp.display()))?;
-    file.sync_all()
-        .map_err(|e| format!("sync state {}: {e}", tmp.display()))?;
+    let write_res = (|| -> Result<(), String> {
+        file.write_all(bytes)
+            .map_err(|e| format!("write state {}: {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("sync state {}: {e}", tmp.display()))?;
+        Ok(())
+    })();
     drop(file);
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename state {}: {e}", path.display()))
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("rename state {}: {err}", path.display()));
+    }
+    Ok(())
 }
 
 pub fn clamp_poll_interval(secs: u64) -> Duration {
