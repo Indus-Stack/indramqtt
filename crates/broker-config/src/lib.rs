@@ -2346,10 +2346,14 @@ impl ApiKeysConf {
                     "api_keys.keys[{index}].key_id is too long (field `key_id`)"
                 )));
             }
-            if !matches!(
-                entry.role.as_str(),
-                "" | "administrator" | "viewer" | "publisher"
-            ) {
+            let base_role = match entry.role.as_str().strip_prefix("ns:") {
+                Some(rest) => match rest.split_once("::") {
+                    Some((ns, role)) if !ns.is_empty() && !ns.trim().is_empty() => role,
+                    _ => "__invalid__",
+                },
+                None => entry.role.as_str(),
+            };
+            if !matches!(base_role, "" | "administrator" | "viewer" | "publisher") {
                 return Err(ConfigError::Invalid(format!(
                     "api_keys.keys[{index}].role {:?} is not known (field `role`)",
                     entry.role
@@ -6420,5 +6424,27 @@ mod tests {
         // Tenant helper accepts ordinary ids and refuses bad ones.
         assert!(is_valid_mqtt_tenant_id("tenant-a"));
         assert!(!is_valid_mqtt_tenant_id(""));
+    }
+
+    #[test]
+    fn api_key_role_accepts_namespaced_roles_and_rejects_invalid() {
+        let mut conf = ApiKeysConf {
+            keys: vec![ApiKeyEntry {
+                name: "tenant-key".into(),
+                key_hash: "deadbeef".into(),
+                role: "ns:e2e-tenant::administrator".into(),
+                ..Default::default()
+            }],
+        };
+        assert!(conf.validate().is_ok());
+
+        for bad in [
+            "ns:::administrator",
+            "ns:e2e-tenant::unknown",
+            "ns:e2e-tenant:",
+        ] {
+            conf.keys[0].role = bad.into();
+            assert!(conf.validate().is_err(), "expected error for role {bad}");
+        }
     }
 }
