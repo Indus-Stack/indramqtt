@@ -908,8 +908,11 @@ async fn mc04_tool_permissions_and_read_only() {
         !names.contains(&"post_api_v1_publish".to_string()),
         "viewer hides publish"
     );
-    assert!(!names.contains(&"subscribe_collect".to_string()));
-    let (status, refused) = mcp_call(
+    assert!(
+        names.contains(&"subscribe_collect".to_string()),
+        "viewer keeps the read-only collect tool"
+    );
+    let (status, collected) = mcp_call(
         &http,
         &base,
         &viewer_secret,
@@ -919,13 +922,17 @@ async fn mc04_tool_permissions_and_read_only() {
             "method": "tools/call",
             "params": {
                 "name": "subscribe_collect",
-                "arguments": {"topic_filter": "mc04/perm/#", "qos": 0}
+                "arguments": {"topic_filter": "mc04/perm/#", "qos": 0, "timeout_seconds": 1}
             }
         }),
     )
     .await;
     assert_eq!(status, 200);
-    assert!(refused.get("error").is_some(), "viewer cannot collect");
+    assert!(
+        collected.get("error").is_none()
+            && collected["result"]["isError"] != serde_json::json!(true),
+        "viewer can collect: {collected}"
+    );
 
     let names = tool_names(&http, &base, &scoped_secret).await;
     assert!(
@@ -942,7 +949,34 @@ async fn mc04_tool_permissions_and_read_only() {
         names.contains(&"post_api_v1_publish".to_string()),
         "publisher keeps publish"
     );
-    assert!(names.contains(&"subscribe_collect".to_string()));
+    assert!(
+        !names.contains(&"subscribe_collect".to_string()),
+        "publisher hides the collect tool"
+    );
+    let (status, refused) = mcp_call(
+        &http,
+        &base,
+        &publisher_secret,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "subscribe_collect",
+                "arguments": {"topic_filter": "mc04/perm/#", "qos": 0}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(refused["result"]["isError"], serde_json::json!(true));
+    assert!(
+        refused["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("FORBIDDEN"),
+        "publisher cannot collect: {refused}"
+    );
     kernel.finish().await;
 
     let read_only = spawn_kernel("readonly", "[mcp]\nread_only = true\n").await;
@@ -953,8 +987,8 @@ async fn mc04_tool_permissions_and_read_only() {
         "read-only mode hides publish"
     );
     assert!(
-        !names.contains(&"subscribe_collect".to_string()),
-        "read-only mode hides the collect tool"
+        names.contains(&"subscribe_collect".to_string()),
+        "read-only mode keeps the read-only collect tool"
     );
     let (status, refused) = mcp_call(
         &http,
