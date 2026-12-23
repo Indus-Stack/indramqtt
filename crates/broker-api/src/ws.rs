@@ -267,9 +267,9 @@ pub async fn ws_mqtt_handler(
 
 struct WsSession {
     client_id: String,
+    session_id: u64,
     level: u8,
     username: Option<String>,
-    subscriptions: Vec<TopicFilter>,
     raw_username: Option<String>,
     peerhost: Option<String>,
 }
@@ -277,6 +277,7 @@ struct WsSession {
 async fn handle_socket(state: ApiState, mut socket: WebSocket, peerhost: Option<String>) {
     let conn_id = state.next_ws_conn_id();
     let (tx, mut rx) = mpsc::unbounded_channel::<BrokerFrame>();
+    let mut tx = Some(tx);
     // Directed QoS 0 wakeup for this connection (D1-02): fan-out signals
     // exactly this task, never another socket.
     let waker = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -301,7 +302,7 @@ async fn handle_socket(state: ApiState, mut socket: WebSocket, peerhost: Option<
                     &mut session,
                     conn_id,
                     peerhost.as_deref(),
-                    &tx,
+                    &mut tx,
                     &waker,
                     &mut carry,
                     &bytes,
@@ -385,7 +386,7 @@ async fn handle_socket(state: ApiState, mut socket: WebSocket, peerhost: Option<
         }
     }
 
-    teardown_ws_session(&state, &session, conn_id, &tx).await;
+    teardown_ws_session(&state, &session, conn_id, tx).await;
 }
 
 /// Process one WebSocket binary frame without copying an entire large frame
@@ -399,7 +400,7 @@ async fn drive_ws_binary_frame(
     session: &mut Option<WsSession>,
     conn_id: u64,
     peerhost: Option<&str>,
-    tx: &mpsc::UnboundedSender<BrokerFrame>,
+    tx: &mut Option<mpsc::UnboundedSender<BrokerFrame>>,
     waker: &std::sync::Arc<tokio::sync::Notify>,
     carry: &mut Vec<u8>,
     bytes: &[u8],
@@ -460,7 +461,7 @@ async fn drive_packets(
     session: &mut Option<WsSession>,
     conn_id: u64,
     peerhost: Option<&str>,
-    tx: &mpsc::UnboundedSender<BrokerFrame>,
+    tx: &mut Option<mpsc::UnboundedSender<BrokerFrame>>,
     waker: &std::sync::Arc<tokio::sync::Notify>,
     carry: &mut Vec<u8>,
 ) -> Result<(), ()> {
@@ -501,7 +502,7 @@ async fn handle_packet(
     session: &mut Option<WsSession>,
     conn_id: u64,
     peerhost: Option<&str>,
-    tx: &mpsc::UnboundedSender<BrokerFrame>,
+    tx: &mut Option<mpsc::UnboundedSender<BrokerFrame>>,
     waker: &std::sync::Arc<tokio::sync::Notify>,
     header: FixedHeader,
     payload: &[u8],
@@ -652,6 +653,7 @@ async fn handle_packet(
             // The liveness probe must precede get_or_create, which marks
             // resumed sessions connected.
             let incumbent_session = state.sessions.get(&conn.client_id);
+            let incumbent_conn_id = incumbent_session.as_ref().and_then(|s| *s.conn_id.read());
             let same_user_takeover = incumbent_session.as_ref().is_some_and(|stored| {
                 *stored.connected.read()
                     && stored.username.read().as_deref() == conn.username.as_deref()
@@ -720,7 +722,13 @@ async fn handle_packet(
             let (stored, present) = state
                 .sessions
                 .get_or_create(&conn.client_id, conn.clean_start || principal_mismatch);
-            *stored.conn_id.write() = Some(conn_id);
+            {
+                let _route_guard = state.sessions.lock_route_guard();
+                state.sessions.bind_session(&stored, conn_id);
+            }
+            if let Some(old_conn_id) = incumbent_conn_id.filter(|&old| old != conn_id) {
+                state.conns.unregister(old_conn_id);
+            }
             *stored.keepalive_secs.write() = conn.keepalive;
             *stored.username.write() = conn.username.clone();
             stored.set_protocol_version(conn.level);
@@ -743,7 +751,9 @@ async fn handle_packet(
                 stored.set_quota_slot_key(acquired_slot);
             }
             state.metrics.inc_connections();
-            state.conns.register(conn_id, tx.clone());
+            if let Some(sender) = tx.take() {
+                state.conns.register(conn_id, sender);
+            }
             // D1-02: label the mailbox for per-client shed accounting and
             // point it at this socket's directed wakeup.
             state.conns.set_client_label(conn_id, &conn.client_id);
@@ -752,9 +762,9 @@ async fn handle_packet(
             let level = conn.level;
             *session = Some(WsSession {
                 client_id: conn.client_id,
+                session_id: stored.id.0,
                 level,
                 username: verified_username,
-                subscriptions: Vec::new(),
                 raw_username: conn.username,
                 peerhost: peerhost.map(str::to_owned),
             });
@@ -773,7 +783,7 @@ async fn handle_packet(
             handle_subscribe(state, socket, session, conn_id, payload).await
         }
         (false, kind::PUBLISH) => {
-            handle_publish(state, socket, session, header.flags, payload).await
+            handle_publish(state, socket, session, conn_id, header.flags, payload).await
         }
         (false, kind::PINGREQ) => {
             if !payload.is_empty() {
@@ -808,6 +818,13 @@ async fn handle_subscribe(
     payload: &[u8],
 ) -> Result<(), ()> {
     let sess = session.as_mut().ok_or(())?;
+    if !state
+        .sessions
+        .session_for_conn(conn_id)
+        .is_some_and(|s| s.client_id == sess.client_id)
+    {
+        return Err(());
+    }
     let sub_pkt = wire::decode_subscribe(payload, sess.level).map_err(|_| ())?;
     if state.bans.is_banned_in_tenant(
         broker_session::tenant::DEFAULT_TENANT_ID,
@@ -878,6 +895,14 @@ async fn handle_subscribe(
                     // until gateway identity is scoped.
                     // TODO(parity): what tenant should a console session
                     // act in once gateway identity carries one?
+                    let _route_guard = state.sessions.lock_route_guard();
+                    if !state
+                        .sessions
+                        .session_for_conn(conn_id)
+                        .is_some_and(|s| s.client_id == sess.client_id)
+                    {
+                        return Err(());
+                    }
                     let tenant = state
                         .sessions
                         .get(&sess.client_id)
@@ -895,7 +920,7 @@ async fn handle_subscribe(
                             retain_as_published: false,
                             retain_handling: 0,
                             subscription_id: 0,
-                            session_id: 0,
+                            session_id: sess.session_id,
                         },
                     );
                     if !stored {
@@ -918,7 +943,6 @@ async fn handle_subscribe(
                         state
                             .sessions
                             .add_subscription(&sess.client_id, filter.clone(), qos);
-                        sess.subscriptions.push(filter);
                         requested_qos
                     }
                 }
@@ -939,10 +963,18 @@ async fn handle_publish(
     state: &ApiState,
     socket: &mut WebSocket,
     session: &Option<WsSession>,
+    conn_id: u64,
     flags: u8,
     payload: &[u8],
 ) -> Result<(), ()> {
     let sess = session.as_ref().ok_or(())?;
+    if !state
+        .sessions
+        .session_for_conn(conn_id)
+        .is_some_and(|s| s.client_id == sess.client_id)
+    {
+        return Err(());
+    }
     let publish = wire::decode_publish(flags, payload, sess.level).map_err(|_| ())?;
     let qos = QoS::try_from(publish.qos).map_err(|_| ())?;
     if state.bans.is_banned_in_tenant(
@@ -1102,6 +1134,13 @@ async fn handle_publish(
             }
         }
     }
+    if !state
+        .sessions
+        .session_for_conn(conn_id)
+        .is_some_and(|s| s.client_id == sess.client_id)
+    {
+        return Err(());
+    }
     state.metrics.inc_messages_received();
     let mut delivered = 0u64;
     // Tenant scope (MT-02, MT-03): console publishes fan out in the
@@ -1223,16 +1262,24 @@ async fn teardown_ws_session(
     state: &ApiState,
     session: &Option<WsSession>,
     conn_id: u64,
-    tx: &mpsc::UnboundedSender<BrokerFrame>,
+    tx: Option<mpsc::UnboundedSender<BrokerFrame>>,
 ) {
-    state.conns.prune_sender(tx);
+    if let Some(sender) = tx {
+        state.conns.prune_sender(&sender);
+    }
     state.conns.unregister(conn_id);
     if let Some(sess) = session {
-        state.sessions.unbind_connection(&sess.client_id, conn_id);
-        state.metrics.dec_connections();
-        for filter in &sess.subscriptions {
-            state.router.unsubscribe(filter, &sess.client_id);
-            state.sessions.remove_subscription(&sess.client_id, filter);
+        let _route_guard = state.sessions.lock_route_guard();
+        if state
+            .sessions
+            .session_for_conn(conn_id)
+            .is_some_and(|s| s.client_id == sess.client_id)
+        {
+            let swept = state.sessions.unbind_connection(&sess.client_id, conn_id);
+            state.metrics.dec_connections();
+            for filter in &swept {
+                state.router.unsubscribe(filter, &sess.client_id);
+            }
         }
     }
 }
@@ -1708,5 +1755,273 @@ mod tests {
             no_delivery.is_err(),
             "banned mid-session publishes must not deliver"
         );
+    }
+
+    async fn run_ws_to_ws_takeover(clean_start: bool) {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let client_id = if clean_start {
+            "ws-takeover-clean"
+        } else {
+            "ws-takeover-persistent"
+        };
+
+        let mut ws1 = crate::tests::WsClient::connect(server.port).await;
+        ws1.send_bin(&mqtt_connect_with_clean_start(client_id, clean_start))
+            .await;
+        let ack1 = ws1.recv_msg().await.expect("ws1 connack");
+        assert_eq!(crate::tests::mqtt_packet_type(&ack1), 2);
+        assert_eq!(ack1[3], 0);
+        ws1.send_bin(&crate::tests::mqtt_subscribe(1, &[("a/b", 1)]))
+            .await;
+        let suback1 = ws1.recv_msg().await.expect("ws1 suback");
+        assert_eq!(crate::tests::mqtt_packet_type(&suback1), 9);
+        assert_eq!(&suback1[4..], &[1]);
+
+        let mut ws2 = crate::tests::WsClient::connect(server.port).await;
+        ws2.send_bin(&mqtt_connect_with_clean_start(client_id, clean_start))
+            .await;
+        let ack2 = ws2.recv_msg().await.expect("ws2 connack");
+        assert_eq!(crate::tests::mqtt_packet_type(&ack2), 2);
+        assert_eq!(ack2[3], 0);
+        ws2.send_bin(&crate::tests::mqtt_subscribe(2, &[("a/b", 1)]))
+            .await;
+        let suback2 = ws2.recv_msg().await.expect("ws2 suback");
+        assert_eq!(crate::tests::mqtt_packet_type(&suback2), 9);
+        assert_eq!(&suback2[4..], &[1]);
+
+        assert_ws_closed(&mut ws1).await;
+        drop(ws1);
+
+        let subs = state
+            .router
+            .matches(&Topic::new("a/b").expect("valid topic"));
+        assert_eq!(
+            subs.len(),
+            1,
+            "replacement subscription must remain active after old socket closes"
+        );
+        assert_ne!(
+            subs.iter().next().expect("active subscription").session_id,
+            0,
+            "session_id must be non-zero"
+        );
+
+        let mut publ = crate::tests::WsClient::connect(server.port).await;
+        publ.send_bin(&mqtt_connect_with_clean_start("ws-pub", true))
+            .await;
+        let pub_ack = publ.recv_msg().await.expect("pub connack");
+        assert_eq!(pub_ack[3], 0);
+        publ.send_bin(&crate::tests::mqtt_publish("a/b", 10, 1, b"after-takeover"))
+            .await;
+        let puback = publ.recv_msg().await.expect("puback");
+        assert_eq!(crate::tests::mqtt_packet_type(&puback), 4);
+
+        let delivery = tokio::time::timeout(std::time::Duration::from_secs(2), ws2.recv_msg())
+            .await
+            .expect("delivery timeout")
+            .expect("ws2 delivery");
+        assert_eq!(crate::tests::mqtt_packet_type(&delivery), 3);
+        assert!(delivery.ends_with(b"after-takeover"));
+    }
+
+    #[tokio::test]
+    async fn ws_to_ws_takeover_preserves_replacement_subscriptions() {
+        run_ws_to_ws_takeover(true).await;
+        run_ws_to_ws_takeover(false).await;
+    }
+
+    async fn run_ws_to_native_takeover(clean_start: bool) {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let client_id = if clean_start {
+            "ws-to-native-clean"
+        } else {
+            "ws-to-native-persistent"
+        };
+
+        let mut ws1 = crate::tests::WsClient::connect(server.port).await;
+        ws1.send_bin(&mqtt_connect_with_clean_start(client_id, clean_start))
+            .await;
+        let ack1 = ws1.recv_msg().await.expect("ws1 connack");
+        assert_eq!(ack1[3], 0);
+        ws1.send_bin(&crate::tests::mqtt_subscribe(1, &[("a/b", 1)]))
+            .await;
+        let suback1 = ws1.recv_msg().await.expect("ws1 suback");
+        assert_eq!(crate::tests::mqtt_packet_type(&suback1), 9);
+
+        let old_conn_id = state
+            .sessions
+            .get(client_id)
+            .and_then(|s| *s.conn_id.read())
+            .expect("ws1 conn_id");
+
+        let native_conn_id = 900_001u64 + u64::from(!clean_start);
+        let (native_tx, mut native_rx) = mpsc::unbounded_channel();
+        state.conns.register(native_conn_id, native_tx);
+        if clean_start {
+            let stale = state.sessions.subscription_filters(client_id);
+            for filter in &stale {
+                state.router.unsubscribe(filter, client_id);
+            }
+        }
+        let (native_sess, _) = state.sessions.get_or_create(client_id, clean_start);
+        {
+            let _route_guard = state.sessions.lock_route_guard();
+            state.sessions.bind_session(&native_sess, native_conn_id);
+        }
+        let filter = TopicFilter::new("a/b").expect("valid filter");
+        assert!(state.router.subscribe(
+            &filter,
+            Subscription {
+                client_id: client_id.into(),
+                conn_id: native_conn_id,
+                qos: QoS::AtLeastOnce,
+                group: None,
+                tenant: broker_session::tenant::DEFAULT_TENANT_ID.into(),
+                no_local: false,
+                retain_as_published: false,
+                retain_handling: 0,
+                subscription_id: 0,
+                session_id: native_sess.id.0,
+            },
+        ));
+        state
+            .sessions
+            .add_subscription(client_id, filter, QoS::AtLeastOnce);
+        state.conns.unregister(old_conn_id);
+
+        assert_ws_closed(&mut ws1).await;
+        drop(ws1);
+
+        assert!(
+            state.sessions.session_for_conn(native_conn_id).is_some(),
+            "native connection must remain bound after WS teardown"
+        );
+        let subs = state
+            .router
+            .matches(&Topic::new("a/b").expect("valid topic"));
+        assert_eq!(subs.len(), 1);
+        assert_eq!(
+            subs.iter().next().expect("active subscription").conn_id,
+            native_conn_id
+        );
+
+        let mut publ = crate::tests::WsClient::connect(server.port).await;
+        publ.send_bin(&mqtt_connect_with_clean_start("native-pub", true))
+            .await;
+        let pub_ack = publ.recv_msg().await.expect("pub connack");
+        assert_eq!(pub_ack[3], 0);
+        publ.send_bin(&crate::tests::mqtt_publish("a/b", 11, 1, b"to-native"))
+            .await;
+        let puback = publ.recv_msg().await.expect("puback");
+        assert_eq!(crate::tests::mqtt_packet_type(&puback), 4);
+
+        let delivered = tokio::time::timeout(std::time::Duration::from_secs(2), native_rx.recv())
+            .await
+            .expect("native delivery timeout")
+            .expect("native frame");
+        assert_eq!(delivered.payload.as_ref(), b"to-native");
+    }
+
+    #[tokio::test]
+    async fn ws_to_native_takeover_preserves_native_subscriptions() {
+        run_ws_to_native_takeover(true).await;
+        run_ws_to_native_takeover(false).await;
+    }
+
+    async fn run_ws_superseded_cannot_subscribe_or_publish(clean_start: bool) {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let client_id = if clean_start {
+            "ws-superseded-clean"
+        } else {
+            "ws-superseded-persistent"
+        };
+
+        let mut ws1 = crate::tests::WsClient::connect(server.port).await;
+        ws1.send_bin(&mqtt_connect_with_clean_start(client_id, clean_start))
+            .await;
+        let ack1 = ws1.recv_msg().await.expect("ws1 connack");
+        assert_eq!(ack1[3], 0);
+
+        let mut watcher = crate::tests::WsClient::connect(server.port).await;
+        watcher
+            .send_bin(&mqtt_connect_with_clean_start("ws-watcher", true))
+            .await;
+        let wack = watcher.recv_msg().await.expect("watcher connack");
+        assert_eq!(wack[3], 0);
+        watcher
+            .send_bin(&crate::tests::mqtt_subscribe(1, &[("late/pub", 1)]))
+            .await;
+        let wsub = watcher.recv_msg().await.expect("watcher suback");
+        assert_eq!(crate::tests::mqtt_packet_type(&wsub), 9);
+
+        // Supersede ws1 via SessionManager without unregistering ws1's mailbox
+        // so late SUBSCRIBE and PUBLISH frames reach handle_subscribe / handle_publish
+        // on the open socket and must fail closed.
+        let replacement_conn_id = 910_001u64 + u64::from(!clean_start);
+        let (rep_tx, _rep_rx) = mpsc::unbounded_channel();
+        state.conns.register(replacement_conn_id, rep_tx);
+        let (rep_sess, _) = state.sessions.get_or_create(client_id, clean_start);
+        {
+            let _route_guard = state.sessions.lock_route_guard();
+            state.sessions.bind_session(&rep_sess, replacement_conn_id);
+        }
+
+        ws1.send_bin(&crate::tests::mqtt_subscribe(2, &[("late/sub", 1)]))
+            .await;
+        assert_ws_closed(&mut ws1).await;
+        assert!(
+            state
+                .router
+                .matches(&Topic::new("late/sub").expect("valid topic"))
+                .is_empty(),
+            "superseded socket must not register routes"
+        );
+        assert!(
+            state
+                .sessions
+                .get(client_id)
+                .is_some_and(|s| s.subscriptions.read().is_empty()),
+            "superseded socket must not mutate session subscriptions"
+        );
+
+        // Second superseded socket attempting late PUBLISH must also fail closed
+        // and deliver nothing to watcher.
+        let mut ws_pub = crate::tests::WsClient::connect(server.port).await;
+        let pub_cid = if clean_start {
+            "ws-sup-pub-clean"
+        } else {
+            "ws-sup-pub-persistent"
+        };
+        ws_pub
+            .send_bin(&mqtt_connect_with_clean_start(pub_cid, clean_start))
+            .await;
+        let pack = ws_pub.recv_msg().await.expect("ws_pub connack");
+        assert_eq!(pack[3], 0);
+
+        let rep_pub_conn_id = 920_001u64 + u64::from(!clean_start);
+        let (rep_pub_tx, _rep_pub_rx) = mpsc::unbounded_channel();
+        state.conns.register(rep_pub_conn_id, rep_pub_tx);
+        let (rep_pub_sess, _) = state.sessions.get_or_create(pub_cid, clean_start);
+        {
+            let _route_guard = state.sessions.lock_route_guard();
+            state.sessions.bind_session(&rep_pub_sess, rep_pub_conn_id);
+        }
+
+        ws_pub
+            .send_bin(&crate::tests::mqtt_publish("late/pub", 3, 1, b"stale-msg"))
+            .await;
+        assert_ws_closed(&mut ws_pub).await;
+        let no_delivery =
+            tokio::time::timeout(std::time::Duration::from_millis(100), watcher.recv_msg()).await;
+        assert!(
+            no_delivery.is_err(),
+            "superseded socket must not publish messages"
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_superseded_socket_cannot_subscribe_or_publish() {
+        run_ws_superseded_cannot_subscribe_or_publish(true).await;
+        run_ws_superseded_cannot_subscribe_or_publish(false).await;
     }
 }
