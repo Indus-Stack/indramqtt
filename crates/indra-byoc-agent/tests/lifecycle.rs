@@ -445,11 +445,8 @@ async fn test_unknown_action_fails_closed() {
 }
 
 #[tokio::test]
-async fn test_unauthorized_401_triggers_bounded_backoff() {
+async fn test_unauthorized_401_terminates_immediately_without_retry() {
     let state = MockControlPlane::new(vec![
-        HeartbeatReply::Status(StatusCode::UNAUTHORIZED),
-        HeartbeatReply::Status(StatusCode::UNAUTHORIZED),
-        HeartbeatReply::Status(StatusCode::UNAUTHORIZED),
         HeartbeatReply::Status(StatusCode::UNAUTHORIZED),
         HeartbeatReply::Status(StatusCode::UNAUTHORIZED),
     ]);
@@ -465,46 +462,25 @@ async fn test_unauthorized_401_triggers_bounded_backoff() {
             log_delivery_error: None,
         },
     );
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
     let handle = tokio::spawn(runner::run(
         test_agent_config(base_url),
         executor,
         shutdown_rx,
     ));
 
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while lock_or_panic(&state.heartbeat_calls).len() < 5 {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for 5 heartbeat attempts after 401"
-        );
-        let _ = tokio::time::timeout(
-            Duration::from_millis(200),
-            state.heartbeat_notify.notified(),
-        )
-        .await;
-    }
-    finish_runner(shutdown_tx, handle).await;
+    let res = tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("timed out waiting for runner to terminate on 401")
+        .expect("runner task panicked");
+    let err = res.expect_err("post-enrollment 401 must return fatal error");
+    assert!(
+        err.starts_with("fatal unauthorized:") && err.contains("401"),
+        "unexpected error: {err}"
+    );
 
     assert_eq!(lock_or_panic(&state.register_calls).len(), 1);
-    let heartbeats = lock_or_panic(&state.heartbeat_calls);
-    assert!(heartbeats.len() >= 5);
-
-    let d1 = heartbeats[1].0.duration_since(heartbeats[0].0);
-    let d3 = heartbeats[3].0.duration_since(heartbeats[2].0);
-    let d4 = heartbeats[4].0.duration_since(heartbeats[3].0);
-    assert!(
-        d1 >= Duration::from_millis(8),
-        "initial backoff too short: {d1:?}"
-    );
-    assert!(
-        d3 >= Duration::from_millis(30),
-        "backoff did not grow: {d3:?}"
-    );
-    assert!(
-        d4 < Duration::from_millis(250),
-        "backoff exceeded max_backoff bound: {d4:?}"
-    );
+    assert_eq!(lock_or_panic(&state.heartbeat_calls).len(), 1);
 }
 
 #[tokio::test]

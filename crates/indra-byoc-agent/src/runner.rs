@@ -57,6 +57,10 @@ impl StateIdentity {
 #[derive(Debug, Serialize, Deserialize)]
 struct PersistedState {
     identity: StateIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    poll_interval_secs: Option<u64>,
     pending_result: Option<(String, CommandResult)>,
     completed_order: VecDeque<String>,
     completed_commands: HashMap<String, CommandResult>,
@@ -151,6 +155,8 @@ impl RunnerState {
             .ok_or_else(|| "state identity missing while persisting state".to_string())?;
         let payload = PersistedState {
             identity,
+            agent_token: Some(self.agent_token.clone()),
+            poll_interval_secs: Some(self.poll_interval.as_secs()),
             pending_result: self.pending_result.clone(),
             completed_order: self.completed_order.clone(),
             completed_commands: self.completed_commands.clone(),
@@ -645,10 +651,33 @@ pub fn next_backoff(current: Option<Duration>, min: Duration, max: Duration) -> 
         .clamp(min, max.max(min))
 }
 
+fn generate_idempotency_key() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::BuildHasher;
+
+    static KEY_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = KEY_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let hi = RandomState::new().hash_one((seq, nanos, std::process::id()));
+    let lo = RandomState::new().hash_one((nanos, seq.wrapping_add(1), std::process::id()));
+    format!("{hi:016x}{lo:016x}")
+}
+
 pub async fn register(
     client: &Client,
     base: &str,
     cfg: &AgentConfig,
+) -> Result<RegisterResponse, String> {
+    register_with_idempotency(client, base, cfg, None).await
+}
+
+async fn register_with_idempotency(
+    client: &Client,
+    base: &str,
+    cfg: &AgentConfig,
+    idempotency_key: Option<String>,
 ) -> Result<RegisterResponse, String> {
     let req = RegisterRequest {
         agent_id: cfg.agent_id.clone(),
@@ -656,12 +685,75 @@ pub async fn register(
         cloud_provider: cfg.cloud_provider.clone(),
         region: cfg.region.clone(),
         version: cfg.version.clone(),
+        idempotency_key,
     };
     let url = format!("{}/byoc-api/v1/agents/register", base.trim_end_matches('/'));
     let mut res: RegisterResponse =
         post_json(client, &url, &cfg.bootstrap_token, &req, "register").await?;
     res.poll_interval_secs = clamp_poll_interval(res.poll_interval_secs).as_secs();
     Ok(res)
+}
+
+fn try_resume_from_state(cfg: &AgentConfig) -> Result<Option<RunnerState>, String> {
+    let Some(ref path) = cfg.state_path else {
+        return Ok(None);
+    };
+    verify_existing_state_location(path)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let expected = StateIdentity::from_config(cfg);
+    let data = std::fs::read(path).map_err(|e| format!("read state {}: {e}", path.display()))?;
+    let persisted: PersistedState = serde_json::from_slice(&data)
+        .map_err(|e| format!("parse state {}: {e}", path.display()))?;
+    if persisted.identity != expected {
+        return Err(format!(
+            "state file {} identity mismatch: expected ({}, {}, {}), found ({}, {}, {})",
+            path.display(),
+            expected.control_plane_url,
+            expected.cluster_id,
+            expected.agent_id,
+            persisted.identity.control_plane_url,
+            persisted.identity.cluster_id,
+            persisted.identity.agent_id
+        ));
+    }
+    let Some(agent_token) = persisted.agent_token.filter(|t| !t.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let poll_interval_secs = persisted.poll_interval_secs.unwrap_or(15);
+    let mut state = RunnerState::new(agent_token, poll_interval_secs);
+    state.pending_result = persisted.pending_result;
+    state.completed_order = persisted.completed_order;
+    state.completed_commands = persisted.completed_commands;
+    state.state_path = Some(path.clone());
+    state.identity = Some(expected);
+    Ok(Some(state))
+}
+
+pub async fn ensure_registered(
+    client: &Client,
+    base: &str,
+    cfg: &AgentConfig,
+    idempotency_key: Option<&str>,
+) -> Result<RunnerState, String> {
+    if let Some(state) = try_resume_from_state(cfg)? {
+        return Ok(state);
+    }
+    let reg =
+        register_with_idempotency(client, base, cfg, idempotency_key.map(str::to_string)).await?;
+    let identity = cfg
+        .state_path
+        .as_ref()
+        .map(|_| StateIdentity::from_config(cfg));
+    let state = RunnerState::with_state_path(
+        reg.agent_token,
+        reg.poll_interval_secs,
+        cfg.state_path.clone(),
+        identity,
+    )?;
+    state.persist()?;
+    Ok(state)
 }
 
 pub async fn heartbeat(
@@ -734,7 +826,13 @@ pub async fn run_once<E: CommandExecutor>(
         broker_version: Some(cfg.version.clone()),
         active_connections: 0,
     };
-    let resp = heartbeat(client, base, &state.agent_token, &hb).await?;
+    let resp = match heartbeat(client, base, &state.agent_token, &hb).await {
+        Ok(resp) => resp,
+        Err(err) if err == "heartbeat returned 401" => {
+            return Err("fatal unauthorized: heartbeat returned 401".to_string());
+        }
+        Err(err) => return Err(err),
+    };
     let Some(cmd) = state.apply_heartbeat(resp) else {
         return Ok(());
     };
@@ -742,6 +840,7 @@ pub async fn run_once<E: CommandExecutor>(
         warn!("dropping command with invalid command_id");
         return Ok(());
     }
+    ack_command(client, base, &state.agent_token, &cmd.command_id).await;
     if let Some(prev_res) = state.completed_commands.get(&cmd.command_id).cloned() {
         state.pending_result = Some((cmd.command_id.clone(), prev_res.clone()));
         state.persist()?;
@@ -817,31 +916,31 @@ pub async fn run<E: CommandExecutor>(
         .timeout(cfg.http_timeout)
         .build()
         .map_err(|e| format!("http client: {e}"))?;
-    let mut reg_backoff = None;
-    let mut state = loop {
-        match register(&client, base, &cfg).await {
-            Ok(reg) => {
-                info!(
-                    poll_interval_secs = reg.poll_interval_secs,
-                    "agent registered"
-                );
-                let identity = cfg
-                    .state_path
-                    .as_ref()
-                    .map(|_| StateIdentity::from_config(&cfg));
-                break RunnerState::with_state_path(
-                    reg.agent_token,
-                    reg.poll_interval_secs,
-                    cfg.state_path.clone(),
-                    identity,
-                )?;
-            }
-            Err(err) => {
-                let delay = next_backoff(reg_backoff, cfg.min_backoff, cfg.max_backoff);
-                reg_backoff = Some(delay);
-                warn!(error = %err, backoff_secs = delay.as_secs(), "registration failed");
-                if sleep_or_shutdown(delay, &mut shutdown_rx).await {
-                    return Ok(());
+    let mut state = if let Some(resumed) = try_resume_from_state(&cfg)? {
+        info!(
+            poll_interval_secs = resumed.poll_interval.as_secs(),
+            "resumed agent from persisted state"
+        );
+        resumed
+    } else {
+        let idempotency_key = generate_idempotency_key();
+        let mut reg_backoff = None;
+        loop {
+            match ensure_registered(&client, base, &cfg, Some(&idempotency_key)).await {
+                Ok(registered) => {
+                    info!(
+                        poll_interval_secs = registered.poll_interval.as_secs(),
+                        "agent registered"
+                    );
+                    break registered;
+                }
+                Err(err) => {
+                    let delay = next_backoff(reg_backoff, cfg.min_backoff, cfg.max_backoff);
+                    reg_backoff = Some(delay);
+                    warn!(error = %err, backoff_secs = delay.as_secs(), "registration failed");
+                    if sleep_or_shutdown(delay, &mut shutdown_rx).await {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -851,6 +950,10 @@ pub async fn run<E: CommandExecutor>(
             Ok(()) => {
                 state.backoff = None;
                 state.poll_interval
+            }
+            Err(err) if err.starts_with("fatal unauthorized:") => {
+                warn!(error = %err, "post-enrollment heartbeat rejected as unauthorized; terminating");
+                return Err(err);
             }
             Err(err) => {
                 let delay = next_backoff(state.backoff, cfg.min_backoff, cfg.max_backoff);
@@ -864,6 +967,16 @@ pub async fn run<E: CommandExecutor>(
         }
     }
     Ok(())
+}
+
+async fn ack_command(client: &Client, base: &str, tok: &str, cmd_id: &str) {
+    let url = format!(
+        "{}/byoc-api/v1/commands/{cmd_id}/ack",
+        base.trim_end_matches('/')
+    );
+    if let Err(err) = post_status(client, &url, tok, &json!({}), "ack").await {
+        warn!(command_id = %cmd_id, error = %err, "failed to acknowledge command");
+    }
 }
 
 async fn post_result(
