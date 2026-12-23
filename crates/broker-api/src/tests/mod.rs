@@ -21,6 +21,7 @@ mod cloud;
 mod connector_create;
 mod connector_operation;
 mod connectors;
+mod connectors_disk_log;
 mod cx01_snowflake;
 mod data;
 mod df37_authz_cache_reconcile;

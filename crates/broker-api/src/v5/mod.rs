@@ -29,6 +29,8 @@ pub mod connector_ssrf;
 pub mod connectors;
 pub mod data;
 pub mod delayed;
+pub mod disk_log_migration;
+pub mod disk_log_paths;
 pub(crate) mod doris_greptime_endpoint;
 pub mod empty_states;
 pub mod error_codes;

@@ -470,6 +470,7 @@ pub(crate) async fn apply_connectors_live(
     previous: &Arc<FullSnapshot>,
     candidate: &FullSnapshot,
     data_dir: &std::path::Path,
+    claims: &crate::v5::disk_log_paths::DiskLogPathClaims,
 ) -> (ConnectorLiveUndo, Vec<String>) {
     let mut undo = ConnectorLiveUndo {
         removed: Vec::new(),
@@ -500,6 +501,7 @@ pub(crate) async fn apply_connectors_live(
             // Disabled entries stop here (no live sink).
             take_live_sink(engine, &entry.id, &prev.connector_type, &mut undo);
             take_live_sink_alias(engine, &entry.connector_type, &entry.id, &mut undo);
+            claims.release_owner(&prev.tenant, &entry.id);
             if !entry.enable {
                 continue;
             }
@@ -514,6 +516,7 @@ pub(crate) async fn apply_connectors_live(
             if engine.connectors().get(&entry.id).is_some() {
                 take_live_sink(engine, &entry.id, &entry.connector_type, &mut undo);
                 take_live_sink_alias(engine, &entry.connector_type, &entry.id, &mut undo);
+                claims.release_owner(&entry.tenant, &entry.id);
             }
         }
         // KC-00: a kind whose capability state is not `ready` never goes
@@ -548,17 +551,53 @@ pub(crate) async fn apply_connectors_live(
             pending_live.push(entry.id.clone());
             continue;
         }
+        let is_disk_log = crate::v5::disk_log_paths::is_disk_log_kind(&entry.connector_type);
+        if is_disk_log {
+            match crate::v5::disk_log_paths::resolve_disk_log_target(
+                data_dir,
+                &entry.tenant,
+                &entry.id,
+                &params,
+            ) {
+                Ok(resolved) => {
+                    if let Err(claim_err) =
+                        claims.claim(&entry.tenant, &entry.id, &resolved.active_file)
+                    {
+                        tracing::warn!(
+                            connector = %entry.id,
+                            kind = %entry.connector_type,
+                            "{claim_err}"
+                        );
+                        pending_live.push(entry.id.clone());
+                        continue;
+                    }
+                }
+                Err(resolve_err) => {
+                    tracing::warn!(
+                        connector = %entry.id,
+                        kind = %entry.connector_type,
+                        "{resolve_err}"
+                    );
+                    pending_live.push(entry.id.clone());
+                    continue;
+                }
+            }
+        }
         // A refused build fails closed here: the entry stays
         // persist-only and the error is logged naming it.
-        if let Err(register_error) = super::v5::rules::try_register_live_sink(
+        if let Err(register_error) = super::v5::rules::try_register_live_sink_with_tenant(
             engine,
             &entry.connector_type,
             &entry.id,
             &params,
             data_dir,
+            &entry.tenant,
         )
         .await
         {
+            if is_disk_log {
+                claims.release_owner(&entry.tenant, &entry.id);
+            }
             tracing::warn!(
                 connector = %entry.id,
                 kind = %entry.connector_type,
@@ -574,6 +613,9 @@ pub(crate) async fn apply_connectors_live(
             undo.added
                 .push(format!("{}:{}", entry.connector_type, entry.id));
         } else {
+            if is_disk_log {
+                claims.release_owner(&entry.tenant, &entry.id);
+            }
             pending_live.push(entry.id.clone());
         }
     }
@@ -582,6 +624,7 @@ pub(crate) async fn apply_connectors_live(
             continue;
         }
         take_live_sink(engine, &entry.id, &entry.connector_type, &mut undo);
+        claims.release_owner(&entry.tenant, &entry.id);
         // The alias may carry the same type (common case) or, when the
         // type changed before removal, the candidate type; both are
         // covered by taking the previous type alias here and letting the

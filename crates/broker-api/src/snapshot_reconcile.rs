@@ -283,6 +283,7 @@ pub(crate) async fn stage_pre_commit<'a>(
         previous,
         candidate,
         &state.connectors.data_dir(),
+        &state.connectors.disk_log_claims,
     )
     .await;
     guard.connector_undo = Some(connector_undo);

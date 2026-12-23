@@ -42,6 +42,7 @@ pub(crate) struct TestState {
     pub(crate) license: Arc<crate::v5::license::LicenseState>,
     pub(crate) mcp: Arc<crate::mcp::McpStore>,
     pub(crate) config: Arc<ConfigRegistry>,
+    pub(crate) disk_log_claims: Arc<crate::v5::disk_log_paths::DiskLogPathClaims>,
     pub(crate) edge_rx: Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<BrokerFrame>>>,
 }
 
@@ -91,6 +92,7 @@ impl TestServer {
             license: api_state.license.clone(),
             mcp: api_state.mcp.clone(),
             config: Arc::clone(&api_state.config),
+            disk_log_claims: Arc::clone(&api_state.connectors.disk_log_claims),
             edge_rx: Arc::new(tokio::sync::Mutex::new(edge_rx)),
         };
         let app = router(api_state);

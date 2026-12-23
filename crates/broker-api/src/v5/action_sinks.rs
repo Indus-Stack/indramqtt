@@ -6307,8 +6307,14 @@ pub(crate) fn build_disk_log_action_sink_with_dir(
         &["filepath", "file", "path"],
         "filepath",
     )?;
+    let managed_root = super::disk_log_paths::managed_root_for_action(
+        data_dir,
+        &record.tenant,
+        &connector,
+        connector_doc,
+    );
     let (directory, filename_prefix, filename_extension) =
-        disk_log_parts_in_dir(&filepath, &record.id, data_dir)?;
+        disk_log_parts_in_managed_dir(&filepath, &record.id, data_dir, &managed_root)?;
     let max_file_size = connector_field(
         connector_doc,
         &connector,
@@ -6487,22 +6493,27 @@ fn disk_log_has_symlink(path: &std::path::Path) -> bool {
 /// Split `filepath` and join the directory with `data_dir`.
 /// The file stays inside the data directory.
 /// The textual checks run on the relative path first.
-fn disk_log_parts_in_dir(
+fn disk_log_parts_in_managed_dir(
     filepath: &str,
     action_id: &str,
     data_dir: &std::path::Path,
+    managed_root: &std::path::Path,
 ) -> Result<(String, String, String), String> {
     let (relative_dir, prefix, extension) = disk_log_parts(filepath, action_id)?;
-    let joined_file = data_dir.join(filepath);
-    if disk_log_has_symlink(&joined_file) {
+    super::disk_log_paths::check_reserved_filepath(filepath, &prefix, &extension, action_id)?;
+    let joined_file = managed_root.join(filepath);
+    if super::disk_log_paths::path_has_symlink_from_root(data_dir, &joined_file) {
         return Err(format!(
             "action {action_id:?} field `connector.filepath` must not be a symlink that leaves the data directory: {filepath:?}"
         ));
     }
     let joined_dir = if relative_dir == "." {
-        data_dir.to_string_lossy().into_owned()
+        managed_root.to_string_lossy().into_owned()
     } else {
-        data_dir.join(&relative_dir).to_string_lossy().into_owned()
+        managed_root
+            .join(&relative_dir)
+            .to_string_lossy()
+            .into_owned()
     };
     Ok((joined_dir, prefix, extension))
 }

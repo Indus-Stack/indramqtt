@@ -1174,6 +1174,7 @@ pub struct ConnectorStore {
     /// interleave into a lost update on disk.
     save_lock: Mutex<()>,
     pub(crate) ssrf_reader: RwLock<Option<Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync>>>,
+    pub(crate) disk_log_claims: Arc<super::disk_log_paths::DiskLogPathClaims>,
 }
 
 /// Builds the async runtime for connector boot replay, logging errors on failure.
@@ -1211,7 +1212,12 @@ impl ConnectorStore {
             registry: RwLock::new(None),
             save_lock: Mutex::new(()),
             ssrf_reader: RwLock::new(None),
+            disk_log_claims: Arc::new(super::disk_log_paths::DiskLogPathClaims::new()),
         }
+    }
+
+    pub fn disk_log_claims(&self) -> Arc<super::disk_log_paths::DiskLogPathClaims> {
+        Arc::clone(&self.disk_log_claims)
     }
 
     /// Seed from the registry snapshot and replay every live sink through
@@ -1256,26 +1262,27 @@ impl ConnectorStore {
         }
         let mut restored = Vec::with_capacity(snapshot.connectors.connectors.len());
         for entry in &snapshot.connectors.connectors {
-            // Bare `file:`/`env:` references are valid stored configs:
-            // keep the reference form instead of panicking on non-JSON.
-            self.set_tenant(
-                &entry.id,
-                broker_config::canonical_rule_tenant(&entry.tenant),
-            );
+            let tenant = broker_config::canonical_rule_tenant(&entry.tenant);
+            self.set_tenant(&entry.id, tenant.clone());
             let params = connector_store_doc(entry);
-            restored.push((entry.id.clone(), entry.connector_type.clone(), params));
+            restored.push((
+                entry.id.clone(),
+                entry.connector_type.clone(),
+                params,
+                tenant,
+            ));
         }
-        // `register_live_sink` is async (the `disk_log` arm opens its
-        // directory) while boot callers are sync (`ApiState::new`), so the
-        // replay runs on a dedicated thread with its own current-thread
-        // runtime. The thread is joined: boot never completes with sinks
-        // half restored.
+        let migrated = super::disk_log_migration::prepare_boot_disk_log_connectors(
+            &mut restored,
+            registry.dir(),
+            &self.disk_log_claims,
+        );
         run_connector_boot_scope(|| {
             let Some(runtime) = build_connector_boot_runtime_or_log() else {
                 return;
             };
             runtime.block_on(async {
-                for (id, conn_type, mut params) in restored {
+                for (id, conn_type, mut params, tenant) in restored {
                     let removed = broker_config::is_removed_connector_type(&conn_type);
                     let unavailable = removed || kind_refusal(&conn_type).is_some();
                     // A webhook sink is lazy and registration sends
@@ -1315,14 +1322,21 @@ impl ConnectorStore {
                         );
                         obj.insert("node_status".to_string(), connector_node_status(status));
                     }
+                    let enabled = params
+                        .get("enable")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
                     self.upsert(params.clone());
-                    if reachable && !unavailable {
-                        // A refused build fails closed here: the
-                        // entry stays persist-only and the error is
-                        // logged naming the connector and its kind.
-                        if let Err(register_error) =
-                            try_register_live_sink(engine, &conn_type, &id, &params, registry.dir())
-                                .await
+                    if enabled && reachable && !unavailable {
+                        if let Err(register_error) = try_register_live_sink_with_tenant(
+                            engine,
+                            &conn_type,
+                            &id,
+                            &params,
+                            registry.dir(),
+                            &tenant,
+                        )
+                        .await
                         {
                             tracing::warn!(
                                 connector = %id,
@@ -1344,6 +1358,11 @@ impl ConnectorStore {
             .registry
             .write()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::clone(registry));
+        if migrated {
+            if let Err(error) = self.persist() {
+                tracing::error!(%error, "failed to persist migrated disk_log connectors");
+            }
+        }
     }
 
     /// Clone of every stored document, unsorted. Callers sort for reads.
@@ -2113,41 +2132,7 @@ fn missing_connector_field(
             None
         }
         "disk_log" | "disk" | "disklog" => {
-            // Lane A wrote the file under `directory` with a separate
-            // prefix and extension. That form supplies its own bounds in
-            // the sink builder; only the native `filepath` form needs the
-            // path and rotating-file fields here.
-            let legacy_directory = body
-                .get("directory")
-                .or_else(|| body.get("dir"))
-                .and_then(|value| value.as_str())
-                .is_some_and(|value| !value.trim().is_empty());
-            if legacy_directory && !present(body, &["filepath", "file"]) {
-                return None;
-            }
-            if !present(body, &["filepath", "file", "path"]) {
-                return Some("filepath");
-            }
-            if !present(body, &["max_file_size"]) {
-                return Some("max_file_size");
-            }
-            if !body
-                .get("max_file_number")
-                .and_then(|value| value.as_u64())
-                .is_some_and(|value| value > 0)
-            {
-                return Some("max_file_number");
-            }
-            let filepath = body
-                .get("filepath")
-                .or_else(|| body.get("file"))
-                .or_else(|| body.get("path"))
-                .and_then(|value| value.as_str())
-                .unwrap_or_default();
-            if !disk_log_path_contained(filepath, data_dir) {
-                return Some("filepath");
-            }
-            None
+            super::disk_log_paths::validate_disk_log_fields(body, data_dir, "default", "")
         }
         "snowflake" | "snowflake_streaming" => {
             crate::v5::snowflake_builder::validate_snowflake_connector_doc(body)
@@ -3418,21 +3403,27 @@ pub async fn try_register_live_sink(
     body: &serde_json::Value,
     data_dir: &std::path::Path,
 ) -> Result<(), String> {
-    // KC-00: only `ready` kinds register. A kind that is not ready is
-    // refused with the documented message (naming the feature when that
-    // is the reason), so boot replay and a live config apply never dial
-    // an invented target for a pending kind.
+    try_register_live_sink_with_tenant(engine, conn_type, name, body, data_dir, "default").await
+}
+
+pub async fn try_register_live_sink_with_tenant(
+    engine: &broker_rules::RuleEngine,
+    conn_type: &str,
+    name: &str,
+    body: &serde_json::Value,
+    data_dir: &std::path::Path,
+    tenant: &str,
+) -> Result<(), String> {
     if let Some(message) = kind_refusal(conn_type) {
         return Err(message);
     }
-    // Documented names run on the runtime of their base kind.
     let runtime = live_sink_kind(conn_type);
     if let Some(feature) = disabled_connector_feature(runtime) {
         return Err(format!(
             "connector kind '{conn_type}' needs cargo feature '{feature}' (disabled in this build)"
         ));
     }
-    register_live_sink(engine, runtime, name, body, data_dir).await
+    register_live_sink_with_tenant(engine, runtime, name, body, data_dir, tenant).await
 }
 
 /// Closed fallback for a kind whose vendor SDK is not compiled in.
@@ -3534,6 +3525,17 @@ pub async fn register_live_sink(
     name: &str,
     body: &serde_json::Value,
     data_dir: &std::path::Path,
+) -> Result<(), String> {
+    register_live_sink_with_tenant(engine, conn_type, name, body, data_dir, "default").await
+}
+
+pub async fn register_live_sink_with_tenant(
+    engine: &broker_rules::RuleEngine,
+    conn_type: &str,
+    name: &str,
+    body: &serde_json::Value,
+    data_dir: &std::path::Path,
+    tenant: &str,
 ) -> Result<(), String> {
     // First build error in this call. Each arm records its failure
     // through the macro below instead of dropping it, and the tail of
@@ -5528,22 +5530,10 @@ pub async fn register_live_sink(
             return Err(refuse_disabled_kind(conn_type, "confluent"));
         }
         "disk_log" | "disk" | "disklog" => {
-            // A given directory is relative to the data directory and
-            // must stay inside it, like the `filepath` form.
-            let dir = match ["directory", "dir", "path"]
-                .into_iter()
-                .find_map(|key| body.get(key).and_then(|v| v.as_str()).map(|v| (key, v)))
-            {
-                Some((key, given)) => {
-                    if !disk_log_path_contained(given, data_dir) {
-                        return Err(format!(
-                            "connector {name:?} field `{key}` must be a relative path inside the data directory"
-                        ));
-                    }
-                    data_dir.join(given).to_string_lossy().into_owned()
-                }
-                None => data_dir.join("disk_logs").to_string_lossy().into_owned(),
-            };
+            let resolved =
+                super::disk_log_paths::resolve_disk_log_target(data_dir, tenant, name, body)
+                    .map_err(|err| format!("connector {name:?} {err}"))?;
+            let dir = resolved.directory.to_string_lossy().into_owned();
             let disk_number = |key: &str| -> Result<Option<u64>, String> {
                 match body.get(key) {
                     None | Some(serde_json::Value::Null) => Ok(None),
@@ -5603,16 +5593,8 @@ pub async fn register_live_sink(
                 })?),
                 None => None,
             };
-            let prefix = body
-                .get("filename_prefix")
-                .or_else(|| body.get("prefix"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("indra");
-            let ext = body
-                .get("filename_extension")
-                .or_else(|| body.get("extension"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("log");
+            let prefix = resolved.filename_prefix;
+            let ext = resolved.filename_extension;
             let timeout_ms = body
                 .get("timeout_ms")
                 .or_else(|| body.get("timeout"))
@@ -5623,8 +5605,8 @@ pub async fn register_live_sink(
             // so a forgotten connector cannot fill the disk.
             let config = broker_connectors::disk_log::DiskLogSinkConfig {
                 directory: dir,
-                filename_prefix: prefix.to_string(),
-                filename_extension: ext.to_string(),
+                filename_prefix: prefix,
+                filename_extension: ext,
                 format,
                 max_file_size_bytes,
                 max_file_age_secs,
@@ -7966,16 +7948,22 @@ pub async fn create_connector(
             }
         }
     } else {
-        // Feature enabled: register the live sink.
-        if let Err(register_error) = try_register_live_sink(
+        if let Err(r) =
+            super::disk_log_paths::claim_for_write(&state, &tenant, &name, &conn_type, &mut body)
+        {
+            return *r;
+        }
+        if let Err(register_error) = try_register_live_sink_with_tenant(
             &state.engine,
             &conn_type,
             &name,
             &body,
             &state.connectors.data_dir(),
+            &tenant,
         )
         .await
         {
+            super::disk_log_paths::release_claim(&state, &tenant, &name);
             state.engine.connectors().abort_stage();
             return (
                 StatusCode::BAD_REQUEST,
@@ -8008,10 +7996,12 @@ pub async fn create_connector(
     {
         Ok(()) => {}
         Err(ConnectorInsertError::Duplicate) => {
+            super::disk_log_paths::release_claim(&state, &tenant, &name);
             state.engine.connectors().abort_stage();
             return connector_already_exists(format!("connector {name:?} already exists"));
         }
         Err(ConnectorInsertError::Full) => {
+            super::disk_log_paths::release_claim(&state, &tenant, &name);
             state.engine.connectors().abort_stage();
             return ApiError::BadRequest(format!(
                 "connector store holds {} entries, at most {MAX_CONNECTORS}",
@@ -8028,8 +8018,7 @@ pub async fn create_connector(
     state.engine.set_action_enabled(&name, created_enable);
 
     if let Err(error) = state.connectors.persist() {
-        // The store and the live map stay as they were: drop the staged
-        // sinks and remove the uncommitted row.
+        super::disk_log_paths::release_claim(&state, &tenant, &name);
         state.engine.connectors().abort_stage();
         state.connectors.remove(&name);
         state.engine.remove_action(&name);
@@ -8344,6 +8333,8 @@ pub async fn update_connector(
     // in under the action dispatch keys below, after the stored update
     // and its persist.
     state.engine.connectors().begin_stage();
+    let mut claim_guard =
+        super::disk_log_paths::NewDiskLogClaimGuard::noop(&state.connectors.disk_log_claims);
     if let Some(feature) = disabled_connector_feature(&conn_type) {
         let stores_config_only = match conn_type.as_str() {
             "gcp_pubsub" => true,
@@ -8367,24 +8358,34 @@ pub async fn update_connector(
                 return ApiError::BadRequest(msg).into_response();
             }
         }
-    } else if let Err(register_error) = try_register_live_sink(
-        &state.engine,
-        &conn_type,
-        &bare,
-        &body,
-        &state.connectors.data_dir(),
-    )
-    .await
-    {
-        state.engine.connectors().abort_stage();
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "code": "BAD_REQUEST",
-                "message": register_error,
-            })),
+    } else {
+        let uc_tenant = state.connectors.tenant_of(&bare);
+        claim_guard = match super::disk_log_paths::claim_for_update(
+            &state, &uc_tenant, &bare, &conn_type, &mut body,
+        ) {
+            Ok(guard) => guard,
+            Err(r) => return *r,
+        };
+        if let Err(register_error) = try_register_live_sink_with_tenant(
+            &state.engine,
+            &conn_type,
+            &bare,
+            &body,
+            &state.connectors.data_dir(),
+            &uc_tenant,
         )
-            .into_response();
+        .await
+        {
+            state.engine.connectors().abort_stage();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "code": "BAD_REQUEST",
+                    "message": register_error,
+                })),
+            )
+                .into_response();
+        }
     }
     // MV-01 (R2-04): every dependent action must accept the new
     // connector settings before anything swaps in. Each action's owned
@@ -8512,6 +8513,7 @@ pub async fn update_connector(
     // no stale alias.
     // The actions that staged nothing keep their state (they never
     // owned a sink for this connector's new shape).
+    claim_guard.commit();
     let mut replaced = state.engine.connectors().commit_stage();
     for (registered, old) in old_connector_sinks {
         if state
@@ -8625,9 +8627,11 @@ pub async fn delete_connector(
         let _ = sink.flush().await;
     }
 
+    let owner_tenant = state.connectors.tenant_of(&bare);
     if !state.connectors.remove(&bare) {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     }
+    super::disk_log_paths::release_claim(&state, &owner_tenant, &bare);
     state
         .alarms
         .deactivate(&format!("connector_unavailable:{bare}"));
@@ -9726,6 +9730,9 @@ pub async fn probe_connector(
     // connected on a bare port.
     if let Some(field) = probe_document_missing_field(&kind, &body) {
         return probe_failed(format!("missing required field: {field}"));
+    }
+    if let Some(r) = super::disk_log_paths::probe_disk_log(&state, &kind, &body) {
+        return r;
     }
     // InfluxDB authenticated HTTP probe: POST an empty write to
     // {endpoint}/api/v2/write with `Authorization: Token {token}`. The

@@ -4390,9 +4390,12 @@ class InventoryEntry(unittest.TestCase):
                 **config, "name": "inventorydiskbad", field: value})
             self.assertEqual(status, 400, field)
             self.assertIn(field, error["message"])
-        # A directory inside the data directory is created there.
+        # A directory inside the managed tenant-isolated connector root is created there,
+        # and the old flat data/inside directory is not created.
         self.assertEqual(b.http("POST", "/api/v1/connectors", config)[0], 201)
-        self.assertTrue((b.data / "inside").is_dir())
+        managed_inside = b.data / "connectors" / "default" / "inventorydisk" / "inside"
+        self.assertTrue(managed_inside.is_dir())
+        self.assertFalse((b.data / "inside").exists())
         for attempt in range(2):
             if attempt:
                 b.stop()
@@ -4418,11 +4421,12 @@ class InventoryEntry(unittest.TestCase):
         self.assertEqual(ack, "0000")
         payload = b'{"v":1}'
         publish(b, pub, "inventory/disk", payload)
-        active = b.data / "native" / "selected.entry"
+        active = b.data / "connectors" / "default" / "inventorydisknative" / "native" / "selected.entry"
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and not (active.exists() and active.read_bytes()):
             time.sleep(0.02)
         self.assertEqual(active.read_bytes().splitlines(), [payload])
+        self.assertFalse((b.data / "native").exists())
         self.assertEqual(list(outside.iterdir()), [])
 
     # // AZ-01 inventory: current behaviour; owner MV-02d

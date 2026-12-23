@@ -16,7 +16,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression as GzCompression;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -138,21 +138,15 @@ impl DiskLogSinkConfig {
                 "disk log directory must not be empty".to_string(),
             ));
         }
-        if self.filename_prefix.trim().is_empty()
-            || self.filename_prefix.contains('/')
-            || self.filename_prefix.contains('\\')
-        {
+        if !is_valid_filename_prefix(&self.filename_prefix) {
             return Err(ConnectorError::Dispatch(format!(
-                "disk log filename_prefix must be a bare name: {:?}",
+                "disk log filename_prefix must match [A-Za-z0-9_-]{{1,64}}: {:?}",
                 self.filename_prefix
             )));
         }
-        if self.filename_extension.trim().is_empty()
-            || self.filename_extension.contains('/')
-            || self.filename_extension.contains('.')
-        {
+        if !is_valid_filename_extension(&self.filename_extension) {
             return Err(ConnectorError::Dispatch(format!(
-                "disk log filename_extension must be a bare extension: {:?}",
+                "disk log filename_extension must match [A-Za-z0-9_-]{{1,16}}: {:?}",
                 self.filename_extension
             )));
         }
@@ -369,60 +363,188 @@ pub struct FileDiskLogWriter {
     next_index: parking_lot::Mutex<u64>,
 }
 
-impl FileDiskLogWriter {
-    pub async fn open(config: &DiskLogSinkConfig) -> Result<Self> {
-        config.validate()?;
-        tokio::fs::create_dir_all(&config.directory)
-            .await
-            .map_err(|e| ConnectorError::Connection(format!("disk log mkdir failed: {e}")))?;
-        let dir = PathBuf::from(&config.directory);
-        let active = dir.join(config.active_name());
-        // Crash recovery: a kill mid-write can leave a torn tail (bytes
-        // after the last `\n` were never a complete record). Truncate to
-        // the last newline so a reopen never serves a partial row.
-        // PERF(parity): this reads the whole active segment; the fast
-        // version would scan only the tail blocks.
-        match tokio::fs::read(&active).await {
-            Ok(bytes) => {
-                if !bytes.is_empty() && *bytes.last().unwrap_or(&b'\n') != b'\n' {
-                    let keep = bytes
-                        .iter()
-                        .rposition(|b| *b == b'\n')
-                        .map_or(0, |pos| pos + 1);
-                    let dropped = bytes.len() - keep;
-                    let trunc = tokio::fs::OpenOptions::new()
-                        .write(true)
-                        .open(&active)
-                        .await
-                        .map_err(|e| {
-                            ConnectorError::Connection(format!("disk log recovery failed: {e}"))
-                        })?;
-                    trunc.set_len(keep as u64).await.map_err(|e| {
-                        ConnectorError::Connection(format!("disk log recovery failed: {e}"))
-                    })?;
-                    trunc.sync_all().await.map_err(|e| {
-                        ConnectorError::Connection(format!("disk log recovery failed: {e}"))
-                    })?;
-                    tracing::warn!(
-                        segment = %config.active_name(),
-                        dropped_bytes = dropped,
-                        "disk log truncated torn tail after restart"
-                    );
+/// Returns true when `value` matches `[A-Za-z0-9_-]+` within `1..=max_len`.
+pub fn is_valid_filename_token(value: &str, max_len: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max_len
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
+/// Returns true when `prefix` is a valid `[A-Za-z0-9_-]{1,64}` filename prefix.
+pub fn is_valid_filename_prefix(prefix: &str) -> bool {
+    is_valid_filename_token(prefix, 64)
+}
+
+/// Returns true when `extension` is a valid `[A-Za-z0-9_-]{1,16}` filename extension.
+pub fn is_valid_filename_extension(extension: &str) -> bool {
+    is_valid_filename_token(extension, 16)
+}
+
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn ensure_no_symlink_components(dir: &Path) -> Result<()> {
+    let mut current = dir;
+    loop {
+        match std::fs::symlink_metadata(current) {
+            Ok(meta) => {
+                if is_symlink_or_reparse(&meta) {
+                    return Err(ConnectorError::Connection(format!(
+                        "disk log directory component is a symlink or reparse point: {}",
+                        current.display()
+                    )));
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 return Err(ConnectorError::Connection(format!(
-                    "disk log recovery read failed: {e}"
+                    "disk log directory stat failed for {}: {e}",
+                    current.display()
                 )));
             }
         }
-        let file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&active)
+        match current.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => current = parent,
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "riscv64",
+        target_arch = "s390x"
+    )
+))]
+const UNIX_O_NOFOLLOW: i32 = 0o400000;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const UNIX_O_NOFOLLOW: i32 = 0o100000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "aarch64",
+                target_arch = "arm"
+            )
+        ),
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const UNIX_O_NOFOLLOW: i32 = 0;
+
+async fn open_active_nofollow(
+    active: &Path,
+    read: bool,
+    write: bool,
+    create: bool,
+    append: bool,
+) -> Result<tokio::fs::File> {
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.read(read).write(write).create(create).append(append);
+    #[cfg(unix)]
+    {
+        opts.custom_flags(UNIX_O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = opts
+        .open(active)
+        .await
+        .map_err(|e| ConnectorError::Connection(format!("disk log open failed: {e}")))?;
+    let meta = file
+        .metadata()
+        .await
+        .map_err(|e| ConnectorError::Connection(format!("disk log stat failed: {e}")))?;
+    if is_symlink_or_reparse(&meta) || !meta.is_file() {
+        return Err(ConnectorError::Connection(format!(
+            "disk log active path is a symlink, reparse point, or non-regular file: {}",
+            active.display()
+        )));
+    }
+    Ok(file)
+}
+
+impl FileDiskLogWriter {
+    pub async fn open(config: &DiskLogSinkConfig) -> Result<Self> {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        config.validate()?;
+        let dir = PathBuf::from(&config.directory);
+        ensure_no_symlink_components(&dir)?;
+        tokio::fs::create_dir_all(&dir)
             .await
-            .map_err(|e| ConnectorError::Connection(format!("disk log open failed: {e}")))?;
+            .map_err(|e| ConnectorError::Connection(format!("disk log mkdir failed: {e}")))?;
+        ensure_no_symlink_components(&dir)?;
+        let active = dir.join(config.active_name());
+        // Open once with O_NOFOLLOW / reparse-point rejection and run
+        // recovery read, tail truncation, and subsequent appends on this
+        // same handle without reopening by path.
+        let mut file = open_active_nofollow(&active, true, true, true, false).await?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).await.map_err(|e| {
+            ConnectorError::Connection(format!("disk log recovery read failed: {e}"))
+        })?;
+        if !bytes.is_empty() && *bytes.last().unwrap_or(&b'\n') != b'\n' {
+            let keep = bytes
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |pos| pos + 1);
+            let dropped = bytes.len() - keep;
+            file.set_len(keep as u64).await.map_err(|e| {
+                ConnectorError::Connection(format!("disk log recovery failed: {e}"))
+            })?;
+            file.sync_all().await.map_err(|e| {
+                ConnectorError::Connection(format!("disk log recovery failed: {e}"))
+            })?;
+            tracing::warn!(
+                segment = %config.active_name(),
+                dropped_bytes = dropped,
+                "disk log truncated torn tail after restart"
+            );
+        }
+        file.seek(std::io::SeekFrom::End(0))
+            .await
+            .map_err(|e| ConnectorError::Connection(format!("disk log seek failed: {e}")))?;
         // Resume numbering past existing backups. Crash recovery for a
         // kill between the rename and the gzip finish: an uncompressed
         // staged `<prefix>.<ext>.<N>` left next to the `.gz` backups is
@@ -545,14 +667,7 @@ impl DiskLogWriter for FileDiskLogWriter {
                     path = %active.display(),
                     "disk log active segment missing during rotation; failing closed"
                 );
-                let reopened = tokio::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&active)
-                    .await
-                    .map_err(|e| {
-                        ConnectorError::Connection(format!("disk log reopen failed: {e}"))
-                    })?;
+                let reopened = open_active_nofollow(&active, false, true, true, true).await?;
                 *file_guard = Some(reopened);
                 return Err(ConnectorError::Connection(
                     "disk log active segment missing; rotation denied".to_string(),
@@ -566,12 +681,7 @@ impl DiskLogWriter for FileDiskLogWriter {
         };
         if meta.len() == 0 {
             // Reopen (rotate is also the startup path) and report empty.
-            let reopened = tokio::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&active)
-                .await
-                .map_err(|e| ConnectorError::Connection(format!("disk log reopen failed: {e}")))?;
+            let reopened = open_active_nofollow(&active, false, true, true, true).await?;
             *file_guard = Some(reopened);
             return Ok(None);
         }
@@ -609,12 +719,7 @@ impl DiskLogWriter for FileDiskLogWriter {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or(name);
         }
-        let reopened = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&active)
-            .await
-            .map_err(|e| ConnectorError::Connection(format!("disk log reopen failed: {e}")))?;
+        let reopened = open_active_nofollow(&active, false, true, true, true).await?;
         *file_guard = Some(reopened);
         Ok(Some(name))
     }
@@ -1540,5 +1645,93 @@ mod tests {
         assert_eq!(cfg.retention_ms(), Some(2 * 86_400_000));
         cfg.max_retention_ms = Some(1_800_000);
         assert_eq!(cfg.retention_ms(), Some(1_800_000));
+    }
+
+    #[test]
+    fn disk_log_validate_rejects_bad_prefix_and_extension() {
+        let mut cfg = test_config();
+        assert!(cfg.validate().is_ok());
+
+        for bad_prefix in ["", "a.b", "a/b", "a\\b", "a\0b", &"a".repeat(65)] {
+            cfg.filename_prefix = bad_prefix.to_string();
+            assert!(cfg.validate().is_err(), "prefix {bad_prefix:?} must fail");
+        }
+        cfg.filename_prefix = "Valid_Name-01".to_string();
+        for bad_ext in ["", "l.g", "l/g", "l\\g", "l\0g", &"e".repeat(17)] {
+            cfg.filename_extension = bad_ext.to_string();
+            assert!(cfg.validate().is_err(), "ext {bad_ext:?} must fail");
+        }
+        cfg.filename_extension = "ndjson_1".to_string();
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disk_log_writer_rejects_symlink_active_and_parent_and_recovers_single_handle() {
+        struct TempDirGuard {
+            path: PathBuf,
+        }
+        impl TempDirGuard {
+            fn new(prefix: &str) -> Self {
+                let path = std::env::temp_dir().join(format!(
+                    "disklog-{prefix}-{}-{}",
+                    std::process::id(),
+                    crate::now_millis()
+                ));
+                std::fs::create_dir_all(&path).expect("temp dir");
+                Self { path }
+            }
+        }
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.path);
+            }
+        }
+        let guard = TempDirGuard::new("nofollow");
+        let target = guard.path.join("outside.log");
+        std::fs::write(&target, b"outside\n").unwrap();
+        let active_link = guard.path.join("indra.log");
+        std::os::unix::fs::symlink(&target, &active_link).unwrap();
+
+        let mut cfg = test_config();
+        cfg.filename_prefix = "indra".to_string();
+        cfg.directory = guard.path.to_string_lossy().into_owned();
+        let err = FileDiskLogWriter::open(&cfg)
+            .await
+            .err()
+            .expect("symlink active file must be rejected");
+        assert!(
+            err.to_string().contains("open failed") || err.to_string().contains("symlink"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"outside\n");
+
+        // Parent symlink rejection.
+        let outside_dir = guard.path.join("real_dir");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let link_dir = guard.path.join("link_dir");
+        std::os::unix::fs::symlink(&outside_dir, &link_dir).unwrap();
+        cfg.directory = link_dir.to_string_lossy().into_owned();
+        let err = FileDiskLogWriter::open(&cfg)
+            .await
+            .err()
+            .expect("symlink parent directory must be rejected");
+        assert!(
+            err.to_string().contains("symlink"),
+            "unexpected error: {err}"
+        );
+
+        // Single-handle torn-tail recovery + append on real regular file.
+        std::fs::remove_file(&active_link).unwrap();
+        let real_active = outside_dir.join("indra.log");
+        std::fs::write(&real_active, b"{\"v\":1}\n{\"torn\":").unwrap();
+        cfg.directory = outside_dir.to_string_lossy().into_owned();
+        let writer = FileDiskLogWriter::open(&cfg).await.expect("real dir opens");
+        writer.write_record(b"{\"v\":2}\n").await.expect("write");
+        writer.flush().await.expect("flush");
+        assert_eq!(
+            std::fs::read(&real_active).unwrap(),
+            b"{\"v\":1}\n{\"v\":2}\n"
+        );
     }
 }
