@@ -55,5 +55,40 @@ def register_paths(paths: dict[str, Any]) -> None:
         ("/api/v1/direct/rules", "post", op(_RULE, "createDirectRule", "Create super-admin direct sink rule", body=json_body(_OBJ), responses={"201": json_resp("Direct rule created", _OBJ), **error_responses("400", "500")})),
         ("/api/v1/direct/rules/{id}", "get", op(_RULE, "getDirectRule", "Get super-admin direct sink rule", params=_RULE_ID, responses={"200": json_resp("Direct rule details", _OBJ), **error_responses("404")})),
         ("/api/v1/direct/rules/{id}", "delete", op(_RULE, "deleteDirectRule", "Delete super-admin direct sink rule", params=_RULE_ID, responses={"204": json_resp("Direct rule deleted"), **error_responses("404")})),
+        (
+            "/api/v1/tenants/{namespace}/limits",
+            "put",
+            op(
+                _AUTH,
+                "putTenantLimits",
+                "Set per-tenant connection and publish-rate quotas",
+                params=[path_param("namespace", "Existing tenant namespace identifier")],
+                body=json_body(
+                    {
+                        "type": "object",
+                        "required": ["max_connections", "max_msg_rate"],
+                        "properties": {
+                            "max_connections": {"type": "integer", "minimum": 0, "maximum": 1000000},
+                            "max_msg_rate": {"type": "integer", "minimum": 0, "maximum": 10000000},
+                        },
+                    }
+                ),
+                responses={
+                    "200": json_resp(
+                        "Updated tenant quotas",
+                        {
+                            "type": "object",
+                            "required": ["namespace", "max_connections", "max_msg_rate"],
+                            "properties": {
+                                "namespace": _STR,
+                                "max_connections": _INT,
+                                "max_msg_rate": _INT,
+                            },
+                        },
+                    ),
+                    **error_responses("400", "404"),
+                },
+            ),
+        ),
     ]
     register_routes(paths, routes)

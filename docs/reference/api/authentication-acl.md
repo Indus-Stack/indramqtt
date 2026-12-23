@@ -9186,6 +9186,129 @@ curl -s -X PUT 'http://127.0.0.1:18083/api/v1/sso/1' \
   -d '{}'
 ```
 
+### `PUT /api/v1/tenants/{namespace}/limits`
+
+Set per-tenant connection and publish-rate quotas
+
+Operation id: `putTenantLimits`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `namespace` | path | true | string | Existing tenant namespace identifier |
+
+Request body:
+
+Media type `application/json`:
+
+Required: `max_connections`, `max_msg_rate`.
+
+| Field | Type | Description |
+|---|---|---|
+| `max_connections` | integer |  |
+| `max_msg_rate` | integer |  |
+
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Updated tenant quotas |
+| 400 | Invalid request parameter or payload |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "properties": {
+    "max_connections": {
+      "type": "integer"
+    },
+    "max_msg_rate": {
+      "type": "integer"
+    },
+    "namespace": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "namespace",
+    "max_connections",
+    "max_msg_rate"
+  ],
+  "type": "object"
+}
+```
+
+Response `400` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- Send `max_connections`, `max_msg_rate`. An empty required string fails with 400.
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X PUT 'http://127.0.0.1:18083/api/v1/tenants/1/limits' \
+  -H "Authorization: Bearer $INDRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "max_connections": 1,
+  "max_msg_rate": 1
+}'
+```
+
 ### `GET /api/v1/user_scopes`
 
 Get effective permission scopes for current user

@@ -764,7 +764,7 @@ pub fn access_for_path(path: &str) -> PathAccess {
         | "config" | "certs" | "mt" => PathAccess::Scope("system"),
         "audit" => PathAccess::Scope("audit"),
         "license" => PathAccess::Scope("license"),
-        "direct" => PathAccess::RoleOnly,
+        "direct" | "tenants" => PathAccess::RoleOnly,
         "licence" => PathAccess::Closed,
         _ => PathAccess::Closed,
     }

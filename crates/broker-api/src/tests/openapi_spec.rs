@@ -41,7 +41,7 @@ fn openapi_document_covers_100_percent_of_v1_router_and_healthz() {
     let paths_obj = doc["paths"]
         .as_object()
         .expect("OpenAPI document must contain a paths object");
-    assert_eq!(paths_obj.len(), 268, "expected 268 OpenAPI paths");
+    assert_eq!(paths_obj.len(), 269, "expected 269 OpenAPI paths");
 
     let legacy_prefix = concat!("/api/", "v5");
     for path in paths_obj.keys() {

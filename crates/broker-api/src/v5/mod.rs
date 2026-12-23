@@ -63,6 +63,7 @@ pub mod sso;
 pub(crate) mod state_file;
 pub mod status;
 pub(crate) mod tablestore_builder;
+pub mod tenants;
 pub(crate) mod tls_parse;
 pub mod topic_metrics;
 pub mod trace;

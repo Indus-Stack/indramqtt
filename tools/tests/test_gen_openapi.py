@@ -192,10 +192,10 @@ class TestGenOpenApi(unittest.TestCase):
         self.assertEqual(len(all_ops), len(set(all_ops)), "duplicate operationId across shards")
 
 
-    def test_native_ops_config_observability_and_268_paths(self) -> None:
+    def test_native_ops_config_observability_and_269_paths(self) -> None:
         np_paths: dict = {}
         native_ops.register_paths(np_paths)
-        self.assertEqual(len(np_paths), 22)
+        self.assertEqual(len(np_paths), 23)
 
         co_paths: dict = {}
         config_observability.register_paths(co_paths)
@@ -203,8 +203,8 @@ class TestGenOpenApi(unittest.TestCase):
 
         doc = gen_openapi.build_openapi_document()
         paths = doc["paths"]
-        self.assertEqual(len(paths), 268)
-        self.assertEqual(sum(1 for k in paths if k.startswith("/api/v1/")), 267)
+        self.assertEqual(len(paths), 269)
+        self.assertEqual(sum(1 for k in paths if k.startswith("/api/v1/")), 268)
         self.assertIn("/healthz", paths)
         self.assertEqual([k for k in paths if "/api/" + "v5" in k], [])
 

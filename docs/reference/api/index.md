@@ -40,7 +40,7 @@ The served document lists `http://localhost:8081` as its server URL. The kernel 
 - [Observability](observability.md) (37 operations)
 - [Rule Engine](rule-engine.md) (19 operations)
 - [Data Connectors](data-connectors.md) (37 operations)
-- [Authentication & ACL](authentication-acl.md) (119 operations)
+- [Authentication & ACL](authentication-acl.md) (120 operations)
 - [Configuration](configuration.md) (105 operations)
 - [Licence](licence.md) (8 operations)
 

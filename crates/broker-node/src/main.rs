@@ -4756,6 +4756,7 @@ pub(crate) struct Shared {
     /// path never touches this store directly; retained caps live in
     /// the retained store under its own lock.
     tenant_limits: Arc<broker_session::tenant_limits::TenantLimitStore>,
+    tenant_quotas: Arc<broker_session::tenant_limits::TenantQuotaStore>,
     /// Whether the TLS listener verifies a client certificate (TM-08).
     /// Set once at boot from the resolved config. Read on connect only.
     /// Off by default keeps handshakes unchanged.
@@ -4883,6 +4884,7 @@ impl Shared {
         let retained: Arc<dyn RetainedStore> = expiry::new_retained_store(&metrics, &engine);
         let retainer_config = Arc::new(broker_api::v5::retainer::RetainerConfigStore::new());
         let tenant_limits = Arc::new(broker_session::tenant_limits::TenantLimitStore::default());
+        let tenant_quotas = Arc::new(broker_session::tenant_limits::TenantQuotaStore::default());
         let retain_writer = RetainWriter {
             retained: retained.clone(),
             config: retainer_config.clone(),
@@ -5002,6 +5004,7 @@ impl Shared {
             listener_store: Arc::new(broker_api::v5::listeners::ListenerStore::new()),
             api_startup_config: Arc::new(std::sync::RwLock::new(None)),
             tenant_limits,
+            tenant_quotas,
             tls_verify_client_cert: false,
             wss_verify_client_cert: false,
             tls_verify_peer: false,
@@ -11443,6 +11446,7 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
     // are enforced by the connect and publish checks without a restart.
     // One Arc clone; checks take a short read lock, never a write.
     state.bans = shared.bans.clone();
+    state.tenant_quotas = shared.tenant_quotas.clone();
     // Share the authenticator chain (W2-02) so validated management
     // writes are visible to the CONNECT consult without a restart. One
     // `Arc` clone; CONNECT loads one lock-free snapshot per connect and

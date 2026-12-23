@@ -381,6 +381,7 @@ pub struct ApiState {
     /// one registry with no second copy. Management-plane only; publish
     /// and deliver never touch this store.
     pub namespaces: Arc<crate::v5::mt::NamespaceStore>,
+    pub tenant_quotas: Arc<broker_session::tenant_limits::TenantQuotaStore>,
     /// MCP endpoint switch (MC-01, MC-02): two atomic flags from
     /// the `[mcp]` boot configuration. The kernel shares its instance
     /// (`crates/broker-node/src/main.rs`, boot plus the `serve_api`
@@ -713,6 +714,7 @@ impl ApiState {
                 crate::v5::schema_registry::SchemaRegistryStore::from_registry(&config),
             ),
             namespaces: Arc::new(crate::v5::mt::NamespaceStore::new()),
+            tenant_quotas: Arc::new(broker_session::tenant_limits::TenantQuotaStore::default()),
             mcp: Arc::new(crate::mcp::McpStore::new()),
             collectors: Arc::new(crate::mcp::CollectRegistry::new()),
             api_https: false,
@@ -832,6 +834,7 @@ impl ApiState {
             transformations: Arc::new(crate::v5::transformations::TransformChainStore::new()),
             schema_registry: Arc::new(crate::v5::schema_registry::SchemaRegistryStore::new()),
             namespaces: Arc::new(crate::v5::mt::NamespaceStore::new()),
+            tenant_quotas: Arc::new(broker_session::tenant_limits::TenantQuotaStore::default()),
             mcp: Arc::new(crate::mcp::McpStore::new()),
             collectors: Arc::new(crate::mcp::CollectRegistry::new()),
             api_https: false,
@@ -998,6 +1001,10 @@ fn build_router_routes() -> Router<ApiState> {
         .route("/api/v1/licence/request", get(licence::get_request))
         .route("/api/v1/licence/install", post(licence::install_licence))
         .route("/api/v1/licence/status", get(licence::get_status))
+        .route(
+            "/api/v1/tenants/:namespace/limits",
+            axum::routing::put(v5::tenants::put_tenant_limits),
+        )
         .layer(axum::middleware::from_fn(api_auth::require_api_auth));
     let public: Router<ApiState> = Router::new()
         .route("/swagger", get(get_swagger_ui))

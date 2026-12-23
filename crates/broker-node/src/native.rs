@@ -2581,6 +2581,10 @@ struct Conn {
     auth_expiry: Option<Instant>,
     /// Pending CONNECT during initial enhanced authentication.
     pending_connect: Option<(wire::Connect, BindRequest)>,
+    /// Resolved tenant namespace for this connection.
+    tenant: String,
+    /// RAII slot guard for per-tenant `max_connections` enforcement.
+    tenant_conn_guard: Option<broker_session::tenant_limits::TenantConnGuard>,
 }
 
 impl Conn {
@@ -3088,6 +3092,30 @@ pub(crate) fn refuse_reserved_tenant_bind(
     ))
 }
 
+fn acquire_tenant_conn_guard(
+    shared: &Shared,
+    sink: &NativeSink,
+    conn: &mut Conn,
+    tenant: &str,
+) -> bool {
+    match shared.tenant_quotas.try_acquire_conn(tenant) {
+        Ok(guard) => {
+            conn.tenant = tenant.to_string();
+            conn.tenant_conn_guard = guard;
+            true
+        }
+        Err(_) => {
+            let mut out = sink.out.lock();
+            if conn.level == 5 {
+                wire::encode_connack_v5(false, 0x97, &ConnackProperties::default(), &mut out);
+            } else {
+                wire::encode_connack(false, 0x05, conn.level, &mut out);
+            }
+            false
+        }
+    }
+}
+
 /// Refuse a reserved-namespace CONNECT on the native socket: counts the
 /// auth failure, writes `CONNACK 0x87` (MQTT 5) or `0x05` (3.1/3.1.1)
 /// and closes. The bind never reaches ban, auth, enhanced auth or
@@ -3238,6 +3266,8 @@ where
         reauth_deadline: None,
         auth_expiry: None,
         pending_connect: None,
+        tenant: String::new(),
+        tenant_conn_guard: None,
     };
     let mut last_packet = Instant::now();
 
@@ -3554,6 +3584,13 @@ async fn drain_inbound(
                         request.username = Some(username);
                     }
                     conn.reauth_deadline = None;
+                    let Ok(auth_tenant) = request_tenant(shared, &request) else {
+                        refuse_reserved_connect(shared, sink, conn.level, &request.client_id);
+                        return Ok(Some(Stop::Clean));
+                    };
+                    if !acquire_tenant_conn_guard(shared, sink, conn, &auth_tenant) {
+                        return Ok(Some(Stop::Clean));
+                    }
                     let Some(frame) = conn.frame(OpCode::BindConnection, Vec::new(), Bytes::new())
                     else {
                         return Err(WireError::Malformed("frame"));
@@ -3790,6 +3827,9 @@ async fn drain_inbound(
                         return Ok(Some(Stop::Clean));
                     }
                 }
+                if !acquire_tenant_conn_guard(shared, sink, conn, &bind_tenant) {
+                    return Ok(Some(Stop::Clean));
+                }
                 let Some(frame) = conn.frame(OpCode::BindConnection, Vec::new(), Bytes::new())
                 else {
                     return Err(WireError::Malformed("frame"));
@@ -3819,6 +3859,28 @@ async fn drain_inbound(
             }
             kind::PUBLISH => {
                 let publish = wire::decode_publish(header.flags, &body, conn.level)?;
+                if !shared.tenant_quotas.check_publish(&conn.tenant) {
+                    if publish.qos == 0 {
+                        continue;
+                    }
+                    if conn.level == 5 {
+                        let ack_kind = if publish.qos == 1 {
+                            kind::PUBACK
+                        } else {
+                            kind::PUBREC
+                        };
+                        wire::encode_ack_v5(
+                            ack_kind,
+                            publish.packet_id,
+                            0x97,
+                            &wire::ProblemInfo::default(),
+                            sink.request_problem_info.load(Ordering::Relaxed),
+                            &mut sink.out.lock(),
+                        );
+                        continue;
+                    }
+                    return Ok(Some(Stop::Clean));
+                }
                 if conn.level == 5
                     && publish.user_properties.len() > crate::v5_props::MAX_PUBLISH_V5_USERS
                 {
@@ -8109,5 +8171,270 @@ mod tests {
             "MQTT 3.1 and 3.1.1 refusal"
         );
         assert_eq!(shared.metrics.auth_failures(), 2);
+    }
+
+    fn encode_connect_packet(client_id: &str, level: u8) -> Vec<u8> {
+        let mut var = Vec::new();
+        let proto = b"MQTT";
+        var.extend_from_slice(&(proto.len() as u16).to_be_bytes());
+        var.extend_from_slice(proto);
+        var.push(level);
+        var.push(0x02); // clean start / clean session
+        var.extend_from_slice(&60u16.to_be_bytes());
+        if level == 5 {
+            var.push(0x00); // properties length = 0
+        }
+        var.extend_from_slice(&(client_id.len() as u16).to_be_bytes());
+        var.extend_from_slice(client_id.as_bytes());
+        let mut pkt = vec![0x10];
+        let mut rem = var.len();
+        loop {
+            let mut b = (rem % 128) as u8;
+            rem /= 128;
+            if rem > 0 {
+                b |= 0x80;
+            }
+            pkt.push(b);
+            if rem == 0 {
+                break;
+            }
+        }
+        pkt.extend_from_slice(&var);
+        pkt
+    }
+
+    fn encode_publish_qos1_v5(topic: &str, packet_id: u16, payload: &[u8]) -> Vec<u8> {
+        let mut var = Vec::new();
+        var.extend_from_slice(&(topic.len() as u16).to_be_bytes());
+        var.extend_from_slice(topic.as_bytes());
+        var.extend_from_slice(&packet_id.to_be_bytes());
+        var.push(0x00); // properties length = 0
+        var.extend_from_slice(payload);
+        let mut pkt = vec![0x32]; // PUBLISH, QoS 1
+        let mut rem = var.len();
+        loop {
+            let mut b = (rem % 128) as u8;
+            rem /= 128;
+            if rem > 0 {
+                b |= 0x80;
+            }
+            pkt.push(b);
+            if rem == 0 {
+                break;
+            }
+        }
+        pkt.extend_from_slice(&var);
+        pkt
+    }
+
+    #[tokio::test]
+    async fn tenant_quota_connect_burst_and_disconnect_releases_slots_over_tcp() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let shared = test_shared();
+        shared
+            .tenant_registry
+            .replace(vec![broker_session::tenant::TenantRule::new(
+                "",
+                "tenant",
+                "t-${client_id}",
+            )])
+            .expect("tenant rule installs");
+        shared
+            .tenant_quotas
+            .set_quota(
+                "t-burst",
+                broker_session::tenant_limits::TenantQuota {
+                    max_connections: 3,
+                    max_msg_rate: 100,
+                },
+            )
+            .expect("quota sets");
+        // Map all clients with prefix "burst" to the same tenant by overriding rule:
+        shared
+            .tenant_registry
+            .replace(vec![broker_session::tenant::TenantRule::new(
+                "", "tenant", "t-burst",
+            )])
+            .expect("tenant rule installs");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(serve_native_mqtt(
+            listener,
+            Some(1000),
+            Arc::new(AtomicU64::new(0)),
+            shared.clone(),
+        ));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let mut accepted_streams = Vec::new();
+        let mut rejected_codes = Vec::new();
+        for idx in 0..8 {
+            let mut stream = TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("tcp connects");
+            stream
+                .write_all(&encode_connect_packet(&format!("burst-{idx}"), 5))
+                .await
+                .expect("writes connect");
+            let mut buf = [0u8; 16];
+            let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+                .await
+                .expect("reads connack")
+                .expect("read ok");
+            assert!(
+                n >= 4 && buf[0] == 0x20,
+                "expected CONNACK, got {:?}",
+                &buf[..n]
+            );
+            if buf[3] == 0x00 {
+                accepted_streams.push(stream);
+            } else {
+                rejected_codes.push(buf[3]);
+            }
+        }
+        assert_eq!(accepted_streams.len(), 3);
+        assert_eq!(rejected_codes.len(), 5);
+        assert!(rejected_codes.iter().all(|&rc| rc == 0x97));
+        assert_eq!(shared.tenant_quotas.active_connections("t-burst"), 3);
+
+        drop(accepted_streams);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(shared.tenant_quotas.active_connections("t-burst"), 0);
+
+        let mut reopened = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("tcp connects");
+        reopened
+            .write_all(&encode_connect_packet("burst-reopen", 5))
+            .await
+            .expect("writes connect");
+        let mut buf = [0u8; 16];
+        let n = tokio::time::timeout(Duration::from_secs(2), reopened.read(&mut buf))
+            .await
+            .expect("reads connack")
+            .expect("read ok");
+        assert!(n >= 4 && buf[0] == 0x20 && buf[3] == 0x00);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn tenant_quota_zero_blocks_connect_and_publish_rate_limit_isolates_tenants() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let shared = test_shared();
+        shared
+            .tenant_registry
+            .replace(vec![broker_session::tenant::TenantRule::new(
+                "",
+                "tenant",
+                "${client_id}",
+            )])
+            .expect("tenant rules install");
+        for zero_tenant in ["zero-v5", "zero-v3"] {
+            shared
+                .tenant_quotas
+                .set_quota(
+                    zero_tenant,
+                    broker_session::tenant_limits::TenantQuota {
+                        max_connections: 0,
+                        max_msg_rate: 0,
+                    },
+                )
+                .expect("zero quota sets");
+        }
+        shared
+            .tenant_quotas
+            .set_quota(
+                "lim-1",
+                broker_session::tenant_limits::TenantQuota {
+                    max_connections: 10,
+                    max_msg_rate: 2,
+                },
+            )
+            .expect("limited quota sets");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(serve_native_mqtt(
+            listener,
+            Some(1000),
+            Arc::new(AtomicU64::new(0)),
+            shared.clone(),
+        ));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // max_connections = 0 fails closed with 0x97 on v5 and 0x05 on v3.1.1.
+        let mut s_v5 = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        s_v5.write_all(&encode_connect_packet("zero-v5", 5))
+            .await
+            .expect("write");
+        let mut buf = [0u8; 16];
+        let n = s_v5.read(&mut buf).await.expect("read");
+        assert!(n >= 4 && buf[0] == 0x20 && buf[3] == 0x97);
+
+        let mut s_v3 = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        s_v3.write_all(&encode_connect_packet("zero-v3", 4))
+            .await
+            .expect("write");
+        let n = s_v3.read(&mut buf).await.expect("read");
+        assert_eq!(&buf[..n], &[0x20, 0x02, 0x00, 0x05]);
+
+        // Connect limited tenant and unthrottled tenant.
+        let mut s_lim = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        s_lim
+            .write_all(&encode_connect_packet("lim-1", 5))
+            .await
+            .expect("write");
+        let n = s_lim.read(&mut buf).await.expect("read");
+        assert!(n >= 4 && buf[0] == 0x20 && buf[3] == 0x00);
+
+        let mut s_free = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        s_free
+            .write_all(&encode_connect_packet("free-1", 5))
+            .await
+            .expect("write");
+        let n = s_free.read(&mut buf).await.expect("read");
+        assert!(n >= 4 && buf[0] == 0x20 && buf[3] == 0x00);
+
+        // Publish 3 QoS 1 messages on limited tenant: 2 succeed (0x00), 3rd returns 0x97.
+        for pid in 1u16..=3 {
+            s_lim
+                .write_all(&encode_publish_qos1_v5("t/a", pid, b"hi"))
+                .await
+                .expect("pub");
+            let n = s_lim.read(&mut buf).await.expect("puback");
+            assert!(n >= 4 && buf[0] == 0x40);
+            let rc = if n >= 5 { buf[4] } else { 0x00 };
+            if pid <= 2 {
+                assert_eq!(rc, 0x00, "pid {pid} should succeed");
+            } else {
+                assert_eq!(rc, 0x97, "pid {pid} should be quota-refused");
+            }
+        }
+
+        // Unthrottled tenant continues unaffected.
+        s_free
+            .write_all(&encode_publish_qos1_v5("t/a", 1, b"ok"))
+            .await
+            .expect("pub");
+        let n = s_free.read(&mut buf).await.expect("puback");
+        assert!(n >= 4 && buf[0] == 0x40);
+        let rc = if n >= 5 { buf[4] } else { 0x00 };
+        assert_eq!(rc, 0x00);
+
+        server.abort();
     }
 }
