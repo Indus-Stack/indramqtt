@@ -1292,7 +1292,7 @@ pub struct ConnectorEntry {
     /// Tenant that owns the connector. Empty loads as `"default"`.
     #[serde(default = "default_rule_tenant")]
     pub tenant: String,
-    /// Opaque connector configuration (URL, table, …); may be empty.
+    /// Opaque connector configuration (URL, table, â€¦); may be empty.
     /// The management API stores the full connector params here as a
     /// JSON document (everything the create call accepts except the
     /// derived `status`/`node_status` display values, which are
@@ -4554,6 +4554,10 @@ impl ConfigRegistry {
 
     fn load_with(dir: &Path, allow_removed: bool) -> Result<Self, ConfigError> {
         let file = state_path(dir);
+        let history_file = dir.join(runtime::HISTORY_FILE_NAME);
+        #[cfg(windows)]
+        validate_windows_state_before_load(dir, &file, &history_file)?;
+        let _ = &history_file;
         let validate = |snapshot: &FullSnapshot| {
             if allow_removed {
                 snapshot.validate_stored_for_boot()
@@ -4584,11 +4588,14 @@ impl ConfigRegistry {
             parsed
         };
         let dir_present = dir.is_dir();
-        if dir_present {
-            tighten_mode_warn(dir, DATA_DIR_MODE);
-        }
-        if file.exists() {
-            tighten_mode_warn(&file, SECRET_FILE_MODE);
+        #[cfg(not(windows))]
+        {
+            if dir_present {
+                tighten_mode_warn(dir, DATA_DIR_MODE);
+            }
+            if file.exists() {
+                tighten_mode_warn(&file, SECRET_FILE_MODE);
+            }
         }
         let registry = Self {
             dir: dir.to_path_buf(),
@@ -4616,9 +4623,15 @@ impl ConfigRegistry {
     /// deletions still fail because the flag is set after creation.
     fn ensure_data_dir(&self, file: &Path) -> Result<(), ConfigError> {
         if self.dir.is_dir() {
+            #[cfg(not(windows))]
             set_mode_strict(&self.dir, DATA_DIR_MODE).map_err(|err| ConfigError::Save {
                 file: file.display().to_string(),
                 reason: format!("cannot set data directory permissions: {err}"),
+            })?;
+            #[cfg(windows)]
+            verify_windows_not_reparse(&self.dir, Some(true)).map_err(|err| ConfigError::Save {
+                file: file.display().to_string(),
+                reason: format!("unsafe data directory: {err}"),
             })?;
             return Ok(());
         }
@@ -4907,6 +4920,7 @@ impl ConfigRegistry {
 
     fn load_history_file(&self) {
         let path = self.history_path();
+        #[cfg(not(windows))]
         if path.exists() {
             tighten_mode_warn(&path, SECRET_FILE_MODE);
         }
@@ -5211,7 +5225,8 @@ impl ConfigRegistry {
             file: file.display().to_string(),
             reason: format!("cannot serialise snapshot: {err}"),
         })?;
-        self.write_atomic(&file, text.as_bytes())
+        self.write_atomic(&file, text.as_bytes())?;
+        self.save_history_file()
     }
 
     fn write_atomic(&self, file: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
@@ -5278,7 +5293,31 @@ fn create_dir_all_restricted(dir: &Path, mode: u32) -> std::io::Result<()> {
         .create(dir)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn create_dir_all_restricted(dir: &Path, _mode: u32) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "{} must be a real directory (not a symlink/reparse point)",
+                        dir.display()
+                    ),
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(dir)?;
+            verify_windows_not_reparse(dir, Some(true))?;
+            set_windows_dir_acl(dir)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn create_dir_all_restricted(dir: &Path, _mode: u32) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
 }
@@ -5293,7 +5332,25 @@ fn create_restricted_file(path: &Path, mode: u32) -> std::io::Result<std::fs::Fi
         .open(path)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn create_restricted_file(path: &Path, _mode: u32) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        verify_windows_not_reparse(parent, Some(true))?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    // Tighten ACL on the empty file before any secret bytes are written.
+    if let Err(err) = set_windows_file_acl(path) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(err);
+    }
+    Ok(file)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn create_restricted_file(path: &Path, _mode: u32) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .write(true)
@@ -5307,7 +5364,34 @@ fn set_mode_strict(path: &Path, mode: u32) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn set_mode_strict(path: &Path, _mode: u32) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if is_reparse_or_symlink(&meta) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "{} is a symlink, junction, or reparse point",
+                path.display()
+            ),
+        ));
+    }
+    if meta.is_dir() {
+        set_windows_dir_acl(path)
+    } else if meta.is_file() {
+        set_windows_file_acl(path)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "{} is neither a regular file nor a directory",
+                path.display()
+            ),
+        ))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn set_mode_strict(_path: &Path, _mode: u32) -> std::io::Result<()> {
     Ok(())
 }
@@ -5318,12 +5402,25 @@ fn set_handle_mode_strict(file: &std::fs::File, mode: u32) -> std::io::Result<()
     file.set_permissions(std::fs::Permissions::from_mode(mode))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn set_handle_mode_strict(file: &std::fs::File, _mode: u32) -> std::io::Result<()> {
+    let meta = file.metadata()?;
+    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "state temp handle must be a regular file (not a reparse point)",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn set_handle_mode_strict(_file: &std::fs::File, _mode: u32) -> std::io::Result<()> {
     Ok(())
 }
 
 /// Tighten permissions on load; warn and continue if `chmod` fails.
+#[cfg(not(windows))]
 fn tighten_mode_warn(path: &Path, mode: u32) {
     if let Err(err) = set_mode_strict(path, mode) {
         eprintln!(
@@ -5332,6 +5429,402 @@ fn tighten_mode_warn(path: &Path, mode: u32) {
             path.display()
         );
     }
+}
+
+#[cfg(windows)]
+const WINDOWS_ACL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+#[cfg(windows)]
+fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg(windows)]
+fn verify_windows_not_reparse(path: &Path, expect_dir: Option<bool>) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if is_reparse_or_symlink(&meta) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "{} is a symlink, junction, or reparse point",
+                path.display()
+            ),
+        ));
+    }
+    if expect_dir == Some(true) && !meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is not a directory", path.display()),
+        ));
+    }
+    if expect_dir == Some(false) && !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn run_windows_powershell(
+    script: &str,
+    target: &Path,
+    extra_env: Option<(&str, &str)>,
+    action: &str,
+) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("powershell.exe");
+    cmd.env("PSModulePath", "")
+        .env("INDRA_ACL_TARGET", target)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some((k, v)) = extra_env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().map_err(|err| {
+        std::io::Error::new(
+            err.kind(),
+            format!(
+                "{action} failed to invoke powershell.exe for {}: {err}",
+                target.display()
+            ),
+        )
+    })?;
+    let deadline = std::time::Instant::now() + WINDOWS_ACL_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let output = child.wait_with_output()?;
+                if output.status.success() {
+                    return Ok(());
+                }
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                let detail = if stderr.is_empty() {
+                    format!("exit status {}", output.status)
+                } else {
+                    stderr
+                };
+                return Err(std::io::Error::other(format!(
+                    "{action} failed for {}: {detail}",
+                    target.display()
+                )));
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!(
+                            "{action} timed out after {}s for {}",
+                            WINDOWS_ACL_TIMEOUT.as_secs(),
+                            target.display()
+                        ),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(std::io::Error::other(format!(
+                    "{action} wait failed for {}: {err}",
+                    target.display()
+                )));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn set_windows_dir_acl(dir: &Path) -> std::io::Result<()> {
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$p = $env:INDRA_ACL_TARGET
+$acl = [System.IO.Directory]::GetAccessControl($p)
+$acl.SetOwner($sid)
+$acl.SetAccessRuleProtection($true, $false)
+$sidType = [System.Security.Principal.SecurityIdentifier]
+foreach ($rule in @($acl.GetAccessRules($true, $true, $sidType))) {
+    $null = $acl.RemoveAccessRuleSpecific($rule)
+}
+$inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+$prop = [System.Security.AccessControl.PropagationFlags]::None
+$rights = [System.Security.AccessControl.FileSystemRights]::FullControl
+$allow = [System.Security.AccessControl.AccessControlType]::Allow
+$newRule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, $rights, $inherit, $prop, $allow)
+$acl.AddAccessRule($newRule)
+[System.IO.Directory]::SetAccessControl($p, $acl)
+"#;
+    run_windows_powershell(script, dir, None, "set Windows directory ACL")
+}
+
+#[cfg(windows)]
+fn set_windows_file_acl(file: &Path) -> std::io::Result<()> {
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$p = $env:INDRA_ACL_TARGET
+$acl = [System.IO.File]::GetAccessControl($p)
+$acl.SetOwner($sid)
+$acl.SetAccessRuleProtection($true, $false)
+$sidType = [System.Security.Principal.SecurityIdentifier]
+foreach ($rule in @($acl.GetAccessRules($true, $true, $sidType))) {
+    $null = $acl.RemoveAccessRuleSpecific($rule)
+}
+$inherit = [System.Security.AccessControl.InheritanceFlags]::None
+$prop = [System.Security.AccessControl.PropagationFlags]::None
+$rights = [System.Security.AccessControl.FileSystemRights]::FullControl
+$allow = [System.Security.AccessControl.AccessControlType]::Allow
+$newRule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, $rights, $inherit, $prop, $allow)
+$acl.AddAccessRule($newRule)
+[System.IO.File]::SetAccessControl($p, $acl)
+"#;
+    run_windows_powershell(script, file, None, "set Windows file ACL")
+}
+
+#[cfg(windows)]
+fn verify_windows_owner_and_acl(target: &Path, check_rules: bool) -> std::io::Result<()> {
+    verify_windows_not_reparse(target, None)?;
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$cur = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$p = $env:INDRA_ACL_TARGET
+if ([System.IO.Directory]::Exists($p)) {
+    $acl = [System.IO.Directory]::GetAccessControl($p)
+} elseif ([System.IO.File]::Exists($p)) {
+    $acl = [System.IO.File]::GetAccessControl($p)
+} else {
+    [Console]::Error.WriteLine('path does not exist')
+    exit 1
+}
+$sidType = [System.Security.Principal.SecurityIdentifier]
+$owner = $acl.GetOwner($sidType).Value
+if ($owner -ne $cur -and $owner -ne 'S-1-5-18') {
+    [Console]::Error.WriteLine('unsafe owner SID: ' + $owner + ' (expected ' + $cur + ' or S-1-5-18)')
+    exit 2
+}
+if ($env:INDRA_ACL_CHECK_RULES -eq '1') {
+    $rules = $acl.GetAccessRules($true, $true, $sidType)
+    $found = $false
+    foreach ($rule in $rules) {
+        $sid = $rule.IdentityReference.Value
+        if ($sid -ne $cur -and $sid -ne 'S-1-5-18') {
+            [Console]::Error.WriteLine('unsafe ACL entry for SID: ' + $sid)
+            exit 3
+        }
+        $found = $true
+    }
+    if (-not $found) {
+        [Console]::Error.WriteLine('no ACL entries found')
+        exit 4
+    }
+}
+"#;
+    let flag = if check_rules { "1" } else { "0" };
+    run_windows_powershell(
+        script,
+        target,
+        Some(("INDRA_ACL_CHECK_RULES", flag)),
+        "verify Windows owner/ACL",
+    )
+}
+
+#[cfg(windows)]
+fn validate_windows_state_before_load(
+    dir: &Path,
+    state_file: &Path,
+    history_file: &Path,
+) -> Result<(), ConfigError> {
+    let fail = |offending: &Path, reason: String| ConfigError::Load {
+        file: offending.display().to_string(),
+        reason: format!(
+            "{reason}; repair permissions with: indramqtt repair-state-acl --data-dir {}",
+            dir.display()
+        ),
+    };
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+                return Err(fail(
+                    dir,
+                    "state directory must be a real directory (not a symlink, junction, or reparse point)"
+                        .to_string(),
+                ));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(fail(dir, format!("cannot inspect state directory: {err}"))),
+    }
+    for candidate in [state_file, history_file] {
+        match std::fs::symlink_metadata(candidate) {
+            Ok(meta) => {
+                if is_reparse_or_symlink(&meta) || !meta.is_file() {
+                    return Err(fail(
+                        candidate,
+                        "state file must be a regular file (not a symlink, junction, or reparse point)"
+                            .to_string(),
+                    ));
+                }
+                verify_windows_owner_and_acl(candidate, true)
+                    .map_err(|err| fail(candidate, err.to_string()))?;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(fail(candidate, format!("cannot inspect state file: {err}"))),
+        }
+    }
+    Ok(())
+}
+
+/// Tightens ownership/ACL permissions on a dedicated broker state directory and
+/// its secret files (`state.toml` and `config-history.json`), rejecting
+/// symlinks/junctions/reparse points and filesystem roots without altering
+/// parent directories or unrelated files.
+pub fn repair_state_acl(data_dir: &Path) -> Result<(), ConfigError> {
+    let err_for = |path: &Path, reason: String| ConfigError::Save {
+        file: path.display().to_string(),
+        reason,
+    };
+    if data_dir.as_os_str().is_empty() || data_dir.parent().is_none() {
+        return Err(err_for(
+            data_dir,
+            "refusing to repair ACLs on empty path or filesystem root".to_string(),
+        ));
+    }
+    let dir_meta = std::fs::symlink_metadata(data_dir)
+        .map_err(|err| err_for(data_dir, format!("cannot inspect state directory: {err}")))?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Err(err_for(
+            data_dir,
+            "state directory must be a real directory (not a symlink)".to_string(),
+        ));
+    }
+    #[cfg(windows)]
+    if is_reparse_or_symlink(&dir_meta) {
+        return Err(err_for(
+            data_dir,
+            "state directory must not be a symlink, junction, or reparse point".to_string(),
+        ));
+    }
+    let canonical = std::fs::canonicalize(data_dir).map_err(|err| {
+        err_for(
+            data_dir,
+            format!("cannot canonicalize state directory: {err}"),
+        )
+    })?;
+    if canonical.parent().is_none() {
+        return Err(err_for(
+            data_dir,
+            "refusing to repair ACLs on a filesystem root".to_string(),
+        ));
+    }
+
+    let state_file = state_path(data_dir);
+    let history_file = data_dir.join(runtime::HISTORY_FILE_NAME);
+    let mut existing_files = Vec::new();
+    for candidate in [&state_file, &history_file] {
+        match std::fs::symlink_metadata(candidate) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err(err_for(
+                        candidate,
+                        "state file must be a regular file (not a symlink)".to_string(),
+                    ));
+                }
+                #[cfg(windows)]
+                if is_reparse_or_symlink(&meta) {
+                    return Err(err_for(
+                        candidate,
+                        "state file must not be a symlink, junction, or reparse point".to_string(),
+                    ));
+                }
+                existing_files.push(candidate.clone());
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err_for(
+                    candidate,
+                    format!("cannot inspect state file: {err}"),
+                ))
+            }
+        }
+    }
+    if existing_files.is_empty() {
+        return Err(err_for(
+            data_dir,
+            format!(
+                "directory does not contain broker state ({} or {})",
+                STATE_FILE_NAME,
+                runtime::HISTORY_FILE_NAME
+            ),
+        ));
+    }
+
+    #[cfg(windows)]
+    {
+        verify_windows_owner_and_acl(data_dir, false).map_err(|err| {
+            err_for(
+                data_dir,
+                format!("state directory owner check failed: {err}"),
+            )
+        })?;
+        for candidate in &existing_files {
+            verify_windows_owner_and_acl(candidate, false).map_err(|err| {
+                err_for(candidate, format!("state file owner check failed: {err}"))
+            })?;
+        }
+        set_windows_dir_acl(data_dir).map_err(|err| {
+            err_for(
+                data_dir,
+                format!("cannot tighten state directory ACL: {err}"),
+            )
+        })?;
+        for candidate in &existing_files {
+            set_windows_file_acl(candidate).map_err(|err| {
+                err_for(candidate, format!("cannot tighten state file ACL: {err}"))
+            })?;
+        }
+        verify_windows_owner_and_acl(data_dir, true).map_err(|err| {
+            err_for(
+                data_dir,
+                format!("post-repair validation failed for state directory: {err}"),
+            )
+        })?;
+        for candidate in &existing_files {
+            verify_windows_owner_and_acl(candidate, true).map_err(|err| {
+                err_for(
+                    candidate,
+                    format!("post-repair validation failed for state file: {err}"),
+                )
+            })?;
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        set_mode_strict(data_dir, DATA_DIR_MODE).map_err(|err| {
+            err_for(
+                data_dir,
+                format!("cannot set state directory permissions: {err}"),
+            )
+        })?;
+        for candidate in &existing_files {
+            set_mode_strict(candidate, SECRET_FILE_MODE).map_err(|err| {
+                err_for(
+                    candidate,
+                    format!("cannot set state file permissions: {err}"),
+                )
+            })?;
+        }
+    }
+
+    Ok(())
 }
 
 /// Parse a human-readable duration string such as `250ms`, `15s`, or `1h`.
@@ -5347,7 +5840,7 @@ pub fn parse_duration_str(text: &str) -> std::result::Result<std::time::Duration
     }
     let nanos = match unit.trim() {
         "ns" => number,
-        "us" | "µs" => number * 1_000.0,
+        "us" | "Âµs" => number * 1_000.0,
         "ms" => number * 1_000_000.0,
         "s" => number * 1_000_000_000.0,
         "m" => number * 60.0 * 1_000_000_000.0,
@@ -6420,5 +6913,184 @@ mod tests {
         // Tenant helper accepts ordinary ids and refuses bad ones.
         assert!(is_valid_mqtt_tenant_id("tenant-a"));
         assert!(!is_valid_mqtt_tenant_id(""));
+    }
+
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_state_acl_tightens_dedicated_dir_and_rejects_root_or_empty() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let err = repair_state_acl(Path::new("/")).expect_err("root path must be rejected");
+        assert!(err.to_string().contains("root"), "got: {err}");
+
+        let empty_dir = unique_dir("repair_empty");
+        std::fs::create_dir_all(&empty_dir).expect("create empty dir");
+        let err = repair_state_acl(&empty_dir).expect_err("empty dir without state must fail");
+        assert!(
+            err.to_string().contains("does not contain broker state"),
+            "got: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&empty_dir);
+
+        let dir = unique_dir("repair_unix");
+        let reg = ConfigRegistry::load(&dir).expect("load defaults");
+        reg.save().expect("save state");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("loosen dir");
+        std::fs::set_permissions(state_path(&dir), std::fs::Permissions::from_mode(0o644))
+            .expect("loosen state.toml");
+        std::fs::set_permissions(
+            dir.join(runtime::HISTORY_FILE_NAME),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .expect("loosen config-history.json");
+
+        repair_state_acl(&dir).expect("repair_state_acl succeeds");
+        let dir_mode = std::fs::metadata(&dir)
+            .expect("dir meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        let state_mode = std::fs::metadata(state_path(&dir))
+            .expect("state meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        let hist_mode = std::fs::metadata(dir.join(runtime::HISTORY_FILE_NAME))
+            .expect("hist meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, DATA_DIR_MODE);
+        assert_eq!(state_mode, SECRET_FILE_MODE);
+        assert_eq!(hist_mode, SECRET_FILE_MODE);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    fn grant_windows_everyone_read(target: &Path) {
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+$p = $env:INDRA_ACL_TARGET
+$everyone = New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0')
+$rights = [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
+$allow = [System.Security.AccessControl.AccessControlType]::Allow
+if ([System.IO.Directory]::Exists($p)) {
+    $acl = [System.IO.Directory]::GetAccessControl($p)
+    $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $prop = [System.Security.AccessControl.PropagationFlags]::None
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($everyone, $rights, $inherit, $prop, $allow)
+    $acl.AddAccessRule($rule)
+    [System.IO.Directory]::SetAccessControl($p, $acl)
+} else {
+    $acl = [System.IO.File]::GetAccessControl($p)
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($everyone, $rights, $allow)
+    $acl.AddAccessRule($rule)
+    [System.IO.File]::SetAccessControl($p, $acl)
+}
+"#;
+        run_windows_powershell(script, target, None, "grant Everyone read")
+            .expect("grant Everyone");
+    }
+
+    #[cfg(windows)]
+    fn windows_acl_has_sid(target: &Path, sid_str: &str) -> bool {
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+$p = $env:INDRA_ACL_TARGET
+$expected = $env:INDRA_ACL_SID
+if ([System.IO.Directory]::Exists($p)) {
+    $acl = [System.IO.Directory]::GetAccessControl($p)
+} else {
+    $acl = [System.IO.File]::GetAccessControl($p)
+}
+$sidType = [System.Security.Principal.SecurityIdentifier]
+foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
+    if ($rule.IdentityReference.Value -eq $expected) {
+        exit 0
+    }
+}
+exit 1
+"#;
+        run_windows_powershell(
+            script,
+            target,
+            Some(("INDRA_ACL_SID", sid_str)),
+            "check SID presence",
+        )
+        .is_ok()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_secret_files_strip_inherited_everyone_acl() {
+        let dir = unique_dir("win_strip_everyone");
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        grant_windows_everyone_read(&dir);
+        assert!(
+            windows_acl_has_sid(&dir, "S-1-1-0"),
+            "parent temp dir must initially grant Everyone"
+        );
+
+        let reg = ConfigRegistry::load(&dir).expect("load defaults");
+        reg.save().expect("save state.toml and config-history.json");
+
+        let state = state_path(&dir);
+        let history = dir.join(runtime::HISTORY_FILE_NAME);
+        assert!(!windows_acl_has_sid(&state, "S-1-1-0"));
+        assert!(!windows_acl_has_sid(&state, "S-1-5-32-545"));
+        assert!(!windows_acl_has_sid(&history, "S-1-1-0"));
+        assert!(!windows_acl_has_sid(&history, "S-1-5-32-545"));
+        assert!(
+            windows_acl_has_sid(&dir, "S-1-1-0"),
+            "existing parent directory ACL must remain untouched"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_load_fails_closed_on_unsafe_acl_before_read() {
+        let dir = unique_dir("win_fail_closed");
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let state = state_path(&dir);
+        std::fs::write(&state, "not valid toml = = =").expect("write state.toml");
+        grant_windows_everyone_read(&state);
+
+        let err = ConfigRegistry::load(&dir).expect_err("unsafe ACL must fail closed before read");
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("invalid TOML"),
+            "must fail before parsing file: {msg}"
+        );
+        assert!(
+            msg.contains("repair-state-acl"),
+            "error must name remediation command: {msg}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_repair_state_acl_tightens_dedicated_dir_and_files() {
+        let dir = unique_dir("win_repair_acl");
+        let reg = ConfigRegistry::load(&dir).expect("load defaults");
+        reg.save().expect("save initial state");
+
+        grant_windows_everyone_read(&dir);
+        grant_windows_everyone_read(&state_path(&dir));
+        grant_windows_everyone_read(&dir.join(runtime::HISTORY_FILE_NAME));
+
+        ConfigRegistry::load(&dir).expect_err("broad ACL must fail closed before repair");
+        repair_state_acl(&dir).expect("repair_state_acl succeeds");
+
+        assert!(!windows_acl_has_sid(&dir, "S-1-1-0"));
+        assert!(!windows_acl_has_sid(&state_path(&dir), "S-1-1-0"));
+        assert!(!windows_acl_has_sid(
+            &dir.join(runtime::HISTORY_FILE_NAME),
+            "S-1-1-0"
+        ));
+        ConfigRegistry::load(&dir).expect("strict load succeeds after repair");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

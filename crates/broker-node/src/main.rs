@@ -552,6 +552,16 @@ struct Args {
     /// success. Read `indra.toml`, `conf.d` and the `INDRA_` variables.
     #[arg(long)]
     check_config: bool,
+    #[command(subcommand)]
+    command: Option<CliCommand>,
+}
+#[derive(clap::Subcommand, Debug)]
+enum CliCommand {
+    /// Tighten permissions/ACLs on a dedicated broker state directory and its secret files.
+    RepairStateAcl {
+        #[arg(long)]
+        data_dir: std::path::PathBuf,
+    },
 }
 
 /// Default monitor sampling interval in seconds (F1-02, T-72). Ten seconds
@@ -11654,6 +11664,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--jwks-insecure-skip-verify is a test-only flag and requires INDRA_ALLOW_INSECURE_TEST_FLAGS=1"
                 .into(),
         );
+    }
+
+    if let Some(CliCommand::RepairStateAcl { data_dir }) = args.command {
+        broker_config::repair_state_acl(&data_dir)?;
+        eprintln!(
+            "WARNING: Permissions on {} have been tightened to prevent future unauthorized access, but this command cannot establish whether previously writable state files were already modified.",
+            data_dir.display()
+        );
+        return Ok(());
     }
 
     // Resolve the startup configuration from the layers: the defaults,
