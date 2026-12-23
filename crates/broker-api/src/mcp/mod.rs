@@ -951,7 +951,7 @@ async fn call_collect(
             None => broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
         },
     };
-    let handle = match state.collectors.register(filter.clone(), qos_raw, &tenant) {
+    let mut handle = match state.collectors.register(filter.clone(), qos_raw, &tenant) {
         Ok(handle) => handle,
         Err(collect::CollectError::Full) => {
             return (
@@ -973,6 +973,9 @@ async fn call_collect(
         broker_router::Subscription::new_in_tenant(handle.client_id.as_str(), 0, qos, &tenant),
     ) {
         state.collectors.unregister(handle.id);
+        while let Ok(msg) = handle.rx.try_recv() {
+            state.collectors.release_pending(msg.payload.len());
+        }
         return (
             503,
             serde_json::json!({"result": {
@@ -986,15 +989,16 @@ async fn call_collect(
         client_id,
         filter,
         tenant,
-        mut rx,
+        rx,
     } = handle;
-    let guard = collect::CollectGuard {
+    let mut guard = collect::CollectGuard {
         registry: state.collectors.clone(),
         router: state.router.clone(),
         id: collect_id,
         client_id,
         filter,
         tenant,
+        rx,
     };
     let mut messages = Vec::new();
     // Retained replay: a new subscription observes stored retained
@@ -1020,8 +1024,11 @@ async fn call_collect(
     let deadline = std::time::Duration::from_secs(timeout_secs);
     let _ = tokio::time::timeout(deadline, async {
         while messages.len() < max_messages {
-            match rx.recv().await {
-                Some(next) => messages.push(collect::render_collected(&next)),
+            match guard.rx.recv().await {
+                Some(next) => {
+                    guard.registry.release_pending(next.payload.len());
+                    messages.push(collect::render_collected(&next));
+                }
                 None => break,
             }
         }
@@ -2564,5 +2571,96 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(bad_ns["error"]["code"], serde_json::json!(-32602));
+    }
+
+    #[tokio::test]
+    async fn mcp_subscribe_collect_releases_pending_bytes_on_dequeue_and_drop() {
+        let (state, admin_secret) = keyed_state();
+        let server = McpServer::start(state.clone()).await;
+        let client = server.client;
+        let auth = format!("Bearer {admin_secret}");
+
+        let task = tokio::spawn(async move {
+            post_with_auth_header(
+                &client,
+                &auth,
+                &collect_call_payload(
+                    1,
+                    serde_json::json!({
+                        "topic_filter": "budget/live/#",
+                        "max_messages": 3,
+                        "timeout_seconds": 5,
+                        "qos": 0,
+                    }),
+                ),
+            )
+            .await
+        });
+
+        for _ in 0..100 {
+            if state.collectors.count() == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(state.collectors.count(), 1, "collect slot should register");
+
+        let topic = broker_protocol::Topic::new("budget/live/1").expect("valid topic");
+        let payload = Bytes::from(vec![b'P'; 1024]);
+        state.collectors.feed(
+            broker_session::tenant::DEFAULT_TENANT_ID,
+            &topic,
+            QoS::AtMostOnce,
+            false,
+            &payload,
+        );
+
+        // Wait until call_collect dequeues the first message while the guard is still alive.
+        for _ in 0..100 {
+            if state.collectors.pending_bytes() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            state.collectors.pending_bytes(),
+            0,
+            "call_collect must release pending_bytes immediately on dequeue"
+        );
+        assert_eq!(
+            state.collectors.count(),
+            1,
+            "collect guard must still be active before max_messages is reached"
+        );
+
+        // Feed 4 more messages: 2 are dequeued to reach max_messages=3, 2 remain in rx for drop().
+        for _ in 0..4 {
+            state.collectors.feed(
+                broker_session::tenant::DEFAULT_TENANT_ID,
+                &topic,
+                QoS::AtMostOnce,
+                false,
+                &payload,
+            );
+        }
+
+        let (status, body) = task.await.expect("collect task completes");
+        assert_eq!(status, StatusCode::OK);
+        let result: serde_json::Value = serde_json::from_str(
+            body["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text content"),
+        )
+        .expect("result JSON");
+        assert_eq!(
+            result["messages"].as_array().map(Vec::len),
+            Some(3),
+            "should return max_messages=3"
+        );
+        assert_eq!(
+            state.collectors.pending_bytes(),
+            0,
+            "CollectGuard::drop must drain remaining messages from rx"
+        );
     }
 }
