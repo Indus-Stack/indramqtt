@@ -3092,18 +3092,49 @@ pub(crate) fn refuse_reserved_tenant_bind(
 /// auth failure, writes `CONNACK 0x87` (MQTT 5) or `0x05` (3.1/3.1.1)
 /// and closes. The bind never reaches ban, auth, enhanced auth or
 /// quota checks, so no session and no quota slot is created.
-fn refuse_reserved_connect(shared: &Shared, sink: &NativeSink, level: u8, client_id: &str) {
+fn refuse_connect_with_reason(
+    shared: &Shared,
+    sink: &NativeSink,
+    level: u8,
+    client_id: &str,
+    reason_v5: u8,
+    message: &str,
+) {
     shared.metrics.inc_auth_failures();
-    warn!(
-        client_id = %client_id,
-        "CONNECT refused: reserved tenant namespace"
-    );
+    warn!(client_id = %client_id, "{message}");
     let mut out = sink.out.lock();
     if level == 5 {
-        wire::encode_connack_v5(false, 0x87, &ConnackProperties::default(), &mut out);
+        wire::encode_connack_v5(false, reason_v5, &ConnackProperties::default(), &mut out);
     } else {
-        wire::encode_connack(false, connack_return_code(0x87), level, &mut out);
+        wire::encode_connack(false, connack_return_code(reason_v5), level, &mut out);
     }
+}
+
+fn refuse_reserved_connect(shared: &Shared, sink: &NativeSink, level: u8, client_id: &str) {
+    refuse_connect_with_reason(
+        shared,
+        sink,
+        level,
+        client_id,
+        0x87,
+        "CONNECT refused: reserved tenant namespace",
+    );
+}
+
+fn refuse_invalid_username_prefix_connect(
+    shared: &Shared,
+    sink: &NativeSink,
+    level: u8,
+    client_id: &str,
+) {
+    refuse_connect_with_reason(
+        shared,
+        sink,
+        level,
+        client_id,
+        0x86,
+        "CONNECT refused: invalid credentials or tenant prefix",
+    );
 }
 
 /// Returns the assigned tenant identifier for one connect request.
@@ -3665,7 +3696,16 @@ async fn drain_inbound(
                 conn.client_id = request.client_id.clone();
                 let bind_tenant = match request_tenant(shared, &request) {
                     Ok(tenant) => tenant,
-                    Err(_) => {
+                    Err(broker_session::tenant::TenantAssignError::InvalidUsernamePrefix) => {
+                        refuse_invalid_username_prefix_connect(
+                            shared,
+                            sink,
+                            conn.level,
+                            &request.client_id,
+                        );
+                        return Ok(Some(Stop::Clean));
+                    }
+                    Err(broker_session::tenant::TenantAssignError::ReservedNamespace(_)) => {
                         refuse_reserved_connect(shared, sink, conn.level, &request.client_id);
                         return Ok(Some(Stop::Clean));
                     }
@@ -3689,7 +3729,20 @@ async fn drain_inbound(
                         request.username = username;
                         let verified_tenant = match request_tenant(shared, &request) {
                             Ok(tenant) => tenant,
-                            Err(_) => {
+                            Err(
+                                broker_session::tenant::TenantAssignError::InvalidUsernamePrefix,
+                            ) => {
+                                refuse_invalid_username_prefix_connect(
+                                    shared,
+                                    sink,
+                                    conn.level,
+                                    &request.client_id,
+                                );
+                                return Ok(Some(Stop::Clean));
+                            }
+                            Err(broker_session::tenant::TenantAssignError::ReservedNamespace(
+                                _,
+                            )) => {
                                 refuse_reserved_connect(
                                     shared,
                                     sink,

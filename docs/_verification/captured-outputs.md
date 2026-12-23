@@ -212,8 +212,8 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `reference/api/rule-engine.md` | 1793 | `OK` |
 | `reference/cli.md` | 2332 | `OK` |
 | `reference/cli.md` | 2348 | `OK` |
-| `reference/configuration.md` | 4172 | `OK` |
-| `reference/configuration.md` | 4188 | `OK` |
+| `reference/configuration.md` | 4198 | `OK` |
+| `reference/configuration.md` | 4214 | `OK` |
 | `reference/index.md` | 43 | `OK` |
 | `reference/metrics.md` | 128 | `OK` |
 | `reference/metrics.md` | 144 | `OK` |

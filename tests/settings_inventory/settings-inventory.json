@@ -1353,6 +1353,24 @@
       "credential": "n/a"
     },
     {
+      "field": "file.tenants.username_prefix",
+      "definition": "crates/broker-config/src/schema.rs:2475",
+      "type": "bool",
+      "store": "startup layers",
+      "reader": "broker-node/src/main.rs:5715 sets tenant_registry username_prefix; native.rs and tenant_bind.rs resolve <namespace>/<username> on CONNECT.",
+      "condition": "default and full builds",
+      "restart": "yes",
+      "expectation": "Enable <namespace>/<username> tenant assignment and per-tenant credential lookup on MQTT CONNECT.",
+      "current": "Startup config enables username-prefix parsing and per-tenant auth lookup while preserving default-tenant fallback when false.",
+      "evidence": "crates/broker-node/src/tests/tenant.rs::username_prefix_two_tenants_isolated_over_real_mqtt_sockets; crates/broker-node/src/tests/tenant.rs::username_prefix_rejects_all_invalid_and_cross_tenant_uniformly",
+      "risk": "security",
+      "proposal": "apply (keep runtime reader)",
+      "owner": "new: mqtt username-prefix tenant assignment",
+      "legacy": "Keep and apply a valid old value. Refuse new unsupported values before boot; preserve unsupported old state and report the fault.",
+      "status": "evidence pending",
+      "credential": "n/a"
+    },
+    {
       "field": "file.tenants.rules[].listener",
       "definition": "crates/broker-config/src/schema.rs:2084",
       "type": "String",

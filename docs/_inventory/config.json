@@ -506,6 +506,13 @@
     },
     {
       "default": "false",
+      "doc": "Whether MQTT CONNECT usernames use `<namespace>/<username>` for tenant assignment.",
+      "path": "tenants.username_prefix",
+      "range": "true | false",
+      "type": "bool"
+    },
+    {
+      "default": "false",
       "doc": "Refused clustering switch. The broker fails boot when true.",
       "path": "cluster.enabled",
       "range": "false only",

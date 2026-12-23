@@ -119,6 +119,8 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `auth.password_hash` | enum string | `"bcrypt"` | sha256 \| bcrypt | Password hashing algorithm for stored credentials. |  |
 | `auth.allow_anonymous` | bool | `false` | true \| false | Whether anonymous connections are accepted while no users are configured. |  |
 | `auth.superusers` | string list | `[]` | 0..=100 entries | Superuser usernames bypassing ACL rules. |  |
+| **tenants** | | | | | |
+| `tenants.username_prefix` | bool | `false` | true \| false | Whether MQTT CONNECT usernames use `<namespace>/<username>` for tenant assignment. |  |
 | **cluster** | | | | | |
 | `cluster.enabled` | bool | `false` | false only | Refused clustering switch. The broker fails boot when true. |  |
 | `cluster.bind` | socket address string | `"127.0.0.1:19883"` | valid host:port, port 1..=65535 | Cluster SWIM UDP bind address for peer discovery and membership. |  |
@@ -2378,6 +2380,30 @@ enabled = true
 password_hash = "bcrypt"
 allow_anonymous = false
 superusers = []
+
+```
+
+## `tenants`
+
+Settings of this group.
+
+### `tenants.username_prefix`
+
+Whether MQTT CONNECT usernames use `<namespace>/<username>` for tenant assignment.
+
+Type: `bool`. Default: `false`. Range: `true | false`. Restart: `not proven`.
+
+Notes:
+
+- A wrong type fails validation.
+- Related settings sit in the same group.
+
+Group file. The docs run boots this file.
+Boot fails on a bad value.
+
+```toml test
+[tenants]
+username_prefix = false
 
 ```
 

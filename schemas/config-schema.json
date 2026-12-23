@@ -574,6 +574,16 @@
         }
       }
     },
+    "tenants": {
+      "type": "object",
+      "properties": {
+        "username_prefix": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether MQTT CONNECT usernames use `<namespace>/<username>` for tenant assignment."
+        }
+      }
+    },
     "cluster": {
       "type": "object",
       "properties": {
