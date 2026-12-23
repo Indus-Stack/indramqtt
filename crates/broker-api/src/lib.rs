@@ -67,6 +67,7 @@ pub struct ApiState {
     pub conns: Arc<ConnTable>,
     pub admin_users: Arc<AdminUsers>,
     pub tokens: Arc<ApiTokens>,
+    pub login_admission: Arc<crate::admin_users::LoginAdmissionGate>,
     /// Kernel-owned configuration registry: lock-free snapshots of admin
     /// users, MQTT users/ACLs, rules and connectors.
     pub config: Arc<ConfigRegistry>,
@@ -659,6 +660,7 @@ impl ApiState {
             conns,
             admin_users: Arc::new(AdminUsers::from_registry(&config)),
             tokens: Arc::new(ApiTokens::new()),
+            login_admission: Arc::new(crate::admin_users::LoginAdmissionGate::new()),
             config: Arc::clone(&config),
             node_id,
             edge_tx,
@@ -781,6 +783,7 @@ impl ApiState {
             conns: Arc::new(ConnTable::default()),
             admin_users: Arc::new(AdminUsers::with_default_admin()),
             tokens: Arc::new(ApiTokens::new()),
+            login_admission: Arc::new(crate::admin_users::LoginAdmissionGate::new()),
             config: Arc::clone(&config),
             node_id: "indra-node-1".to_string(),
             edge_tx,
@@ -1035,7 +1038,11 @@ pub fn router(state: ApiState) -> Router {
 
 /// Serve the management API on an already-bound listener.
 pub async fn serve(listener: tokio::net::TcpListener, state: ApiState) -> std::io::Result<()> {
-    axum::serve(listener, router(state)).await
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
 }
 
 async fn get_swagger_ui() -> Response {
