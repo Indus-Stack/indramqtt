@@ -155,6 +155,21 @@ Dashboard login uses SCRAM challenge and verify. MQTT clients cannot use SCRAM. 
 - The broker holds at most 1024 management users. API key names hold 1 to 256 characters.
 - Minted secrets hold 43 characters from 32 random bytes. 32 random bytes give 256 bits of entropy. Operator keys in `INDRA_API_KEYS` need 16 characters or more. The broker shows a minted secret once, at mint time.
 - TOTP uses 6 digits and a 30 second step with one step of grace. Five bad codes lock verification for 60 seconds. Sixty seconds span two steps, so tried codes expire before the next attempt.
+- Management password login (`POST /api/v1/login`), SCRAM challenge/verify (`POST /api/v1/login/challenge`, `POST /api/v1/login/verify`), and self-service password changes (`old_pwd` checks) are rate-limited to `30` attempts per peer IP and `300` attempts globally per `60`-second window (up to `4096` tracked peer IPs, failing closed when full), with at most `8` concurrent KDF verifications. Excess attempts receive HTTP `429` (`{"code": "TOO_MANY_REQUESTS", "message": "too many login attempts"}`).
+- On Windows, the broker validates dedicated state directories and secret files fail-closed: symlinks, junctions, and reparse points are rejected, and owner and ACLs must restrict access to the current user or `SYSTEM` (`S-1-5-18`). If ACL validation fails or cannot run, startup fails closed. Operators can tighten permissions with [`indramqtt repair-state-acl --data-dir <dir>`](#indramqtt-repair-state-acl).
+
+## indramqtt repair-state-acl
+
+Tighten filesystem permissions and Windows ACLs on a dedicated broker state directory and its secret files:
+
+```sh no-test
+# Modifies filesystem permissions on a dedicated broker state directory. The docs test never mutates host state.
+indramqtt repair-state-acl --data-dir /var/lib/indramqtt
+```
+
+- `--data-dir <dir>`: Required path to the dedicated broker data and state directory. The command rejects symlinks, junctions, and reparse points.
+
+> **Warning:** Tightening permissions prevents future unauthorized access, but this command cannot establish whether previously writable state files were already modified.
 
 ## Next steps
 

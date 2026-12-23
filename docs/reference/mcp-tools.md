@@ -13459,8 +13459,11 @@ _No live example captured: this operation requires a path-segment value or a req
 ### `subscribe_collect`
 
 - Toolset: `publish`
-- Route: `POST /api/v1/publish`
+- Route: none (built-in messaging tool)
 - Description: Subscribe briefly and collect matching messages.
+- Tenant scoping: Uses the API key tenant identity (`default` for operator and global keys). Messages from other tenants are excluded.
+- Role requirement: Allowed for operator keys, `administrator` keys, and `viewer` keys with read/subscribe access (`/api/v1/subscriptions`). Denied for `publisher`-only keys and publish-only scopes.
+- Memory bounds: Payloads over `64 KiB` (`65536` bytes) are truncated by copying the first `64 KiB` into a new buffer with `"truncated": true` so the original allocation is not retained. Active collect queues share a `64 MiB` (`67108864` bytes) global pending byte budget (up to 8 concurrent collects, 128 queued messages each).
 
 **inputSchema**
 ```json

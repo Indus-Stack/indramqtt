@@ -165,6 +165,8 @@ proxy_address_allow = ["127.0.0.1/32", "10.0.0.0/8"]
 - After CONNECT succeeds, the buffer limit tracks `session.max_packet_size` up to the broker maximum of 268435460 bytes.
 - The server validates the HTTP Origin header before WebSocket upgrade on `/ws/mqtt`. When present, the Origin host and port must match the Host header. Mismatched requests receive HTTP 403 Forbidden. The bridge permits absent Origin headers.
 - The `/ws/mqtt` bridge supports MQTT 3.1.1 only. Rejected CONNECT packets return CONNACK code 0x04 for bad credentials and 0x05 for unauthorized clients. Subscriptions that exceed quota return SUBACK code 0x80.
+- `/ws/mqtt` tracks connection takeover ownership by `conn_id`. When a new socket takes over an existing `clientid`, closing the superseded socket checks `conn_id` ownership and does not delete the replacement connection's routes or session binding.
+- `/ws/mqtt` enforces `clientid`, `username`, and `peerhost` bans both at `CONNECT` (returning `CONNACK` `0x05` and activating the `banned_connect_rejected` alarm) and mid-session on `PUBLISH` and `SUBSCRIBE` packets.
 
 ## Next steps
 

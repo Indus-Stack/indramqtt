@@ -238,6 +238,18 @@ disk_log
 - The connector runs behind the rule engine bounded queue. A slow disk never stalls publishers.
 - The tier is community. The kind ships in the default build.
 
+## Storage layout and upgrade migration
+
+All managed `disk_log` connectors—including connectors created by global administrators—store files under a uniform tenant-isolated directory:
+
+```text
+<data_dir>/connectors/<encoded-tenant>/<encoded-connector-id>/
+```
+
+- Every byte outside `[a-z0-9_-]` (including uppercase ASCII letters) is percent-encoded as lowercase `%xx` so case-insensitive filesystems cannot collide on distinct `(tenant, connector_id)` pairs.
+- Relative `directory`, `dir`, `path`, `filepath`, and `file` settings resolve inside that managed connector root. Absolute paths, `..` traversal components, symlinks, and Windows reparse points are refused.
+- On startup, legacy `disk_log` connectors from older releases are migrated into `<data_dir>/connectors/<encoded-tenant>/<encoded-connector-id>/` so upgrades do not lose existing log files. Legacy connectors configured with unsafe paths (such as absolute paths, `..` segments, or symlinks) are quarantined and disabled rather than silently writing to unsafe locations.
+
 ## Other names
 
 This connector is also known as `disk-log`, `disk`, and `disklog`. The alias `disk-log` redirects to this page.

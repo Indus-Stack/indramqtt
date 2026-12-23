@@ -37,10 +37,15 @@ The internal `"default"` tenant represents global resources. In `/api/v1` JSON r
 - A global rule (`namespace: null`) evaluates messages published across all tenants.
 - When `limit_selects_in_namespace` is `true`, a tenant rule selecting another tenant topic does not match other tenant traffic.
 - A `republish` action in a tenant rule publishes only inside that tenant namespace.
-- `kv_store_put`, `kv_store_get`, and `kv_store_del` isolate keys per tenant, with a bound of `10 000` entries per tenant map.
+- `kv_store_put`, `kv_store_get`, and `kv_store_del` isolate keys per tenant, with bounds of `10 000` entries per tenant map, `64 KiB` per value, `16 MiB` per tenant, and `128 MiB` globally across all tenants (see [Rule state functions](../rules/functions-state.md#kv_store_put)).
 
 > [!NOTE]
-> When a tenant `kv_store` map reaches `10 000` entries, new key inserts return `null`, increment the overflow counter, and write a warning log.
+> When a tenant `kv_store` map reaches its entry or byte budget (`10 000` entries, `64 KiB` per value, `16 MiB` per tenant, or `128 MiB` global), new writes fail closed, return `null`, increment the overflow counter, and write a warning log.
+
+## Storage and MCP isolation
+
+- **Disk log connectors**: All managed `disk_log` connectors (including global administrator connectors) store files under `<data_dir>/connectors/<encoded-tenant>/<encoded-connector-id>/`. See [Disk log connector](../connectors/disk_log.md#storage-layout-and-upgrade-migration).
+- **MCP `subscribe_collect`**: Temporary MCP message collection isolates traffic by the API key tenant identity (`default` for operator and global keys) and denies `publisher`-only keys. See [MCP tenant scoping](../mcp.md#tenants).
 
 ## Lifecycle and persistence
 

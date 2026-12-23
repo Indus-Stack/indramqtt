@@ -1196,6 +1196,9 @@ _No live example captured: this operation requires a path-segment value or a req
 - Toolset: `publish`
 - Route: none (built-in messaging tool)
 - Description: Subscribe briefly and collect matching messages.
+- Access: Allowed for operator keys, `administrator` keys, and `viewer` keys with read/subscribe scope (`/api/v1/subscriptions`). Denied for `publisher`-only keys and publish-only scopes.
+- Tenant isolation: Enforces tenant scoping from the API key tenant identity (`default` for operator and global keys).
+- Memory bounds: Payloads over `64 KiB` (`65536` bytes) are copied up to `64 KiB` with `"truncated": true` so the original buffer is not retained. Active collect queues share a `64 MiB` (`67108864` bytes) global pending byte budget.
 
 **inputSchema**
 ```json
@@ -3309,7 +3312,10 @@ The code holds one exclusion table with a reason for each entry:
 - An envelope above 8 MiB gets HTTP 413.
 - A `body_base64` value that is not base64 gives a tool error.
 - At most 8 collects run at once. The ninth fails closed. Each
-  collect holds at most 128 queued messages of at most 64 KiB each.
+  collect holds at most 128 queued messages. Payloads larger than
+  `64 KiB` (`65536` bytes) are copied up to `64 KiB` with
+  `"truncated": true`, and all active collect queues share a `64 MiB`
+  (`67108864` bytes) global pending byte budget.
 - No multipart operation exists in the router. File uploads take JSON
   or raw bytes through `body` or `body_base64`; file downloads return
   through the base64 envelope.
@@ -3323,9 +3329,10 @@ The code holds one exclusion table with a reason for each entry:
 - A tool call adds no tenant logic. It forwards the same HTTP request
   an operator would send, so tenant scoping stays exactly as over
   HTTP. No new message path exists, so no new tenant test is needed.
-- `subscribe_collect` observes the default tenant only. Keys carry no
-  tenant, so the collect cannot name one. Publishes of other tenants
-  never reach it.
+- `subscribe_collect` enforces tenant isolation using the API key
+  tenant identity (`default` for operator and global keys). Publishes
+  from other tenants never reach it, and `publisher`-only keys are
+  denied from listing or calling `subscribe_collect`.
 
 ## Open work
 
