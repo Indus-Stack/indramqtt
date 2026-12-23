@@ -101,7 +101,12 @@ impl TestServer {
             .expect("bind test server");
         let port = listener.local_addr().expect("local addr").port();
         let task = tokio::spawn(async move {
-            axum::serve(listener, app).await.expect("serve test app");
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .expect("serve test app");
         });
         let (mqtt_port, mqtt_task) = mv03c_start_mqtt_ingress(engine.clone()).await;
         (
