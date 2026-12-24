@@ -21,6 +21,85 @@ use crate::config_runtime::{
 };
 use crate::ApiState;
 
+/// Error returned by [`commit_namespaces_and_quotas_locked`].
+pub(crate) enum CommitWithQuotasError<E> {
+    Quota(crate::v5::tenants::SnapshotQuotaError),
+    Commit(E),
+}
+
+/// Validate candidate quotas against live state, commit via `commit_fn`,
+/// re-seed `state.namespaces`, and apply the planned quota changes under a
+/// single `state.quota_tx_lock` acquisition (zero `.await` points held).
+///
+/// Lock order: `action_sink_lock` (async) -> `quota_tx_lock` (sync) ->
+/// `NamespaceStore::save_lock` (sync) -> `TenantQuotaStore::entries` /
+/// `NamespaceStore::inner` / `NamespaceStore::default_quota`.
+pub(crate) fn commit_namespaces_and_quotas_locked<T, E>(
+    state: &ApiState,
+    candidate_namespaces: &mut broker_config::NamespacesConf,
+    commit_fn: impl FnOnce(&broker_config::NamespacesConf) -> Result<T, E>,
+) -> Result<T, CommitWithQuotasError<E>> {
+    let _quota_tx = state
+        .quota_tx_lock
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let plan =
+        crate::v5::tenants::prepare_snapshot_quotas(candidate_namespaces, &state.tenant_quotas)
+            .map_err(CommitWithQuotasError::Quota)?;
+    let out = commit_fn(candidate_namespaces).map_err(CommitWithQuotasError::Commit)?;
+    state.namespaces.seed_from_registry(&state.config);
+    crate::v5::tenants::apply_snapshot_quota_plan_locked(plan, &state.tenant_quotas);
+    Ok(out)
+}
+
+/// Unconditionally re-seed `state.namespaces`, apply stored retained caps,
+/// and restore persisted quotas from `state.config` without rejecting older
+/// policy versions. Used when rolling back a failed backup import.
+pub(crate) fn restore_namespaces_and_quotas_unconditional(state: &ApiState) {
+    let _quota_tx = state
+        .quota_tx_lock
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    state.namespaces.seed_from_registry(&state.config);
+    crate::v5::mt::apply_stored_retained_caps(&state.namespaces, &*state.retained);
+    let mut restored = std::collections::BTreeMap::new();
+    if let Some(qmap) = state
+        .namespaces
+        .get_default_quota()
+        .as_ref()
+        .and_then(|v| v.as_object())
+    {
+        if let Ok((quota, version)) = crate::v5::mt::parse_quota_object(qmap) {
+            restored.insert(
+                broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+                (quota, version),
+            );
+        }
+    }
+    for ns_name in state.namespaces.managed_sorted() {
+        let Some(ns) = state.namespaces.get(&ns_name) else {
+            continue;
+        };
+        let Some(quota_val) = ns.config.get("quota").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        if let Ok((quota, version)) = crate::v5::mt::parse_quota_object(quota_val) {
+            restored.insert(ns_name, (quota, version));
+        }
+    }
+    let current = state.tenant_quotas.snapshot();
+    for tenant in current.into_keys() {
+        if !restored.contains_key(&tenant) {
+            state.tenant_quotas.remove(&tenant);
+        }
+    }
+    for (tenant, (quota, version)) in restored {
+        state
+            .tenant_quotas
+            .restore_entry(&tenant, Some((quota, version)));
+    }
+}
+
 /// Undo state held between [`stage_pre_commit`] and [`finish_post_commit`] (or
 /// [`rollback_pre_commit`]).
 pub(crate) struct ReconcileGuard<'a> {
@@ -32,9 +111,16 @@ pub(crate) struct ReconcileGuard<'a> {
     engine_config_applied: bool,
     pending_live: Vec<String>,
     zone_applied: bool,
+    namespaces_reconciled: bool,
 }
 
 impl<'a> ReconcileGuard<'a> {
+    /// Mark that `state.namespaces` and `state.tenant_quotas` were already
+    /// reconciled under `state.quota_tx_lock` via
+    /// [`commit_namespaces_and_quotas_locked`].
+    pub(crate) fn mark_namespaces_reconciled(&mut self) {
+        self.namespaces_reconciled = true;
+    }
     /// Roll back every pre-commit store already updated in this call to
     /// `previous`, and re-evaluate stored-kind alarms.
     pub(crate) fn rollback_pre_commit(self, state: &ApiState) {
@@ -189,16 +275,20 @@ impl<'a> ReconcileGuard<'a> {
 
         // 20. Managed tenant namespaces, retained caps, and tenant quotas.
         if candidate.namespaces != previous.namespaces {
-            let _quota_tx = state
-                .quota_tx_lock
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            state.namespaces.seed_from_registry(&state.config);
-            crate::v5::mt::apply_stored_retained_caps(&state.namespaces, &*state.retained);
-            crate::v5::tenants::reconcile_tenant_quotas_from_namespaces_locked(
-                &state.namespaces,
-                &state.tenant_quotas,
-            );
+            if self.namespaces_reconciled {
+                crate::v5::mt::apply_stored_retained_caps(&state.namespaces, &*state.retained);
+            } else {
+                let _quota_tx = state
+                    .quota_tx_lock
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                state.namespaces.seed_from_registry(&state.config);
+                crate::v5::mt::apply_stored_retained_caps(&state.namespaces, &*state.retained);
+                crate::v5::tenants::reconcile_tenant_quotas_from_namespaces_locked(
+                    &state.namespaces,
+                    &state.tenant_quotas,
+                );
+            }
         }
 
         // 21. Retainer settings.
@@ -248,6 +338,7 @@ pub(crate) async fn stage_pre_commit<'a>(
         engine_config_applied: false,
         pending_live: Vec::new(),
         zone_applied: false,
+        namespaces_reconciled: false,
     };
 
     if let Err(err) = state.auth.apply_snapshot_conf(&candidate.mqtt_users) {

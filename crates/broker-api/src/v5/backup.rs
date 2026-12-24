@@ -1399,6 +1399,7 @@ async fn rollback(
     {
         let _ = guard.finish_post_commit(state, previous).await;
     }
+    crate::snapshot_reconcile::restore_namespaces_and_quotas_unconditional(state);
     // Restore retained rows. Best effort; errors stay swallowed.
     // The filter matches all topics, so the clear removes current rows.
     if let Ok(filter) = TopicFilter::new("#") {
@@ -1430,6 +1431,14 @@ async fn apply_materialized(
     pending: &Materialized,
     authorized_admin_users: Option<&AdminUsersConf>,
 ) -> Result<(), ApiError> {
+    if let Some(conf) = &pending.namespaces {
+        let mut quota_check = conf.clone();
+        if let Err(err) =
+            crate::v5::tenants::prepare_snapshot_quotas(&mut quota_check, &state.tenant_quotas)
+        {
+            return Err(crate::v5::tenants::snapshot_quota_error_to_api_error(err));
+        }
+    }
     let previous_bans = state.bans.list_live();
     let previous_retained = match TopicFilter::new("#") {
         Ok(filter) => match state.retained.find_matching(&filter).await {
@@ -1540,7 +1549,7 @@ async fn apply_materialized(
         commits.push(ConfigRoot::Namespaces(conf.clone()));
     }
 
-    let guard =
+    let mut guard =
         match crate::snapshot_reconcile::stage_pre_commit(state, &previous, &candidate).await {
             Ok(guard) => guard,
             Err(error) => {
@@ -1552,21 +1561,62 @@ async fn apply_materialized(
             }
         };
 
-    for root in &commits {
-        if let Err(error) = state.config.commit(root.clone()) {
+    if pending.namespaces.is_some() {
+        let mut prepared_namespaces = candidate.namespaces.clone();
+        match crate::snapshot_reconcile::commit_namespaces_and_quotas_locked(
+            state,
+            &mut prepared_namespaces,
+            |namespaces| {
+                for root in &commits {
+                    let to_commit = match root {
+                        ConfigRoot::Namespaces(_) => ConfigRoot::Namespaces(namespaces.clone()),
+                        other => other.clone(),
+                    };
+                    if let Err(error) = state.config.commit(to_commit) {
+                        return Err(format!("config commit failed: {error}"));
+                    }
+                }
+                if let Err(error) = state.config.save() {
+                    return Err(format!("config persist failed: {error}"));
+                }
+                Ok(())
+            },
+        ) {
+            Ok(()) => {
+                guard.mark_namespaces_reconciled();
+                candidate.namespaces = prepared_namespaces;
+            }
+            Err(crate::snapshot_reconcile::CommitWithQuotasError::Quota(err)) => {
+                guard.rollback_pre_commit(state);
+                state.bans.clear();
+                for old in &previous_bans {
+                    let _ = state.bans.insert(old.clone());
+                }
+                return Err(crate::v5::tenants::snapshot_quota_error_to_api_error(err));
+            }
+            Err(crate::snapshot_reconcile::CommitWithQuotasError::Commit(error)) => {
+                guard.rollback_pre_commit(state);
+                rollback_registry(state, &previous, &previous_bans, &commits, committed_admin);
+                return Err(ApiError::InternalError(error));
+            }
+        }
+    } else {
+        for root in &commits {
+            if let Err(error) = state.config.commit(root.clone()) {
+                guard.rollback_pre_commit(state);
+                rollback_registry(state, &previous, &previous_bans, &commits, committed_admin);
+                return Err(ApiError::InternalError(format!(
+                    "config commit failed: {error}"
+                )));
+            }
+        }
+        if let Err(error) = state.config.save() {
             guard.rollback_pre_commit(state);
             rollback_registry(state, &previous, &previous_bans, &commits, committed_admin);
             return Err(ApiError::InternalError(format!(
-                "config commit failed: {error}"
+                "config persist failed: {error}"
             )));
         }
-    }
-    if let Err(error) = state.config.save() {
-        guard.rollback_pre_commit(state);
-        rollback_registry(state, &previous, &previous_bans, &commits, committed_admin);
-        return Err(ApiError::InternalError(format!(
-            "config persist failed: {error}"
-        )));
     }
 
     let _pending_live = guard.finish_post_commit(state, &candidate).await;
@@ -1914,5 +1964,136 @@ mod tests {
             "concurrent admin update must survive rejected import"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn import_validates_fences_quotas_before_bans_and_rollback_restores_older_version() {
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("indra-backup-quota-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let registry = Arc::new(broker_config::ConfigRegistry::load_for_boot(&dir).unwrap());
+        let (edge_tx, _edge_rx) = tokio::sync::mpsc::unbounded_channel();
+        let state = ApiState::new(
+            Arc::new(broker_rules::RuleEngine::new(
+                16,
+                broker_rules::BackpressurePolicy::DropOldest,
+            )),
+            Arc::new(broker_session::SessionManager::new()),
+            Arc::new(broker_router::Router::new()),
+            Arc::new(broker_observability::Metrics::new()),
+            Arc::new(broker_auth::MemoryAuth::new()),
+            Arc::new(crate::ConnTable::default()),
+            Arc::clone(&registry),
+            "node-1".to_string(),
+            edge_tx,
+        );
+        let initial_ban = parse_bans(&json!([{"who": "keep-me", "as": "clientid", "reason": "r"}]))
+            .expect("valid ban")
+            .into_iter()
+            .next()
+            .expect("one ban");
+        state.bans.insert(initial_ban.clone()).expect("insert ban");
+
+        state.namespaces.create("acme").expect("create acme");
+        state
+            .tenant_quotas
+            .set_quota_versioned(
+                "acme",
+                broker_session::tenant_limits::TenantQuota {
+                    max_connections: Some(0),
+                    max_msg_rate: None,
+                },
+                Some(10),
+            )
+            .expect("seed quota");
+        crate::v5::tenants::persist_tenant_quota(
+            &state,
+            "acme",
+            broker_session::tenant_limits::TenantQuota {
+                max_connections: Some(0),
+                max_msg_rate: None,
+            },
+            Some(10),
+        )
+        .expect("persist quota");
+
+        let replacement_bans =
+            parse_bans(&json!([{"who": "new-ban", "as": "clientid", "reason": "r"}]))
+                .expect("valid replacement ban");
+
+        // Malformed quota returns BadRequest before touching bans.
+        let malformed = Materialized {
+            bans: Some(replacement_bans.clone()),
+            namespaces: Some(broker_config::NamespacesConf {
+                default_quota: None,
+                namespaces: vec![broker_config::NamespaceEntry {
+                    name: "acme".to_string(),
+                    created_at: 1,
+                    config_json: r#"{"quota":{"max_connections":"bad","version":11}}"#.to_string(),
+                }],
+            }),
+            ..Materialized::default()
+        };
+        let err = apply_materialized(&state, &malformed, None)
+            .await
+            .expect_err("malformed import must fail");
+        assert!(matches!(err, ApiError::BadRequest(_)), "got {err:?}");
+        assert_eq!(state.bans.list_live().len(), 1);
+        assert_eq!(state.bans.list_live()[0].who, "keep-me");
+
+        // Stale quota version returns Conflict before touching bans.
+        let stale = Materialized {
+            bans: Some(replacement_bans),
+            namespaces: Some(broker_config::NamespacesConf {
+                default_quota: None,
+                namespaces: vec![broker_config::NamespaceEntry {
+                    name: "acme".to_string(),
+                    created_at: 1,
+                    config_json: r#"{"quota":{"max_connections":5,"version":1}}"#.to_string(),
+                }],
+            }),
+            ..Materialized::default()
+        };
+        let err = apply_materialized(&state, &stale, None)
+            .await
+            .expect_err("stale import must fail");
+        assert!(matches!(err, ApiError::Conflict(_)), "got {err:?}");
+        assert_eq!(state.bans.list_live().len(), 1);
+        assert_eq!(state.bans.list_live()[0].who, "keep-me");
+
+        // Rollback restores an older persisted quota version unconditionally.
+        let mut older = (*state.config.snapshot()).clone();
+        older.namespaces = broker_config::NamespacesConf {
+            default_quota: None,
+            namespaces: vec![broker_config::NamespaceEntry {
+                name: "acme".to_string(),
+                created_at: 1,
+                config_json: r#"{"quota":{"max_connections":4,"version":1}}"#.to_string(),
+            }],
+        };
+        let previous = Arc::new(older);
+        let candidate = (*state.config.snapshot()).clone();
+        rollback(
+            &state,
+            &previous,
+            &candidate,
+            &[initial_ban],
+            &[],
+            &[ConfigRoot::Namespaces(candidate.namespaces.clone())],
+            None,
+        )
+        .await;
+        assert_eq!(
+            state.tenant_quotas.get_entry_snapshot("acme"),
+            Some((
+                broker_session::tenant_limits::TenantQuota {
+                    max_connections: Some(4),
+                    max_msg_rate: None,
+                },
+                Some(1),
+            ))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -80,6 +80,187 @@ pub fn persist_tenant_quota(
     state.namespaces.put_config(namespace, cfg)
 }
 
+/// Pre-validated tenant quota plan produced before a full-snapshot commit.
+#[derive(Debug, Default)]
+pub(crate) struct SnapshotQuotaPlan {
+    pub(crate) entries: std::collections::BTreeMap<String, (TenantQuota, Option<u64>)>,
+}
+
+/// Error returned when a candidate snapshot's quota blocks fail validation or
+/// monotonic policy-version fencing.
+#[derive(Debug)]
+pub(crate) enum SnapshotQuotaError {
+    BadRequest(String),
+    Conflict(TenantQuotaError),
+}
+
+fn plan_single_quota(
+    tenant: &str,
+    qmap: &mut serde_json::Map<String, serde_json::Value>,
+    tenant_quotas: &broker_session::tenant_limits::TenantQuotaStore,
+) -> Result<(TenantQuota, Option<u64>, bool), SnapshotQuotaError> {
+    let (quota, provided_version) = crate::v5::mt::parse_quota_object(qmap)
+        .map_err(|msg| SnapshotQuotaError::BadRequest(format!("tenant '{tenant}': {msg}")))?;
+    let live_version = tenant_quotas
+        .get_entry_snapshot(tenant)
+        .and_then(|(_, v)| v);
+    if let (Some(current), Some(provided)) = (live_version, provided_version) {
+        if provided < current {
+            return Err(SnapshotQuotaError::Conflict(
+                TenantQuotaError::StaleVersion { current, provided },
+            ));
+        }
+    }
+    let effective_version = provided_version.or(live_version);
+    let mut mutated = false;
+    if provided_version.is_none() {
+        if let Some(v) = effective_version {
+            qmap.insert("version".to_string(), serde_json::json!(v));
+            mutated = true;
+        }
+    }
+    Ok((quota, effective_version, mutated))
+}
+
+/// Validate `candidate.default_quota` and every managed namespace `"quota"`
+/// block, enforce monotonic policy-version admission against `tenant_quotas`,
+/// preserve existing live policy versions when omitted in `candidate`, and
+/// verify bounded [`MAX_TENANT_QUOTA_ENTRIES`] capacity.
+pub(crate) fn prepare_snapshot_quotas(
+    candidate: &mut broker_config::NamespacesConf,
+    tenant_quotas: &broker_session::tenant_limits::TenantQuotaStore,
+) -> Result<SnapshotQuotaPlan, SnapshotQuotaError> {
+    let mut plan = SnapshotQuotaPlan::default();
+
+    if let Some(raw_default) = candidate.default_quota.as_deref() {
+        let mut val: serde_json::Value = serde_json::from_str(raw_default).map_err(|err| {
+            SnapshotQuotaError::BadRequest(format!("invalid namespaces.default_quota JSON: {err}"))
+        })?;
+        let Some(qmap) = val.as_object_mut() else {
+            return Err(SnapshotQuotaError::BadRequest(
+                "namespaces.default_quota must be a JSON object".to_string(),
+            ));
+        };
+        let (quota, effective_version, mutated) = plan_single_quota(
+            broker_session::tenant::DEFAULT_TENANT_ID,
+            qmap,
+            tenant_quotas,
+        )?;
+        if mutated {
+            let encoded = serde_json::to_string(&val).map_err(|err| {
+                SnapshotQuotaError::BadRequest(format!(
+                    "failed to encode namespaces.default_quota: {err}"
+                ))
+            })?;
+            candidate.default_quota = Some(encoded);
+        }
+        plan.entries.insert(
+            broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+            (quota, effective_version),
+        );
+    }
+
+    for entry in &mut candidate.namespaces {
+        if entry.config_json.trim().is_empty() {
+            continue;
+        }
+        let mut cfg: serde_json::Value =
+            serde_json::from_str(&entry.config_json).map_err(|err| {
+                SnapshotQuotaError::BadRequest(format!(
+                    "namespace '{}': invalid config_json: {err}",
+                    entry.name
+                ))
+            })?;
+        let Some(cfg_map) = cfg.as_object_mut() else {
+            return Err(SnapshotQuotaError::BadRequest(format!(
+                "namespace '{}': config_json must be a JSON object",
+                entry.name
+            )));
+        };
+        if let Some(quota_val) = cfg_map.get_mut("quota") {
+            let Some(qmap) = quota_val.as_object_mut() else {
+                return Err(SnapshotQuotaError::BadRequest(format!(
+                    "namespace '{}': field `quota` must be a JSON object",
+                    entry.name
+                )));
+            };
+            let (quota, effective_version, mutated) =
+                plan_single_quota(&entry.name, qmap, tenant_quotas)?;
+            if mutated {
+                entry.config_json = serde_json::to_string(&cfg).map_err(|err| {
+                    SnapshotQuotaError::BadRequest(format!(
+                        "namespace '{}': failed to encode config_json: {err}",
+                        entry.name
+                    ))
+                })?;
+            }
+            plan.entries
+                .insert(entry.name.clone(), (quota, effective_version));
+        }
+    }
+
+    if plan.entries.len() > MAX_TENANT_QUOTA_ENTRIES {
+        return Err(SnapshotQuotaError::BadRequest(format!(
+            "tenant quota table would exceed {MAX_TENANT_QUOTA_ENTRIES} entries (got {})",
+            plan.entries.len()
+        )));
+    }
+
+    Ok(plan)
+}
+
+/// Apply a pre-validated [`SnapshotQuotaPlan`] to `tenant_quotas`.
+///
+/// Caller must hold `state.quota_tx_lock`. Removes entries absent from `plan`
+/// first so replacements at [`MAX_TENANT_QUOTA_ENTRIES`] succeed, then applies
+/// each planned quota and effective policy version.
+pub(crate) fn apply_snapshot_quota_plan_locked(
+    plan: SnapshotQuotaPlan,
+    tenant_quotas: &broker_session::tenant_limits::TenantQuotaStore,
+) {
+    let current = tenant_quotas.snapshot();
+    for tenant in current.into_keys() {
+        if !plan.entries.contains_key(&tenant) {
+            tenant_quotas.remove(&tenant);
+        }
+    }
+    for (tenant, (quota, effective_version)) in plan.entries {
+        if let Err(err) = tenant_quotas.set_quota_versioned(&tenant, quota, effective_version) {
+            tracing::error!(
+                tenant = %tenant,
+                error = ?err,
+                "failed to apply pre-validated snapshot quota plan entry"
+            );
+        }
+    }
+}
+
+/// Convert a [`SnapshotQuotaError`] into the standard HTTP response.
+pub(crate) fn snapshot_quota_error_response(err: SnapshotQuotaError) -> Response {
+    match err {
+        SnapshotQuotaError::BadRequest(msg) => ApiError::BadRequest(msg).into_response(),
+        SnapshotQuotaError::Conflict(qerr) => quota_error_response(qerr),
+    }
+}
+
+/// Convert a [`SnapshotQuotaError`] into an [`ApiError`].
+pub(crate) fn snapshot_quota_error_to_api_error(err: SnapshotQuotaError) -> ApiError {
+    match err {
+        SnapshotQuotaError::BadRequest(msg) => ApiError::BadRequest(msg),
+        SnapshotQuotaError::Conflict(TenantQuotaError::StaleVersion { current, provided }) => {
+            ApiError::Conflict(format!(
+                "stale quota version {provided}; current version is {current} (current_version={current}, provided_version={provided})"
+            ))
+        }
+        SnapshotQuotaError::Conflict(TenantQuotaError::InvalidBounds(msg)) => {
+            ApiError::BadRequest(msg)
+        }
+        SnapshotQuotaError::Conflict(TenantQuotaError::TableFull) => ApiError::BadRequest(format!(
+            "tenant quota table reached {MAX_TENANT_QUOTA_ENTRIES} entries"
+        )),
+    }
+}
+
 /// Convert a [`TenantQuotaError`] into the standard HTTP response.
 pub(crate) fn quota_error_response(err: TenantQuotaError) -> Response {
     match err {
@@ -237,12 +418,6 @@ pub fn restore_tenant_quotas_from_namespaces(
     }
 }
 
-fn namespace_exists(state: &ApiState, namespace: &str) -> bool {
-    state.namespaces.contains(namespace)
-        || state.auth.user_count_in_tenant(namespace) > 0
-        || state.auth.rule_count_in_tenant(namespace) > 0
-}
-
 /// `PUT /api/v1/tenants/:namespace/limits`: set per-tenant connection and publish quotas.
 ///
 /// Requires full global administrator credentials; returns `403` for non-admin
@@ -274,9 +449,11 @@ pub async fn put_tenant_limits(
         .quota_tx_lock
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    if !namespace_exists(&state, &namespace) {
-        return ApiError::NotFound(format!("tenant namespace '{namespace}' not found"))
-            .into_response();
+    if !state.namespaces.contains(&namespace) {
+        return ApiError::NotFound(format!(
+            "tenant namespace '{namespace}' not found; create a managed namespace before setting limits"
+        ))
+        .into_response();
     }
     let prior = state.tenant_quotas.get_entry_snapshot(&namespace);
     let effective_version = req.version.or_else(|| prior.and_then(|(_, v)| v));
@@ -285,17 +462,14 @@ pub async fn put_tenant_limits(
         .set_quota_versioned(&namespace, quota, req.version)
     {
         Ok(()) => {
-            if state.namespaces.contains(&namespace) {
-                if let Err(err) = persist_tenant_quota(&state, &namespace, quota, effective_version)
-                {
-                    state.tenant_quotas.restore_entry(&namespace, prior);
-                    tracing::error!(tenant = %namespace, error = %err, "failed to persist tenant quota");
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({ "error": format!("failed to persist tenant quota: {err}") })),
-                    )
-                        .into_response();
-                }
+            if let Err(err) = persist_tenant_quota(&state, &namespace, quota, effective_version) {
+                state.tenant_quotas.restore_entry(&namespace, prior);
+                tracing::error!(tenant = %namespace, error = %err, "failed to persist tenant quota");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": format!("failed to persist tenant quota: {err}") })),
+                )
+                    .into_response();
             }
             (
                 StatusCode::OK,
@@ -570,5 +744,196 @@ mod tests {
         )
         .is_err());
         assert!(!state.namespaces.contains("acme"));
+    }
+
+    #[tokio::test]
+    async fn put_tenant_limits_rejects_implicit_auth_and_acl_only_tenants() {
+        let state = standalone_state();
+        let admin_tok = state.tokens.issue("op-admin", AdminRole::Administrator);
+
+        state
+            .auth
+            .add_user_in_tenant("auth-only", "sensor-1", b"secret-pass")
+            .expect("auth-only user creates");
+        state
+            .auth
+            .add_rule_in_tenant(
+                "acl-only",
+                broker_auth::AclRule::new("client-1", broker_auth::AclAction::Publish, "t/#", true),
+            )
+            .expect("acl-only rule creates");
+
+        for tenant in ["auth-only", "acl-only"] {
+            let (status, body) = send_put(
+                state.clone(),
+                &format!("/api/v1/tenants/{tenant}/limits"),
+                &admin_tok,
+                r#"{"max_connections": 5, "version": 1}"#,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "tenant {tenant}: {body}");
+            let message = body["message"].as_str().unwrap_or("");
+            assert!(
+                message.contains("managed namespace"),
+                "expected managed namespace guidance for {tenant}, got: {body}"
+            );
+            assert!(
+                state.tenant_quotas.get_entry_snapshot(tenant).is_none(),
+                "must not allocate runtime-only quota for {tenant}"
+            );
+        }
+    }
+
+    #[test]
+    fn prepare_snapshot_quotas_validates_fences_preserves_and_checks_capacity() {
+        let store = broker_session::tenant_limits::TenantQuotaStore::default();
+        store
+            .set_quota_versioned(
+                "acme",
+                TenantQuota {
+                    max_connections: Some(0),
+                    max_msg_rate: Some(10),
+                },
+                Some(10),
+            )
+            .expect("seed acme");
+        store
+            .set_quota_versioned(
+                broker_session::tenant::DEFAULT_TENANT_ID,
+                TenantQuota {
+                    max_connections: Some(50),
+                    max_msg_rate: None,
+                },
+                Some(5),
+            )
+            .expect("seed default");
+
+        // Malformed quota value -> BadRequest.
+        let mut malformed = broker_config::NamespacesConf {
+            default_quota: None,
+            namespaces: vec![broker_config::NamespaceEntry {
+                name: "acme".to_string(),
+                created_at: 1,
+                config_json: r#"{"quota":{"max_connections":"not-a-limit","version":11}}"#
+                    .to_string(),
+            }],
+        };
+        assert!(matches!(
+            prepare_snapshot_quotas(&mut malformed, &store),
+            Err(SnapshotQuotaError::BadRequest(_))
+        ));
+
+        // Unknown quota key -> BadRequest.
+        let mut unknown_key = broker_config::NamespacesConf {
+            default_quota: None,
+            namespaces: vec![broker_config::NamespaceEntry {
+                name: "acme".to_string(),
+                created_at: 1,
+                config_json: r#"{"quota":{"max_connections":5,"extra":1}}"#.to_string(),
+            }],
+        };
+        assert!(matches!(
+            prepare_snapshot_quotas(&mut unknown_key, &store),
+            Err(SnapshotQuotaError::BadRequest(_))
+        ));
+
+        // Malformed default_quota JSON -> BadRequest.
+        let mut bad_default = broker_config::NamespacesConf {
+            default_quota: Some("{not-json".to_string()),
+            namespaces: vec![],
+        };
+        assert!(matches!(
+            prepare_snapshot_quotas(&mut bad_default, &store),
+            Err(SnapshotQuotaError::BadRequest(_))
+        ));
+
+        // Stale version on namespace -> Conflict(StaleVersion).
+        let mut stale_ns = broker_config::NamespacesConf {
+            default_quota: None,
+            namespaces: vec![broker_config::NamespaceEntry {
+                name: "acme".to_string(),
+                created_at: 1,
+                config_json: r#"{"quota":{"max_connections":1,"version":1}}"#.to_string(),
+            }],
+        };
+        assert!(matches!(
+            prepare_snapshot_quotas(&mut stale_ns, &store),
+            Err(SnapshotQuotaError::Conflict(
+                TenantQuotaError::StaleVersion {
+                    current: 10,
+                    provided: 1
+                }
+            ))
+        ));
+
+        // Stale version on default_quota -> Conflict(StaleVersion).
+        let mut stale_default = broker_config::NamespacesConf {
+            default_quota: Some(r#"{"max_connections":10,"version":4}"#.to_string()),
+            namespaces: vec![],
+        };
+        assert!(matches!(
+            prepare_snapshot_quotas(&mut stale_default, &store),
+            Err(SnapshotQuotaError::Conflict(
+                TenantQuotaError::StaleVersion {
+                    current: 5,
+                    provided: 4
+                }
+            ))
+        ));
+
+        // Omitted version on namespace and null version on default_quota preserve live fences.
+        let mut omitted = broker_config::NamespacesConf {
+            default_quota: Some(r#"{"max_connections":25,"version":null}"#.to_string()),
+            namespaces: vec![broker_config::NamespaceEntry {
+                name: "acme".to_string(),
+                created_at: 1,
+                config_json: r#"{"quota":{"max_connections":2}}"#.to_string(),
+            }],
+        };
+        let plan =
+            prepare_snapshot_quotas(&mut omitted, &store).expect("omitted versions accepted");
+        assert_eq!(
+            plan.entries.get("acme"),
+            Some(&(
+                TenantQuota {
+                    max_connections: Some(2),
+                    max_msg_rate: None,
+                },
+                Some(10),
+            ))
+        );
+        assert_eq!(
+            plan.entries.get(broker_session::tenant::DEFAULT_TENANT_ID),
+            Some(&(
+                TenantQuota {
+                    max_connections: Some(25),
+                    max_msg_rate: None,
+                },
+                Some(5),
+            ))
+        );
+        let ns_json: serde_json::Value =
+            serde_json::from_str(&omitted.namespaces[0].config_json).expect("valid ns json");
+        assert_eq!(ns_json["quota"]["version"], 10);
+        let def_json: serde_json::Value =
+            serde_json::from_str(omitted.default_quota.as_deref().expect("default present"))
+                .expect("valid default json");
+        assert_eq!(def_json["version"], 5);
+
+        // Capacity overflow -> BadRequest.
+        let mut overflow = broker_config::NamespacesConf {
+            default_quota: Some(r#"{"max_connections":1}"#.to_string()),
+            namespaces: (0..MAX_TENANT_QUOTA_ENTRIES)
+                .map(|i| broker_config::NamespaceEntry {
+                    name: format!("ns-{i}"),
+                    created_at: 1,
+                    config_json: r#"{"quota":{"max_connections":1}}"#.to_string(),
+                })
+                .collect(),
+        };
+        assert!(matches!(
+            prepare_snapshot_quotas(&mut overflow, &store),
+            Err(SnapshotQuotaError::BadRequest(_))
+        ));
     }
 }

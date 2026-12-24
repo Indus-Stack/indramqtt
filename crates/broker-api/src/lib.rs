@@ -717,7 +717,7 @@ impl ApiState {
             schema_registry: Arc::new(
                 crate::v5::schema_registry::SchemaRegistryStore::from_registry(&config),
             ),
-            namespaces: Arc::new(crate::v5::mt::NamespaceStore::new()),
+            namespaces: Arc::new(crate::v5::mt::NamespaceStore::from_registry(&config)),
             quota_tx_lock: Arc::new(std::sync::Mutex::new(())),
             tenant_quotas: Arc::new(broker_session::tenant_limits::TenantQuotaStore::default()),
             mcp: Arc::new(crate::mcp::McpStore::new()),
