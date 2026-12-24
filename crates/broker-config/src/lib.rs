@@ -1292,7 +1292,7 @@ pub struct ConnectorEntry {
     /// Tenant that owns the connector. Empty loads as `"default"`.
     #[serde(default = "default_rule_tenant")]
     pub tenant: String,
-    /// Opaque connector configuration (URL, table, â€¦); may be empty.
+    /// Opaque connector configuration (URL, table, …); may be empty.
     /// The management API stores the full connector params here as a
     /// JSON document (everything the create call accepts except the
     /// derived `status`/`node_status` display values, which are
@@ -4047,6 +4047,9 @@ pub struct NamespaceEntry {
 pub struct NamespacesConf {
     #[serde(default)]
     pub namespaces: Vec<NamespaceEntry>,
+    /// Optional persisted runtime quota JSON for the default tenant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_quota: Option<String>,
 }
 
 impl NamespacesConf {
@@ -5844,7 +5847,7 @@ pub fn parse_duration_str(text: &str) -> std::result::Result<std::time::Duration
     }
     let nanos = match unit.trim() {
         "ns" => number,
-        "us" | "Âµs" => number * 1_000.0,
+        "us" | "µs" => number * 1_000.0,
         "ms" => number * 1_000_000.0,
         "s" => number * 1_000_000_000.0,
         "m" => number * 60.0 * 1_000_000_000.0,
@@ -6940,7 +6943,6 @@ mod tests {
             assert!(conf.validate().is_err(), "expected error for role {bad}");
         }
     }
-
 
     #[cfg(unix)]
     #[test]

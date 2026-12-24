@@ -660,12 +660,10 @@ async fn handle_packet(
                 *stored.connected.read()
                     && stored.username.read().as_deref() == conn.username.as_deref()
             });
-            let ws_tenant = conn
-                .username
-                .as_deref()
-                .and_then(broker_session::tenant::parse_username_prefix)
-                .map(|(t, _)| t.to_string())
-                .unwrap_or_else(|| broker_session::tenant::DEFAULT_TENANT_ID.to_string());
+            // /ws/mqtt authenticates and operates strictly in the default tenant,
+            // so quotas and bans must use the same default-tenant identity regardless
+            // of whether the username contains `/`.
+            let ws_tenant = broker_session::tenant::DEFAULT_TENANT_ID.to_string();
             let tenant_conn_guard = match state.tenant_quotas.try_acquire_conn(&ws_tenant) {
                 Ok(guard) => guard,
                 Err(_) => {
@@ -852,19 +850,8 @@ async fn handle_subscribe(
         return Err(());
     }
     let sub_pkt = wire::decode_subscribe(payload, sess.level).map_err(|_| ())?;
-    let ban_user = sess
-        .raw_username
-        .as_deref()
-        .and_then(broker_session::tenant::parse_username_prefix)
-        .map(|(_, local)| local)
-        .or(sess.raw_username.as_deref());
     if state.bans.is_banned_in_tenant(
         &sess.tenant,
-        &sess.client_id,
-        ban_user,
-        sess.peerhost.as_deref(),
-    ) || state.bans.is_banned_in_tenant(
-        broker_session::tenant::DEFAULT_TENANT_ID,
         &sess.client_id,
         sess.raw_username.as_deref(),
         sess.peerhost.as_deref(),

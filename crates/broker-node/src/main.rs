@@ -6754,8 +6754,24 @@ async fn apply_subscribe(
         return (unbind_expiry::protocol_error_close(frame), Vec::new());
     }
     let deny = |o, q, c| unbind_expiry::suback_deny_code(o, is_v31, q, c);
+    let sub_banned = owner.as_ref().is_some_and(|session| {
+        let username = session.username.read().clone();
+        let peerhost = session.peerhost.read().clone();
+        let local_ban_user = if shared.tenant_registry.username_prefix_enabled() {
+            username
+                .as_deref()
+                .and_then(broker_session::tenant::parse_username_prefix)
+                .map(|(_, local)| local)
+                .or(username.as_deref())
+        } else {
+            username.as_deref()
+        };
+        shared
+            .bans
+            .is_banned_in_tenant(&tenant, &client_id, local_ban_user, peerhost.as_deref())
+    });
     for entry in subs {
-        if superseded_conn {
+        if superseded_conn || sub_banned {
             codes.push(deny(
                 entry.has_options,
                 entry.opts_raw & 0x03,

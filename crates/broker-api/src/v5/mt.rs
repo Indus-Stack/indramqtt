@@ -78,6 +78,7 @@ pub struct ManagedNamespace {
 /// value.
 pub struct NamespaceStore {
     inner: std::sync::RwLock<HashMap<String, ManagedNamespace>>,
+    default_quota: std::sync::RwLock<Option<serde_json::Value>>,
     /// Kernel config registry that receives every change (`None` in unit
     /// tests and standalone state, which stay memory-only). The registry
     /// keeps the namespaces and their limits across a restart.
@@ -95,6 +96,7 @@ impl NamespaceStore {
     pub fn new() -> Self {
         Self {
             inner: std::sync::RwLock::new(HashMap::new()),
+            default_quota: std::sync::RwLock::new(None),
             registry: std::sync::RwLock::new(None),
             save_lock: std::sync::Mutex::new(()),
             born_at: unix_now_secs(),
@@ -140,7 +142,13 @@ impl NamespaceStore {
     /// snapshot, in place on the same instance. An entry whose stored
     /// config no longer parses is kept with an empty config.
     pub fn seed_from_registry(&self, registry: &Arc<ConfigRegistry>) {
-        let entries = registry.snapshot().namespaces.namespaces.clone();
+        let snap = registry.snapshot().namespaces.clone();
+        let entries = snap.namespaces;
+        let default_quota = snap
+            .default_quota
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .filter(serde_json::Value::is_object);
         let mut next = HashMap::with_capacity(entries.len());
         for entry in entries {
             let config = serde_json::from_str::<serde_json::Value>(&entry.config_json)
@@ -161,9 +169,50 @@ impl NamespaceStore {
             .write()
             .unwrap_or_else(|poison| poison.into_inner()) = next;
         *self
+            .default_quota
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = default_quota;
+        *self
             .registry
             .write()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::clone(registry));
+    }
+
+    /// Read the persisted default-tenant runtime quota JSON, if any.
+    pub fn get_default_quota(&self) -> Option<serde_json::Value> {
+        self.default_quota
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Persist the default-tenant runtime quota JSON to `state.toml`.
+    pub fn set_default_quota(&self, quota: Option<serde_json::Value>) -> Result<(), String> {
+        let _guard = self
+            .save_lock
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let previous_dq = {
+            let mut dq = self
+                .default_quota
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let prev = dq.clone();
+            *dq = quota;
+            prev
+        };
+        let inner = self
+            .inner
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Err(err) = self.persist(&inner) {
+            *self
+                .default_quota
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner()) = previous_dq;
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Applies one change under the save lock. The change runs on the
@@ -213,9 +262,16 @@ impl NamespaceStore {
             .collect();
         entries.sort_by(|left, right| left.name.cmp(&right.name));
         let previous = registry.snapshot().namespaces.clone();
+        let default_quota = self
+            .default_quota
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .as_ref()
+            .map(serde_json::Value::to_string);
         let saved = registry
             .commit_namespaces(NamespacesConf {
                 namespaces: entries,
+                default_quota,
             })
             .and_then(|()| registry.save());
         if let Err(error) = saved {
@@ -407,6 +463,42 @@ fn validate_ns_id(name: &str) -> Result<(), String> {
 /// Accepts any JSON object. When it carries `limits`, that block must
 /// hold integer bounds within the documented ranges. Enforcement of
 /// those bounds lives in the kernel (TM-06); this route stores only.
+pub(crate) fn parse_quota_object(
+    qmap: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(broker_session::tenant_limits::TenantQuota, Option<u64>), String> {
+    for qkey in qmap.keys() {
+        if qkey != "max_connections" && qkey != "max_msg_rate" && qkey != "version" {
+            return Err(format!("unknown field `quota.{qkey}`"));
+        }
+    }
+    let max_c = match qmap.get("max_connections") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => Some(v.as_u64().ok_or_else(|| {
+            "field `quota.max_connections` must be an integer or null".to_string()
+        })?),
+    };
+    let max_r =
+        match qmap.get("max_msg_rate") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => Some(v.as_u64().ok_or_else(|| {
+                "field `quota.max_msg_rate` must be an integer or null".to_string()
+            })?),
+        };
+    let version = match qmap.get("version") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or_else(|| "field `quota.version` must be an integer or null".to_string())?,
+        ),
+    };
+    let quota = broker_session::tenant_limits::TenantQuota {
+        max_connections: max_c,
+        max_msg_rate: max_r,
+    };
+    quota.validate()?;
+    Ok((quota, version))
+}
+
 fn validate_ns_config(config: &serde_json::Value) -> Result<(), String> {
     let Some(map) = config.as_object() else {
         return Err("field `config` must be a JSON object".to_string());
@@ -425,28 +517,7 @@ fn validate_ns_config(config: &serde_json::Value) -> Result<(), String> {
         let Some(qmap) = quota.as_object() else {
             return Err("field `quota` must be a JSON object".to_string());
         };
-        for qkey in qmap.keys() {
-            if qkey != "max_connections" && qkey != "max_msg_rate" {
-                return Err(format!("unknown field `quota.{qkey}`"));
-            }
-        }
-        let max_c = match qmap.get("max_connections") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(v) => Some(v.as_u64().ok_or_else(|| {
-                "field `quota.max_connections` must be an integer or null".to_string()
-            })?),
-        };
-        let max_r = match qmap.get("max_msg_rate") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(v) => Some(v.as_u64().ok_or_else(|| {
-                "field `quota.max_msg_rate` must be an integer or null".to_string()
-            })?),
-        };
-        broker_session::tenant_limits::TenantQuota {
-            max_connections: max_c,
-            max_msg_rate: max_r,
-        }
-        .validate()?;
+        parse_quota_object(qmap)?;
     }
     Ok(())
 }
@@ -800,6 +871,7 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
         .clear_tenant(tenant)
         .await
         .map_err(|error| format!("cannot drop retained messages of tenant {tenant:?}: {error}"))?;
+    state.tenant_quotas.remove(tenant);
     state.namespaces.remove(tenant)?;
     Ok(())
 }
@@ -1116,11 +1188,55 @@ pub async fn put_ns_config(
     if let Some(refusal) = refuse_external_login_key(&config) {
         return refusal;
     }
+    if let Err(message) = validate_ns_config(&config) {
+        return ApiError::BadRequest(message).into_response();
+    }
+    let parsed_quota = match config.get("quota") {
+        Some(serde_json::Value::Object(qmap)) => match parse_quota_object(qmap) {
+            Ok(parsed) => Some(parsed),
+            Err(message) => return ApiError::BadRequest(message).into_response(),
+        },
+        _ => None,
+    };
+    let prior_quota = state.tenant_quotas.get_entry_snapshot(&ns);
+    if let Some((quota, version)) = parsed_quota {
+        match state.tenant_quotas.set_quota_versioned(&ns, quota, version) {
+            Ok(()) => {}
+            Err(broker_session::tenant_limits::TenantQuotaError::StaleVersion {
+                current,
+                provided,
+            }) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": format!("stale quota version {provided}; current version is {current}"),
+                        "current_version": current,
+                        "provided_version": provided,
+                    })),
+                )
+                    .into_response();
+            }
+            Err(broker_session::tenant_limits::TenantQuotaError::InvalidBounds(msg)) => {
+                return ApiError::BadRequest(msg).into_response();
+            }
+            Err(broker_session::tenant_limits::TenantQuotaError::TableFull) => {
+                return ApiError::BadRequest(format!(
+                    "tenant quota table reached {} entries",
+                    broker_session::tenant_limits::MAX_TENANT_QUOTA_ENTRIES
+                ))
+                .into_response();
+            }
+        }
+    }
     if let Err(message) = state.namespaces.put_config(&ns, config.clone()) {
+        state.tenant_quotas.restore_entry(&ns, prior_quota);
         if message.contains("not found") {
             return ns_not_found(&ns);
         }
         return ApiError::BadRequest(message).into_response();
+    }
+    if parsed_quota.is_none() {
+        state.tenant_quotas.remove(&ns);
     }
     apply_ns_retained_cap(&state, &ns, &config);
     (StatusCode::OK, Json(config)).into_response()
