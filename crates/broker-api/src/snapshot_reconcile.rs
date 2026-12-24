@@ -187,10 +187,18 @@ impl<'a> ReconcileGuard<'a> {
             state.prometheus.seed_from_registry(&state.config);
         }
 
-        // 20. Managed tenant namespaces and their per-tenant retained caps.
+        // 20. Managed tenant namespaces, retained caps, and tenant quotas.
         if candidate.namespaces != previous.namespaces {
+            let _quota_tx = state
+                .quota_tx_lock
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             state.namespaces.seed_from_registry(&state.config);
             crate::v5::mt::apply_stored_retained_caps(&state.namespaces, &*state.retained);
+            crate::v5::tenants::reconcile_tenant_quotas_from_namespaces_locked(
+                &state.namespaces,
+                &state.tenant_quotas,
+            );
         }
 
         // 21. Retainer settings.

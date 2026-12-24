@@ -1178,7 +1178,7 @@ pub async fn put_ns_config(
         return ApiError::BadRequest("the default namespace config is not managed".to_string())
             .into_response();
     }
-    let mut config: serde_json::Value = match serde_json::from_slice(&body) {
+    let config: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(config) => config,
         Err(error) => {
             return ApiError::BadRequest(format!("invalid config body: {error}")).into_response();
@@ -1195,71 +1195,12 @@ pub async fn put_ns_config(
     if let Err(message) = validate_ns_config(&config) {
         return ApiError::BadRequest(message).into_response();
     }
-    let parsed_quota = match config.get("quota") {
-        Some(serde_json::Value::Object(qmap)) => match parse_quota_object(qmap) {
-            Ok(parsed) => Some(parsed),
-            Err(message) => return ApiError::BadRequest(message).into_response(),
-        },
-        _ => None,
+    let saved = match super::tenants::apply_ns_config_tx(&state, &ns, config) {
+        Ok(saved) => saved,
+        Err(resp) => return *resp,
     };
-    let _quota_tx = state
-        .quota_tx_lock
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    let prior_quota = state.tenant_quotas.get_entry_snapshot(&ns);
-    if let Some((quota, version)) = parsed_quota {
-        // Preserve the existing policy version fence when a namespace-config
-        // replacement omits `quota.version`, so restarts cannot drop it.
-        if version.is_none() {
-            if let Some((_, Some(prev_v))) = prior_quota {
-                if let Some(qmap) = config
-                    .get_mut("quota")
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    qmap.insert("version".to_string(), serde_json::json!(prev_v));
-                }
-            }
-        }
-        match state.tenant_quotas.set_quota_versioned(&ns, quota, version) {
-            Ok(()) => {}
-            Err(broker_session::tenant_limits::TenantQuotaError::StaleVersion {
-                current,
-                provided,
-            }) => {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(serde_json::json!({
-                        "error": format!("stale quota version {provided}; current version is {current}"),
-                        "current_version": current,
-                        "provided_version": provided,
-                    })),
-                )
-                    .into_response();
-            }
-            Err(broker_session::tenant_limits::TenantQuotaError::InvalidBounds(msg)) => {
-                return ApiError::BadRequest(msg).into_response();
-            }
-            Err(broker_session::tenant_limits::TenantQuotaError::TableFull) => {
-                return ApiError::BadRequest(format!(
-                    "tenant quota table reached {} entries",
-                    broker_session::tenant_limits::MAX_TENANT_QUOTA_ENTRIES
-                ))
-                .into_response();
-            }
-        }
-    }
-    if let Err(message) = state.namespaces.put_config(&ns, config.clone()) {
-        state.tenant_quotas.restore_entry(&ns, prior_quota);
-        if message.contains("not found") {
-            return ns_not_found(&ns);
-        }
-        return ApiError::BadRequest(message).into_response();
-    }
-    if parsed_quota.is_none() {
-        state.tenant_quotas.remove(&ns);
-    }
-    apply_ns_retained_cap(&state, &ns, &config);
-    (StatusCode::OK, Json(config)).into_response()
+    apply_ns_retained_cap(&state, &ns, &saved);
+    (StatusCode::OK, Json(saved)).into_response()
 }
 
 /// `POST /mt/ns/{ns}/kick_all_clients`: kick each client (TM-02).
@@ -1459,6 +1400,176 @@ struct BulkConfigEntry {
 /// answers 400 with code `BAD_REQUEST` and applies nothing. Unknown
 /// namespaces are created by the upsert. Answers 204 on success.
 /// Management-plane only.
+type QuotaSnapshot = Option<(broker_session::tenant_limits::TenantQuota, Option<u64>)>;
+
+struct PreparedBulkEntry {
+    ns: String,
+    config: serde_json::Value,
+    quota: QuotaSnapshot,
+}
+
+/// Pre-validate namespace capacity and quota bounds/versions/capacity for a
+/// bulk batch while holding `state.quota_tx_lock`. Preserves existing policy
+/// version fences in each entry's `config.quota.version` when omitted.
+fn prepare_bulk_entries_locked(
+    state: &ApiState,
+    entries: Vec<(String, serde_json::Value)>,
+) -> Result<Vec<PreparedBulkEntry>, Box<Response>> {
+    let mut fresh_namespaces = std::collections::HashSet::new();
+    for (ns, _) in &entries {
+        if !state.namespaces.contains(ns) {
+            fresh_namespaces.insert(ns.clone());
+        }
+    }
+    if state.namespaces.len() + fresh_namespaces.len() > MAX_MANAGED_NAMESPACES {
+        return Err(Box::new(
+            ApiError::BadRequest(format!(
+                "namespace table holds {} entries, at most {MAX_MANAGED_NAMESPACES}",
+                state.namespaces.len()
+            ))
+            .into_response(),
+        ));
+    }
+
+    let mut staged_quotas: HashMap<String, QuotaSnapshot> = HashMap::new();
+    let mut projected_quota_entries = state.tenant_quotas.len() as isize;
+    let mut prepared = Vec::with_capacity(entries.len());
+
+    for (ns, mut config) in entries {
+        let parsed_quota = match config.get("quota") {
+            Some(serde_json::Value::Object(qmap)) => match parse_quota_object(qmap) {
+                Ok(parsed) => Some(parsed),
+                Err(message) => {
+                    return Err(Box::new(ApiError::BadRequest(message).into_response()))
+                }
+            },
+            Some(_) => {
+                return Err(Box::new(
+                    ApiError::BadRequest("field `quota` must be a JSON object".to_string())
+                        .into_response(),
+                ));
+            }
+            None => None,
+        };
+        let prior = if let Some(staged) = staged_quotas.get(&ns) {
+            *staged
+        } else {
+            state.tenant_quotas.get_entry_snapshot(&ns)
+        };
+        let effective_quota = if let Some((quota, version)) = parsed_quota {
+            if let (Some((_, Some(current))), Some(provided)) = (prior, version) {
+                if provided < current {
+                    return Err(Box::new(super::tenants::quota_error_response(
+                        broker_session::tenant_limits::TenantQuotaError::StaleVersion {
+                            current,
+                            provided,
+                        },
+                    )));
+                }
+            }
+            if prior.is_none() {
+                projected_quota_entries += 1;
+                if projected_quota_entries as usize
+                    > broker_session::tenant_limits::MAX_TENANT_QUOTA_ENTRIES
+                {
+                    return Err(Box::new(super::tenants::quota_error_response(
+                        broker_session::tenant_limits::TenantQuotaError::TableFull,
+                    )));
+                }
+            }
+            let effective_version = version.or_else(|| prior.and_then(|(_, v)| v));
+            if version.is_none() {
+                if let Some(prev_v) = effective_version {
+                    if let Some(qmap) = config
+                        .get_mut("quota")
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        qmap.insert("version".to_string(), serde_json::json!(prev_v));
+                    }
+                }
+            }
+            Some((quota, effective_version))
+        } else {
+            if prior.is_some() {
+                projected_quota_entries = projected_quota_entries.saturating_sub(1);
+            }
+            None
+        };
+        staged_quotas.insert(ns.clone(), effective_quota);
+        prepared.push(PreparedBulkEntry {
+            ns,
+            config,
+            quota: effective_quota,
+        });
+    }
+    Ok(prepared)
+}
+
+/// Apply pre-validated bulk entries while holding `state.quota_tx_lock`,
+/// rolling back both `tenant_quotas` and `namespaces` if any entry fails.
+fn apply_bulk_entries_locked(
+    state: &ApiState,
+    prepared: &[PreparedBulkEntry],
+) -> Result<(), Box<Response>> {
+    let mut prior_quotas: Vec<(String, QuotaSnapshot)> = Vec::new();
+    let mut prior_namespaces: Vec<(String, Option<serde_json::Value>)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    let rollback = |quotas: &[(String, QuotaSnapshot)],
+                    namespaces: &[(String, Option<serde_json::Value>)]| {
+        for (ns, prior_q) in quotas.iter().rev() {
+            state.tenant_quotas.restore_entry(ns, *prior_q);
+        }
+        for (ns, prior_cfg) in namespaces.iter().rev() {
+            let res = match prior_cfg {
+                Some(cfg) => state.namespaces.upsert_config(ns, cfg.clone()),
+                None => state.namespaces.remove(ns).map(|_| ()),
+            };
+            if let Err(err) = res {
+                tracing::warn!(tenant = %ns, error = %err, "bulk import rollback failed");
+            }
+        }
+    };
+
+    for entry in prepared {
+        if seen.insert(entry.ns.clone()) {
+            prior_quotas.push((
+                entry.ns.clone(),
+                state.tenant_quotas.get_entry_snapshot(&entry.ns),
+            ));
+            prior_namespaces.push((
+                entry.ns.clone(),
+                state.namespaces.get(&entry.ns).map(|ns| ns.config),
+            ));
+        }
+        if let Some((quota, effective_version)) = entry.quota {
+            if let Err(err) =
+                state
+                    .tenant_quotas
+                    .set_quota_versioned(&entry.ns, quota, effective_version)
+            {
+                rollback(&prior_quotas, &prior_namespaces);
+                return Err(Box::new(super::tenants::quota_error_response(err)));
+            }
+        }
+        if let Err(message) = state
+            .namespaces
+            .upsert_config(&entry.ns, entry.config.clone())
+        {
+            rollback(&prior_quotas, &prior_namespaces);
+            return Err(Box::new(ApiError::BadRequest(message).into_response()));
+        }
+        if entry.quota.is_none() {
+            state.tenant_quotas.remove(&entry.ns);
+        }
+    }
+
+    for entry in prepared {
+        apply_ns_retained_cap(state, &entry.ns, &entry.config);
+    }
+    Ok(())
+}
+
 pub async fn bulk_import_configs(State(state): State<ApiState>, body: bytes::Bytes) -> Response {
     let entries: Vec<BulkConfigEntry> = match serde_json::from_slice(&body) {
         Ok(entries) => entries,
@@ -1466,7 +1577,8 @@ pub async fn bulk_import_configs(State(state): State<ApiState>, body: bytes::Byt
             return ApiError::BadRequest(format!("invalid import body: {error}")).into_response();
         }
     };
-    for entry in &entries {
+    let mut validated = Vec::with_capacity(entries.len());
+    for entry in entries {
         if let Err(message) = validate_ns_id(&entry.ns) {
             return ApiError::BadRequest(message).into_response();
         }
@@ -1483,28 +1595,18 @@ pub async fn bulk_import_configs(State(state): State<ApiState>, body: bytes::Byt
         if let Some(refusal) = refuse_external_login_key(&entry.config) {
             return refusal;
         }
+        validated.push((entry.ns, entry.config));
     }
-    let mut fresh = 0;
-    for entry in &entries {
-        if !state.namespaces.contains(&entry.ns) {
-            fresh += 1;
-        }
-    }
-    if state.namespaces.len() + fresh > MAX_MANAGED_NAMESPACES {
-        return ApiError::BadRequest(format!(
-            "namespace table holds {} entries, at most {MAX_MANAGED_NAMESPACES}",
-            state.namespaces.len()
-        ))
-        .into_response();
-    }
-    for entry in entries {
-        if let Err(message) = state
-            .namespaces
-            .upsert_config(&entry.ns, entry.config.clone())
-        {
-            return ApiError::BadRequest(message).into_response();
-        }
-        apply_ns_retained_cap(&state, &entry.ns, &entry.config);
+    let _quota_tx = state
+        .quota_tx_lock
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let prepared = match prepare_bulk_entries_locked(&state, validated) {
+        Ok(prepared) => prepared,
+        Err(resp) => return *resp,
+    };
+    if let Err(resp) = apply_bulk_entries_locked(&state, &prepared) {
+        return *resp;
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -1542,7 +1644,11 @@ pub async fn bulk_import_ns_configs(State(state): State<ApiState>, body: bytes::
         return ApiError::BadRequest("fields `configs` and `dry_run` are required".to_string())
             .into_response();
     };
-    for (ns, config) in &configs {
+    let mut sorted_keys: Vec<String> = configs.keys().cloned().collect();
+    sorted_keys.sort();
+    let mut validated = Vec::with_capacity(sorted_keys.len());
+    for ns in &sorted_keys {
+        let config = &configs[ns];
         if let Err(message) = validate_ns_id(ns) {
             return ApiError::BadRequest(message).into_response();
         }
@@ -1563,32 +1669,26 @@ pub async fn bulk_import_ns_configs(State(state): State<ApiState>, body: bytes::
         if let Err(message) = validate_ns_config(&cleaned) {
             return ApiError::BadRequest(message).into_response();
         }
+        validated.push((ns.clone(), cleaned));
     }
-    if dry_run {
-        return (StatusCode::OK, Json(configs)).into_response();
-    }
-    let mut fresh = 0;
-    for ns in configs.keys() {
-        if !state.namespaces.contains(ns) {
-            fresh += 1;
-        }
-    }
-    if state.namespaces.len() + fresh > MAX_MANAGED_NAMESPACES {
-        return ApiError::BadRequest(format!(
-            "namespace table holds {} entries, at most {MAX_MANAGED_NAMESPACES}",
-            state.namespaces.len()
-        ))
-        .into_response();
-    }
-    for (ns, config) in &configs {
-        let cleaned = match strip_bulk_import_resources(config) {
-            Ok(cleaned) => cleaned,
-            Err(message) => return ApiError::BadRequest(message).into_response(),
+    {
+        let _quota_tx = state
+            .quota_tx_lock
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let prepared = match prepare_bulk_entries_locked(&state, validated) {
+            Ok(prepared) => prepared,
+            Err(resp) => return *resp,
         };
-        if let Err(message) = state.namespaces.upsert_config(ns, cleaned) {
-            return ApiError::BadRequest(message).into_response();
+        if dry_run {
+            return (StatusCode::OK, Json(configs)).into_response();
         }
-        apply_ns_retained_cap(&state, ns, config);
+        if let Err(resp) = apply_bulk_entries_locked(&state, &prepared) {
+            return *resp;
+        }
+    }
+    for ns in &sorted_keys {
+        let config = &configs[ns];
         let mut ns_query = std::collections::HashMap::new();
         ns_query.insert("ns".to_string(), ns.clone());
         if let Some(connectors) = config.get("connectors").and_then(|v| v.as_array()) {
@@ -2476,6 +2576,347 @@ mod mt_tests {
             "refused keys stay out after a restart"
         );
         server.task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bulk_import_configs_rejects_stale_quota_version_without_mutating_batch() {
+        let dir = temp_config_dir("bulk-arr-stale-quota");
+        let registry = Arc::new(ConfigRegistry::load(&dir).expect("registry loads"));
+        let engine = Arc::new(RuleEngine::new(16, BackpressurePolicy::DropOldest));
+        let mut state = ApiState::standalone(engine);
+        state.config = Arc::clone(&registry);
+        state.namespaces = Arc::new(NamespaceStore::from_registry(&registry));
+        let (server, live) = TestServer::start_with_state(state).await;
+        let admin = admin_token(&live.inner);
+
+        let (status, _) = server
+            .send(
+                "POST",
+                "/api/v1/mt/ns/t-v10",
+                Some(serde_json::json!({})),
+                Some(&admin),
+            )
+            .await;
+        assert_eq!(status, 204);
+        let (status, _) = server
+            .send(
+                "PUT",
+                "/api/v1/tenants/t-v10/limits",
+                Some(serde_json::json!({"max_connections": 0, "version": 10})),
+                Some(&admin),
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert!(live.inner.tenant_quotas.try_acquire_conn("t-v10").is_err());
+
+        let (status, body) = server
+            .send(
+                "POST",
+                "/api/v1/mt/bulk_import_configs",
+                Some(serde_json::json!([
+                    {"ns": "t-other", "config": {"limits": {"max_retained": 5}}},
+                    {"ns": "t-v10", "config": {"quota": {"max_connections": 1, "version": 1}}}
+                ])),
+                Some(&admin),
+            )
+            .await;
+        assert_eq!(status, 409);
+        assert_eq!(body["current_version"], serde_json::json!(10));
+        assert_eq!(body["provided_version"], serde_json::json!(1));
+
+        let snap = live.inner.tenant_quotas.get_entry_snapshot("t-v10");
+        assert_eq!(
+            snap.map(|(q, v)| (q.max_connections, v)),
+            Some((Some(0), Some(10)))
+        );
+        assert!(live.inner.tenant_quotas.try_acquire_conn("t-v10").is_err());
+
+        let (status, _) = server
+            .send("GET", "/api/v1/mt/ns/t-other/config", None, Some(&admin))
+            .await;
+        assert_eq!(status, 404);
+
+        let (status, stored) = server
+            .send("GET", "/api/v1/mt/ns/t-v10/config", None, Some(&admin))
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(stored["quota"]["version"], serde_json::json!(10));
+        assert_eq!(stored["quota"]["max_connections"], serde_json::json!(0));
+
+        drop(server);
+        drop(live);
+        drop(registry);
+        let reloaded = Arc::new(ConfigRegistry::load(&dir).expect("registry reloads"));
+        let ns_store = NamespaceStore::from_registry(&reloaded);
+        let quota_store = broker_session::tenant_limits::TenantQuotaStore::default();
+        super::super::tenants::restore_tenant_quotas_from_namespaces(&ns_store, &quota_store);
+        assert_eq!(
+            quota_store
+                .get_entry_snapshot("t-v10")
+                .map(|(q, v)| (q.max_connections, v)),
+            Some((Some(0), Some(10)))
+        );
+        assert!(quota_store.try_acquire_conn("t-v10").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bulk_import_ns_configs_rejects_stale_quota_version_dry_run_and_apply() {
+        let dir = temp_config_dir("bulk-map-stale-quota");
+        let registry = Arc::new(ConfigRegistry::load(&dir).expect("registry loads"));
+        let engine = Arc::new(RuleEngine::new(16, BackpressurePolicy::DropOldest));
+        let mut state = ApiState::standalone(engine);
+        state.config = Arc::clone(&registry);
+        state.namespaces = Arc::new(NamespaceStore::from_registry(&registry));
+        let (server, live) = TestServer::start_with_state(state).await;
+        let admin = admin_token(&live.inner);
+
+        let (status, _) = server
+            .send(
+                "POST",
+                "/api/v1/mt/ns/t-v10",
+                Some(serde_json::json!({})),
+                Some(&admin),
+            )
+            .await;
+        assert_eq!(status, 204);
+        let (status, _) = server
+            .send(
+                "PUT",
+                "/api/v1/tenants/t-v10/limits",
+                Some(serde_json::json!({"max_connections": 0, "version": 10})),
+                Some(&admin),
+            )
+            .await;
+        assert_eq!(status, 200);
+
+        for dry_run in [true, false] {
+            let (status, body) = server
+                .send(
+                    "POST",
+                    "/api/v1/mt/bulk_import_ns_configs",
+                    Some(serde_json::json!({
+                        "configs": {
+                            "t-aaa": {"limits": {"max_retained": 5}},
+                            "t-v10": {"quota": {"max_connections": 1, "version": 1}}
+                        },
+                        "dry_run": dry_run
+                    })),
+                    Some(&admin),
+                )
+                .await;
+            assert_eq!(status, 409, "dry_run={dry_run} must return 409");
+            assert_eq!(body["current_version"], serde_json::json!(10));
+            assert_eq!(body["provided_version"], serde_json::json!(1));
+
+            let (status, _) = server
+                .send("GET", "/api/v1/mt/ns/t-aaa/config", None, Some(&admin))
+                .await;
+            assert_eq!(status, 404, "prefix entry must not be created");
+            assert_eq!(
+                live.inner
+                    .tenant_quotas
+                    .get_entry_snapshot("t-v10")
+                    .map(|(q, v)| (q.max_connections, v)),
+                Some((Some(0), Some(10)))
+            );
+            assert!(live.inner.tenant_quotas.try_acquire_conn("t-v10").is_err());
+        }
+
+        let (status, stored) = server
+            .send("GET", "/api/v1/mt/ns/t-v10/config", None, Some(&admin))
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(stored["quota"]["version"], serde_json::json!(10));
+        assert_eq!(stored["quota"]["max_connections"], serde_json::json!(0));
+
+        drop(server);
+        drop(live);
+        drop(registry);
+        let reloaded = Arc::new(ConfigRegistry::load(&dir).expect("registry reloads"));
+        let ns_store = NamespaceStore::from_registry(&reloaded);
+        let quota_store = broker_session::tenant_limits::TenantQuotaStore::default();
+        super::super::tenants::restore_tenant_quotas_from_namespaces(&ns_store, &quota_store);
+        assert_eq!(
+            quota_store
+                .get_entry_snapshot("t-v10")
+                .map(|(q, v)| (q.max_connections, v)),
+            Some((Some(0), Some(10)))
+        );
+        assert!(quota_store.try_acquire_conn("t-v10").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bulk_import_preserves_omitted_quota_version_for_array_and_map() {
+        let dir = temp_config_dir("bulk-omit-version");
+        let registry = Arc::new(ConfigRegistry::load(&dir).expect("registry loads"));
+        let engine = Arc::new(RuleEngine::new(16, BackpressurePolicy::DropOldest));
+        let mut state = ApiState::standalone(engine);
+        state.config = Arc::clone(&registry);
+        state.namespaces = Arc::new(NamespaceStore::from_registry(&registry));
+        let (server, live) = TestServer::start_with_state(state).await;
+        let admin = admin_token(&live.inner);
+
+        for ns in ["t-arr", "t-map"] {
+            let (status, _) = server
+                .send(
+                    "POST",
+                    &format!("/api/v1/mt/ns/{ns}"),
+                    Some(serde_json::json!({})),
+                    Some(&admin),
+                )
+                .await;
+            assert_eq!(status, 204);
+            let (status, _) = server
+                .send(
+                    "PUT",
+                    &format!("/api/v1/tenants/{ns}/limits"),
+                    Some(serde_json::json!({"max_connections": 2, "version": 7})),
+                    Some(&admin),
+                )
+                .await;
+            assert_eq!(status, 200);
+        }
+
+        let (status, _) = server
+            .send(
+                "POST",
+                "/api/v1/mt/bulk_import_configs",
+                Some(serde_json::json!([
+                    {"ns": "t-arr", "config": {"quota": {"max_connections": 5}}}
+                ])),
+                Some(&admin),
+            )
+            .await;
+        assert_eq!(status, 204);
+
+        let (status, _) = server
+            .send(
+                "POST",
+                "/api/v1/mt/bulk_import_ns_configs",
+                Some(serde_json::json!({
+                    "configs": {"t-map": {"quota": {"max_connections": 6}}},
+                    "dry_run": false
+                })),
+                Some(&admin),
+            )
+            .await;
+        assert_eq!(status, 200);
+
+        for (ns, expected_conns) in [("t-arr", 5), ("t-map", 6)] {
+            assert_eq!(
+                live.inner
+                    .tenant_quotas
+                    .get_entry_snapshot(ns)
+                    .map(|(q, v)| (q.max_connections, v)),
+                Some((Some(expected_conns), Some(7)))
+            );
+            let (status, stored) = server
+                .send(
+                    "GET",
+                    &format!("/api/v1/mt/ns/{ns}/config"),
+                    None,
+                    Some(&admin),
+                )
+                .await;
+            assert_eq!(status, 200);
+            assert_eq!(stored["quota"]["version"], serde_json::json!(7));
+            assert_eq!(
+                stored["quota"]["max_connections"],
+                serde_json::json!(expected_conns)
+            );
+            let (status, _) = server
+                .send(
+                    "PUT",
+                    &format!("/api/v1/tenants/{ns}/limits"),
+                    Some(serde_json::json!({"max_connections": 1, "version": 6})),
+                    Some(&admin),
+                )
+                .await;
+            assert_eq!(status, 409);
+        }
+
+        server.task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn snapshot_reconcile_updates_and_removes_tenant_quotas() {
+        let dir = temp_config_dir("reconcile-quotas");
+        let registry = Arc::new(ConfigRegistry::load(&dir).expect("registry loads"));
+        let engine = Arc::new(RuleEngine::new(16, BackpressurePolicy::DropOldest));
+        let mut state = ApiState::standalone(engine);
+        state.config = Arc::clone(&registry);
+        state.namespaces = Arc::new(NamespaceStore::from_registry(&registry));
+
+        let initial = NamespacesConf {
+            namespaces: vec![
+                NamespaceEntry {
+                    name: "t-keep".to_string(),
+                    created_at: 1,
+                    config_json: r#"{"quota":{"max_connections":1,"version":1}}"#.to_string(),
+                },
+                NamespaceEntry {
+                    name: "t-drop".to_string(),
+                    created_at: 1,
+                    config_json: r#"{"quota":{"max_connections":2,"version":1}}"#.to_string(),
+                },
+                NamespaceEntry {
+                    name: "t-strip".to_string(),
+                    created_at: 1,
+                    config_json: r#"{"quota":{"max_connections":3,"version":1}}"#.to_string(),
+                },
+            ],
+            default_quota: None,
+        };
+        registry
+            .commit_namespaces(initial)
+            .expect("initial namespaces commit");
+        state.namespaces.seed_from_registry(&state.config);
+        super::super::tenants::restore_tenant_quotas_from_namespaces(
+            &state.namespaces,
+            &state.tenant_quotas,
+        );
+        assert!(state.tenant_quotas.get_entry_snapshot("t-drop").is_some());
+        assert!(state.tenant_quotas.get_entry_snapshot("t-strip").is_some());
+
+        let previous = state.config.snapshot();
+        let mut candidate = (*previous).clone();
+        candidate.namespaces = NamespacesConf {
+            namespaces: vec![
+                NamespaceEntry {
+                    name: "t-keep".to_string(),
+                    created_at: 1,
+                    config_json: r#"{"quota":{"max_connections":9,"version":2}}"#.to_string(),
+                },
+                NamespaceEntry {
+                    name: "t-strip".to_string(),
+                    created_at: 1,
+                    config_json: "{}".to_string(),
+                },
+            ],
+            default_quota: None,
+        };
+        state
+            .config
+            .commit_namespaces(candidate.namespaces.clone())
+            .expect("candidate namespaces commit");
+        let guard = crate::snapshot_reconcile::stage_pre_commit(&state, &previous, &candidate)
+            .await
+            .expect("pre-commit stages");
+        let _warnings = guard.finish_post_commit(&state, &candidate).await;
+
+        assert_eq!(
+            state
+                .tenant_quotas
+                .get_entry_snapshot("t-keep")
+                .map(|(q, v)| (q.max_connections, v)),
+            Some((Some(9), Some(2)))
+        );
+        assert!(state.tenant_quotas.get_entry_snapshot("t-drop").is_none());
+        assert!(state.tenant_quotas.get_entry_snapshot("t-strip").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

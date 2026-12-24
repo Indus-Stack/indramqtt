@@ -5385,6 +5385,24 @@
       "credential": "n/a"
     },
     {
+      "field": "state.namespaces.default_quota",
+      "definition": "crates/broker-config/src/lib.rs:4052",
+      "type": "Option<String>",
+      "store": "data_dir/state.toml",
+      "reader": "broker-api/src/v5/mt.rs:147 seeds from registry snapshot; :182 gets and :190 sets/persists; broker-api/src/v5/tenants.rs:67 writes via persist_tenant_quota, :116 reconciles and :210 restores on boot.",
+      "condition": "default and full builds",
+      "restart": "no for API; restored from state.toml at boot",
+      "expectation": "Persist and restore runtime quota JSON for the default tenant across restarts.",
+      "current": "Stored as optional JSON object string in state.toml, reconciled against tenant_quotas under quota_tx_lock, and restored into TenantQuotaStore on boot.",
+      "evidence": "crates/broker-api/src/v5/mt.rs and crates/broker-api/src/v5/tenants.rs (source inspection; entry test pending).",
+      "risk": "wrong behaviour",
+      "proposal": "keep persisted quota synchronized with runtime TenantQuotaStore and add entry-level restart test",
+      "owner": "MV-11b",
+      "legacy": "Keep supported old values. Absent value leaves the default tenant without a persisted runtime quota override.",
+      "status": "evidence pending",
+      "credential": "n/a"
+    },
+    {
       "field": "state.rules.rules[].actions[].republish.topic",
       "definition": "crates/broker-config/src/lib.rs:709",
       "type": "String",
