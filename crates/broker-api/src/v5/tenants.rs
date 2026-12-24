@@ -151,6 +151,10 @@ pub async fn put_tenant_limits(
         max_connections: req.max_connections,
         max_msg_rate: req.max_msg_rate,
     };
+    let _quota_tx = state
+        .quota_tx_lock
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let prior = state.tenant_quotas.get_entry_snapshot(&namespace);
     let effective_version = req.version.or_else(|| prior.and_then(|(_, v)| v));
     match state

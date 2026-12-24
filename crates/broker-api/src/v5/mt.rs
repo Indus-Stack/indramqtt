@@ -871,6 +871,10 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
         .clear_tenant(tenant)
         .await
         .map_err(|error| format!("cannot drop retained messages of tenant {tenant:?}: {error}"))?;
+    let _quota_tx = state
+        .quota_tx_lock
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     state.tenant_quotas.remove(tenant);
     state.namespaces.remove(tenant)?;
     Ok(())
@@ -1174,7 +1178,7 @@ pub async fn put_ns_config(
         return ApiError::BadRequest("the default namespace config is not managed".to_string())
             .into_response();
     }
-    let config: serde_json::Value = match serde_json::from_slice(&body) {
+    let mut config: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(config) => config,
         Err(error) => {
             return ApiError::BadRequest(format!("invalid config body: {error}")).into_response();
@@ -1198,8 +1202,24 @@ pub async fn put_ns_config(
         },
         _ => None,
     };
+    let _quota_tx = state
+        .quota_tx_lock
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let prior_quota = state.tenant_quotas.get_entry_snapshot(&ns);
     if let Some((quota, version)) = parsed_quota {
+        // Preserve the existing policy version fence when a namespace-config
+        // replacement omits `quota.version`, so restarts cannot drop it.
+        if version.is_none() {
+            if let Some((_, Some(prev_v))) = prior_quota {
+                if let Some(qmap) = config
+                    .get_mut("quota")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    qmap.insert("version".to_string(), serde_json::json!(prev_v));
+                }
+            }
+        }
         match state.tenant_quotas.set_quota_versioned(&ns, quota, version) {
             Ok(()) => {}
             Err(broker_session::tenant_limits::TenantQuotaError::StaleVersion {

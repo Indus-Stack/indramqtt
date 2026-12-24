@@ -381,6 +381,10 @@ pub struct ApiState {
     /// one registry with no second copy. Management-plane only; publish
     /// and deliver never touch this store.
     pub namespaces: Arc<crate::v5::mt::NamespaceStore>,
+    /// Serialises tenant quota version checks, runtime updates, persistence,
+    /// and rollback across `PUT /tenants/:ns/limits`, `PUT /mt/ns/:ns/config`,
+    /// and namespace deletion.
+    pub quota_tx_lock: Arc<std::sync::Mutex<()>>,
     pub tenant_quotas: Arc<broker_session::tenant_limits::TenantQuotaStore>,
     /// MCP endpoint switch (MC-01, MC-02): two atomic flags from
     /// the `[mcp]` boot configuration. The kernel shares its instance
@@ -714,6 +718,7 @@ impl ApiState {
                 crate::v5::schema_registry::SchemaRegistryStore::from_registry(&config),
             ),
             namespaces: Arc::new(crate::v5::mt::NamespaceStore::new()),
+            quota_tx_lock: Arc::new(std::sync::Mutex::new(())),
             tenant_quotas: Arc::new(broker_session::tenant_limits::TenantQuotaStore::default()),
             mcp: Arc::new(crate::mcp::McpStore::new()),
             collectors: Arc::new(crate::mcp::CollectRegistry::new()),
@@ -834,6 +839,7 @@ impl ApiState {
             transformations: Arc::new(crate::v5::transformations::TransformChainStore::new()),
             schema_registry: Arc::new(crate::v5::schema_registry::SchemaRegistryStore::new()),
             namespaces: Arc::new(crate::v5::mt::NamespaceStore::new()),
+            quota_tx_lock: Arc::new(std::sync::Mutex::new(())),
             tenant_quotas: Arc::new(broker_session::tenant_limits::TenantQuotaStore::default()),
             mcp: Arc::new(crate::mcp::McpStore::new()),
             collectors: Arc::new(crate::mcp::CollectRegistry::new()),
