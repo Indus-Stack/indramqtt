@@ -8246,8 +8246,8 @@ mod tests {
             .set_quota(
                 "t-burst",
                 broker_session::tenant_limits::TenantQuota {
-                    max_connections: 3,
-                    max_msg_rate: 100,
+                    max_connections: Some(3),
+                    max_msg_rate: Some(100),
                 },
             )
             .expect("quota sets");
@@ -8341,8 +8341,8 @@ mod tests {
                 .set_quota(
                     zero_tenant,
                     broker_session::tenant_limits::TenantQuota {
-                        max_connections: 0,
-                        max_msg_rate: 0,
+                        max_connections: Some(0),
+                        max_msg_rate: Some(0),
                     },
                 )
                 .expect("zero quota sets");
@@ -8352,8 +8352,8 @@ mod tests {
             .set_quota(
                 "lim-1",
                 broker_session::tenant_limits::TenantQuota {
-                    max_connections: 10,
-                    max_msg_rate: 2,
+                    max_connections: Some(10),
+                    max_msg_rate: Some(2),
                 },
             )
             .expect("limited quota sets");

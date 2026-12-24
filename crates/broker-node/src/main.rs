@@ -8243,12 +8243,19 @@ async fn apply_publish(
             ),
             None => (None, None),
         };
-        if shared.bans.is_banned_in_tenant(
-            tenant,
-            &publisher,
-            username.as_deref(),
-            peerhost.as_deref(),
-        ) {
+        let local_ban_user = if shared.tenant_registry.username_prefix_enabled() {
+            username
+                .as_deref()
+                .and_then(broker_session::tenant::parse_username_prefix)
+                .map(|(_, local)| local)
+                .or(username.as_deref())
+        } else {
+            username.as_deref()
+        };
+        if shared
+            .bans
+            .is_banned_in_tenant(tenant, &publisher, local_ban_user, peerhost.as_deref())
+        {
             let protocol_version = publisher_session
                 .as_ref()
                 .map_or(4, |session| session.protocol_version());
@@ -10662,9 +10669,17 @@ async fn publish_session_last_will(
         client_id,
         will.topic.as_str()
     );
+    let will_ban_user = if shared.tenant_registry.username_prefix_enabled() {
+        username
+            .and_then(broker_session::tenant::parse_username_prefix)
+            .map(|(_, local)| local)
+            .or(username)
+    } else {
+        username
+    };
     if shared
         .bans
-        .is_banned_in_tenant(tenant, client_id, username, peerhost)
+        .is_banned_in_tenant(tenant, client_id, will_ban_user, peerhost)
     {
         return Vec::new();
     }
@@ -12141,6 +12156,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // store keeps caps in memory only. One seed plus one scan at
     // boot; the connect path reads the live table.
     shared.namespaces.seed_from_registry(&shared.config);
+    broker_api::v5::tenants::restore_tenant_quotas_from_namespaces(
+        &shared.namespaces,
+        &shared.tenant_quotas,
+    );
     broker_api::v5::mt::apply_stored_retained_caps(&shared.namespaces, &*shared.retained);
     // Rule-engine settings (W3-10): seed the shared store in place and
     // apply it before connector replay so boot-replayed connectors and

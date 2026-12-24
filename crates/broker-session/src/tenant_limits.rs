@@ -271,26 +271,28 @@ pub const MAX_TENANT_QUOTA_MSG_RATE: u64 = 10_000_000;
 /// Per-tenant connection and publish-rate quota (`0` means block all / fail closed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TenantQuota {
-    /// Maximum concurrent connections allowed for this tenant (`0` blocks all).
-    pub max_connections: u64,
-    /// Maximum publish messages per second allowed for this tenant (`0` blocks all).
-    pub max_msg_rate: u64,
+    /// Maximum concurrent connections allowed for this tenant (`None` = unlimited, `Some(0)` blocks all).
+    pub max_connections: Option<u64>,
+    /// Maximum publish messages per second allowed for this tenant (`None` = unlimited, `Some(0)` blocks all).
+    pub max_msg_rate: Option<u64>,
 }
 
 impl TenantQuota {
     /// Validate quota bounds before storing.
     pub fn validate(&self) -> Result<(), String> {
-        if self.max_connections > MAX_TENANT_QUOTA_CONNECTIONS {
-            return Err(format!(
-                "field `max_connections` holds {}, at most {MAX_TENANT_QUOTA_CONNECTIONS}",
-                self.max_connections
-            ));
+        if let Some(max_conns) = self.max_connections {
+            if max_conns > MAX_TENANT_QUOTA_CONNECTIONS {
+                return Err(format!(
+                    "field `max_connections` holds {max_conns}, at most {MAX_TENANT_QUOTA_CONNECTIONS}"
+                ));
+            }
         }
-        if self.max_msg_rate > MAX_TENANT_QUOTA_MSG_RATE {
-            return Err(format!(
-                "field `max_msg_rate` holds {}, at most {MAX_TENANT_QUOTA_MSG_RATE}",
-                self.max_msg_rate
-            ));
+        if let Some(max_rate) = self.max_msg_rate {
+            if max_rate > MAX_TENANT_QUOTA_MSG_RATE {
+                return Err(format!(
+                    "field `max_msg_rate` holds {max_rate}, at most {MAX_TENANT_QUOTA_MSG_RATE}"
+                ));
+            }
         }
         Ok(())
     }
@@ -327,17 +329,19 @@ struct TokenBucket {
 }
 
 impl TokenBucket {
-    fn new(rate: u64) -> Self {
+    fn new(rate: Option<u64>) -> Self {
         Self {
-            tokens: rate as f64,
+            tokens: rate.unwrap_or(0) as f64,
             last_refill: std::time::Instant::now(),
         }
     }
 
-    fn clamp_to(&mut self, rate: u64) {
-        let cap = rate as f64;
-        if self.tokens > cap {
-            self.tokens = cap;
+    fn clamp_to(&mut self, rate: Option<u64>) {
+        if let Some(r) = rate {
+            let cap = r as f64;
+            if self.tokens > cap {
+                self.tokens = cap;
+            }
         }
     }
 
@@ -434,11 +438,20 @@ impl TenantQuotaStore {
         self.entries.read().is_empty()
     }
 
+    /// Snapshot every configured tenant quota for persistence.
+    pub fn snapshot(&self) -> std::collections::BTreeMap<String, TenantQuota> {
+        self.entries
+            .read()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.quota))
+            .collect()
+    }
+
     /// Atomically acquire a connection slot for `tenant` if a quota is configured.
     ///
-    /// Returns `Ok(None)` when no quota is configured for `tenant`, `Ok(Some(guard))`
-    /// when a slot is acquired, or `Err(TenantQuotaExceeded)` when `max_connections == 0` or the
-    /// tenant is already at capacity.
+    /// Returns `Ok(None)` when no quota or `max_connections: None` is configured for `tenant`,
+    /// `Ok(Some(guard))` when a slot is acquired, or `Err(TenantQuotaExceeded)` when
+    /// `max_connections == Some(0)` or the tenant is already at capacity.
     pub fn try_acquire_conn(
         &self,
         tenant: &str,
@@ -452,6 +465,9 @@ impl TenantQuotaStore {
                 entry.quota.max_connections,
                 std::sync::Arc::clone(&entry.active_conns),
             )
+        };
+        let Some(max_conns) = max_conns else {
+            return Ok(None);
         };
         if max_conns == 0 {
             return Err(TenantQuotaExceeded);
@@ -472,8 +488,9 @@ impl TenantQuotaStore {
 
     /// Check whether a publish for `tenant` is permitted by its token bucket.
     ///
-    /// Returns `true` when no quota is configured for `tenant` or one token is
-    /// available; returns `false` when `max_msg_rate == 0` or the bucket is empty.
+    /// Returns `true` when no quota or `max_msg_rate: None` is configured for `tenant` or
+    /// one token is available; returns `false` when `max_msg_rate == Some(0)` or the bucket
+    /// is empty.
     pub fn check_publish(&self, tenant: &str) -> bool {
         let (rate, bucket) = {
             let entries = self.entries.read();
@@ -484,6 +501,9 @@ impl TenantQuotaStore {
                 entry.quota.max_msg_rate,
                 std::sync::Arc::clone(&entry.bucket),
             )
+        };
+        let Some(rate) = rate else {
+            return true;
         };
         if rate == 0 {
             return false;
@@ -563,8 +583,8 @@ mod tests {
             .set_quota(
                 "t-zero",
                 TenantQuota {
-                    max_connections: 0,
-                    max_msg_rate: 0,
+                    max_connections: Some(0),
+                    max_msg_rate: Some(0),
                 },
             )
             .expect("zero quota stores");
@@ -586,8 +606,8 @@ mod tests {
             .set_quota(
                 "t-burst",
                 TenantQuota {
-                    max_connections: 5,
-                    max_msg_rate: 100,
+                    max_connections: Some(5),
+                    max_msg_rate: Some(100),
                 },
             )
             .expect("quota stores");
@@ -628,8 +648,8 @@ mod tests {
             .set_quota(
                 "t-limited",
                 TenantQuota {
-                    max_connections: 10,
-                    max_msg_rate: 3,
+                    max_connections: Some(10),
+                    max_msg_rate: Some(3),
                 },
             )
             .expect("quota stores");
@@ -637,8 +657,8 @@ mod tests {
             .set_quota(
                 "t-other",
                 TenantQuota {
-                    max_connections: 10,
-                    max_msg_rate: 10,
+                    max_connections: Some(10),
+                    max_msg_rate: Some(10),
                 },
             )
             .expect("quota stores");
@@ -654,8 +674,8 @@ mod tests {
     fn tenant_quota_table_bounded_to_max_entries() {
         let store = TenantQuotaStore::default();
         let quota = TenantQuota {
-            max_connections: 1,
-            max_msg_rate: 1,
+            max_connections: Some(1),
+            max_msg_rate: Some(1),
         };
         for idx in 0..MAX_TENANT_QUOTA_ENTRIES {
             store
@@ -671,8 +691,8 @@ mod tests {
             .set_quota(
                 "ns-0",
                 TenantQuota {
-                    max_connections: 2,
-                    max_msg_rate: 2,
+                    max_connections: Some(2),
+                    max_msg_rate: Some(2),
                 },
             )
             .expect("existing entry updates");

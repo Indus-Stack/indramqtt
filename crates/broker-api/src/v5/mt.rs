@@ -412,14 +412,41 @@ fn validate_ns_config(config: &serde_json::Value) -> Result<(), String> {
         return Err("field `config` must be a JSON object".to_string());
     };
     for key in map.keys() {
-        if key != "limits" {
+        if key != "limits" && key != "quota" {
             return Err(format!(
-                "unknown namespace config key `{key}`: only `limits` is supported"
+                "unknown namespace config key `{key}`: only `limits` and `quota` are supported"
             ));
         }
     }
     if let Some(limits) = map.get("limits") {
         parse_ns_limits(limits)?;
+    }
+    if let Some(quota) = map.get("quota") {
+        let Some(qmap) = quota.as_object() else {
+            return Err("field `quota` must be a JSON object".to_string());
+        };
+        for qkey in qmap.keys() {
+            if qkey != "max_connections" && qkey != "max_msg_rate" {
+                return Err(format!("unknown field `quota.{qkey}`"));
+            }
+        }
+        let max_c = match qmap.get("max_connections") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => Some(v.as_u64().ok_or_else(|| {
+                "field `quota.max_connections` must be an integer or null".to_string()
+            })?),
+        };
+        let max_r = match qmap.get("max_msg_rate") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => Some(v.as_u64().ok_or_else(|| {
+                "field `quota.max_msg_rate` must be an integer or null".to_string()
+            })?),
+        };
+        broker_session::tenant_limits::TenantQuota {
+            max_connections: max_c,
+            max_msg_rate: max_r,
+        }
+        .validate()?;
     }
     Ok(())
 }

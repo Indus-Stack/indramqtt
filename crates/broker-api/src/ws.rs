@@ -272,6 +272,8 @@ struct WsSession {
     username: Option<String>,
     raw_username: Option<String>,
     peerhost: Option<String>,
+    tenant: String,
+    _tenant_conn_guard: Option<broker_session::tenant_limits::TenantConnGuard>,
 }
 
 async fn handle_socket(state: ApiState, mut socket: WebSocket, peerhost: Option<String>) {
@@ -658,6 +660,28 @@ async fn handle_packet(
                 *stored.connected.read()
                     && stored.username.read().as_deref() == conn.username.as_deref()
             });
+            let ws_tenant = conn
+                .username
+                .as_deref()
+                .and_then(broker_session::tenant::parse_username_prefix)
+                .map(|(t, _)| t.to_string())
+                .unwrap_or_else(|| broker_session::tenant::DEFAULT_TENANT_ID.to_string());
+            let tenant_conn_guard = match state.tenant_quotas.try_acquire_conn(&ws_tenant) {
+                Ok(guard) => guard,
+                Err(_) => {
+                    send_bin(
+                        socket,
+                        encode_connack_for_level(
+                            conn.level,
+                            false,
+                            CONNACK_SERVER_UNAVAILABLE_V3,
+                            CONNACK_QUOTA_EXCEEDED_V5,
+                        ),
+                    )
+                    .await;
+                    return Err(());
+                }
+            };
             let quota_key =
                 broker_session::quota_store::quota_key(conn.username.as_deref(), &conn.client_id);
             let quota_store = state.sessions.quota();
@@ -767,6 +791,8 @@ async fn handle_packet(
                 username: verified_username,
                 raw_username: conn.username,
                 peerhost: peerhost.map(str::to_owned),
+                tenant: ws_tenant,
+                _tenant_conn_guard: tenant_conn_guard,
             });
             if !send_bin(
                 socket,
@@ -826,7 +852,18 @@ async fn handle_subscribe(
         return Err(());
     }
     let sub_pkt = wire::decode_subscribe(payload, sess.level).map_err(|_| ())?;
+    let ban_user = sess
+        .raw_username
+        .as_deref()
+        .and_then(broker_session::tenant::parse_username_prefix)
+        .map(|(_, local)| local)
+        .or(sess.raw_username.as_deref());
     if state.bans.is_banned_in_tenant(
+        &sess.tenant,
+        &sess.client_id,
+        ban_user,
+        sess.peerhost.as_deref(),
+    ) || state.bans.is_banned_in_tenant(
         broker_session::tenant::DEFAULT_TENANT_ID,
         &sess.client_id,
         sess.raw_username.as_deref(),
@@ -977,6 +1014,29 @@ async fn handle_publish(
     }
     let publish = wire::decode_publish(flags, payload, sess.level).map_err(|_| ())?;
     let qos = QoS::try_from(publish.qos).map_err(|_| ())?;
+    if !state.tenant_quotas.check_publish(&sess.tenant) {
+        if qos == QoS::AtMostOnce {
+            return Ok(());
+        }
+        let mut out = Vec::with_capacity(5);
+        let ack_kind = if qos == QoS::AtLeastOnce {
+            kind::PUBACK
+        } else {
+            kind::PUBREC
+        };
+        if sess.level == 5 {
+            wire::encode_ack(
+                ack_kind,
+                publish.packet_id,
+                CONNACK_QUOTA_EXCEEDED_V5,
+                sess.level,
+                &mut out,
+            );
+            let _ = send_bin(socket, out).await;
+            return Ok(());
+        }
+        return Err(());
+    }
     if state.bans.is_banned_in_tenant(
         broker_session::tenant::DEFAULT_TENANT_ID,
         &sess.client_id,

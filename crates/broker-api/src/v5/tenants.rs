@@ -17,15 +17,79 @@ use crate::ApiState;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PutTenantLimitsRequest {
-    max_connections: u64,
-    max_msg_rate: u64,
+    #[serde(default)]
+    max_connections: Option<u64>,
+    #[serde(default)]
+    max_msg_rate: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
 struct PutTenantLimitsResponse {
     namespace: String,
-    max_connections: u64,
-    max_msg_rate: u64,
+    max_connections: Option<u64>,
+    max_msg_rate: Option<u64>,
+}
+
+/// Persist one tenant's runtime quota inside its namespace config JSON so
+/// `state.toml` retains quotas across broker restarts.
+pub fn persist_tenant_quota(
+    state: &ApiState,
+    namespace: &str,
+    quota: TenantQuota,
+) -> Result<(), String> {
+    if namespace == broker_session::tenant::DEFAULT_TENANT_ID {
+        return Ok(());
+    }
+    let mut cfg = state
+        .namespaces
+        .get(namespace)
+        .map(|ns| ns.config)
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !cfg.is_object() {
+        cfg = serde_json::json!({});
+    }
+    if let Some(map) = cfg.as_object_mut() {
+        map.insert(
+            "quota".to_string(),
+            serde_json::json!({
+                "max_connections": quota.max_connections,
+                "max_msg_rate": quota.max_msg_rate,
+            }),
+        );
+    }
+    state.namespaces.upsert_config(namespace, cfg)
+}
+
+/// Restore persisted tenant runtime quotas from managed namespace configs on boot.
+pub fn restore_tenant_quotas_from_namespaces(
+    namespaces: &crate::v5::mt::NamespaceStore,
+    tenant_quotas: &broker_session::tenant_limits::TenantQuotaStore,
+) {
+    for ns_name in namespaces.managed_sorted() {
+        let Some(ns) = namespaces.get(&ns_name) else {
+            continue;
+        };
+        let Some(quota_val) = ns.config.get("quota").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let max_connections = match quota_val.get("max_connections") {
+            Some(serde_json::Value::Number(n)) => n.as_u64(),
+            Some(serde_json::Value::Null) | None => None,
+            _ => continue,
+        };
+        let max_msg_rate = match quota_val.get("max_msg_rate") {
+            Some(serde_json::Value::Number(n)) => n.as_u64(),
+            Some(serde_json::Value::Null) | None => None,
+            _ => continue,
+        };
+        let quota = TenantQuota {
+            max_connections,
+            max_msg_rate,
+        };
+        if let Err(err) = tenant_quotas.set_quota(&ns_name, quota) {
+            tracing::warn!(tenant = %ns_name, error = ?err, "failed to restore persisted tenant quota");
+        }
+    }
 }
 
 fn namespace_exists(state: &ApiState, namespace: &str) -> bool {
@@ -65,15 +129,22 @@ pub async fn put_tenant_limits(
         max_msg_rate: req.max_msg_rate,
     };
     match state.tenant_quotas.set_quota(&namespace, quota) {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(PutTenantLimitsResponse {
-                namespace,
-                max_connections: quota.max_connections,
-                max_msg_rate: quota.max_msg_rate,
-            }),
-        )
-            .into_response(),
+        Ok(()) => {
+            if let Err(err) = persist_tenant_quota(&state, &namespace, quota) {
+                tracing::error!(tenant = %namespace, error = %err, "failed to persist tenant quota");
+                return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": format!("failed to persist tenant quota: {err}") })))
+                    .into_response();
+            }
+            (
+                StatusCode::OK,
+                Json(PutTenantLimitsResponse {
+                    namespace,
+                    max_connections: quota.max_connections,
+                    max_msg_rate: quota.max_msg_rate,
+                }),
+            )
+                .into_response()
+        }
         Err(TenantQuotaError::InvalidBounds(msg)) => ApiError::BadRequest(msg).into_response(),
         Err(TenantQuotaError::TableFull) => {
             // TODO(parity): spec does not specify HTTP status for 4096-entry quota table full; failing closed with 400 Bad Request.
@@ -251,8 +322,8 @@ mod tests {
         assert_eq!(
             state.tenant_quotas.get_quota("acme"),
             Some(TenantQuota {
-                max_connections: 15,
-                max_msg_rate: 50,
+                max_connections: Some(15),
+                max_msg_rate: Some(50),
             })
         );
     }
