@@ -44,11 +44,21 @@ fn kernel_binary() -> std::path::PathBuf {
 }
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static RESERVED_PORTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u16>>> =
+        std::sync::OnceLock::new();
+    let reserved =
+        RESERVED_PORTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    for _ in 0..100 {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        if reserved.lock().unwrap().insert(port) {
+            return port;
+        }
+    }
+    panic!("failed to reserve an ephemeral port after 100 attempts");
 }
 
 fn generate_test_pki(dir: &std::path::Path) -> (String, std::path::PathBuf, std::path::PathBuf) {
@@ -82,23 +92,17 @@ async fn boot_kernel(name: &str, tls_extra: &str, wss_extra: &str) -> (Kernel, S
         std::env::temp_dir().join(format!("indramqtt-{tag}-cfg")),
         std::env::temp_dir().join(format!("indramqtt-{tag}-certs")),
     ];
+    std::fs::create_dir_all(&dirs[0]).unwrap();
     std::fs::create_dir_all(&dirs[1]).unwrap();
     std::fs::create_dir_all(&dirs[2]).unwrap();
     let (ca_pem, cert_p, key_p) = generate_test_pki(&dirs[2]);
 
-    let [bl, mqtt, tls, ws, wss, api_port] = loop {
-        let p = [
-            free_port(),
-            free_port(),
-            free_port(),
-            free_port(),
-            free_port(),
-            free_port(),
-        ];
-        if (0..6).all(|i| ((i + 1)..6).all(|j| p[i] != p[j])) {
-            break p;
-        }
-    };
+    let bl = free_port();
+    let mqtt = free_port();
+    let tls = free_port();
+    let ws = free_port();
+    let wss = free_port();
+    let api_port = free_port();
 
     let tls_block = if tls_extra.is_empty() {
         format!("bind = \"127.0.0.1:{tls}\"")
@@ -131,6 +135,8 @@ async fn boot_kernel(name: &str, tls_extra: &str, wss_extra: &str) -> (Kernel, S
     );
     std::fs::write(dirs[1].join("indra.toml"), cfg).unwrap();
 
+    let stderr_path = dirs[0].join("stderr.log");
+    let stderr_file = std::fs::File::create(&stderr_path).unwrap();
     let mut child = tokio::process::Command::new(kernel_binary())
         .args([
             "--config-dir",
@@ -139,7 +145,7 @@ async fn boot_kernel(name: &str, tls_extra: &str, wss_extra: &str) -> (Kernel, S
         ])
         .env("INDRA_API_KEYS", API_KEY)
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(stderr_file))
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -148,7 +154,8 @@ async fn boot_kernel(name: &str, tls_extra: &str, wss_extra: &str) -> (Kernel, S
     let deadline = Instant::now() + BOOT;
     loop {
         if let Ok(Some(st)) = child.try_wait() {
-            panic!("kernel exited early: {st}");
+            let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+            panic!("kernel exited early: {st}\nstderr:\n{stderr}");
         }
         if http
             .get(format!("http://127.0.0.1:{api_port}/healthz"))
