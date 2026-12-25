@@ -3135,4 +3135,121 @@ mod tests {
             "history length must remain unchanged"
         );
     }
+
+    #[tokio::test]
+    async fn reload_and_validate_reject_reserved_default_managed_namespace() {
+        let dir = unique_dir("reserved_default_reload");
+        let registry = ConfigRegistry::load(&dir).expect("load registry");
+        let harness = Harness::start_with_registry(registry).await;
+        let token = harness.login_as_admin().await;
+
+        let (status, body) = harness
+            .send(
+                "PUT",
+                "/api/v1/tenants/default/limits",
+                Some(json!({"max_connections": 0, "version": 10})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, 200, "seed default tenant limit: {body}");
+
+        let expected_quota = Some((
+            broker_session::tenant_limits::TenantQuota {
+                max_connections: Some(0),
+                max_msg_rate: None,
+            },
+            Some(10),
+        ));
+        assert_eq!(
+            harness.state.tenant_quotas.get_entry_snapshot("default"),
+            expected_quota
+        );
+
+        let mut candidate = (*harness.state.config.snapshot()).clone();
+        candidate
+            .namespaces
+            .namespaces
+            .push(broker_config::NamespaceEntry {
+                name: "default".to_string(),
+                created_at: 1,
+                config_json: r#"{"quota":{"max_connections":1,"version":10}}"#.to_string(),
+            });
+
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/validate",
+                json!({"snapshot": candidate}),
+                &token,
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "validate must reject reserved default managed namespace: {body}"
+        );
+
+        let history_len_before = harness.state.config.history_list().len();
+        let state_toml_path = dir.join(broker_config::STATE_FILE_NAME);
+        let state_toml_before = std::fs::read_to_string(&state_toml_path).expect("read state.toml");
+
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": candidate}),
+                &token,
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "reload must reject reserved default managed namespace: {body}"
+        );
+
+        assert_eq!(
+            harness.state.tenant_quotas.get_entry_snapshot("default"),
+            expected_quota,
+            "runtime default quota must remain unchanged"
+        );
+        let snap_after = harness.state.config.snapshot();
+        assert!(
+            !snap_after
+                .namespaces
+                .namespaces
+                .iter()
+                .any(|ns| ns.name.eq_ignore_ascii_case("default")),
+            "persisted namespaces must not contain a default entry"
+        );
+        let persisted_default: Value = serde_json::from_str(
+            snap_after
+                .namespaces
+                .default_quota
+                .as_deref()
+                .expect("default_quota persisted"),
+        )
+        .expect("valid default_quota JSON");
+        assert_eq!(persisted_default["max_connections"], 0);
+        assert_eq!(persisted_default["version"], 10);
+        assert_eq!(
+            std::fs::read_to_string(&state_toml_path).expect("read state.toml after"),
+            state_toml_before,
+            "state.toml must remain untouched"
+        );
+        assert_eq!(
+            harness.state.config.history_list().len(),
+            history_len_before,
+            "history must remain untouched"
+        );
+
+        // Simulated restart still enforces default max_connections: 0, version: 10.
+        let reloaded = Arc::new(ConfigRegistry::load_for_boot(&dir).expect("reload for boot"));
+        let restored_ns = crate::v5::mt::NamespaceStore::new();
+        restored_ns.seed_from_registry(&reloaded);
+        let restored_quotas = broker_session::tenant_limits::TenantQuotaStore::default();
+        crate::v5::tenants::restore_tenant_quotas_from_namespaces(&restored_ns, &restored_quotas);
+        assert_eq!(
+            restored_quotas.get_entry_snapshot("default"),
+            expected_quota,
+            "restarted broker must preserve default quota"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

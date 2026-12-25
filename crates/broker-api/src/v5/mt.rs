@@ -288,10 +288,7 @@ impl NamespaceStore {
 
     /// Insert one namespace with an empty config.
     pub fn create(&self, name: &str) -> Result<(), String> {
-        validate_ns_id(name)?;
-        if is_default_ns(name) {
-            return Err(format!("namespace {name:?} is reserved"));
-        }
+        broker_config::validate_managed_namespace_name(name)?;
         self.change(|inner| {
             if inner.contains_key(name) {
                 return Err(format!("namespace {name:?} already exists"));
@@ -316,10 +313,7 @@ impl NamespaceStore {
 
     /// Insert or replace one namespace config (bulk upsert path).
     pub fn upsert_config(&self, name: &str, config: serde_json::Value) -> Result<(), String> {
-        validate_ns_id(name)?;
-        if is_default_ns(name) {
-            return Err(format!("namespace {name:?} is reserved"));
-        }
+        broker_config::validate_managed_namespace_name(name)?;
         validate_ns_config(&config)?;
         self.change(|inner| {
             if !inner.contains_key(name) && inner.len() >= MAX_MANAGED_NAMESPACES {
@@ -346,7 +340,7 @@ impl NamespaceStore {
 
     /// Replace the config of one existing namespace.
     pub fn put_config(&self, name: &str, config: serde_json::Value) -> Result<(), String> {
-        validate_ns_id(name)?;
+        broker_config::validate_managed_namespace_name(name)?;
         validate_ns_config(&config)?;
         self.change(|inner| {
             let Some(entry) = inner.get_mut(name) else {
@@ -443,19 +437,7 @@ fn unix_now_secs() -> u64 {
 
 /// Check one namespace id before it applies.
 fn validate_ns_id(name: &str) -> Result<(), String> {
-    if name.trim().is_empty() {
-        return Err("field `ns` must not be empty".to_string());
-    }
-    if name.len() > MAX_NS_ID_LEN {
-        return Err(format!("field `ns` {name:?} exceeds {MAX_NS_ID_LEN} chars"));
-    }
-    if name.chars().any(|c| c.is_control()) {
-        return Err(format!("field `ns` {name:?} must not hold control chars"));
-    }
-    if broker_config::is_reserved_tenant_namespace(name) {
-        return Err(format!("namespace {name:?} is reserved"));
-    }
-    Ok(())
+    broker_config::validate_managed_namespace_name(name)
 }
 
 /// Check one stored namespace config before it applies.
@@ -1178,6 +1160,9 @@ pub async fn put_ns_config(
         return ApiError::BadRequest("the default namespace config is not managed".to_string())
             .into_response();
     }
+    if let Err(message) = broker_config::validate_managed_namespace_name(&ns) {
+        return ApiError::BadRequest(message).into_response();
+    }
     let config: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(config) => config,
         Err(error) => {
@@ -1579,12 +1564,12 @@ pub async fn bulk_import_configs(State(state): State<ApiState>, body: bytes::Byt
     };
     let mut validated = Vec::with_capacity(entries.len());
     for entry in entries {
-        if let Err(message) = validate_ns_id(&entry.ns) {
-            return ApiError::BadRequest(message).into_response();
-        }
         if is_default_ns(&entry.ns) {
             return ApiError::BadRequest("the default namespace config is not managed".to_string())
                 .into_response();
+        }
+        if let Err(message) = broker_config::validate_managed_namespace_name(&entry.ns) {
+            return ApiError::BadRequest(message).into_response();
         }
         if let Err(message) = validate_ns_config(&entry.config) {
             return ApiError::BadRequest(message).into_response();
@@ -1649,12 +1634,12 @@ pub async fn bulk_import_ns_configs(State(state): State<ApiState>, body: bytes::
     let mut validated = Vec::with_capacity(sorted_keys.len());
     for ns in &sorted_keys {
         let config = &configs[ns];
-        if let Err(message) = validate_ns_id(ns) {
-            return ApiError::BadRequest(message).into_response();
-        }
         if is_default_ns(ns) {
             return ApiError::BadRequest("the default namespace config is not managed".to_string())
                 .into_response();
+        }
+        if let Err(message) = broker_config::validate_managed_namespace_name(ns) {
+            return ApiError::BadRequest(message).into_response();
         }
         // The map import refuses the same external keys as the single
         // write path, before anything applies. A refused import stores

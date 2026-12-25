@@ -130,6 +130,18 @@ pub(crate) fn prepare_snapshot_quotas(
     candidate: &mut broker_config::NamespacesConf,
     tenant_quotas: &broker_session::tenant_limits::TenantQuotaStore,
 ) -> Result<SnapshotQuotaPlan, SnapshotQuotaError> {
+    let mut seen_namespaces = std::collections::HashSet::with_capacity(candidate.namespaces.len());
+    for entry in &candidate.namespaces {
+        broker_config::validate_managed_namespace_name(&entry.name)
+            .map_err(SnapshotQuotaError::BadRequest)?;
+        if !seen_namespaces.insert(entry.name.as_str()) {
+            return Err(SnapshotQuotaError::BadRequest(format!(
+                "duplicate managed namespace {:?}",
+                entry.name
+            )));
+        }
+    }
+
     let mut plan = SnapshotQuotaPlan::default();
 
     if let Some(raw_default) = candidate.default_quota.as_deref() {
@@ -194,8 +206,16 @@ pub(crate) fn prepare_snapshot_quotas(
                     ))
                 })?;
             }
-            plan.entries
-                .insert(entry.name.clone(), (quota, effective_version));
+            if plan
+                .entries
+                .insert(entry.name.clone(), (quota, effective_version))
+                .is_some()
+            {
+                return Err(SnapshotQuotaError::BadRequest(format!(
+                    "duplicate logical tenant quota key {:?}",
+                    entry.name
+                )));
+            }
         }
     }
 
@@ -935,5 +955,122 @@ mod tests {
             prepare_snapshot_quotas(&mut overflow, &store),
             Err(SnapshotQuotaError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn prepare_snapshot_quotas_rejects_reserved_and_duplicate_namespaces() {
+        let store = broker_session::tenant_limits::TenantQuotaStore::default();
+        store
+            .set_quota_versioned(
+                broker_session::tenant::DEFAULT_TENANT_ID,
+                TenantQuota {
+                    max_connections: Some(0),
+                    max_msg_rate: None,
+                },
+                Some(10),
+            )
+            .expect("seed default");
+
+        for reserved in [
+            "default",
+            "DEFAULT",
+            " default ",
+            "global",
+            "GLOBAL",
+            " global ",
+            "undefined",
+            "null",
+            "none",
+        ] {
+            for default_quota in [
+                Some(r#"{"max_connections":0,"version":10}"#.to_string()),
+                None,
+            ] {
+                for config_json in [r#"{"quota":{"max_connections":1,"version":10}}"#, ""] {
+                    let mut candidate = broker_config::NamespacesConf {
+                        default_quota: default_quota.clone(),
+                        namespaces: vec![broker_config::NamespaceEntry {
+                            name: reserved.to_string(),
+                            created_at: 1,
+                            config_json: config_json.to_string(),
+                        }],
+                    };
+                    let before = candidate.clone();
+                    assert!(
+                        matches!(
+                            prepare_snapshot_quotas(&mut candidate, &store),
+                            Err(SnapshotQuotaError::BadRequest(_))
+                        ),
+                        "reserved namespace {reserved:?} must be rejected"
+                    );
+                    assert_eq!(candidate, before, "candidate must remain unmutated");
+                }
+            }
+        }
+
+        // Duplicate managed namespaces (with and without quotas) must fail.
+        for config_json in [r#"{"quota":{"max_connections":1,"version":1}}"#, ""] {
+            let mut duplicate = broker_config::NamespacesConf {
+                default_quota: Some(r#"{"max_connections":0}"#.to_string()),
+                namespaces: vec![
+                    broker_config::NamespaceEntry {
+                        name: "acme".to_string(),
+                        created_at: 1,
+                        config_json: config_json.to_string(),
+                    },
+                    broker_config::NamespaceEntry {
+                        name: "acme".to_string(),
+                        created_at: 2,
+                        config_json: config_json.to_string(),
+                    },
+                ],
+            };
+            let before = duplicate.clone();
+            assert!(matches!(
+                prepare_snapshot_quotas(&mut duplicate, &store),
+                Err(SnapshotQuotaError::BadRequest(_))
+            ));
+            assert_eq!(
+                duplicate, before,
+                "omitted default_quota version must not be mutated when duplicate fails"
+            );
+        }
+
+        // Omitted default_quota version must not be mutated when a later reserved entry fails.
+        let mut omitted_with_reserved = broker_config::NamespacesConf {
+            default_quota: Some(r#"{"max_connections":2}"#.to_string()),
+            namespaces: vec![
+                broker_config::NamespaceEntry {
+                    name: "acme".to_string(),
+                    created_at: 1,
+                    config_json: r#"{"quota":{"max_connections":3}}"#.to_string(),
+                },
+                broker_config::NamespaceEntry {
+                    name: "default".to_string(),
+                    created_at: 2,
+                    config_json: r#"{"quota":{"max_connections":1,"version":10}}"#.to_string(),
+                },
+            ],
+        };
+        let before = omitted_with_reserved.clone();
+        assert!(matches!(
+            prepare_snapshot_quotas(&mut omitted_with_reserved, &store),
+            Err(SnapshotQuotaError::BadRequest(_))
+        ));
+        assert_eq!(
+            omitted_with_reserved, before,
+            "candidate must remain completely unmutated on pre-pass failure"
+        );
+        assert_eq!(
+            store.get_entry_snapshot(broker_session::tenant::DEFAULT_TENANT_ID),
+            Some((
+                TenantQuota {
+                    max_connections: Some(0),
+                    max_msg_rate: None,
+                },
+                Some(10),
+            )),
+            "TenantQuotaStore must remain completely unmutated"
+        );
     }
 }

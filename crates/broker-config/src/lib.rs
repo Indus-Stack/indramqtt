@@ -4028,6 +4028,43 @@ pub const MAX_NAMESPACE_NAME_LEN: usize = 128;
 /// 16 KiB bounds the root. Larger values are rejected.
 pub const MAX_NAMESPACE_CONFIG_LEN: usize = 16 * 1024;
 
+/// True when `name` is reserved and cannot be used as a managed namespace entry.
+///
+/// Matches `"default"` and [`RESERVED_TENANT_NAMESPACES`] ASCII case-insensitively.
+#[must_use]
+pub fn is_reserved_managed_namespace(name: &str) -> bool {
+    name.eq_ignore_ascii_case(broker_session::tenant::DEFAULT_TENANT_ID)
+        || is_reserved_tenant_namespace(name)
+}
+
+/// Validates a managed namespace identity: non-empty, no leading or trailing
+/// whitespace, bounded by [`MAX_NAMESPACE_NAME_LEN`], no control characters,
+/// and not a reserved or default namespace.
+pub fn validate_managed_namespace_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("managed namespace name must not be empty".to_string());
+    }
+    if name.trim() != name {
+        return Err(format!(
+            "managed namespace name {name:?} must not have leading or trailing whitespace"
+        ));
+    }
+    if name.len() > MAX_NAMESPACE_NAME_LEN {
+        return Err(format!(
+            "managed namespace name {name:?} exceeds {MAX_NAMESPACE_NAME_LEN} bytes"
+        ));
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err(format!(
+            "managed namespace name {name:?} must not contain control characters"
+        ));
+    }
+    if is_reserved_managed_namespace(name) {
+        return Err(format!("namespace {name:?} is reserved"));
+    }
+    Ok(())
+}
+
 /// One managed tenant namespace record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct NamespaceEntry {
@@ -4066,12 +4103,9 @@ impl NamespacesConf {
         }
         let mut seen = HashSet::with_capacity(self.namespaces.len());
         for (index, entry) in self.namespaces.iter().enumerate() {
-            if entry.name.trim().is_empty()
-                || entry.name.len() > MAX_NAMESPACE_NAME_LEN
-                || entry.name.chars().any(|c| c.is_control())
-            {
+            if let Err(reason) = validate_managed_namespace_name(&entry.name) {
                 return Err(ConfigError::Invalid(format!(
-                    "namespaces.namespaces[{index}].name is not valid (field `name`)"
+                    "namespaces.namespaces[{index}].name is not valid: {reason} (field `name`)"
                 )));
             }
             if entry.config_json.len() > MAX_NAMESPACE_CONFIG_LEN {
@@ -7120,5 +7154,97 @@ exit 1
         ));
         ConfigRegistry::load(&dir).expect("strict load succeeds after repair");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn namespaces_conf_validate_rejects_reserved_whitespace_and_duplicates() {
+        for bad in [
+            "default",
+            "DEFAULT",
+            "Default",
+            " default ",
+            "global",
+            "GLOBAL",
+            " global ",
+            "undefined",
+            "Undefined",
+            "null",
+            "NULL",
+            "none",
+            "None",
+        ] {
+            let conf = NamespacesConf {
+                namespaces: vec![NamespaceEntry {
+                    name: bad.to_string(),
+                    created_at: 1,
+                    config_json: String::new(),
+                }],
+                default_quota: None,
+            };
+            assert!(
+                conf.validate().is_err(),
+                "reserved or padded namespace {bad:?} must be rejected"
+            );
+        }
+
+        let duplicate = NamespacesConf {
+            namespaces: vec![
+                NamespaceEntry {
+                    name: "acme".to_string(),
+                    created_at: 1,
+                    config_json: String::new(),
+                },
+                NamespaceEntry {
+                    name: "acme".to_string(),
+                    created_at: 2,
+                    config_json: String::new(),
+                },
+            ],
+            default_quota: None,
+        };
+        assert!(duplicate.validate().is_err(), "duplicate must be rejected");
+
+        let valid = NamespacesConf {
+            namespaces: vec![
+                NamespaceEntry {
+                    name: "acme".to_string(),
+                    created_at: 1,
+                    config_json: r#"{"quota":{"max_connections":5,"version":1}}"#.to_string(),
+                },
+                NamespaceEntry {
+                    name: "org/team".to_string(),
+                    created_at: 2,
+                    config_json: String::new(),
+                },
+            ],
+            default_quota: Some(r#"{"max_connections":0,"version":10}"#.to_string()),
+        };
+        valid
+            .validate()
+            .expect("ordinary and hierarchical managed namespaces must pass");
+    }
+
+    #[test]
+    fn load_for_boot_rejects_reserved_managed_namespaces() {
+        for reserved in ["default", "global"] {
+            let dir = unique_dir(&format!("boot_reserved_{reserved}"));
+            let reg = ConfigRegistry::load(&dir).expect("seed state dir");
+            reg.save().expect("persist baseline state.toml");
+
+            let state_file = state_path(&dir);
+            let mut raw = std::fs::read_to_string(&state_file).expect("read state.toml");
+            raw.push_str(&format!(
+                "\n[[namespaces.namespaces]]\nname = \"{reserved}\"\ncreated_at = 1\nconfig_json = \"\"\n"
+            ));
+            std::fs::write(&state_file, raw).expect("write poisoned state.toml");
+
+            let err = ConfigRegistry::load_for_boot(&dir)
+                .expect_err("boot load must reject reserved managed namespace");
+            assert!(
+                err.to_string().contains("reserved"),
+                "expected reserved error for {reserved}, got: {err}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

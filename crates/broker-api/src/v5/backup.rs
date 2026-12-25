@@ -2096,4 +2096,215 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn backup_import_rejects_reserved_default_managed_namespace() {
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "indra-backup-reserved-default-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let registry = Arc::new(broker_config::ConfigRegistry::load_for_boot(&dir).unwrap());
+        let (edge_tx, _edge_rx) = tokio::sync::mpsc::unbounded_channel();
+        let state = ApiState::new(
+            Arc::new(broker_rules::RuleEngine::new(
+                16,
+                broker_rules::BackpressurePolicy::DropOldest,
+            )),
+            Arc::new(broker_session::SessionManager::new()),
+            Arc::new(broker_router::Router::new()),
+            Arc::new(broker_observability::Metrics::new()),
+            Arc::new(broker_auth::MemoryAuth::new()),
+            Arc::new(crate::ConnTable::default()),
+            Arc::clone(&registry),
+            "node-1".to_string(),
+            edge_tx,
+        );
+        state.readiness.mark_ready();
+
+        let app = crate::router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test server");
+        let port = listener.local_addr().expect("local addr").port();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve test app");
+        });
+
+        let send = |method: &'static str,
+                    path: &'static str,
+                    body: Value,
+                    token: Option<String>| async move {
+            let raw = serde_json::to_string(&body).expect("encode body");
+            let mut head = format!("{method} {path} HTTP/1.0\r\nHost: test\r\n");
+            if let Some(tok) = token {
+                head.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+            }
+            head.push_str(&format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{raw}",
+                raw.len()
+            ));
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("connect test server");
+            stream.write_all(head.as_bytes()).await.expect("write");
+            let mut buf = Vec::new();
+            stream.read_to_end(&mut buf).await.expect("read");
+            let text = String::from_utf8(buf).expect("UTF-8");
+            let (head, resp_body) = text.split_once("\r\n\r\n").expect("header/body split");
+            let status: u16 = head.lines().next().expect("status")[9..12]
+                .parse()
+                .expect("status code");
+            (status, resp_body.to_string())
+        };
+
+        let (login_status, login_body) = send(
+            "POST",
+            "/api/v1/login",
+            json!({"username": "admin", "password": "public"}),
+            None,
+        )
+        .await;
+        assert_eq!(login_status, 200, "admin login: {login_body}");
+        let login_json: Value = serde_json::from_str(&login_body).expect("login json");
+        let fresh_token = login_json["token"]
+            .as_str()
+            .expect("admin token")
+            .to_string();
+        let (pwd_status, pwd_body) = send(
+            "PUT",
+            "/api/v1/users/admin/change_pwd",
+            json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}),
+            Some(fresh_token),
+        )
+        .await;
+        assert_eq!(pwd_status, 204, "change default admin password: {pwd_body}");
+        let (login_status, login_body) = send(
+            "POST",
+            "/api/v1/login",
+            json!({"username": "admin", "password": "Adm1n-test-pass!"}),
+            None,
+        )
+        .await;
+        assert_eq!(login_status, 200, "admin re-login: {login_body}");
+        let login_json: Value = serde_json::from_str(&login_body).expect("re-login json");
+        let token = login_json["token"]
+            .as_str()
+            .expect("admin token")
+            .to_string();
+
+        let (status, body) = send(
+            "PUT",
+            "/api/v1/tenants/default/limits",
+            json!({"max_connections": 0, "version": 10}),
+            Some(token.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "seed default tenant limit: {body}");
+
+        let expected_quota = Some((
+            broker_session::tenant_limits::TenantQuota {
+                max_connections: Some(0),
+                max_msg_rate: None,
+            },
+            Some(10),
+        ));
+        assert_eq!(
+            state.tenant_quotas.get_entry_snapshot("default"),
+            expected_quota
+        );
+
+        let history_len_before = state.config.history_list().len();
+        let state_toml_path = dir.join(broker_config::STATE_FILE_NAME);
+        let state_toml_before = std::fs::read_to_string(&state_toml_path).expect("read state.toml");
+
+        let archive = test_archive(&[
+            ("backup-1-0/META.json", test_meta(&["namespaces"], &[])),
+            (
+                "backup-1-0/snapshot/namespaces.json",
+                json!({
+                    "default_quota": "{\"max_connections\":0,\"version\":10}",
+                    "namespaces": [{
+                        "name": "default",
+                        "created_at": 1,
+                        "config_json": "{\"quota\":{\"max_connections\":1,\"version\":10}}"
+                    }]
+                }),
+            ),
+        ]);
+        let backups_dir = backup_dir(&state);
+        std::fs::create_dir_all(&backups_dir).expect("create backup dir");
+        std::fs::write(backups_dir.join("reserved-default.tar.gz"), archive)
+            .expect("write backup archive");
+
+        let (status, body) = send(
+            "POST",
+            "/api/v1/data/import",
+            json!({"filename": "reserved-default.tar.gz"}),
+            Some(token),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "backup import must reject reserved default managed namespace: {body}"
+        );
+
+        assert_eq!(
+            state.tenant_quotas.get_entry_snapshot("default"),
+            expected_quota,
+            "runtime default quota must remain unchanged"
+        );
+        let snap_after = state.config.snapshot();
+        assert!(
+            !snap_after
+                .namespaces
+                .namespaces
+                .iter()
+                .any(|ns| ns.name.eq_ignore_ascii_case("default")),
+            "persisted namespaces must not contain a default entry"
+        );
+        let persisted_default: Value = serde_json::from_str(
+            snap_after
+                .namespaces
+                .default_quota
+                .as_deref()
+                .expect("default_quota persisted"),
+        )
+        .expect("valid default_quota JSON");
+        assert_eq!(persisted_default["max_connections"], 0);
+        assert_eq!(persisted_default["version"], 10);
+        assert_eq!(
+            std::fs::read_to_string(&state_toml_path).expect("read state.toml after"),
+            state_toml_before,
+            "state.toml must remain untouched"
+        );
+        assert_eq!(
+            state.config.history_list().len(),
+            history_len_before,
+            "history must remain untouched"
+        );
+
+        // Simulated restart still enforces default max_connections: 0, version: 10.
+        let reloaded =
+            Arc::new(broker_config::ConfigRegistry::load_for_boot(&dir).expect("reload for boot"));
+        let restored_ns = crate::v5::mt::NamespaceStore::new();
+        restored_ns.seed_from_registry(&reloaded);
+        let restored_quotas = broker_session::tenant_limits::TenantQuotaStore::default();
+        crate::v5::tenants::restore_tenant_quotas_from_namespaces(&restored_ns, &restored_quotas);
+        assert_eq!(
+            restored_quotas.get_entry_snapshot("default"),
+            expected_quota,
+            "restarted broker must preserve default quota"
+        );
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
