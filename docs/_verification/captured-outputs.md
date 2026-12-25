@@ -172,7 +172,7 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `getting-started/install.md` | 66 | `indramqtt 2026.11.0-beta.1` |
 | `getting-started/install.md` | 74 | `indra 2026.11.0-beta.1` |
 | `index.md` | 67 | `OK` |
-| `mcp.md` | 3359 | `401` |
+| `mcp.md` | 3366 | `401` |
 | `migration.md` | 94 | `OK` |
 | `multi-tenancy/index.md` | 100 | `isolated` |
 | `multi-tenancy/quotas.md` | 141 | `ok` |
