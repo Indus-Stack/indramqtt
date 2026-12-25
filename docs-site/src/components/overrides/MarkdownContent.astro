@@ -7,6 +7,23 @@ const pathname = Astro.url.pathname.replace(/\/$/, '') || '/';
 const slug = (Astro.props as any).slug ?? (Astro.props as any).entry?.slug;
 const isHome = pathname === '/' || slug === '' || slug === 'index';
 const isConnectors = pathname === '/connectors' || slug === 'connectors' || slug === 'connectors/index';
+
+let pagefindTopic: string | null = null;
+if (!isHome) {
+  if (pathname === '/cloud' || pathname.startsWith('/cloud/')) {
+    pagefindTopic = 'IndraMQTT Cloud';
+  } else if (pathname === '/getting-started' || pathname.startsWith('/getting-started/')) {
+    pagefindTopic = 'Get started';
+  } else if (
+    pathname === '/reference' ||
+    pathname.startsWith('/reference/') ||
+    pathname.startsWith('/rules/actions-')
+  ) {
+    pagefindTopic = 'Reference';
+  } else {
+    pagefindTopic = 'Self-hosted broker';
+  }
+}
 ---
 
 {
@@ -18,15 +35,17 @@ const isConnectors = pathname === '/connectors' || slug === 'connectors' || slug
       </Default>
     </>
   ) : isConnectors ? (
-    <>
+    <div data-pagefind-meta={`topic:${pagefindTopic}`}>
       <ConnectorCatalogue />
       <Default {...Astro.props}>
         <slot />
       </Default>
-    </>
+    </div>
   ) : (
-    <Default {...Astro.props}>
-      <slot />
-    </Default>
+    <div data-pagefind-meta={`topic:${pagefindTopic}`}>
+      <Default {...Astro.props}>
+        <slot />
+      </Default>
+    </div>
   )
 }

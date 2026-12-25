@@ -319,3 +319,18 @@ pre.mermaid svg,
 .home-install-box {
   margin-top: 1rem !important;
 }
+
+/* Topic badge inside Pagefind search results (DOCS-01) */
+.pagefind-ui__result .pagefind-topic-badge {
+  display: inline-block;
+  margin-inline-end: 0.5rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 0.25rem;
+  border: 1px solid var(--sl-color-hairline-shade);
+  background-color: var(--sl-color-gray-6);
+  color: var(--sl-color-text-accent);
+  font-size: var(--sl-text-2xs);
+  font-weight: 600;
+  line-height: 1.4;
+  vertical-align: middle;
+}
