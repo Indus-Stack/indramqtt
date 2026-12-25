@@ -2169,6 +2169,552 @@ impl Router {
     }
 }
 
+/// Ephemeral delivery table: edge `conn_id` -> mailbox of the task owning
+/// that connection (BrokerLink IPC task or dashboard WebSocket task).
+/// Lets any publisher's task deliver `PublishOut` frames to a subscriber
+/// served by a different task. Shared by `broker-node` and `broker-api`
+/// so both transports fan out through one directory.
+///
+/// Sharded into per-bucket locks so fan-out to different connections
+/// does not serialize on one global mutex: each `conn_id` maps to
+/// exactly one bucket and every operation locks only that bucket
+/// (`prune_sender` visits each bucket in turn, never holding more than
+/// one at a time).
+#[derive(Debug)]
+pub struct ConnTable {
+    shards: [Mutex<HashMap<u64, ConnSlot>>; NUM_SHARDS],
+    /// PERF-10 silent-drop accounting. Set once by the owning kernel
+    /// (`set_metrics`); a table without metrics (tests, API transports
+    /// that never wire one) routes exactly as before, only uncounted.
+    /// `OnceLock` keeps the hot path to one atomic load: no per-route
+    /// lock, no behaviour change when unset.
+    metrics: std::sync::OnceLock<Arc<Metrics>>,
+    /// Per-subscriber QoS 0 backlog bound (D1-02). Read on every
+    /// `route_qos0` via one relaxed atomic load; writers use
+    /// [`ConnTable::set_qos0_bound`]. Floored at 1 on read so a zero
+    /// can never wedge a subscriber.
+    qos0_bound: AtomicUsize,
+    /// Signalled (via `notify_one`, which stores a permit when no task
+    /// is waiting) on every QoS 0 enqueue so an idle edge task draining
+    /// [`ConnTable::pop_qos0`] never sleeps through a backlog when its
+    /// `rx` (guaranteed traffic) is empty. Transports also drain
+    /// opportunistically after every inbound frame, so a notification
+    /// that lands while the owner is busy still arrives promptly.
+    qos0_notify: Arc<Notify>,
+}
+
+/// Number of `ConnTable` buckets. A power of two so the bucket mapping
+/// stays a cheap modulo; large enough that concurrent fan-out rarely
+/// collides on one bucket.
+const NUM_SHARDS: usize = 16;
+
+impl Default for ConnTable {
+    fn default() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| Mutex::new(HashMap::new())),
+            metrics: std::sync::OnceLock::new(),
+            qos0_bound: AtomicUsize::new(DEFAULT_QOS0_BACKLOG),
+            qos0_notify: Arc::new(Notify::new()),
+        }
+    }
+}
+
+impl ConnTable {
+    /// Create a table with an explicit QoS 0 backlog bound (floored at
+    /// 1; see [`DEFAULT_QOS0_BACKLOG`] for the documented default).
+    pub fn with_qos0_bound(bound: usize) -> Self {
+        let table = Self::default();
+        table.set_qos0_bound(bound);
+        table
+    }
+}
+
+#[derive(Debug)]
+struct ConnSlot {
+    tx: UnboundedSender<BrokerFrame>,
+    /// Next `sequence_no` for frames routed to this connection. Starts at
+    /// 1; direct replies (Pong, SessionBinding, SubAck, PubAck) mirror the
+    /// request sequence instead. Shared by the guaranteed (`route`) and
+    /// QoS 0 (`route_qos0`) paths so per-destination order stays total.
+    next_seq: AtomicU64,
+    /// Bounded QoS 0 backlog for this subscriber (D1-02). Guaranteed
+    /// traffic (QoS 1/2, acks, control) never enters here: it rides
+    /// `tx` exactly as before. Only QoS 0 pushes here and only
+    /// `pop_qos0`/`drain_qos0` pops, so the queue length is the live
+    /// outstanding QoS 0 for this connection.
+    qos0: Mutex<VecDeque<BrokerFrame>>,
+    /// Client id owning this connection, for per-client shed labels.
+    /// Set by [`ConnTable::set_client_label`] on bind; `route` falls
+    /// back to the global shed counter alone when unset (tests that
+    /// never bind still count every drop).
+    client: RwLock<Option<Arc<str>>>,
+    /// Tenant owning this connection (MT-07). Set by
+    /// [`ConnTable::set_tenant_label`] on bind alongside the client
+    /// label, from the session record the bind hook just stamped (the
+    /// single source of truth, never re-rendered here); `unregister`
+    /// drops the whole slot so the label is swept with the connection.
+    /// Read only by management-plane tenant-filtered queries
+    /// ([`ConnTable::tenant_for`], [`ConnTable::conns_in_tenant`]); the
+    /// publish and deliver paths never touch it, so fan-out pays no new
+    /// lock and no new allocation. Stored tags are clamped to
+    /// [`MAX_TENANT_ID_LEN`]: empty or overlong ids fall back to the
+    /// default tenant (fail closed, never another tenant's), matching
+    /// [`normalize_tenant`].
+    tenant: RwLock<Option<Arc<str>>>,
+    /// Per-transport wakeup for QoS 0 arrivals (D1-02). The owning edge
+    /// task sets its own [`Notify`] via [`ConnTable::set_waker`] on
+    /// bind; `route`/`route_qos0` signal exactly this task
+    /// (`notify_one`, permit-storing) so a QoS 0 burst never wakes the
+    /// wrong transport while its owner sleeps. Unset (tests that drain
+    /// manually) means no directed wakeup; the global
+    /// [`ConnTable::qos0_notify`] still fires.
+    waker: RwLock<Option<Arc<Notify>>>,
+    /// Set when a close of this connection was ordered with
+    /// [`ConnTable::order_close`]. The owning transport reads it with one
+    /// atomic load, so it stops handling input that is already buffered.
+    closing: Arc<AtomicBool>,
+}
+
+impl ConnTable {
+    /// Owning bucket for `conn_id`. `conn_id`s are ephemeral edge
+    /// handles that increase over time, so the identity modulo spreads
+    /// neighbours across buckets.
+    fn shard(&self, conn_id: u64) -> &Mutex<HashMap<u64, ConnSlot>> {
+        &self.shards[(conn_id as usize) % NUM_SHARDS]
+    }
+
+    /// Attach the kernel [`Metrics`] for silent-drop accounting. The
+    /// first call wins; later calls are ignored so a shared table
+    /// cannot be rewired mid-flight.
+    pub fn set_metrics(&self, metrics: &Arc<Metrics>) {
+        let _ = self.metrics.set(metrics.clone());
+    }
+
+    pub fn register(&self, conn_id: u64, tx: UnboundedSender<BrokerFrame>) {
+        self.shard(conn_id).lock().insert(
+            conn_id,
+            ConnSlot {
+                tx,
+                next_seq: AtomicU64::new(1),
+                qos0: Mutex::new(VecDeque::new()),
+                client: RwLock::new(None),
+                tenant: RwLock::new(None),
+                waker: RwLock::new(None),
+                closing: Arc::new(AtomicBool::new(false)),
+            },
+        );
+    }
+
+    /// Remember which client owns `conn_id` for per-client shed labels.
+    /// Called on bind/connect after [`ConnTable::register`]; re-binds
+    /// overwrite. Unknown connections are ignored. Never blocks the
+    /// matching path: one short shard read plus one short slot write.
+    pub fn set_client_label(&self, conn_id: u64, client_id: &str) {
+        let shard = self.shard(conn_id).lock();
+        if let Some(slot) = shard.get(&conn_id) {
+            *slot.client.write() = Some(Arc::<str>::from(client_id));
+        }
+    }
+
+    /// Remember which tenant owns `conn_id` (MT-07). Called on
+    /// bind/connect after [`ConnTable::register`] with the tenant the
+    /// kernel bind hook just stamped on the session record; re-binds
+    /// overwrite. Unknown connections are ignored. Empty or overlong
+    /// ids fall back to the default tenant (fail closed, never another
+    /// tenant's). Bind/disconnect paths only: one short shard read plus
+    /// one short slot write, and the entry dies with the slot in
+    /// `unregister`, so no sweep beyond the existing removal is needed.
+    pub fn set_tenant_label(&self, conn_id: u64, tenant: &str) {
+        let shard = self.shard(conn_id).lock();
+        if let Some(slot) = shard.get(&conn_id) {
+            *slot.tenant.write() = Some(normalize_tenant(tenant));
+        }
+    }
+
+    /// Remember which client in which tenant owns `conn_id` (MT-07):
+    /// exactly [`ConnTable::set_client_label`] plus
+    /// [`ConnTable::set_tenant_label`] in one shard visit. Called on
+    /// bind/connect after [`ConnTable::register`]; re-binds overwrite.
+    /// Unknown connections are ignored.
+    pub fn set_client_label_in_tenant(&self, conn_id: u64, client_id: &str, tenant: &str) {
+        let shard = self.shard(conn_id).lock();
+        if let Some(slot) = shard.get(&conn_id) {
+            *slot.client.write() = Some(Arc::<str>::from(client_id));
+            *slot.tenant.write() = Some(normalize_tenant(tenant));
+        }
+    }
+
+    /// Client id owning `conn_id`, if labelled. Management-plane hook
+    /// for tests and operators; the deliver path never calls it.
+    pub fn client_label_for(&self, conn_id: u64) -> Option<Arc<str>> {
+        let shard = self.shard(conn_id).lock();
+        shard
+            .get(&conn_id)
+            .and_then(|slot| slot.client.read().clone())
+    }
+
+    /// Tenant owning `conn_id` (MT-07): the label stamped at bind, or
+    /// the default tenant when the connection was registered but never
+    /// labelled (fail closed to the pre-tenancy scope, never another
+    /// tenant's). `None` only for unknown connections. Management-plane
+    /// hook for tests and operators; the publish and deliver paths never
+    /// call it.
+    pub fn tenant_for(&self, conn_id: u64) -> Option<Arc<str>> {
+        let shard = self.shard(conn_id).lock();
+        shard.get(&conn_id).map(|slot| {
+            slot.tenant
+                .read()
+                .clone()
+                .unwrap_or_else(|| Arc::from(DEFAULT_TENANT_ID))
+        })
+    }
+
+    /// Every live connection id labelled with `tenant` (MT-07).
+    /// Management-plane read only (tenant-filtered client listings for
+    /// the later management API): visits each bucket once and clones at
+    /// most one small integer per matching connection, so the snapshot
+    /// is bounded by the live connection count; never called on the
+    /// publish or deliver path, so fan-out pays no full scan.
+    pub fn conns_in_tenant(&self, tenant: &str) -> Vec<u64> {
+        let want = normalize_tenant(tenant);
+        let mut out = Vec::new();
+        for shard in &self.shards {
+            let guard = shard.lock();
+            for (conn_id, slot) in guard.iter() {
+                let held = slot
+                    .tenant
+                    .read()
+                    .clone()
+                    .unwrap_or_else(|| Arc::from(DEFAULT_TENANT_ID));
+                if held.as_ref() == want.as_ref() {
+                    out.push(*conn_id);
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// Remember which edge task owns `conn_id` for directed QoS 0
+    /// wakeups. Called on bind/connect after [`ConnTable::register`]
+    /// with the task's own [`Notify`]; re-binds overwrite. Unknown
+    /// connections are ignored. The task waits on its own `Notify`
+    /// alongside its guaranteed `rx`, so a QoS 0 burst wakes exactly
+    /// its owner (permit-storing `notify_one`, never lost) and never
+    /// the wrong transport.
+    pub fn set_waker(&self, conn_id: u64, waker: &Arc<Notify>) {
+        let shard = self.shard(conn_id).lock();
+        if let Some(slot) = shard.get(&conn_id) {
+            *slot.waker.write() = Some(waker.clone());
+        }
+    }
+
+    /// The flag that [`ConnTable::order_close`] sets for `conn_id`. A
+    /// transport takes it once after the bind and reads it for each
+    /// inbound packet. Unknown connections have no flag.
+    pub fn closing_flag(&self, conn_id: u64) -> Option<Arc<AtomicBool>> {
+        let shard = self.shard(conn_id).lock();
+        shard.get(&conn_id).map(|slot| slot.closing.clone())
+    }
+
+    /// Orders the close of `conn_id`: sets its closing flag, then routes
+    /// `frame` (the `ConnClose` frame) like [`ConnTable::route`]. The
+    /// flag is set first, so no packet that the connection still holds
+    /// in its read buffer is handled after the order. Used on denial
+    /// events only, never for an allowed message.
+    pub fn order_close(&self, conn_id: u64, frame: BrokerFrame) -> bool {
+        {
+            let shard = self.shard(conn_id).lock();
+            if let Some(slot) = shard.get(&conn_id) {
+                slot.closing.store(true, Ordering::Release);
+            }
+        }
+        self.route(conn_id, frame)
+    }
+
+    /// Configured QoS 0 backlog bound (floored at 1 on write).
+    pub fn qos0_bound(&self) -> usize {
+        self.qos0_bound.load(Ordering::Relaxed).max(1)
+    }
+
+    /// Override the QoS 0 backlog bound (floored at 1; huge values have
+    /// no ceiling). Takes effect on the very next `route_qos0`.
+    pub fn set_qos0_bound(&self, bound: usize) {
+        self.qos0_bound.store(bound.max(1), Ordering::Relaxed);
+    }
+
+    /// Wakeup signalled on every QoS 0 enqueue. Edge tasks wait on this
+    /// alongside their guaranteed `rx` so a QoS-0-only burst never
+    /// sleeps through draining.
+    pub fn qos0_notify(&self) -> Arc<Notify> {
+        self.qos0_notify.clone()
+    }
+
+    /// Queued QoS 0 frames for `conn_id` (0 when unknown). Test and
+    /// drain-loop hook; never blocks.
+    pub fn qos0_len(&self, conn_id: u64) -> usize {
+        let shard = self.shard(conn_id).lock();
+        shard
+            .get(&conn_id)
+            .map(|slot| slot.qos0.lock().len())
+            .unwrap_or(0)
+    }
+
+    /// Pop one queued QoS 0 frame for `conn_id`, oldest-first. Returns
+    /// `None` when the backlog is empty or the destination is unknown.
+    /// Never blocks; the caller retries after [`ConnTable::qos0_notify`].
+    pub fn pop_qos0(&self, conn_id: u64) -> Option<BrokerFrame> {
+        let shard = self.shard(conn_id).lock();
+        shard
+            .get(&conn_id)
+            .and_then(|slot| slot.qos0.lock().pop_front())
+    }
+
+    /// Drain up to `max_frames` queued QoS 0 frames for `conn_id`,
+    /// oldest-first. Returns empty when the backlog is empty or the
+    /// destination is unknown. Never blocks.
+    pub fn drain_qos0(&self, conn_id: u64, max_frames: usize) -> Vec<BrokerFrame> {
+        let shard = self.shard(conn_id).lock();
+        let Some(slot) = shard.get(&conn_id) else {
+            return Vec::new();
+        };
+        let mut queue = slot.qos0.lock();
+        let take = max_frames.min(queue.len());
+        queue.drain(..take).collect()
+    }
+
+    /// Drain up to `max_frames` QoS 0 frames for `conn_id` within
+    /// `max_bytes` of encoded size, oldest-first. A single frame larger
+    /// than the whole budget still drains alone so a large payload can
+    /// never wedge its connection. Never blocks.
+    pub fn drain_qos0_with_budget(
+        &self,
+        conn_id: u64,
+        max_frames: usize,
+        max_bytes: usize,
+    ) -> Vec<BrokerFrame> {
+        let shard = self.shard(conn_id).lock();
+        let Some(slot) = shard.get(&conn_id) else {
+            return Vec::new();
+        };
+        let mut queue = slot.qos0.lock();
+        let mut out = Vec::new();
+        let mut out_bytes = 0usize;
+        while out.len() < max_frames && !queue.is_empty() {
+            let front_len = queue
+                .front()
+                .map(|frame| frame.total_frame_len())
+                .unwrap_or(0);
+            if out_bytes + front_len > max_bytes && !out.is_empty() {
+                break;
+            }
+            if let Some(frame) = queue.pop_front() {
+                out_bytes += front_len;
+                out.push(frame);
+                if out_bytes >= max_bytes {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Enqueue one QoS 0 `PublishOut` for `conn_id` on the bounded
+    /// per-subscriber backlog (D1-02). Stamps the per-destination
+    /// sequence number from the same counter as [`ConnTable::route`] so
+    /// order stays total per connection.
+    ///
+    /// When the backlog is full the oldest queued QoS 0 frame drops to
+    /// make room (counted once via `egress_qos0_shed` plus once under
+    /// `client_id`); the newest frame is always kept and the connection
+    /// is never dropped. QoS 1/2 and non-`PublishOut` frames must use
+    /// [`ConnTable::route`]: if one arrives here it bypasses shedding
+    /// and queues without bound so guarantees can never be shed by
+    /// misuse. Unknown destinations count `unknown_conn_dropped` and
+    /// return false, exactly like `route`.
+    ///
+    /// Never blocks and never awaits: publishers pay one shard lock
+    /// plus one short queue lock, so a stalled subscriber cannot slow
+    /// the publish path.
+    pub fn route_qos0(&self, conn_id: u64, client_id: &str, mut frame: BrokerFrame) -> bool {
+        let (shed, waker): (u64, Option<Arc<Notify>>) = {
+            let shard = self.shard(conn_id).lock();
+            let Some(slot) = shard.get(&conn_id) else {
+                drop(shard);
+                if let Some(metrics) = self.metrics.get() {
+                    metrics.inc_unknown_conn_dropped();
+                }
+                return false;
+            };
+            let seq = slot.next_seq.fetch_add(1, Ordering::Relaxed);
+            frame.header.sequence_no = seq;
+            if !is_qos0_publish_out(&frame) {
+                let tx = slot.tx.clone();
+                drop(shard);
+                if tx.send(frame).is_ok() {
+                    return true;
+                }
+                self.unregister(conn_id);
+                if let Some(metrics) = self.metrics.get() {
+                    metrics.inc_dead_mailbox_dropped();
+                }
+                return false;
+            }
+            let bound = self.qos0_bound.load(Ordering::Relaxed).max(1);
+            let mut queue = slot.qos0.lock();
+            let mut dropped = 0u64;
+            while queue.len() >= bound {
+                if queue.pop_front().is_some() {
+                    dropped += 1;
+                } else {
+                    break;
+                }
+            }
+            queue.push_back(frame);
+            let waker = slot.waker.read().clone();
+            (dropped, waker)
+        };
+        if shed > 0 {
+            if let Some(metrics) = self.metrics.get() {
+                for _ in 0..shed {
+                    metrics.inc_egress_qos0_shed_for(client_id);
+                }
+            }
+        }
+        if let Some(waker) = waker {
+            waker.notify_one();
+        }
+        self.qos0_notify.notify_one();
+        true
+    }
+
+    pub fn unregister(&self, conn_id: u64) {
+        self.shard(conn_id).lock().remove(&conn_id);
+    }
+
+    /// Remove every entry owned by a dead task (its sender is unique per
+    /// connection task, so channel identity is a safe ownership test).
+    /// Visits one bucket at a time so concurrent `route` calls to other
+    /// buckets are never blocked on a whole-table lock.
+    pub fn prune_sender(&self, tx: &UnboundedSender<BrokerFrame>) {
+        for shard in &self.shards {
+            shard.lock().retain(|_, slot| !slot.tx.same_channel(tx));
+        }
+    }
+
+    /// Deliver one frame to a connection, stamping a per-destination
+    /// sequence number. Returns true when the frame reached a live
+    /// mailbox, false when the destination is unknown or its task is
+    /// gone (the frame is dropped and the dead destination pruned).
+    /// Callers must only count deliveries on true: a false return is a
+    /// real loss (QoS 1 has no retry yet), never a successful delivery.
+    /// The stamp orders frames per destination only, so `Relaxed` is
+    /// sufficient; it is never used for cross-connection synchronization.
+    ///
+    /// PERF-10: each silent drop also bumps its kernel counter (unknown
+    /// destination vs. dead mailbox) exactly where the frame is
+    /// discarded. Drops that happened before still happen. Callers must
+    /// not bump those counters themselves: one undeliverable frame
+    /// increments exactly one counter by exactly one, inside this method.
+    ///
+    /// D1-02: QoS 0 `PublishOut` frames ride the bounded per-subscriber
+    /// backlog instead of the unbounded mailbox. When the backlog is
+    /// full the oldest queued QoS 0 frame drops (counted via
+    /// `egress_qos0_shed`, labelled by the stored client when
+    /// [`ConnTable::set_client_label`] ran on bind); the newest frame is
+    /// always kept, the connection is never dropped, and this method
+    /// never blocks, so publishers never stall on a slow subscriber.
+    /// QoS 1/2 and control frames keep the existing guaranteed path and
+    /// are never shed.
+    pub fn route(&self, conn_id: u64, mut frame: BrokerFrame) -> bool {
+        if is_qos0_publish_out(&frame) {
+            let (shed, label, waker): (u64, Option<Arc<str>>, Option<Arc<Notify>>) = {
+                let shard = self.shard(conn_id).lock();
+                let Some(slot) = shard.get(&conn_id) else {
+                    drop(shard);
+                    if let Some(metrics) = self.metrics.get() {
+                        metrics.inc_unknown_conn_dropped();
+                    }
+                    return false;
+                };
+                let seq = slot.next_seq.fetch_add(1, Ordering::Relaxed);
+                frame.header.sequence_no = seq;
+                let bound = self.qos0_bound.load(Ordering::Relaxed).max(1);
+                let mut queue = slot.qos0.lock();
+                let mut dropped = 0u64;
+                while queue.len() >= bound {
+                    if queue.pop_front().is_some() {
+                        dropped += 1;
+                    } else {
+                        break;
+                    }
+                }
+                queue.push_back(frame);
+                let label = slot.client.read().clone();
+                let waker = slot.waker.read().clone();
+                (dropped, label, waker)
+            };
+            if shed > 0 {
+                if let Some(metrics) = self.metrics.get() {
+                    match &label {
+                        Some(client) => {
+                            for _ in 0..shed {
+                                metrics.inc_egress_qos0_shed_for(client);
+                            }
+                        }
+                        None => {
+                            for _ in 0..shed {
+                                metrics.inc_egress_qos0_shed();
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(waker) = waker {
+                waker.notify_one();
+            }
+            self.qos0_notify.notify_one();
+            return true;
+        }
+        let tx = {
+            let shard = self.shard(conn_id).lock();
+            shard.get(&conn_id).map(|slot| {
+                let seq = slot.next_seq.fetch_add(1, Ordering::Relaxed);
+                frame.header.sequence_no = seq;
+                slot.tx.clone()
+            })
+        };
+        if let Some(tx) = tx {
+            if tx.send(frame).is_ok() {
+                return true;
+            }
+            self.unregister(conn_id);
+            if let Some(metrics) = self.metrics.get() {
+                metrics.inc_dead_mailbox_dropped();
+            }
+        } else if let Some(metrics) = self.metrics.get() {
+            metrics.inc_unknown_conn_dropped();
+        }
+        false
+    }
+
+    /// Snapshot of every registered connection id.
+    ///
+    /// Locks one bucket at a time. Shutdown path only. The publish
+    /// and deliver paths never call this.
+    pub fn connection_ids(&self) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for shard in &self.shards {
+            for id in shard.lock().keys() {
+                ids.push(*id);
+            }
+        }
+        ids
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3719,551 +4265,5 @@ mod tests {
         assert_eq!(RewriteScope::Publish.as_str(), "publish");
         assert_eq!(RewriteScope::Subscribe.as_str(), "subscribe");
         assert_eq!(RewriteScope::Both.as_str(), "both");
-    }
-}
-
-/// Ephemeral delivery table: edge `conn_id` -> mailbox of the task owning
-/// that connection (BrokerLink IPC task or dashboard WebSocket task).
-/// Lets any publisher's task deliver `PublishOut` frames to a subscriber
-/// served by a different task. Shared by `broker-node` and `broker-api`
-/// so both transports fan out through one directory.
-///
-/// Sharded into per-bucket locks so fan-out to different connections
-/// does not serialize on one global mutex: each `conn_id` maps to
-/// exactly one bucket and every operation locks only that bucket
-/// (`prune_sender` visits each bucket in turn, never holding more than
-/// one at a time).
-#[derive(Debug)]
-pub struct ConnTable {
-    shards: [Mutex<HashMap<u64, ConnSlot>>; NUM_SHARDS],
-    /// PERF-10 silent-drop accounting. Set once by the owning kernel
-    /// (`set_metrics`); a table without metrics (tests, API transports
-    /// that never wire one) routes exactly as before, only uncounted.
-    /// `OnceLock` keeps the hot path to one atomic load: no per-route
-    /// lock, no behaviour change when unset.
-    metrics: std::sync::OnceLock<Arc<Metrics>>,
-    /// Per-subscriber QoS 0 backlog bound (D1-02). Read on every
-    /// `route_qos0` via one relaxed atomic load; writers use
-    /// [`ConnTable::set_qos0_bound`]. Floored at 1 on read so a zero
-    /// can never wedge a subscriber.
-    qos0_bound: AtomicUsize,
-    /// Signalled (via `notify_one`, which stores a permit when no task
-    /// is waiting) on every QoS 0 enqueue so an idle edge task draining
-    /// [`ConnTable::pop_qos0`] never sleeps through a backlog when its
-    /// `rx` (guaranteed traffic) is empty. Transports also drain
-    /// opportunistically after every inbound frame, so a notification
-    /// that lands while the owner is busy still arrives promptly.
-    qos0_notify: Arc<Notify>,
-}
-
-/// Number of `ConnTable` buckets. A power of two so the bucket mapping
-/// stays a cheap modulo; large enough that concurrent fan-out rarely
-/// collides on one bucket.
-const NUM_SHARDS: usize = 16;
-
-impl Default for ConnTable {
-    fn default() -> Self {
-        Self {
-            shards: std::array::from_fn(|_| Mutex::new(HashMap::new())),
-            metrics: std::sync::OnceLock::new(),
-            qos0_bound: AtomicUsize::new(DEFAULT_QOS0_BACKLOG),
-            qos0_notify: Arc::new(Notify::new()),
-        }
-    }
-}
-
-impl ConnTable {
-    /// Create a table with an explicit QoS 0 backlog bound (floored at
-    /// 1; see [`DEFAULT_QOS0_BACKLOG`] for the documented default).
-    pub fn with_qos0_bound(bound: usize) -> Self {
-        let table = Self::default();
-        table.set_qos0_bound(bound);
-        table
-    }
-}
-
-#[derive(Debug)]
-struct ConnSlot {
-    tx: UnboundedSender<BrokerFrame>,
-    /// Next `sequence_no` for frames routed to this connection. Starts at
-    /// 1; direct replies (Pong, SessionBinding, SubAck, PubAck) mirror the
-    /// request sequence instead. Shared by the guaranteed (`route`) and
-    /// QoS 0 (`route_qos0`) paths so per-destination order stays total.
-    next_seq: AtomicU64,
-    /// Bounded QoS 0 backlog for this subscriber (D1-02). Guaranteed
-    /// traffic (QoS 1/2, acks, control) never enters here: it rides
-    /// `tx` exactly as before. Only QoS 0 pushes here and only
-    /// `pop_qos0`/`drain_qos0` pops, so the queue length is the live
-    /// outstanding QoS 0 for this connection.
-    qos0: Mutex<VecDeque<BrokerFrame>>,
-    /// Client id owning this connection, for per-client shed labels.
-    /// Set by [`ConnTable::set_client_label`] on bind; `route` falls
-    /// back to the global shed counter alone when unset (tests that
-    /// never bind still count every drop).
-    client: RwLock<Option<Arc<str>>>,
-    /// Tenant owning this connection (MT-07). Set by
-    /// [`ConnTable::set_tenant_label`] on bind alongside the client
-    /// label, from the session record the bind hook just stamped (the
-    /// single source of truth, never re-rendered here); `unregister`
-    /// drops the whole slot so the label is swept with the connection.
-    /// Read only by management-plane tenant-filtered queries
-    /// ([`ConnTable::tenant_for`], [`ConnTable::conns_in_tenant`]); the
-    /// publish and deliver paths never touch it, so fan-out pays no new
-    /// lock and no new allocation. Stored tags are clamped to
-    /// [`MAX_TENANT_ID_LEN`]: empty or overlong ids fall back to the
-    /// default tenant (fail closed, never another tenant's), matching
-    /// [`normalize_tenant`].
-    tenant: RwLock<Option<Arc<str>>>,
-    /// Per-transport wakeup for QoS 0 arrivals (D1-02). The owning edge
-    /// task sets its own [`Notify`] via [`ConnTable::set_waker`] on
-    /// bind; `route`/`route_qos0` signal exactly this task
-    /// (`notify_one`, permit-storing) so a QoS 0 burst never wakes the
-    /// wrong transport while its owner sleeps. Unset (tests that drain
-    /// manually) means no directed wakeup; the global
-    /// [`ConnTable::qos0_notify`] still fires.
-    waker: RwLock<Option<Arc<Notify>>>,
-    /// Set when a close of this connection was ordered with
-    /// [`ConnTable::order_close`]. The owning transport reads it with one
-    /// atomic load, so it stops handling input that is already buffered.
-    closing: Arc<AtomicBool>,
-}
-
-impl ConnTable {
-    /// Owning bucket for `conn_id`. `conn_id`s are ephemeral edge
-    /// handles that increase over time, so the identity modulo spreads
-    /// neighbours across buckets.
-    fn shard(&self, conn_id: u64) -> &Mutex<HashMap<u64, ConnSlot>> {
-        &self.shards[(conn_id as usize) % NUM_SHARDS]
-    }
-
-    /// Attach the kernel [`Metrics`] for silent-drop accounting. The
-    /// first call wins; later calls are ignored so a shared table
-    /// cannot be rewired mid-flight.
-    pub fn set_metrics(&self, metrics: &Arc<Metrics>) {
-        let _ = self.metrics.set(metrics.clone());
-    }
-
-    pub fn register(&self, conn_id: u64, tx: UnboundedSender<BrokerFrame>) {
-        self.shard(conn_id).lock().insert(
-            conn_id,
-            ConnSlot {
-                tx,
-                next_seq: AtomicU64::new(1),
-                qos0: Mutex::new(VecDeque::new()),
-                client: RwLock::new(None),
-                tenant: RwLock::new(None),
-                waker: RwLock::new(None),
-                closing: Arc::new(AtomicBool::new(false)),
-            },
-        );
-    }
-
-    /// Remember which client owns `conn_id` for per-client shed labels.
-    /// Called on bind/connect after [`ConnTable::register`]; re-binds
-    /// overwrite. Unknown connections are ignored. Never blocks the
-    /// matching path: one short shard read plus one short slot write.
-    pub fn set_client_label(&self, conn_id: u64, client_id: &str) {
-        let shard = self.shard(conn_id).lock();
-        if let Some(slot) = shard.get(&conn_id) {
-            *slot.client.write() = Some(Arc::<str>::from(client_id));
-        }
-    }
-
-    /// Remember which tenant owns `conn_id` (MT-07). Called on
-    /// bind/connect after [`ConnTable::register`] with the tenant the
-    /// kernel bind hook just stamped on the session record; re-binds
-    /// overwrite. Unknown connections are ignored. Empty or overlong
-    /// ids fall back to the default tenant (fail closed, never another
-    /// tenant's). Bind/disconnect paths only: one short shard read plus
-    /// one short slot write, and the entry dies with the slot in
-    /// `unregister`, so no sweep beyond the existing removal is needed.
-    pub fn set_tenant_label(&self, conn_id: u64, tenant: &str) {
-        let shard = self.shard(conn_id).lock();
-        if let Some(slot) = shard.get(&conn_id) {
-            *slot.tenant.write() = Some(normalize_tenant(tenant));
-        }
-    }
-
-    /// Remember which client in which tenant owns `conn_id` (MT-07):
-    /// exactly [`ConnTable::set_client_label`] plus
-    /// [`ConnTable::set_tenant_label`] in one shard visit. Called on
-    /// bind/connect after [`ConnTable::register`]; re-binds overwrite.
-    /// Unknown connections are ignored.
-    pub fn set_client_label_in_tenant(&self, conn_id: u64, client_id: &str, tenant: &str) {
-        let shard = self.shard(conn_id).lock();
-        if let Some(slot) = shard.get(&conn_id) {
-            *slot.client.write() = Some(Arc::<str>::from(client_id));
-            *slot.tenant.write() = Some(normalize_tenant(tenant));
-        }
-    }
-
-    /// Client id owning `conn_id`, if labelled. Management-plane hook
-    /// for tests and operators; the deliver path never calls it.
-    pub fn client_label_for(&self, conn_id: u64) -> Option<Arc<str>> {
-        let shard = self.shard(conn_id).lock();
-        shard
-            .get(&conn_id)
-            .and_then(|slot| slot.client.read().clone())
-    }
-
-    /// Tenant owning `conn_id` (MT-07): the label stamped at bind, or
-    /// the default tenant when the connection was registered but never
-    /// labelled (fail closed to the pre-tenancy scope, never another
-    /// tenant's). `None` only for unknown connections. Management-plane
-    /// hook for tests and operators; the publish and deliver paths never
-    /// call it.
-    pub fn tenant_for(&self, conn_id: u64) -> Option<Arc<str>> {
-        let shard = self.shard(conn_id).lock();
-        shard.get(&conn_id).map(|slot| {
-            slot.tenant
-                .read()
-                .clone()
-                .unwrap_or_else(|| Arc::from(DEFAULT_TENANT_ID))
-        })
-    }
-
-    /// Every live connection id labelled with `tenant` (MT-07).
-    /// Management-plane read only (tenant-filtered client listings for
-    /// the later management API): visits each bucket once and clones at
-    /// most one small integer per matching connection, so the snapshot
-    /// is bounded by the live connection count; never called on the
-    /// publish or deliver path, so fan-out pays no full scan.
-    pub fn conns_in_tenant(&self, tenant: &str) -> Vec<u64> {
-        let want = normalize_tenant(tenant);
-        let mut out = Vec::new();
-        for shard in &self.shards {
-            let guard = shard.lock();
-            for (conn_id, slot) in guard.iter() {
-                let held = slot
-                    .tenant
-                    .read()
-                    .clone()
-                    .unwrap_or_else(|| Arc::from(DEFAULT_TENANT_ID));
-                if held.as_ref() == want.as_ref() {
-                    out.push(*conn_id);
-                }
-            }
-        }
-        out.sort_unstable();
-        out
-    }
-
-    /// Remember which edge task owns `conn_id` for directed QoS 0
-    /// wakeups. Called on bind/connect after [`ConnTable::register`]
-    /// with the task's own [`Notify`]; re-binds overwrite. Unknown
-    /// connections are ignored. The task waits on its own `Notify`
-    /// alongside its guaranteed `rx`, so a QoS 0 burst wakes exactly
-    /// its owner (permit-storing `notify_one`, never lost) and never
-    /// the wrong transport.
-    pub fn set_waker(&self, conn_id: u64, waker: &Arc<Notify>) {
-        let shard = self.shard(conn_id).lock();
-        if let Some(slot) = shard.get(&conn_id) {
-            *slot.waker.write() = Some(waker.clone());
-        }
-    }
-
-    /// The flag that [`ConnTable::order_close`] sets for `conn_id`. A
-    /// transport takes it once after the bind and reads it for each
-    /// inbound packet. Unknown connections have no flag.
-    pub fn closing_flag(&self, conn_id: u64) -> Option<Arc<AtomicBool>> {
-        let shard = self.shard(conn_id).lock();
-        shard.get(&conn_id).map(|slot| slot.closing.clone())
-    }
-
-    /// Orders the close of `conn_id`: sets its closing flag, then routes
-    /// `frame` (the `ConnClose` frame) like [`ConnTable::route`]. The
-    /// flag is set first, so no packet that the connection still holds
-    /// in its read buffer is handled after the order. Used on denial
-    /// events only, never for an allowed message.
-    pub fn order_close(&self, conn_id: u64, frame: BrokerFrame) -> bool {
-        {
-            let shard = self.shard(conn_id).lock();
-            if let Some(slot) = shard.get(&conn_id) {
-                slot.closing.store(true, Ordering::Release);
-            }
-        }
-        self.route(conn_id, frame)
-    }
-
-    /// Configured QoS 0 backlog bound (floored at 1 on write).
-    pub fn qos0_bound(&self) -> usize {
-        self.qos0_bound.load(Ordering::Relaxed).max(1)
-    }
-
-    /// Override the QoS 0 backlog bound (floored at 1; huge values have
-    /// no ceiling). Takes effect on the very next `route_qos0`.
-    pub fn set_qos0_bound(&self, bound: usize) {
-        self.qos0_bound.store(bound.max(1), Ordering::Relaxed);
-    }
-
-    /// Wakeup signalled on every QoS 0 enqueue. Edge tasks wait on this
-    /// alongside their guaranteed `rx` so a QoS-0-only burst never
-    /// sleeps through draining.
-    pub fn qos0_notify(&self) -> Arc<Notify> {
-        self.qos0_notify.clone()
-    }
-
-    /// Queued QoS 0 frames for `conn_id` (0 when unknown). Test and
-    /// drain-loop hook; never blocks.
-    pub fn qos0_len(&self, conn_id: u64) -> usize {
-        let shard = self.shard(conn_id).lock();
-        shard
-            .get(&conn_id)
-            .map(|slot| slot.qos0.lock().len())
-            .unwrap_or(0)
-    }
-
-    /// Pop one queued QoS 0 frame for `conn_id`, oldest-first. Returns
-    /// `None` when the backlog is empty or the destination is unknown.
-    /// Never blocks; the caller retries after [`ConnTable::qos0_notify`].
-    pub fn pop_qos0(&self, conn_id: u64) -> Option<BrokerFrame> {
-        let shard = self.shard(conn_id).lock();
-        shard
-            .get(&conn_id)
-            .and_then(|slot| slot.qos0.lock().pop_front())
-    }
-
-    /// Drain up to `max_frames` queued QoS 0 frames for `conn_id`,
-    /// oldest-first. Returns empty when the backlog is empty or the
-    /// destination is unknown. Never blocks.
-    pub fn drain_qos0(&self, conn_id: u64, max_frames: usize) -> Vec<BrokerFrame> {
-        let shard = self.shard(conn_id).lock();
-        let Some(slot) = shard.get(&conn_id) else {
-            return Vec::new();
-        };
-        let mut queue = slot.qos0.lock();
-        let take = max_frames.min(queue.len());
-        queue.drain(..take).collect()
-    }
-
-    /// Drain up to `max_frames` QoS 0 frames for `conn_id` within
-    /// `max_bytes` of encoded size, oldest-first. A single frame larger
-    /// than the whole budget still drains alone so a large payload can
-    /// never wedge its connection. Never blocks.
-    pub fn drain_qos0_with_budget(
-        &self,
-        conn_id: u64,
-        max_frames: usize,
-        max_bytes: usize,
-    ) -> Vec<BrokerFrame> {
-        let shard = self.shard(conn_id).lock();
-        let Some(slot) = shard.get(&conn_id) else {
-            return Vec::new();
-        };
-        let mut queue = slot.qos0.lock();
-        let mut out = Vec::new();
-        let mut out_bytes = 0usize;
-        while out.len() < max_frames && !queue.is_empty() {
-            let front_len = queue
-                .front()
-                .map(|frame| frame.total_frame_len())
-                .unwrap_or(0);
-            if out_bytes + front_len > max_bytes && !out.is_empty() {
-                break;
-            }
-            if let Some(frame) = queue.pop_front() {
-                out_bytes += front_len;
-                out.push(frame);
-                if out_bytes >= max_bytes {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        out
-    }
-
-    /// Enqueue one QoS 0 `PublishOut` for `conn_id` on the bounded
-    /// per-subscriber backlog (D1-02). Stamps the per-destination
-    /// sequence number from the same counter as [`ConnTable::route`] so
-    /// order stays total per connection.
-    ///
-    /// When the backlog is full the oldest queued QoS 0 frame drops to
-    /// make room (counted once via `egress_qos0_shed` plus once under
-    /// `client_id`); the newest frame is always kept and the connection
-    /// is never dropped. QoS 1/2 and non-`PublishOut` frames must use
-    /// [`ConnTable::route`]: if one arrives here it bypasses shedding
-    /// and queues without bound so guarantees can never be shed by
-    /// misuse. Unknown destinations count `unknown_conn_dropped` and
-    /// return false, exactly like `route`.
-    ///
-    /// Never blocks and never awaits: publishers pay one shard lock
-    /// plus one short queue lock, so a stalled subscriber cannot slow
-    /// the publish path.
-    pub fn route_qos0(&self, conn_id: u64, client_id: &str, mut frame: BrokerFrame) -> bool {
-        let (shed, waker): (u64, Option<Arc<Notify>>) = {
-            let shard = self.shard(conn_id).lock();
-            let Some(slot) = shard.get(&conn_id) else {
-                drop(shard);
-                if let Some(metrics) = self.metrics.get() {
-                    metrics.inc_unknown_conn_dropped();
-                }
-                return false;
-            };
-            let seq = slot.next_seq.fetch_add(1, Ordering::Relaxed);
-            frame.header.sequence_no = seq;
-            if !is_qos0_publish_out(&frame) {
-                let tx = slot.tx.clone();
-                drop(shard);
-                if tx.send(frame).is_ok() {
-                    return true;
-                }
-                self.unregister(conn_id);
-                if let Some(metrics) = self.metrics.get() {
-                    metrics.inc_dead_mailbox_dropped();
-                }
-                return false;
-            }
-            let bound = self.qos0_bound.load(Ordering::Relaxed).max(1);
-            let mut queue = slot.qos0.lock();
-            let mut dropped = 0u64;
-            while queue.len() >= bound {
-                if queue.pop_front().is_some() {
-                    dropped += 1;
-                } else {
-                    break;
-                }
-            }
-            queue.push_back(frame);
-            let waker = slot.waker.read().clone();
-            (dropped, waker)
-        };
-        if shed > 0 {
-            if let Some(metrics) = self.metrics.get() {
-                for _ in 0..shed {
-                    metrics.inc_egress_qos0_shed_for(client_id);
-                }
-            }
-        }
-        if let Some(waker) = waker {
-            waker.notify_one();
-        }
-        self.qos0_notify.notify_one();
-        true
-    }
-
-    pub fn unregister(&self, conn_id: u64) {
-        self.shard(conn_id).lock().remove(&conn_id);
-    }
-
-    /// Remove every entry owned by a dead task (its sender is unique per
-    /// connection task, so channel identity is a safe ownership test).
-    /// Visits one bucket at a time so concurrent `route` calls to other
-    /// buckets are never blocked on a whole-table lock.
-    pub fn prune_sender(&self, tx: &UnboundedSender<BrokerFrame>) {
-        for shard in &self.shards {
-            shard.lock().retain(|_, slot| !slot.tx.same_channel(tx));
-        }
-    }
-
-    /// Deliver one frame to a connection, stamping a per-destination
-    /// sequence number. Returns true when the frame reached a live
-    /// mailbox, false when the destination is unknown or its task is
-    /// gone (the frame is dropped and the dead destination pruned).
-    /// Callers must only count deliveries on true: a false return is a
-    /// real loss (QoS 1 has no retry yet), never a successful delivery.
-    /// The stamp orders frames per destination only, so `Relaxed` is
-    /// sufficient; it is never used for cross-connection synchronization.
-    ///
-    /// PERF-10: each silent drop also bumps its kernel counter (unknown
-    /// destination vs. dead mailbox) exactly where the frame is
-    /// discarded. Drops that happened before still happen. Callers must
-    /// not bump those counters themselves: one undeliverable frame
-    /// increments exactly one counter by exactly one, inside this method.
-    ///
-    /// D1-02: QoS 0 `PublishOut` frames ride the bounded per-subscriber
-    /// backlog instead of the unbounded mailbox. When the backlog is
-    /// full the oldest queued QoS 0 frame drops (counted via
-    /// `egress_qos0_shed`, labelled by the stored client when
-    /// [`ConnTable::set_client_label`] ran on bind); the newest frame is
-    /// always kept, the connection is never dropped, and this method
-    /// never blocks, so publishers never stall on a slow subscriber.
-    /// QoS 1/2 and control frames keep the existing guaranteed path and
-    /// are never shed.
-    pub fn route(&self, conn_id: u64, mut frame: BrokerFrame) -> bool {
-        if is_qos0_publish_out(&frame) {
-            let (shed, label, waker): (u64, Option<Arc<str>>, Option<Arc<Notify>>) = {
-                let shard = self.shard(conn_id).lock();
-                let Some(slot) = shard.get(&conn_id) else {
-                    drop(shard);
-                    if let Some(metrics) = self.metrics.get() {
-                        metrics.inc_unknown_conn_dropped();
-                    }
-                    return false;
-                };
-                let seq = slot.next_seq.fetch_add(1, Ordering::Relaxed);
-                frame.header.sequence_no = seq;
-                let bound = self.qos0_bound.load(Ordering::Relaxed).max(1);
-                let mut queue = slot.qos0.lock();
-                let mut dropped = 0u64;
-                while queue.len() >= bound {
-                    if queue.pop_front().is_some() {
-                        dropped += 1;
-                    } else {
-                        break;
-                    }
-                }
-                queue.push_back(frame);
-                let label = slot.client.read().clone();
-                let waker = slot.waker.read().clone();
-                (dropped, label, waker)
-            };
-            if shed > 0 {
-                if let Some(metrics) = self.metrics.get() {
-                    match &label {
-                        Some(client) => {
-                            for _ in 0..shed {
-                                metrics.inc_egress_qos0_shed_for(client);
-                            }
-                        }
-                        None => {
-                            for _ in 0..shed {
-                                metrics.inc_egress_qos0_shed();
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some(waker) = waker {
-                waker.notify_one();
-            }
-            self.qos0_notify.notify_one();
-            return true;
-        }
-        let tx = {
-            let shard = self.shard(conn_id).lock();
-            shard.get(&conn_id).map(|slot| {
-                let seq = slot.next_seq.fetch_add(1, Ordering::Relaxed);
-                frame.header.sequence_no = seq;
-                slot.tx.clone()
-            })
-        };
-        if let Some(tx) = tx {
-            if tx.send(frame).is_ok() {
-                return true;
-            }
-            self.unregister(conn_id);
-            if let Some(metrics) = self.metrics.get() {
-                metrics.inc_dead_mailbox_dropped();
-            }
-        } else if let Some(metrics) = self.metrics.get() {
-            metrics.inc_unknown_conn_dropped();
-        }
-        false
-    }
-
-    /// Snapshot of every registered connection id.
-    ///
-    /// Locks one bucket at a time. Shutdown path only. The publish
-    /// and deliver paths never call this.
-    pub fn connection_ids(&self) -> Vec<u64> {
-        let mut ids = Vec::new();
-        for shard in &self.shards {
-            for id in shard.lock().keys() {
-                ids.push(*id);
-            }
-        }
-        ids
     }
 }
