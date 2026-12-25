@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-labelledby="byoc-pull-title byoc-pull-desc">
+  <title id="byoc-pull-title">BYOC Outbound Pull-Agent Architecture</title>
+  <desc id="byoc-pull-desc">Inside the customer VPC with zero inbound firewall ports, indra-byoc-agent opens an outbound HTTPS connection to the IndraMQTT control plane /byoc-api/v1/* endpoints and streams SSE deploy logs to the console.</desc>
+  <defs>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F6E56" />
+    </marker>
+    <marker id="arrow-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#141916" />
+    </marker>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect x="0" y="0" width="960" height="360" rx="12" fill="#F8F9F7" />
+
+  <!-- Header -->
+  <text x="32" y="38" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="16" font-weight="600" fill="#141916">BYOC outbound pull-agent architecture</text>
+  <text x="32" y="58" font-family="'IBM Plex Sans', sans-serif" font-size="12" fill="#56635B">The agent polls the control plane over outbound HTTPS so your cloud VPC needs zero inbound firewall ports.</text>
+
+  <!-- Stage 1: Customer VPC -->
+  <rect x="32" y="102" width="212" height="176" rx="8" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" />
+  <rect x="32" y="102" width="212" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="138" y="120" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#0F6E56">1. CUSTOMER VPC</text>
+  <text x="138" y="156" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Private cloud account</text>
+  <text x="138" y="178" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">AWS, GCP, or Azure</text>
+  <text x="138" y="198" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#0F6E56" font-weight="600">Zero inbound ports</text>
+  <rect x="52" y="216" width="172" height="44" rx="6" fill="#F8F9F7" stroke="#E2E6E0" stroke-width="1" />
+  <text x="138" y="235" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916">indra-byoc-agent</text>
+  <text x="138" y="251" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="10" fill="#56635B">Bootstrap token + IAM</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="244" y1="190" x2="280" y2="190" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 2: Outbound HTTPS -->
+  <rect x="284" y="102" width="194" height="176" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <rect x="284" y="102" width="194" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="381" y="120" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916" opacity="0.75">2. OUTBOUND HTTPS</text>
+  <text x="381" y="156" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Pull-only transport</text>
+  <text x="381" y="178" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Port 443 egress only</text>
+  <text x="381" y="198" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Polls queued commands</text>
+  <text x="381" y="218" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Posts stdout &amp; stderr</text>
+  <text x="381" y="252" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">TLS 1.3 + Bearer JWT</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="478" y1="190" x2="514" y2="190" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 3: Control Plane -->
+  <rect x="518" y="102" width="204" height="176" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <rect x="518" y="102" width="204" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="620" y="120" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916" opacity="0.75">3. CONTROL PLANE</text>
+  <text x="620" y="156" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">BYOC API endpoints</text>
+  <text x="620" y="178" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Registers agent identity</text>
+  <text x="620" y="198" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Stores D1 command logs</text>
+  <text x="620" y="218" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Publishes status events</text>
+  <text x="620" y="252" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">/byoc-api/v1/*</text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="722" y1="190" x2="758" y2="190" stroke="#141916" stroke-width="2" marker-end="url(#arrow-ink)" />
+
+  <!-- Stage 4: SSE Deploy Logs -->
+  <rect x="762" y="102" width="166" height="176" rx="8" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" />
+  <rect x="762" y="102" width="166" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="845" y="120" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#0F6E56">4. SSE DEPLOY LOGS</text>
+  <text x="845" y="156" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Live console stream</text>
+  <text x="845" y="178" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">2,000-line rolling view</text>
+  <text x="845" y="198" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Last-Event-ID resume</text>
+  <text x="845" y="218" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Pause &amp; copy controls</text>
+  <text x="845" y="252" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">text/event-stream</text>
+
+  <!-- Footer note -->
+  <text x="32" y="322" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">One-time bootstrap tokens authenticate initial agent enrollment, while ExternalId, Workload Identity, or Managed Identity authorizes cloud resources.</text>
+</svg>

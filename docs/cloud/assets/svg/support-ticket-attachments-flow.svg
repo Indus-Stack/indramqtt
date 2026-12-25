@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" width="960" height="340" role="img" aria-labelledby="st-title st-desc">
+  <title id="st-title">Support Ticket Attachment Validation and Safe Download Flow</title>
+  <desc id="st-desc">Console uploads pass extension, MIME, size, and magic-byte validation before storage in a tenant R2 bucket, and downloads return with nosniff headers.</desc>
+  <defs>
+    <marker id="st-arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F6E56" />
+    </marker>
+    <marker id="st-arrow-alert" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#C2410C" />
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="340" rx="12" fill="#F8F9F7" />
+
+  <text x="32" y="38" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="16" font-weight="600" fill="#141916">Safe support ticket attachment upload and download flow</text>
+  <text x="32" y="58" font-family="'IBM Plex Sans', sans-serif" font-size="12" fill="#56635B">Files pass extension, MIME, size, and magic-byte checks before tenant R2 storage and safe nosniff download.</text>
+
+  <rect x="32" y="108" width="196" height="148" rx="8" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" />
+  <rect x="32" y="108" width="196" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="130" y="126" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#0F6E56">1. CONSOLE UPLOAD</text>
+  <text x="130" y="164" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Attach file</text>
+  <text x="130" y="186" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">PNG, JPEG, PDF, JSON, TXT</text>
+  <text x="130" y="206" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Max 10 MiB, 10 files</text>
+  <text x="130" y="232" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">/console-api/tickets</text>
+
+  <line x1="228" y1="182" x2="262" y2="182" stroke="#0F6E56" stroke-width="2" marker-end="url(#st-arrow-teal)" />
+
+  <rect x="266" y="108" width="196" height="148" rx="8" fill="#FFFFFF" stroke="#C2410C" stroke-width="1.5" />
+  <rect x="266" y="108" width="196" height="28" rx="8" fill="#FFF7F4" stroke="#C2410C" stroke-width="1" />
+  <text x="364" y="126" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#C2410C">2. MAGIC-BYTE GATE</text>
+  <text x="364" y="164" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Extension &amp; bytes</text>
+  <text x="364" y="186" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Blocks SVG &amp; bad MIME</text>
+  <text x="364" y="206" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#C2410C">409 / 413 / 415 errors</text>
+  <text x="364" y="232" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#C2410C">Signature verified</text>
+
+  <line x1="462" y1="182" x2="496" y2="182" stroke="#0F6E56" stroke-width="2" marker-end="url(#st-arrow-teal)" />
+
+  <rect x="500" y="108" width="196" height="148" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <rect x="500" y="108" width="196" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="598" y="126" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916" opacity="0.75">3. TENANT R2 BUCKET</text>
+  <text x="598" y="164" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Isolated storage</text>
+  <text x="598" y="186" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Scoped by tenant prefix</text>
+  <text x="598" y="206" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Metadata recorded in D1</text>
+  <text x="598" y="232" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">r2_object_key</text>
+
+  <line x1="696" y1="182" x2="730" y2="182" stroke="#0F6E56" stroke-width="2" marker-end="url(#st-arrow-teal)" />
+
+  <rect x="734" y="108" width="194" height="148" rx="8" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" />
+  <rect x="734" y="108" width="194" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="831" y="126" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#0F6E56">4. SAFE DOWNLOAD</text>
+  <text x="831" y="164" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">nosniff delivery</text>
+  <text x="831" y="186" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Forced file download</text>
+  <text x="831" y="206" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">No inline script execution</text>
+  <text x="831" y="232" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">X-Content-Type-Options</text>
+
+  <text x="32" y="302" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Organization members create tickets, post replies, upload safe diagnostic files, and download verified attachments.</text>
+</svg>

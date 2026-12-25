@@ -143,6 +143,83 @@ export default defineConfig({
               link: '/cloud/',
               items: [
                 { label: 'Overview', slug: 'cloud' },
+                {
+                  label: 'Getting started',
+                  collapsed: true,
+                  items: [
+                    { label: 'Sign in and switch organizations', slug: 'cloud/getting-started/sign-in-and-organizations' },
+                    { label: 'Deploy a Mode A broker', slug: 'cloud/getting-started/deploy-mode-a-broker' },
+                  ],
+                },
+                {
+                  label: 'Broker',
+                  collapsed: true,
+                  items: [
+                    { label: 'Overview and clients', slug: 'cloud/broker/overview-and-clients' },
+                    { label: 'Subscriptions, topics, and tenants', slug: 'cloud/broker/subscriptions-topics-and-tenants' },
+                    { label: 'Retained and delayed messages', slug: 'cloud/broker/retained-and-delayed-messages' },
+                    { label: 'Auto-subscribe and topic rewrite', slug: 'cloud/broker/auto-subscribe-and-topic-rewrite' },
+                    { label: 'Listeners and config validation', slug: 'cloud/broker/listeners-and-config-validation' },
+                    { label: 'Alarms, banned, and slow subscriptions', slug: 'cloud/broker/alarms-banned-and-slow-subscriptions' },
+                  ],
+                },
+                {
+                  label: 'Integration',
+                  collapsed: true,
+                  items: [
+                    { label: 'Visual flow designer', slug: 'cloud/integration/visual-flow-designer' },
+                    { label: 'SQL rules and live tester', slug: 'cloud/integration/sql-rules-and-live-tester' },
+                    { label: 'Connectors wizard', slug: 'cloud/integration/connectors-wizard' },
+                    { label: 'Data sources wizard', slug: 'cloud/integration/sources-wizard' },
+                    { label: 'Actions and transformations', slug: 'cloud/integration/actions-and-transformations' },
+                    { label: 'Schema registry and validations', slug: 'cloud/integration/schema-registry-and-validations' },
+                  ],
+                },
+                {
+                  label: 'Platform tools',
+                  collapsed: true,
+                  items: [
+                    { label: 'AI and MCP inspector', slug: 'cloud/platform/ai-and-mcp-inspector' },
+                    { label: 'Queues, streams, and gateways', slug: 'cloud/platform/queues-streams-and-gateways' },
+                    { label: 'MQTT WebSocket client', slug: 'cloud/platform/mqtt-websocket-client' },
+                    { label: 'Packet tracer and config diff', slug: 'cloud/platform/packet-tracer-and-config-diff' },
+                    { label: 'Cloud R2 backups', slug: 'cloud/platform/cloud-backups' },
+                  ],
+                },
+                {
+                  label: 'Access',
+                  collapsed: true,
+                  items: [
+                    { label: 'Authentication and authorization', slug: 'cloud/access/authentication-and-authorization' },
+                    { label: 'Users, API keys, SSO, and audit', slug: 'cloud/access/users-api-keys-sso-and-audit' },
+                    { label: 'Manage organizations and quotas', slug: 'cloud/access/manage-organizations-and-quotas' },
+                    { label: 'Impersonation and audit log', slug: 'cloud/access/impersonation-and-audit-log' },
+                  ],
+                },
+                {
+                  label: 'Account and support',
+                  collapsed: true,
+                  items: [
+                    { label: 'Usage and billing', slug: 'cloud/account/usage-and-billing' },
+                    { label: 'Support tickets', slug: 'cloud/account/support-tickets' },
+                  ],
+                },
+                {
+                  label: 'BYOC',
+                  collapsed: true,
+                  items: [
+                    {
+                      label: 'Deploy a BYOC cluster',
+                      slug: 'cloud/byoc/deploy-byoc-cluster',
+                      badge: { text: 'Experimental', variant: 'caution' },
+                    },
+                    {
+                      label: 'Manage and destroy a BYOC cluster',
+                      slug: 'cloud/byoc/manage-and-destroy-cluster',
+                      badge: { text: 'Experimental', variant: 'caution' },
+                    },
+                  ],
+                },
               ],
             },
             {

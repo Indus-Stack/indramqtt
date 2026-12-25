@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-labelledby="mode-a-title mode-a-desc">
+  <title id="mode-a-title">One-Click Mode A Provisioning Flow</title>
+  <desc id="mode-a-desc">Submitting New deployment in the console creates a dedicated tenant namespace, a scoped API key, an MQTT user with a one-time password, and an allow ACL restricted to that namespace.</desc>
+  <defs>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F6E56" />
+    </marker>
+    <marker id="arrow-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#141916" />
+    </marker>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect x="0" y="0" width="960" height="360" rx="12" fill="#F8F9F7" />
+
+  <!-- Header -->
+  <text x="32" y="38" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="16" font-weight="600" fill="#141916">1-click Mode A managed provisioning</text>
+  <text x="32" y="58" font-family="'IBM Plex Sans', sans-serif" font-size="12" fill="#141916" opacity="0.72">One form submit isolates your organization with a namespace, scoped key, MQTT user, and allow ACL.</text>
+
+  <!-- Step 1: Console UI -->
+  <rect x="32" y="130" width="180" height="116" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <rect x="32" y="130" width="180" height="26" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="122" y="147" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916" opacity="0.65">1. CONSOLE</text>
+  <text x="122" y="182" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="15" font-weight="600" fill="#141916">New deployment</text>
+  <text x="122" y="203" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#141916" opacity="0.75">Mode A (managed)</text>
+  <text x="122" y="222" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">acme-prod</text>
+
+  <!-- Step 2: Edge API -->
+  <rect x="272" y="130" width="184" height="116" rx="8" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" />
+  <rect x="272" y="130" width="184" height="26" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="364" y="147" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#0F6E56">2. EDGE API</text>
+  <text x="364" y="182" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="15" font-weight="600" fill="#141916">Provisioner</text>
+  <text x="364" y="203" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#141916" opacity="0.75">Validates namespace rules</text>
+  <text x="364" y="222" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#141916" opacity="0.7">POST /console-api/deployments</text>
+
+  <!-- Isolation container -->
+  <rect x="520" y="84" width="408" height="236" rx="10" fill="#F8F9F7" stroke="#E2E6E0" stroke-width="1.5" stroke-dasharray="6 4" />
+  <text x="538" y="106" font-family="'JetBrains Mono', monospace" font-size="11" font-weight="600" fill="#141916" opacity="0.75">3. ISOLATED MODE A TENANT</text>
+  <rect x="774" y="92" width="138" height="22" rx="11" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1" />
+  <text x="843" y="107" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#0F6E56">namespace: acme-prod</text>
+
+  <!-- Resource A: Namespace -->
+  <rect x="542" y="128" width="174" height="80" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <text x="629" y="154" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="13" font-weight="600" fill="#141916">Tenant namespace</text>
+  <text x="629" y="174" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">acme-prod</text>
+  <text x="629" y="192" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="10" fill="#141916" opacity="0.7">DNS-safe unique prefix</text>
+
+  <!-- Resource B: Scoped key -->
+  <rect x="734" y="128" width="174" height="80" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <text x="821" y="154" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="13" font-weight="600" fill="#141916">Scoped broker key</text>
+  <text x="821" y="174" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#141916" opacity="0.75">namespace-only scope</text>
+  <text x="821" y="192" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="10" fill="#141916" opacity="0.7">Stored server-side only</text>
+
+  <!-- Resource C: MQTT user -->
+  <rect x="542" y="224" width="174" height="80" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <text x="629" y="250" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="13" font-weight="600" fill="#141916">MQTT user</text>
+  <text x="629" y="270" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#141916" opacity="0.75">one-time password</text>
+  <text x="629" y="288" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="10" fill="#141916" opacity="0.7">Shown once in panel</text>
+
+  <!-- Resource D: Allow ACL -->
+  <rect x="734" y="224" width="174" height="80" rx="8" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" />
+  <text x="821" y="250" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="13" font-weight="600" fill="#141916">Allow ACL rule</text>
+  <text x="821" y="270" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">acme-prod/#</text>
+  <text x="821" y="288" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="10" fill="#141916" opacity="0.7">Publish &amp; subscribe only</text>
+
+  <!-- Connector Arrows -->
+  <line x1="212" y1="188" x2="270" y2="188" stroke="#141916" stroke-width="1.8" marker-end="url(#arrow-ink)" />
+  <text x="241" y="178" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="9" fill="#141916" opacity="0.7">submit</text>
+
+  <line x1="456" y1="188" x2="518" y2="188" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+  <text x="487" y="178" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="9" font-weight="600" fill="#0F6E56">create</text>
+
+  <!-- Return password arrow -->
+  <path d="M 629 304 L 629 336 L 122 336 L 122 248" fill="none" stroke="#0F6E56" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arrow-teal)" />
+  <text x="375" y="330" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">One-time MQTT credentials returned to browser panel (not saved in storage)</text>
+</svg>
