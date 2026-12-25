@@ -1,0 +1,16 @@
+---
+import Default from '@astrojs/starlight/components/Header.astro';
+import type { Props } from '@astrojs/starlight/props';
+---
+
+<div class="indra-header-shell">
+	<div class="indra-header-main">
+		<Default {...Astro.props} />
+	</div>
+	<nav class="indra-header-nav" aria-label="IndraMQTT links">
+		<a href="https://indramqtt.com">Home</a>
+		<a href="/">Docs</a>
+		<a href="https://console.indramqtt.com">Open console</a>
+		<a href="https://indramqtt.com/#pricing-section">Pricing</a>
+	</nav>
+</div>

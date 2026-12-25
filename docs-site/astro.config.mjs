@@ -113,6 +113,8 @@ export default defineConfig({
       customCss: ['./src/styles/theme.css', './src/styles/panels.css'],
       components: {
         Head: './src/components/overrides/Head.astro',
+        ThemeProvider: './src/components/overrides/ThemeProvider.astro',
+        Header: './src/components/overrides/Header.astro',
         PageFrame: './src/components/overrides/PageFrame.astro',
         PageSidebar: './src/components/overrides/PageSidebar.astro',
         MarkdownContent: './src/components/overrides/MarkdownContent.astro',
