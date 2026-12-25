@@ -396,16 +396,28 @@ async fn disk_log_connector_applies_format_rotation_and_contains_paths() {
             .await
             .expect("send");
     }
-    let active = std::fs::read(data.join("inside").join("sel.ent")).expect("active file");
+    let active = std::fs::read(
+        data.join("connectors")
+            .join("default")
+            .join("d")
+            .join("inside")
+            .join("sel.ent"),
+    )
+    .expect("active file");
     assert_eq!(
         active, b"{\"v\":2}\n",
         "raw format, one record after rotation"
     );
-    let rotated = std::fs::read_dir(data.join("inside"))
-        .expect("read dir")
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".gz"))
-        .count();
+    let rotated = std::fs::read_dir(
+        data.join("connectors")
+            .join("default")
+            .join("d")
+            .join("inside"),
+    )
+    .expect("read dir")
+    .filter_map(|entry| entry.ok())
+    .filter(|entry| entry.file_name().to_string_lossy().ends_with(".gz"))
+    .count();
     assert_eq!(rotated, 1, "the size limit rotated one gzip segment");
     let _ = std::fs::remove_dir_all(&data);
     let _ = std::fs::remove_dir_all(&outside);

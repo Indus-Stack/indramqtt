@@ -184,9 +184,9 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `operations/sizing.md` | 71 | `ok` |
 | `operations/troubleshooting.md` | 111 | `ok` |
 | `operations/upgrade.md` | 68 | `ok` |
-| `reference/api/authentication-acl.md` | 10004 | `OK` |
-| `reference/api/authentication-acl.md` | 10067 | `OK` |
-| `reference/api/authentication-acl.md` | 10083 | `OK` |
+| `reference/api/authentication-acl.md` | 10127 | `OK` |
+| `reference/api/authentication-acl.md` | 10190 | `OK` |
+| `reference/api/authentication-acl.md` | 10206 | `OK` |
 | `reference/api/clients-sessions.md` | 4735 | `OK` |
 | `reference/api/clients-sessions.md` | 4789 | `OK` |
 | `reference/api/clients-sessions.md` | 4805 | `OK` |
@@ -212,8 +212,8 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `reference/api/rule-engine.md` | 1793 | `OK` |
 | `reference/cli.md` | 2332 | `OK` |
 | `reference/cli.md` | 2348 | `OK` |
-| `reference/configuration.md` | 4172 | `OK` |
-| `reference/configuration.md` | 4188 | `OK` |
+| `reference/configuration.md` | 4198 | `OK` |
+| `reference/configuration.md` | 4214 | `OK` |
 | `reference/index.md` | 43 | `OK` |
 | `reference/metrics.md` | 128 | `OK` |
 | `reference/metrics.md` | 144 | `OK` |

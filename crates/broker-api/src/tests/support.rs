@@ -32,6 +32,7 @@ pub(crate) struct TestState {
     pub(crate) engine: Arc<RuleEngine>,
     pub(crate) sessions: Arc<SessionManager>,
     pub(crate) router: Arc<SubscriptionRouter>,
+    pub(crate) conns: Arc<broker_router::ConnTable>,
     pub(crate) metrics: Arc<Metrics>,
     pub(crate) auth: Arc<MemoryAuth>,
     pub(crate) authz_sources: Arc<broker_auth::AuthzSourceRegistry>,
@@ -42,6 +43,7 @@ pub(crate) struct TestState {
     pub(crate) license: Arc<crate::v5::license::LicenseState>,
     pub(crate) mcp: Arc<crate::mcp::McpStore>,
     pub(crate) config: Arc<ConfigRegistry>,
+    pub(crate) disk_log_claims: Arc<crate::v5::disk_log_paths::DiskLogPathClaims>,
     pub(crate) edge_rx: Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<BrokerFrame>>>,
 }
 
@@ -81,6 +83,7 @@ impl TestServer {
             engine: engine.clone(),
             sessions: sessions.clone(),
             router: sub_router.clone(),
+            conns,
             metrics: metrics.clone(),
             auth: auth.clone(),
             authz_sources: api_state.authz_sources.clone(),
@@ -91,6 +94,7 @@ impl TestServer {
             license: api_state.license.clone(),
             mcp: api_state.mcp.clone(),
             config: Arc::clone(&api_state.config),
+            disk_log_claims: Arc::clone(&api_state.connectors.disk_log_claims),
             edge_rx: Arc::new(tokio::sync::Mutex::new(edge_rx)),
         };
         let app = router(api_state);
@@ -99,7 +103,12 @@ impl TestServer {
             .expect("bind test server");
         let port = listener.local_addr().expect("local addr").port();
         let task = tokio::spawn(async move {
-            axum::serve(listener, app).await.expect("serve test app");
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .expect("serve test app");
         });
         let (mqtt_port, mqtt_task) = mv03c_start_mqtt_ingress(engine.clone()).await;
         (

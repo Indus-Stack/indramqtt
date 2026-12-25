@@ -324,6 +324,9 @@ pub fn validate_whole(snapshot: &FullSnapshot) -> Result<(), ConfigError> {
     if let Err(err) = snapshot.retainer.validate() {
         problems.push(err.to_string());
     }
+    if let Err(err) = snapshot.namespaces.validate() {
+        problems.push(err.to_string());
+    }
     // A stored legacy or pending-kind record stays readable. The
     // strict load still refuses a new pending create, but a whole
     // snapshot keeps the record and marks it pending at apply time.
@@ -1021,5 +1024,40 @@ mod tests {
             format!("{}1MB", " ".repeat(crate::MAX_RETAINER_TEXT_LEN));
         let err = validate_whole(&bad_len).expect_err("oversized text must fail");
         assert!(err.to_string().contains("max_payload_size"), "got: {err}");
+    }
+
+    #[test]
+    fn validate_whole_rejects_reserved_and_duplicate_namespaces() {
+        for bad in ["default", "DEFAULT", " default ", "global"] {
+            let mut snap = FullSnapshot::default();
+            snap.namespaces.namespaces.push(crate::NamespaceEntry {
+                name: bad.to_string(),
+                created_at: 1,
+                config_json: String::new(),
+            });
+            let err = validate_whole(&snap)
+                .expect_err("validate_whole must reject reserved or padded managed namespace");
+            assert!(
+                err.to_string().contains("namespaces.namespaces[0].name"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
+
+        let mut dup = FullSnapshot::default();
+        dup.namespaces.namespaces.push(crate::NamespaceEntry {
+            name: "acme".to_string(),
+            created_at: 1,
+            config_json: String::new(),
+        });
+        dup.namespaces.namespaces.push(crate::NamespaceEntry {
+            name: "acme".to_string(),
+            created_at: 2,
+            config_json: String::new(),
+        });
+        let err = validate_whole(&dup).expect_err("validate_whole must reject duplicate namespace");
+        assert!(
+            err.to_string().contains("duplicated"),
+            "unexpected duplicate error: {err}"
+        );
     }
 }

@@ -1582,7 +1582,7 @@ def check_cli_against_sources() -> None:
     if args_match:
         hidden = False
         for line in args_match.group(1).splitlines():
-            if "hide = true" in line:
+            if "hide = true" in line or "subcommand" in line:
                 hidden = True
                 continue
             fm = re.match(r"^\s*(?:pub\s+)?([a-z_][a-z0-9_]*)\s*:", line)

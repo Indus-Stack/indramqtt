@@ -1823,6 +1823,11 @@
     },
     {
       "method": "PUT",
+      "name": "put_api_v1_tenants_by_namespace_limits",
+      "path": "/api/v1/tenants/:namespace/limits"
+    },
+    {
+      "method": "PUT",
       "name": "put_api_v1_trace_by_name_stop",
       "path": "/api/v1/trace/:name/stop"
     },

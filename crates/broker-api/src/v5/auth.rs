@@ -1,7 +1,7 @@
 //! SCRAM-SHA-256 and fallback authentication for the v5 REST API.
 
 use axum::{
-    extract::{Extension, Path, State},
+    extract::{ConnectInfo, Extension, Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -18,6 +18,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -276,6 +277,17 @@ fn name_pwd_error() -> Response {
         .into_response()
 }
 
+fn too_many_requests() -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(serde_json::json!({
+            "code": "TOO_MANY_REQUESTS",
+            "message": "too many login attempts"
+        })),
+    )
+        .into_response()
+}
+
 /// The answer of a password change when the old password does not match:
 /// 400 `ERROR_PWD_NOT_MATCH`, as the reference API documents for
 /// `POST /users/{username}/change_pwd`.
@@ -436,8 +448,13 @@ pub struct ScramChallengeResponse {
 
 pub async fn scram_challenge(
     State(state): State<ApiState>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
     Json(req): Json<ScramChallengeRequest>,
 ) -> Response {
+    let peer_ip = connect_info.map(|ConnectInfo(addr)| addr.ip());
+    if state.login_admission.check_rate_limit(peer_ip).is_err() {
+        return too_many_requests();
+    }
     let mut rng = rand::rng();
     let mut server_nonce_bytes = [0u8; 24];
     rng.fill_bytes(&mut server_nonce_bytes);
@@ -515,8 +532,13 @@ pub struct LoginResponse {
 
 pub async fn scram_verify(
     State(state): State<ApiState>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
     Json(req): Json<ScramVerifyRequest>,
 ) -> Response {
+    let peer_ip = connect_info.map(|ConnectInfo(addr)| addr.ip());
+    if state.login_admission.check_rate_limit(peer_ip).is_err() {
+        return too_many_requests();
+    }
     let ch = {
         let challenge = state.tokens.take_challenge(&req.challenge_id);
         let Some(challenge) = challenge else {
@@ -564,24 +586,30 @@ pub async fn scram_verify(
     if state.admin_users.login_locked(&ch.username) {
         return login_locked_error();
     }
-    let server_sig =
-        match state
-            .admin_users
-            .scram_verify(&ch.username, &auth_message, &client_proof_bytes)
-        {
-            Some(sig) => sig,
-            None => {
-                state.admin_users.record_login_failure(&ch.username);
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    Json(serde_json::json!({
-                        "code": "BAD_USERNAME_OR_PWD",
-                        "message": "Invalid credentials"
-                    })),
-                )
-                    .into_response();
-            }
-        };
+    let server_sig = match state
+        .admin_users
+        .scram_verify_guarded(
+            &state.login_admission,
+            ch.username.clone(),
+            auth_message,
+            client_proof_bytes,
+        )
+        .await
+    {
+        Ok(Some(sig)) => sig,
+        Ok(None) => {
+            state.admin_users.record_login_failure(&ch.username);
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({
+                    "code": "BAD_USERNAME_OR_PWD",
+                    "message": "Invalid credentials"
+                })),
+            )
+                .into_response();
+        }
+        Err(_) => return too_many_requests(),
+    };
     let server_sig_b64 = BASE64.encode(server_sig);
     if let Some(refusal) = check_login_mfa(&state, &ch.username, req.mfa_token.as_deref()) {
         return refusal;
@@ -632,7 +660,15 @@ pub struct DirectLoginRequest {
 /// per call; publish and deliver never touch either store.
 // The documented failure code for a bad username or password is
 // `BAD_USERNAME_OR_PWD` (401, documented `{code, message}` shape).
-pub async fn direct_login(State(state): State<ApiState>, body: Bytes) -> Response {
+pub async fn direct_login(
+    State(state): State<ApiState>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    body: Bytes,
+) -> Response {
+    let peer_ip = connect_info.map(|ConnectInfo(addr)| addr.ip());
+    if state.login_admission.check_rate_limit(peer_ip).is_err() {
+        return too_many_requests();
+    }
     let req: DirectLoginRequest = match serde_json::from_slice(&body) {
         Ok(req) => req,
         Err(error) => {
@@ -648,12 +684,21 @@ pub async fn direct_login(State(state): State<ApiState>, body: Bytes) -> Respons
     if state.admin_users.login_locked(&req.username) {
         return login_locked_error();
     }
-    if !state
+    match state
         .admin_users
-        .verify_password(&req.username, &req.password)
+        .verify_password_guarded(
+            &state.login_admission,
+            req.username.clone(),
+            req.password.clone(),
+        )
+        .await
     {
-        state.admin_users.record_login_failure(&req.username);
-        return name_pwd_error();
+        Ok(true) => {}
+        Ok(false) => {
+            state.admin_users.record_login_failure(&req.username);
+            return name_pwd_error();
+        }
+        Err(_) => return too_many_requests(),
     }
     if let Some(refusal) = check_login_mfa(&state, &req.username, req.mfa_token.as_deref()) {
         return refusal;
@@ -1408,6 +1453,7 @@ pub struct ChangePasswordReq {
 // Missing and wrong share the same denial.
 pub async fn change_user_password(
     State(state): State<ApiState>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
     Extension(caller): Extension<TokenInfo>,
     headers: HeaderMap,
     Path(username): Path<String>,
@@ -1442,11 +1488,25 @@ pub async fn change_user_password(
         }
     }
     if is_self {
+        let peer_ip = connect_info.map(|ConnectInfo(addr)| addr.ip());
+        if state.login_admission.check_rate_limit(peer_ip).is_err() {
+            return too_many_requests();
+        }
         let Some(old_pwd) = req.old_pwd.as_deref() else {
             return old_pwd_mismatch();
         };
-        if !state.admin_users.verify_password(&username, old_pwd) {
-            return old_pwd_mismatch();
+        match state
+            .admin_users
+            .verify_password_guarded(
+                &state.login_admission,
+                username.clone(),
+                old_pwd.to_string(),
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return old_pwd_mismatch(),
+            Err(_) => return too_many_requests(),
         }
     }
     let Some(new_pwd) = req.new_pwd.as_deref() else {
@@ -3055,6 +3115,7 @@ mod dashboard_users_tests {
         let (status, logged_in, _) = parts(
             direct_login(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({
                     "username": "w241-conn",
                     "password": "ConnSecret1!",
@@ -3200,6 +3261,7 @@ mod dashboard_users_tests {
         let (status, logged_in, _) = parts(
             direct_login(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({
                     "username": "w242-upd",
                     "password": "UpdSecret1!",
@@ -3413,6 +3475,7 @@ mod dashboard_users_tests {
         let (status, logged_in, _) = parts(
             direct_login(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({
                     "username": "w245-shape",
                     "password": "ShapeSecret1!",
@@ -3549,6 +3612,7 @@ mod change_password_tests {
         let (status, logged_in, _) = parts(
             direct_login(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({
                     "username": "w243-user",
                     "password": "OldSecret1!",
@@ -3565,6 +3629,7 @@ mod change_password_tests {
         let (status, logged_in, _) = parts(
             direct_login(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({
                     "username": "w243-user",
                     "password": "OldSecret1!",
@@ -3584,6 +3649,7 @@ mod change_password_tests {
         let (status, _, raw) = parts(
             change_user_password(
                 State(state.clone()),
+                None,
                 caller("w243-user", AdminRole::Viewer),
                 bearer_headers(&token_old),
                 Path("w243-user".to_string()),
@@ -3614,6 +3680,7 @@ mod change_password_tests {
         let (status, rejected, _) = parts(
             direct_login(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({
                     "username": "w243-user",
                     "password": "OldSecret1!",
@@ -3627,6 +3694,7 @@ mod change_password_tests {
         let (status, logged_in, _) = parts(
             direct_login(
                 State(state.clone()),
+                None,
                 body(serde_json::json!({
                     "username": "w243-user",
                     "password": "NewSecret2!",
@@ -3649,6 +3717,7 @@ mod change_password_tests {
         let (status, wrong_old, _) = parts(
             change_user_password(
                 State(state.clone()),
+                None,
                 caller("w243-user", AdminRole::Viewer),
                 bearer_headers(&token_new),
                 Path("w243-user".to_string()),
@@ -3675,6 +3744,7 @@ mod change_password_tests {
             let (status, rejected, _) = parts(
                 change_user_password(
                     State(state.clone()),
+                    None,
                     caller("w243-user", AdminRole::Viewer),
                     bearer_headers(&token_new),
                     Path("w243-user".to_string()),
@@ -3701,6 +3771,7 @@ mod change_password_tests {
         let (status, missing, _) = parts(
             change_user_password(
                 State(state.clone()),
+                None,
                 caller("admin", AdminRole::Administrator),
                 bearer_headers(&token_new),
                 Path("w243-ghost".to_string()),
@@ -3721,6 +3792,7 @@ mod change_password_tests {
         let (status, refused, _) = parts(
             change_user_password(
                 State(state.clone()),
+                None,
                 caller("w243-user", AdminRole::Viewer),
                 bearer_headers(&token_new),
                 Path("admin".to_string()),
@@ -3741,6 +3813,7 @@ mod change_password_tests {
         let (status, malformed, _) = parts(
             change_user_password(
                 State(state.clone()),
+                None,
                 caller("w243-user", AdminRole::Viewer),
                 bearer_headers(&token_new),
                 Path("w243-user".to_string()),
@@ -3801,5 +3874,205 @@ mod change_password_tests {
             "old credential fails closed after a restart"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod login_admission_tests {
+    use super::*;
+    use crate::admin_users::{
+        LoginAdmissionError, LoginAdmissionGate, LOGIN_RATE_LIMIT_PER_IP,
+        MAX_CONCURRENT_PASSWORD_VERIFS, MAX_TRACKED_LOGIN_IPS,
+    };
+    use broker_rules::{BackpressurePolicy, RuleEngine};
+
+    fn test_state() -> ApiState {
+        ApiState::standalone(std::sync::Arc::new(RuleEngine::new(
+            16,
+            BackpressurePolicy::DropOldest,
+        )))
+    }
+
+    #[tokio::test]
+    async fn direct_login_burst_unknown_users_returns_429_and_keeps_runtime_responsive() {
+        let state = test_state();
+        let token = state.tokens.issue("admin", AdminRole::Administrator);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind listener");
+        let addr = listener.local_addr().expect("local addr");
+        let server_task = tokio::spawn(crate::serve(listener, state));
+
+        let client = reqwest::Client::new();
+        let login_url = format!("http://{addr}/api/v1/login");
+        let status_url = format!("http://{addr}/api/v1/status");
+
+        let mut handles = Vec::with_capacity(48);
+        for i in 0..48 {
+            let client = client.clone();
+            let url = login_url.clone();
+            handles.push(tokio::spawn(async move {
+                let resp = client
+                    .post(&url)
+                    .json(&serde_json::json!({
+                        "username": format!("unknown-user-{i}"),
+                        "password": "WrongPassword1!"
+                    }))
+                    .send()
+                    .await
+                    .expect("login request succeeds");
+                let status = resp.status();
+                let body: serde_json::Value = resp.json().await.expect("json body");
+                (status, body)
+            }));
+        }
+
+        let timer_and_status = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            client
+                .get(&status_url)
+                .bearer_auth(&token)
+                .send()
+                .await
+                .expect("status request succeeds")
+        })
+        .await
+        .expect("runtime stayed responsive during login burst");
+        assert_eq!(timer_and_status.status(), reqwest::StatusCode::OK);
+
+        let mut too_many = 0usize;
+        let mut unauthorized = 0usize;
+        for handle in handles {
+            let (status, body) = handle.await.expect("task joins");
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                assert_eq!(body["code"], "TOO_MANY_REQUESTS");
+                too_many += 1;
+            } else if status == reqwest::StatusCode::UNAUTHORIZED {
+                assert_eq!(body["code"], "BAD_USERNAME_OR_PWD");
+                unauthorized += 1;
+            } else {
+                panic!("unexpected status {status}: {body}");
+            }
+        }
+        assert!(too_many > 0, "excess burst requests must receive 429");
+        assert!(unauthorized > 0, "admitted requests must still receive 401");
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn direct_login_unknown_user_still_returns_bad_username_or_pwd() {
+        let state = test_state();
+        let body = Bytes::from(
+            serde_json::to_vec(&serde_json::json!({
+                "username": "unknown-user",
+                "password": "WrongPassword1!"
+            }))
+            .expect("json serializes"),
+        );
+        let response = direct_login(
+            State(state),
+            Some(ConnectInfo(SocketAddr::from(([10, 0, 0, 1], 4000)))),
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body reads");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
+        assert_eq!(body["code"], "BAD_USERNAME_OR_PWD");
+    }
+
+    #[tokio::test]
+    async fn scram_endpoints_enforce_rate_limit_for_unknown_users() {
+        let state = test_state();
+        let peer = Some(ConnectInfo(SocketAddr::from(([10, 0, 0, 7], 5000))));
+        let mut limited_challenge = false;
+        for i in 0..=LOGIN_RATE_LIMIT_PER_IP {
+            let resp = scram_challenge(
+                State(state.clone()),
+                peer,
+                Json(ScramChallengeRequest {
+                    username: format!("ghost-{i}"),
+                    client_nonce: "client-nonce".to_string(),
+                }),
+            )
+            .await;
+            if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+                let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                    .await
+                    .expect("body reads");
+                let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
+                assert_eq!(body["code"], "TOO_MANY_REQUESTS");
+                limited_challenge = true;
+                break;
+            }
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+        assert!(limited_challenge, "scram_challenge must rate-limit per IP");
+
+        let verify_resp = scram_verify(
+            State(state),
+            peer,
+            Json(ScramVerifyRequest {
+                challenge_id: "missing".to_string(),
+                combined_nonce: "c".to_string(),
+                client_proof: BASE64.encode([0u8; 32]),
+                mfa_token: None,
+            }),
+        )
+        .await;
+        assert_eq!(verify_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        let bytes = axum::body::to_bytes(verify_resp.into_body(), 64 * 1024)
+            .await
+            .expect("body reads");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
+        assert_eq!(body["code"], "TOO_MANY_REQUESTS");
+    }
+
+    #[tokio::test]
+    async fn login_admission_gate_fails_closed_when_ip_table_is_full_and_rejects_when_saturated() {
+        let gate = LoginAdmissionGate::with_limits(
+            LOGIN_RATE_LIMIT_PER_IP,
+            (MAX_TRACKED_LOGIN_IPS as u32) + 10,
+            MAX_TRACKED_LOGIN_IPS,
+        );
+        for idx in 0..MAX_TRACKED_LOGIN_IPS {
+            let octets = (idx as u32).to_be_bytes();
+            let ip =
+                std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, octets[1], octets[2], octets[3]));
+            assert_eq!(gate.check_rate_limit(Some(ip)), Ok(()));
+        }
+        let overflow_ip = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 1));
+        assert_eq!(
+            gate.check_rate_limit(Some(overflow_ip)),
+            Err(LoginAdmissionError::RateLimited)
+        );
+
+        let state = test_state();
+        let mut held = Vec::with_capacity(MAX_CONCURRENT_PASSWORD_VERIFS);
+        for _ in 0..MAX_CONCURRENT_PASSWORD_VERIFS {
+            held.push(
+                state
+                    .login_admission
+                    .try_acquire()
+                    .expect("permit available"),
+            );
+        }
+        let body = Bytes::from(
+            serde_json::to_vec(&serde_json::json!({
+                "username": "unknown",
+                "password": "WrongPassword1!"
+            }))
+            .expect("json serializes"),
+        );
+        let saturated_resp = direct_login(
+            State(state),
+            Some(ConnectInfo(SocketAddr::from(([10, 0, 0, 99], 4000)))),
+            body,
+        )
+        .await;
+        assert_eq!(saturated_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        drop(held);
     }
 }

@@ -25,7 +25,7 @@
 //!   logged once per rejection).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Tenant id for clients with no tenant attribute.
 pub const DEFAULT_TENANT_ID: &str = "default";
@@ -51,6 +51,51 @@ pub fn is_reserved_tenant_namespace(id: &str) -> bool {
 pub enum TenantAssignError {
     /// The first non-empty rule result names a reserved namespace.
     ReservedNamespace(String),
+    /// `username_prefix` mode is enabled and the username is missing or invalid.
+    InvalidUsernamePrefix,
+}
+
+/// Longest accepted local username in `<namespace>/<username>` mode.
+pub const MAX_PREFIX_LOCAL_USER_LEN: usize = 128;
+
+/// Parse `<namespace>/<username>` on the first `'/'` when `tenants.username_prefix`
+/// is enabled.
+///
+/// Enforces:
+/// - `namespace` matches `^[a-z0-9][a-z0-9-]{1,62}$` and is not a reserved
+///   tenant namespace;
+/// - `local_user` is 1..=128 UTF-8 bytes, non-empty, with no `'/'`, no `".."`,
+///   no control characters, and no leading or trailing whitespace.
+#[must_use]
+pub fn parse_username_prefix(raw: &str) -> Option<(&str, &str)> {
+    let (namespace, local_user) = raw.split_once('/')?;
+    if !is_valid_prefix_namespace(namespace) || is_reserved_tenant_namespace(namespace) {
+        return None;
+    }
+    if local_user.is_empty()
+        || local_user.len() > MAX_PREFIX_LOCAL_USER_LEN
+        || local_user.contains('/')
+        || local_user.contains("..")
+        || local_user.chars().any(|c| c.is_control())
+        || local_user.trim() != local_user
+    {
+        return None;
+    }
+    Some((namespace, local_user))
+}
+
+fn is_valid_prefix_namespace(ns: &str) -> bool {
+    let bytes = ns.as_bytes();
+    if !(2..=63).contains(&bytes.len()) {
+        return false;
+    }
+    let first = bytes[0];
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
 /// Rule attribute name whose rendered value becomes the tenant id.
@@ -217,6 +262,9 @@ pub struct TenantRegistry {
     /// control-character or otherwise invalid), counted exactly where
     /// the rejection happens.
     fallbacks: AtomicU64,
+    /// When true, MQTT CONNECT resolves `<namespace>/<username>` strictly
+    /// instead of evaluating `rules` or falling back to `default`.
+    username_prefix: AtomicBool,
 }
 
 impl TenantRegistry {
@@ -225,7 +273,18 @@ impl TenantRegistry {
         Self {
             inner: parking_lot::RwLock::new(Vec::new()),
             fallbacks: AtomicU64::new(0),
+            username_prefix: AtomicBool::new(false),
         }
+    }
+
+    /// Enable or disable strict `<namespace>/<username>` tenant assignment.
+    pub fn set_username_prefix(&self, enabled: bool) {
+        self.username_prefix.store(enabled, Ordering::SeqCst);
+    }
+
+    /// True when strict `<namespace>/<username>` tenant assignment is enabled.
+    pub fn username_prefix_enabled(&self) -> bool {
+        self.username_prefix.load(Ordering::SeqCst)
     }
 
     /// Number of stored rules.
@@ -278,7 +337,9 @@ impl TenantRegistry {
     pub fn assign(&self, ctx: &ConnectContext) -> String {
         match self.resolve(ctx) {
             Ok(tenant) => tenant,
-            Err(TenantAssignError::ReservedNamespace(_)) => {
+            Err(
+                TenantAssignError::ReservedNamespace(_) | TenantAssignError::InvalidUsernamePrefix,
+            ) => {
                 self.fallbacks.fetch_add(1, Ordering::SeqCst);
                 DEFAULT_TENANT_ID.to_string()
             }
@@ -301,6 +362,14 @@ impl TenantRegistry {
     ///   resolves to [`DEFAULT_TENANT_ID`] (counted once, logged once);
     /// - a valid id resolves to itself with no increment.
     pub fn resolve(&self, ctx: &ConnectContext) -> Result<String, TenantAssignError> {
+        if self.username_prefix.load(Ordering::SeqCst) {
+            return ctx
+                .username
+                .as_deref()
+                .and_then(parse_username_prefix)
+                .map(|(namespace, _)| namespace.to_string())
+                .ok_or(TenantAssignError::InvalidUsernamePrefix);
+        }
         let snapshot = self.list();
         for rule in &snapshot {
             if rule.attribute != TENANT_ATTRIBUTE_NAME {
@@ -615,6 +684,84 @@ mod tests {
             assert!(MAX_TENANT_RULES > 0 && MAX_TENANT_RULES <= 1024);
             assert!(MAX_TENANT_ID_LEN > 0 && MAX_TENANT_ID_LEN <= 1024);
             assert!(MAX_TENANT_EXPRESSION_LEN > 0);
+        }
+    }
+
+    #[test]
+    fn parse_username_prefix_accepts_valid_and_rejects_malformed() {
+        assert_eq!(parse_username_prefix("acme/alice"), Some(("acme", "alice")));
+        assert_eq!(parse_username_prefix("a1/u"), Some(("a1", "u")));
+        assert_eq!(
+            parse_username_prefix("tenant-01/user.name@example"),
+            Some(("tenant-01", "user.name@example"))
+        );
+        let max_ns = "a".repeat(63);
+        let max_user = "u".repeat(128);
+        let max_raw = format!("{max_ns}/{max_user}");
+        assert_eq!(
+            parse_username_prefix(&max_raw),
+            Some((max_ns.as_str(), max_user.as_str()))
+        );
+
+        for bad in [
+            "",
+            "/",
+            "/user",
+            "ns/",
+            "ns/a/b",
+            "ns/..",
+            "ns/../a",
+            "ns/a..b",
+            "a/user",
+            "-ns/user",
+            "Ns/user",
+            "ns_/user",
+            " ns/user",
+            "ns /user",
+            "ns/ user",
+            "ns/user ",
+            "ns/user\n",
+            "ns/\x00user",
+            "global/alice",
+            "undefined/alice",
+            "null/alice",
+            "none/alice",
+        ] {
+            assert_eq!(parse_username_prefix(bad), None, "must reject {bad:?}");
+        }
+        let overlong_ns = format!("{}/alice", "a".repeat(64));
+        assert_eq!(parse_username_prefix(&overlong_ns), None);
+        let overlong_user = format!("acme/{}", "u".repeat(129));
+        assert_eq!(parse_username_prefix(&overlong_user), None);
+    }
+
+    #[test]
+    fn registry_username_prefix_mode_resolves_strictly() {
+        let registry = TenantRegistry::new();
+        assert!(!registry.username_prefix_enabled());
+        assert_eq!(
+            registry.resolve(&ctx("c1", None)),
+            Ok(DEFAULT_TENANT_ID.to_string())
+        );
+
+        registry.set_username_prefix(true);
+        assert!(registry.username_prefix_enabled());
+        assert_eq!(
+            registry.resolve(&ctx("c1", Some("acme/alice"))),
+            Ok("acme".to_string())
+        );
+        for bad in [
+            None,
+            Some("alice"),
+            Some("global/alice"),
+            Some("Acme/alice"),
+            Some("acme/a/b"),
+        ] {
+            assert_eq!(
+                registry.resolve(&ctx("c1", bad)),
+                Err(TenantAssignError::InvalidUsernamePrefix),
+                "must reject {bad:?}"
+            );
         }
     }
 }

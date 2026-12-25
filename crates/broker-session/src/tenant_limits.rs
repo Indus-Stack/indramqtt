@@ -56,6 +56,18 @@ pub const MAX_SESSIONS_PER_TENANT_LIMIT: u32 = 100_000;
 /// Larger values are rejected.
 pub const MAX_RETAINED_PER_TENANT_LIMIT: u32 = 100_000;
 
+/// Error returned when a tenant has reached its configured connection quota.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TenantQuotaExceeded;
+
+impl std::fmt::Display for TenantQuotaExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("tenant connection quota exceeded")
+    }
+}
+
+impl std::error::Error for TenantQuotaExceeded {}
+
 /// Effective bounds for one tenant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TenantLimits {
@@ -239,6 +251,341 @@ impl Default for TenantLimitStore {
     }
 }
 
+/// Upper bound for per-tenant quota entries stored in [`TenantQuotaStore`].
+///
+/// Reason: each entry stores two u64 limits, an atomic connection counter, and
+/// a small token bucket. Capping at 4096 known namespaces bounds table memory
+/// to a few hundred KiB and prevents unbounded allocation.
+pub const MAX_TENANT_QUOTA_ENTRIES: usize = 4096;
+
+/// Upper bound for `TenantQuota::max_connections`.
+///
+/// Reason: bounds per-tenant active connection limit to 1M sockets.
+pub const MAX_TENANT_QUOTA_CONNECTIONS: u64 = 1_000_000;
+
+/// Upper bound for `TenantQuota::max_msg_rate`.
+///
+/// Reason: bounds per-tenant publish rate to 10M messages/second.
+pub const MAX_TENANT_QUOTA_MSG_RATE: u64 = 10_000_000;
+
+/// Per-tenant connection and publish-rate quota (`0` means block all / fail closed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TenantQuota {
+    /// Maximum concurrent connections allowed for this tenant (`None` = unlimited, `Some(0)` blocks all).
+    pub max_connections: Option<u64>,
+    /// Maximum publish messages per second allowed for this tenant (`None` = unlimited, `Some(0)` blocks all).
+    pub max_msg_rate: Option<u64>,
+}
+
+impl TenantQuota {
+    /// Validate quota bounds before storing.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(max_conns) = self.max_connections {
+            if max_conns > MAX_TENANT_QUOTA_CONNECTIONS {
+                return Err(format!(
+                    "field `max_connections` holds {max_conns}, at most {MAX_TENANT_QUOTA_CONNECTIONS}"
+                ));
+            }
+        }
+        if let Some(max_rate) = self.max_msg_rate {
+            if max_rate > MAX_TENANT_QUOTA_MSG_RATE {
+                return Err(format!(
+                    "field `max_msg_rate` holds {max_rate}, at most {MAX_TENANT_QUOTA_MSG_RATE}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Errors returned when updating [`TenantQuotaStore`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TenantQuotaError {
+    /// One or more quota fields exceeded allowed bounds.
+    InvalidBounds(String),
+    /// The bounded quota table reached [`MAX_TENANT_QUOTA_ENTRIES`].
+    TableFull,
+    /// Provided policy version is older than the currently enforced version.
+    StaleVersion { current: u64, provided: u64 },
+}
+
+/// RAII guard for one active tenant connection slot.
+///
+/// Dropping the guard decrements the tenant's active connection counter so
+/// disconnects, errors, and panics release slots cleanly.
+#[derive(Debug)]
+pub struct TenantConnGuard {
+    active: std::sync::Arc<AtomicU64>,
+}
+
+impl Drop for TenantConnGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Debug)]
+struct TokenBucket {
+    tokens: f64,
+    last_refill: std::time::Instant,
+}
+
+impl TokenBucket {
+    fn new(rate: Option<u64>) -> Self {
+        Self {
+            tokens: rate.unwrap_or(0) as f64,
+            last_refill: std::time::Instant::now(),
+        }
+    }
+
+    fn clamp_to(&mut self, rate: Option<u64>) {
+        if let Some(r) = rate {
+            let cap = r as f64;
+            if self.tokens > cap {
+                self.tokens = cap;
+            }
+        }
+    }
+
+    fn try_consume(&mut self, rate: u64, now: std::time::Instant) -> bool {
+        if rate == 0 {
+            self.tokens = 0.0;
+            self.last_refill = now;
+            return false;
+        }
+        let elapsed = now
+            .saturating_duration_since(self.last_refill)
+            .as_secs_f64();
+        let cap = rate as f64;
+        self.tokens = (self.tokens + elapsed * cap).min(cap);
+        self.last_refill = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+struct TenantQuotaEntry {
+    quota: TenantQuota,
+    policy_version: Option<u64>,
+    active_conns: std::sync::Arc<AtomicU64>,
+    bucket: std::sync::Arc<parking_lot::Mutex<TokenBucket>>,
+}
+
+/// Bounded per-tenant quota and runtime enforcement store.
+///
+/// Stores quota overrides and runtime state only for known namespaces that
+/// have an explicit quota configured. Unconfigured tenants are unthrottled by
+/// this store; a configured limit of `0` fails closed (blocks all).
+pub struct TenantQuotaStore {
+    entries: parking_lot::RwLock<HashMap<String, TenantQuotaEntry>>,
+}
+
+impl Default for TenantQuotaStore {
+    fn default() -> Self {
+        Self {
+            entries: parking_lot::RwLock::new(HashMap::new()),
+        }
+    }
+}
+
+impl TenantQuotaStore {
+    /// Insert or update the quota for an existing tenant namespace.
+    pub fn set_quota(&self, tenant: &str, quota: TenantQuota) -> Result<(), TenantQuotaError> {
+        self.set_quota_versioned(tenant, quota, None)
+    }
+
+    /// Insert or update a tenant quota with optional monotonic version fencing.
+    ///
+    /// If `version` is `Some(v)` and the tenant already has `policy_version = Some(cur)`
+    /// with `v < cur`, returns `Err(TenantQuotaError::StaleVersion { .. })` without mutating.
+    pub fn set_quota_versioned(
+        &self,
+        tenant: &str,
+        quota: TenantQuota,
+        version: Option<u64>,
+    ) -> Result<(), TenantQuotaError> {
+        quota.validate().map_err(TenantQuotaError::InvalidBounds)?;
+        let mut entries = self.entries.write();
+        if let Some(entry) = entries.get_mut(tenant) {
+            if let (Some(current), Some(provided)) = (entry.policy_version, version) {
+                if provided < current {
+                    return Err(TenantQuotaError::StaleVersion { current, provided });
+                }
+            }
+            entry.quota = quota;
+            if version.is_some() {
+                entry.policy_version = version;
+            }
+            entry.bucket.lock().clamp_to(quota.max_msg_rate);
+            return Ok(());
+        }
+        if entries.len() >= MAX_TENANT_QUOTA_ENTRIES {
+            return Err(TenantQuotaError::TableFull);
+        }
+        entries.insert(
+            tenant.to_string(),
+            TenantQuotaEntry {
+                quota,
+                policy_version: version,
+                active_conns: std::sync::Arc::new(AtomicU64::new(0)),
+                bucket: std::sync::Arc::new(parking_lot::Mutex::new(TokenBucket::new(
+                    quota.max_msg_rate,
+                ))),
+            },
+        );
+        Ok(())
+    }
+
+    /// Restore an exact entry snapshot (used to roll back memory on persistence failure).
+    pub fn restore_entry(&self, tenant: &str, prior: Option<(TenantQuota, Option<u64>)>) {
+        let mut entries = self.entries.write();
+        match prior {
+            Some((quota, version)) => {
+                if let Some(entry) = entries.get_mut(tenant) {
+                    entry.quota = quota;
+                    entry.policy_version = version;
+                    entry.bucket.lock().clamp_to(quota.max_msg_rate);
+                } else {
+                    entries.insert(
+                        tenant.to_string(),
+                        TenantQuotaEntry {
+                            quota,
+                            policy_version: version,
+                            active_conns: std::sync::Arc::new(AtomicU64::new(0)),
+                            bucket: std::sync::Arc::new(parking_lot::Mutex::new(TokenBucket::new(
+                                quota.max_msg_rate,
+                            ))),
+                        },
+                    );
+                }
+            }
+            None => {
+                entries.remove(tenant);
+            }
+        }
+    }
+
+    /// Return the configured quota and policy version for `tenant`, if any.
+    pub fn get_entry_snapshot(&self, tenant: &str) -> Option<(TenantQuota, Option<u64>)> {
+        self.entries
+            .read()
+            .get(tenant)
+            .map(|entry| (entry.quota, entry.policy_version))
+    }
+
+    /// Remove a deleted tenant's quota entry so recreated tenants do not inherit
+    /// stale limits and churn cannot exhaust [`MAX_TENANT_QUOTA_ENTRIES`].
+    ///
+    /// Existing [`TenantConnGuard`]s hold their own `Arc<AtomicU64>` and drop safely.
+    pub fn remove(&self, tenant: &str) -> bool {
+        self.entries.write().remove(tenant).is_some()
+    }
+
+    /// Return the configured quota for `tenant`, if any.
+    pub fn get_quota(&self, tenant: &str) -> Option<TenantQuota> {
+        self.entries.read().get(tenant).map(|entry| entry.quota)
+    }
+
+    /// Return the current active connection count for `tenant`.
+    pub fn active_connections(&self, tenant: &str) -> u64 {
+        self.entries
+            .read()
+            .get(tenant)
+            .map_or(0, |entry| entry.active_conns.load(Ordering::Acquire))
+    }
+
+    /// Number of tenant entries currently stored.
+    pub fn len(&self) -> usize {
+        self.entries.read().len()
+    }
+
+    /// True when no tenant quotas are configured.
+    pub fn is_empty(&self) -> bool {
+        self.entries.read().is_empty()
+    }
+
+    /// Snapshot every configured tenant quota for persistence.
+    pub fn snapshot(&self) -> std::collections::BTreeMap<String, TenantQuota> {
+        self.entries
+            .read()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.quota))
+            .collect()
+    }
+
+    /// Atomically acquire a connection slot for `tenant` if a quota is configured.
+    ///
+    /// Returns `Ok(None)` when no quota or `max_connections: None` is configured for `tenant`,
+    /// `Ok(Some(guard))` when a slot is acquired, or `Err(TenantQuotaExceeded)` when
+    /// `max_connections == Some(0)` or the tenant is already at capacity.
+    pub fn try_acquire_conn(
+        &self,
+        tenant: &str,
+    ) -> Result<Option<TenantConnGuard>, TenantQuotaExceeded> {
+        let (max_conns, counter) = {
+            let entries = self.entries.read();
+            let Some(entry) = entries.get(tenant) else {
+                return Ok(None);
+            };
+            (
+                entry.quota.max_connections,
+                std::sync::Arc::clone(&entry.active_conns),
+            )
+        };
+        let Some(max_conns) = max_conns else {
+            // Track live connections even while unlimited so a later transition
+            // to a finite cap accounts for already-connected clients.
+            counter.fetch_add(1, Ordering::AcqRel);
+            return Ok(Some(TenantConnGuard { active: counter }));
+        };
+        if max_conns == 0 {
+            return Err(TenantQuotaExceeded);
+        }
+        loop {
+            let current = counter.load(Ordering::Acquire);
+            if current >= max_conns {
+                return Err(TenantQuotaExceeded);
+            }
+            if counter
+                .compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Ok(Some(TenantConnGuard { active: counter }));
+            }
+        }
+    }
+
+    /// Check whether a publish for `tenant` is permitted by its token bucket.
+    ///
+    /// Returns `true` when no quota or `max_msg_rate: None` is configured for `tenant` or
+    /// one token is available; returns `false` when `max_msg_rate == Some(0)` or the bucket
+    /// is empty.
+    pub fn check_publish(&self, tenant: &str) -> bool {
+        let (rate, bucket) = {
+            let entries = self.entries.read();
+            let Some(entry) = entries.get(tenant) else {
+                return true;
+            };
+            (
+                entry.quota.max_msg_rate,
+                std::sync::Arc::clone(&entry.bucket),
+            )
+        };
+        let Some(rate) = rate else {
+            return true;
+        };
+        if rate == 0 {
+            return false;
+        }
+        let allowed = bucket.lock().try_consume(rate, std::time::Instant::now());
+        allowed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,5 +647,191 @@ mod tests {
             )
             .expect_err("full table must fail");
         assert!(err.contains("at most"), "error names the bound: {err}");
+    }
+
+    #[test]
+    fn tenant_quota_zero_blocks_all_connections_and_publishes() {
+        let store = TenantQuotaStore::default();
+        store
+            .set_quota(
+                "t-zero",
+                TenantQuota {
+                    max_connections: Some(0),
+                    max_msg_rate: Some(0),
+                },
+            )
+            .expect("zero quota stores");
+        assert!(store.try_acquire_conn("t-zero").is_err());
+        assert!(!store.check_publish("t-zero"));
+        assert!(store
+            .try_acquire_conn("unconfigured")
+            .expect("ok")
+            .is_none());
+        assert!(store.check_publish("unconfigured"));
+    }
+
+    #[test]
+    fn tenant_quota_concurrent_burst_and_raii_drop() {
+        use std::sync::{Arc, Barrier};
+
+        let store = Arc::new(TenantQuotaStore::default());
+        store
+            .set_quota(
+                "t-burst",
+                TenantQuota {
+                    max_connections: Some(5),
+                    max_msg_rate: Some(100),
+                },
+            )
+            .expect("quota stores");
+
+        let total = 10;
+        let barrier = Arc::new(Barrier::new(total));
+        let mut handles = Vec::with_capacity(total);
+        for _ in 0..total {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                store.try_acquire_conn("t-burst")
+            }));
+        }
+        let mut guards = Vec::new();
+        let mut rejected = 0;
+        for h in handles {
+            match h.join().expect("thread joins") {
+                Ok(Some(g)) => guards.push(g),
+                Ok(None) => panic!("expected Some(guard)"),
+                Err(TenantQuotaExceeded) => rejected += 1,
+            }
+        }
+        assert_eq!(guards.len(), 5);
+        assert_eq!(rejected, 5);
+        assert_eq!(store.active_connections("t-burst"), 5);
+
+        drop(guards);
+        assert_eq!(store.active_connections("t-burst"), 0);
+        assert!(store.try_acquire_conn("t-burst").is_ok());
+    }
+
+    #[test]
+    fn tenant_quota_token_bucket_limits_per_tenant() {
+        let store = TenantQuotaStore::default();
+        store
+            .set_quota(
+                "t-limited",
+                TenantQuota {
+                    max_connections: Some(10),
+                    max_msg_rate: Some(3),
+                },
+            )
+            .expect("quota stores");
+        store
+            .set_quota(
+                "t-other",
+                TenantQuota {
+                    max_connections: Some(10),
+                    max_msg_rate: Some(10),
+                },
+            )
+            .expect("quota stores");
+
+        assert!(store.check_publish("t-limited"));
+        assert!(store.check_publish("t-limited"));
+        assert!(store.check_publish("t-limited"));
+        assert!(!store.check_publish("t-limited"));
+        assert!(store.check_publish("t-other"));
+    }
+
+    #[test]
+    fn tenant_quota_table_bounded_to_max_entries() {
+        let store = TenantQuotaStore::default();
+        let quota = TenantQuota {
+            max_connections: Some(1),
+            max_msg_rate: Some(1),
+        };
+        for idx in 0..MAX_TENANT_QUOTA_ENTRIES {
+            store
+                .set_quota(&format!("ns-{idx}"), quota)
+                .expect("entry within bound");
+        }
+        assert_eq!(
+            store.set_quota("ns-overflow", quota),
+            Err(TenantQuotaError::TableFull)
+        );
+        // Updating an existing entry still succeeds when full.
+        store
+            .set_quota(
+                "ns-0",
+                TenantQuota {
+                    max_connections: Some(2),
+                    max_msg_rate: Some(2),
+                },
+            )
+            .expect("existing entry updates");
+    }
+    #[test]
+    fn unlimited_connections_are_counted_across_downgrade() {
+        let store = TenantQuotaStore::default();
+        store
+            .set_quota(
+                "acme",
+                TenantQuota {
+                    max_connections: None,
+                    max_msg_rate: None,
+                },
+            )
+            .unwrap();
+        let g1 = store.try_acquire_conn("acme").unwrap();
+        let g2 = store.try_acquire_conn("acme").unwrap();
+        assert_eq!(store.active_connections("acme"), 2);
+
+        // Downgrade to max_connections = 1 while 2 clients remain live.
+        store
+            .set_quota(
+                "acme",
+                TenantQuota {
+                    max_connections: Some(1),
+                    max_msg_rate: None,
+                },
+            )
+            .unwrap();
+        assert!(store.try_acquire_conn("acme").is_err());
+        drop(g1);
+        assert_eq!(store.active_connections("acme"), 1);
+        assert!(store.try_acquire_conn("acme").is_err());
+        drop(g2);
+        assert_eq!(store.active_connections("acme"), 0);
+        let _g3 = store.try_acquire_conn("acme").unwrap();
+        assert_eq!(store.active_connections("acme"), 1);
+    }
+
+    #[test]
+    fn versioned_quota_rejects_stale_and_remove_frees_slot() {
+        let store = TenantQuotaStore::default();
+        let q1 = TenantQuota {
+            max_connections: Some(5),
+            max_msg_rate: Some(10),
+        };
+        let q2 = TenantQuota {
+            max_connections: Some(1),
+            max_msg_rate: Some(2),
+        };
+        store.set_quota_versioned("acme", q1, Some(1)).unwrap();
+        store.set_quota_versioned("acme", q2, Some(2)).unwrap();
+        assert_eq!(
+            store.set_quota_versioned("acme", q1, Some(1)),
+            Err(TenantQuotaError::StaleVersion {
+                current: 2,
+                provided: 1,
+            })
+        );
+        assert_eq!(store.get_quota("acme"), Some(q2));
+        assert!(store.remove("acme"));
+        assert!(!store.remove("acme"));
+        assert_eq!(store.get_quota("acme"), None);
+        // Recreating after delete starts clean with version 1 allowed.
+        store.set_quota_versioned("acme", q1, Some(1)).unwrap();
+        assert_eq!(store.get_quota("acme"), Some(q1));
     }
 }

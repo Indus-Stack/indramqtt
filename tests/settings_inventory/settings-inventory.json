@@ -1353,6 +1353,24 @@
       "credential": "n/a"
     },
     {
+      "field": "file.tenants.username_prefix",
+      "definition": "crates/broker-config/src/schema.rs:2475",
+      "type": "bool",
+      "store": "startup layers",
+      "reader": "broker-node/src/main.rs:5715 sets tenant_registry username_prefix; native.rs and tenant_bind.rs resolve <namespace>/<username> on CONNECT.",
+      "condition": "default and full builds",
+      "restart": "yes",
+      "expectation": "Enable <namespace>/<username> tenant assignment and per-tenant credential lookup on MQTT CONNECT.",
+      "current": "Startup config enables username-prefix parsing and per-tenant auth lookup while preserving default-tenant fallback when false.",
+      "evidence": "crates/broker-node/src/tests/tenant.rs::username_prefix_two_tenants_isolated_over_real_mqtt_sockets; crates/broker-node/src/tests/tenant.rs::username_prefix_rejects_all_invalid_and_cross_tenant_uniformly",
+      "risk": "security",
+      "proposal": "apply (keep runtime reader)",
+      "owner": "new: mqtt username-prefix tenant assignment",
+      "legacy": "Keep and apply a valid old value. Refuse new unsupported values before boot; preserve unsupported old state and report the fault.",
+      "status": "evidence pending",
+      "credential": "n/a"
+    },
+    {
       "field": "file.tenants.rules[].listener",
       "definition": "crates/broker-config/src/schema.rs:2084",
       "type": "String",
@@ -5364,6 +5382,24 @@
       "owner": "MV-11b",
       "legacy": "Keep supported old values. Refuse new unsupported values before storage. Retain raw unsupported old security state, deny affected access, raise an alarm, and permit management read/delete (D2).",
       "status": "entry evidence",
+      "credential": "n/a"
+    },
+    {
+      "field": "state.namespaces.default_quota",
+      "definition": "crates/broker-config/src/lib.rs:4052",
+      "type": "Option<String>",
+      "store": "data_dir/state.toml",
+      "reader": "broker-api/src/v5/mt.rs:147 seeds from registry snapshot; :182 gets and :190 sets/persists; broker-api/src/v5/tenants.rs:67 writes via persist_tenant_quota, :116 reconciles and :210 restores on boot.",
+      "condition": "default and full builds",
+      "restart": "no for API; restored from state.toml at boot",
+      "expectation": "Persist and restore runtime quota JSON for the default tenant across restarts.",
+      "current": "Stored as optional JSON object string in state.toml, reconciled against tenant_quotas under quota_tx_lock, and restored into TenantQuotaStore on boot.",
+      "evidence": "crates/broker-api/src/v5/mt.rs and crates/broker-api/src/v5/tenants.rs (source inspection; entry test pending).",
+      "risk": "wrong behaviour",
+      "proposal": "keep persisted quota synchronized with runtime TenantQuotaStore and add entry-level restart test",
+      "owner": "MV-11b",
+      "legacy": "Keep supported old values. Absent value leaves the default tenant without a persisted runtime quota override.",
+      "status": "evidence pending",
       "credential": "n/a"
     },
     {

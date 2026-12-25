@@ -67,6 +67,8 @@ pub enum ApiError {
     BadRpc(String),
     /// Multipart form data validation failed.
     BadFormData(String),
+    /// Request conflicts with current server state (for example stale quota version).
+    Conflict(String),
 }
 
 impl ApiError {
@@ -96,6 +98,7 @@ impl ApiError {
             Self::StoreNotReady(_) => "STORE_NOT_READY",
             Self::InvalidParameter(_) => "INVALID_PARAMETER",
             Self::BadRpc(_) => "BAD_RPC",
+            Self::Conflict(_) => "CONFLICT",
         }
     }
 
@@ -124,7 +127,8 @@ impl ApiError {
             | Self::StoreNotReady(message)
             | Self::InvalidParameter(message)
             | Self::BadFormData(message)
-            | Self::BadRpc(message) => message,
+            | Self::BadRpc(message)
+            | Self::Conflict(message) => message,
         }
     }
 
@@ -152,6 +156,7 @@ impl ApiError {
             }
             Self::NotAuthorized(_) | Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::Conflict(_) => StatusCode::CONFLICT,
             Self::InternalError(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -183,6 +188,7 @@ impl ApiError {
             Self::InvalidParameter(_) => Self::InvalidParameter(message),
             Self::BadRpc(_) => Self::BadRpc(message),
             Self::BadFormData(_) => Self::BadFormData(message),
+            Self::Conflict(_) => Self::Conflict(message),
         }
     }
 }
@@ -241,6 +247,7 @@ mod tests {
             ApiError::InvalidParameter("invalid parameter".to_string()),
             ApiError::BadRpc("bad rpc".to_string()),
             ApiError::BadFormData("bad form data".to_string()),
+            ApiError::Conflict("conflict".to_string()),
         ]
     }
 
@@ -270,6 +277,7 @@ mod tests {
             ("INVALID_PARAMETER", StatusCode::BAD_REQUEST),
             ("BAD_RPC", StatusCode::BAD_REQUEST),
             ("BAD_FORM_DATA", StatusCode::BAD_REQUEST),
+            ("CONFLICT", StatusCode::CONFLICT),
         ];
         let variants = every_variant();
         assert_eq!(variants.len(), expected.len());
@@ -371,6 +379,7 @@ mod tests {
             ApiError::InvalidParameter(_) => "INVALID_PARAMETER",
             ApiError::BadRpc(_) => "BAD_RPC",
             ApiError::BadFormData(_) => "BAD_FORM_DATA",
+            ApiError::Conflict(_) => "CONFLICT",
         }
     }
 

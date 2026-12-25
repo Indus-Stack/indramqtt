@@ -147,6 +147,9 @@ struct Caller {
     /// Grant of a key-store key. `None` for operator keys, which
     /// keep full access like over HTTP.
     grant: Option<KeyGrant>,
+    /// Tenant bound to a tenant-scoped API key, or `None` for global
+    /// and operator keys.
+    tenant: Option<String>,
 }
 
 /// Resolve the caller behind the headers: a key-store key (Basic or
@@ -156,28 +159,45 @@ fn resolve_caller(state: &ApiState, headers: &HeaderMap) -> Option<Caller> {
     match parse_credentials(headers)? {
         Credentials::Bearer(token) => {
             if let Some(key) = state.api_keys.resolve(&token) {
-                return Some(key_caller(key.name, key.grant));
+                return Some(key_caller(key.name, key.grant, key.namespace));
             }
             state.operator_api_keys.resolve(&token).map(|info| Caller {
                 username: info.username,
                 viewer: info.role == AdminRole::Viewer,
                 grant: None,
+                tenant: None,
             })
         }
         Credentials::Basic { username, secret } => state
             .api_keys
             .resolve_basic(&username, &secret)
-            .map(|key| key_caller(key.name, key.grant)),
+            .map(|key| key_caller(key.name, key.grant, key.namespace)),
     }
 }
 
 /// Caller record for a key-store key.
-fn key_caller(name: String, grant: KeyGrant) -> Caller {
+fn key_caller(name: String, grant: KeyGrant, tenant: Option<String>) -> Caller {
     Caller {
         username: format!("api-key:{name}"),
         viewer: grant.role == KeyRole::Viewer,
         grant: Some(grant),
+        tenant,
     }
+}
+
+/// True when the caller may see and call `subscribe_collect`.
+/// Operator keys (`grant: None`), `administrator` keys, and `viewer`
+/// keys with a read/subscribe scope are allowed; `publisher`-only keys
+/// and publish-only scopes are denied. MCP read-only mode continues to
+/// permit authorized calls because `subscribe_collect` only reads.
+fn caller_may_collect(_state: &ApiState, caller: &Caller) -> bool {
+    let Some(grant) = &caller.grant else {
+        return true;
+    };
+    if grant.role == KeyRole::Publisher {
+        return false;
+    }
+    key_decision(grant, "/api/v1/subscriptions") == KeyDecision::Allowed
 }
 
 /// True when the caller may see and call the tool.
@@ -498,7 +518,7 @@ fn visible_tools(state: &ApiState, caller: &Caller, query: &ToolsetQuery) -> Vec
             .cloned(),
     );
     let collect = subscribe_collect_def();
-    if selected.contains(&collect.toolset) && caller_may_call(state, caller, &collect) {
+    if selected.contains(&collect.toolset) && caller_may_collect(state, caller) {
         out.push(collect);
     }
     out
@@ -569,25 +589,24 @@ fn subscribe_collect_schema() -> Value {
             "topic_filter": {"type": "string"},
             "max_messages": {"type": "integer", "minimum": 1, "maximum": 100, "default": 10},
             "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 30, "default": 5},
-            "qos": {"type": "integer", "enum": [0, 1]}
+            "qos": {"type": "integer", "enum": [0, 1]},
+            "namespace": {"type": "string"},
+            "ns": {"type": "string"}
         },
         "required": ["topic_filter", "qos"]
     })
 }
 
-/// Definition of the collect tool for permission checks. It rides the
-/// `publish` toolset (core) and needs the publish scope, exactly like
-/// the publish operation. The HTTP subscribe operation is a POST (a
-/// write for viewers), so read-only mode and the viewer role hide it.
-/// Keys carry no tenant here, so the collect observes the default
-/// tenant only, like every management publish.
+/// Definition of the collect tool. It rides the `publish` toolset
+/// (core) for discoverability, is read-only, and authorizes through
+/// [`caller_may_collect`] against the read/subscribe scope.
 fn subscribe_collect_def() -> ToolDef {
     ToolDef {
         name: SUBSCRIBE_COLLECT_TOOL.to_string(),
-        method: "POST",
-        path: "/api/v1/publish",
+        method: "GET",
+        path: "/api/v1/subscriptions",
         summary: SUBSCRIBE_COLLECT_SUMMARY,
-        read_only: false,
+        read_only: true,
         destructive: false,
         toolset: "publish",
     }
@@ -600,7 +619,7 @@ fn subscribe_collect_entry() -> Value {
         "description": SUBSCRIBE_COLLECT_SUMMARY,
         "inputSchema": subscribe_collect_schema(),
         "annotations": {
-            "readOnlyHint": false,
+            "readOnlyHint": true,
             "destructiveHint": false,
         },
     })
@@ -708,25 +727,17 @@ async fn call_tool(
         return (200, broker_status_result(), name.to_string());
     }
     if name == SUBSCRIBE_COLLECT_TOOL {
-        let def = subscribe_collect_def();
-        if state.mcp.read_only() && !def.read_only {
+        if !caller_may_collect(state, caller) {
             return (
                 403,
                 serde_json::json!({"result": {
-                    "content": [{"type": "text", "text": "FORBIDDEN: the MCP endpoint is read-only"}],
+                    "content": [{"type": "text", "text": "FORBIDDEN: this key may not call subscribe_collect"}],
                     "isError": true,
                 }}),
                 name.to_string(),
             );
         }
-        if !caller_may_call(state, caller, &def) {
-            return (
-                403,
-                rpc_error(-32602, "this key may not call this tool"),
-                name.to_string(),
-            );
-        }
-        let (status, result) = call_collect(state, &arguments).await;
+        let (status, result) = call_collect(state, caller, &arguments).await;
         return (status, result, name.to_string());
     }
     let tool = match tool_by_name(catalog(), name) {
@@ -821,13 +832,29 @@ pub(crate) fn inner_route_builds() -> u64 {
     crate::router_route_builds()
 }
 
+/// Read optional `namespace` or `ns` arguments and trim them.
+fn resolve_requested_namespace(
+    arguments: &serde_json::Map<String, Value>,
+) -> Result<Option<String>, String> {
+    let namespace =
+        arg_string(arguments, "namespace", false)?.map(|value| value.trim().to_string());
+    let ns = arg_string(arguments, "ns", false)?.map(|value| value.trim().to_string());
+    match (namespace, ns) {
+        (Some(a), Some(b)) if a != b => Err("fields `namespace` and `ns` disagree".to_string()),
+        (Some(a), _) => Ok(Some(a)),
+        (None, Some(b)) => Ok(Some(b)),
+        (None, None) => Ok(None),
+    }
+}
+
 /// Run the `subscribe_collect` tool: register a temporary internal
 /// subscription, collect until the limit or the time bound, then
 /// remove the subscription. The guard removes it on every exit path.
-/// Keys carry no tenant here, so the collect observes the default
-/// tenant only, like every management publish.
+/// Tenant-scoped keys observe only their bound tenant; global and
+/// operator keys observe the requested valid namespace or `default`.
 async fn call_collect(
     state: &ApiState,
+    caller: &Caller,
     arguments: &serde_json::Map<String, Value>,
 ) -> (u16, Value) {
     let filter_text = match arg_string(arguments, "topic_filter", true) {
@@ -887,11 +914,44 @@ async fn call_collect(
             );
         }
     };
-    // TODO(parity): should a future per-key tenant scope the collect?
-    // No key record holds one today; the conservative choice keeps
-    // default-only reads.
-    let tenant = broker_session::tenant::DEFAULT_TENANT_ID;
-    let handle = match state.collectors.register(filter.clone(), qos_raw, tenant) {
+    let requested_namespace = match resolve_requested_namespace(arguments) {
+        Ok(value) => value,
+        Err(message) => return (400, rpc_error(-32602, &invalid_params(&message))),
+    };
+    let tenant = match caller.tenant.as_deref() {
+        Some(ns) => {
+            if let Some(requested) = requested_namespace.as_deref() {
+                if requested != ns {
+                    return (
+                        403,
+                        serde_json::json!({"result": {
+                            "content": [{"type": "text", "text": "FORBIDDEN: tenant-scoped key cannot override namespace"}],
+                            "isError": true,
+                        }}),
+                    );
+                }
+            }
+            ns.to_string()
+        }
+        None => match requested_namespace {
+            Some(requested) => {
+                if !broker_auth::is_valid_tenant_id(&requested) {
+                    return (
+                        400,
+                        rpc_error(
+                            -32602,
+                            &invalid_params(&format!(
+                                "tenant {requested:?} is not a valid tenant id"
+                            )),
+                        ),
+                    );
+                }
+                requested
+            }
+            None => broker_session::tenant::DEFAULT_TENANT_ID.to_string(),
+        },
+    };
+    let mut handle = match state.collectors.register(filter.clone(), qos_raw, &tenant) {
         Ok(handle) => handle,
         Err(collect::CollectError::Full) => {
             return (
@@ -910,9 +970,12 @@ async fn call_collect(
     };
     if !state.router.subscribe(
         &filter,
-        broker_router::Subscription::new_in_tenant(handle.client_id.as_str(), 0, qos, tenant),
+        broker_router::Subscription::new_in_tenant(handle.client_id.as_str(), 0, qos, &tenant),
     ) {
         state.collectors.unregister(handle.id);
+        while let Ok(msg) = handle.rx.try_recv() {
+            state.collectors.release_pending(msg.payload.len());
+        }
         return (
             503,
             serde_json::json!({"result": {
@@ -926,15 +989,16 @@ async fn call_collect(
         client_id,
         filter,
         tenant,
-        mut rx,
+        rx,
     } = handle;
-    let guard = collect::CollectGuard {
+    let mut guard = collect::CollectGuard {
         registry: state.collectors.clone(),
         router: state.router.clone(),
         id: collect_id,
         client_id,
         filter,
         tenant,
+        rx,
     };
     let mut messages = Vec::new();
     // Retained replay: a new subscription observes stored retained
@@ -960,8 +1024,11 @@ async fn call_collect(
     let deadline = std::time::Duration::from_secs(timeout_secs);
     let _ = tokio::time::timeout(deadline, async {
         while messages.len() < max_messages {
-            match rx.recv().await {
-                Some(next) => messages.push(collect::render_collected(&next)),
+            match guard.rx.recv().await {
+                Some(next) => {
+                    guard.registry.release_pending(next.payload.len());
+                    messages.push(collect::render_collected(&next));
+                }
                 None => break,
             }
         }
@@ -1073,7 +1140,7 @@ fn list_toolsets_result(state: &ApiState, caller: &Caller) -> Value {
             .filter(|tool| tool.toolset == set.name)
             .filter(|tool| caller_may_call(state, caller, tool))
             .collect();
-        if set.name == collect.toolset && caller_may_call(state, caller, &collect) {
+        if set.name == collect.toolset && caller_may_collect(state, caller) {
             tools.push(&collect);
         }
         if tools.is_empty() {
@@ -1639,7 +1706,7 @@ mod tests {
             .expect("collect entry");
         assert_eq!(
             collect["annotations"]["readOnlyHint"],
-            serde_json::json!(false)
+            serde_json::json!(true)
         );
         assert!(collect["inputSchema"]["properties"]
             .as_object()
@@ -1800,7 +1867,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keys_need_publish_rights_through_the_socket() {
+    async fn keys_need_subscribe_rights_through_the_socket() {
         let (state, _) = keyed_state();
         let publish_secret = mint_key(&state, "mcp-pub", crate::v5::api_keys::KeyRole::Publisher);
         let viewer_secret = mint_key(&state, "mcp-view", crate::v5::api_keys::KeyRole::Viewer);
@@ -1808,18 +1875,15 @@ mod tests {
 
         let names = listed_names(&server.client, &publish_secret).await;
         assert!(names.contains(&"post_api_v1_publish".to_string()));
-        assert!(names.contains(&SUBSCRIBE_COLLECT_TOOL.to_string()));
-
-        let names = listed_names(&server.client, &viewer_secret).await;
         assert!(
             !names.contains(&SUBSCRIBE_COLLECT_TOOL.to_string()),
-            "viewer hides the collect tool"
+            "publisher hides the collect tool"
         );
         let (status, refused) = server
             .client
             .post(
                 "/mcp",
-                Some(&viewer_secret),
+                Some(&publish_secret),
                 &serde_json::json!({
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -1832,7 +1896,17 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::OK);
-        assert!(refused.get("error").is_some(), "viewer cannot collect");
+        assert_eq!(refused["result"]["isError"], serde_json::json!(true));
+        assert!(refused["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("FORBIDDEN"));
+
+        let names = listed_names(&server.client, &viewer_secret).await;
+        assert!(
+            names.contains(&SUBSCRIBE_COLLECT_TOOL.to_string()),
+            "viewer sees the read-only collect tool"
+        );
     }
 
     #[tokio::test]
@@ -1842,8 +1916,12 @@ mod tests {
         let server = McpServer::start(state).await;
         let names = listed_names(&server.client, &token).await;
         assert!(
-            !names.contains(&SUBSCRIBE_COLLECT_TOOL.to_string()),
-            "read-only mode hides the collect tool"
+            names.contains(&SUBSCRIBE_COLLECT_TOOL.to_string()),
+            "read-only mode keeps the read-only collect tool"
+        );
+        assert!(
+            !names.contains(&"post_api_v1_publish".to_string()),
+            "read-only mode hides write tools"
         );
         let (status, refused) = server
             .client
@@ -1854,19 +1932,13 @@ mod tests {
                     "jsonrpc": "2.0",
                     "id": 3,
                     "method": "tools/call",
-                    "params": {"name": SUBSCRIBE_COLLECT_TOOL,
-                               "arguments": {"topic_filter": "mcp/ro/#", "qos": 0}}
+                    "params": {"name": "post_api_v1_publish",
+                               "arguments": {"body": {"topic": "mcp/ro/x", "payload": "x"}}}
                 }),
             )
             .await;
         assert_eq!(status, StatusCode::OK);
-        let refused_read_only = refused.get("error").is_some()
-            || refused
-                .get("result")
-                .and_then(|result| result.get("isError"))
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-        assert!(refused_read_only, "read-only mode refuses");
+        assert_eq!(refused["result"]["isError"], serde_json::json!(true));
 
         let (disabled, _) = keyed_state();
         disabled.mcp.apply(false, false);
@@ -2114,5 +2186,481 @@ mod tests {
                 tool.name
             );
         }
+    }
+
+    async fn post_with_auth_header(
+        client: &McpClient,
+        auth_header: &str,
+        body: &serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let raw = serde_json::to_vec(body).expect("test body serialises");
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAuthorization: {auth_header}\r\nConnection: close\r\n\r\n",
+            raw.len()
+        );
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", client.port))
+            .await
+            .expect("connect test server");
+        stream.write_all(head.as_bytes()).await.expect("write head");
+        stream.write_all(&raw).await.expect("write body");
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.expect("read response");
+        let text = String::from_utf8(buf).expect("response is UTF-8");
+        let (head, body) = text.split_once("\r\n\r\n").expect("header/body split");
+        let status: u16 = head.lines().next().expect("status line")[9..12]
+            .parse()
+            .expect("status code");
+        let json = if body.trim().is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_str(body).expect("response body is JSON")
+        };
+        (
+            StatusCode::from_u16(status).expect("test status is valid"),
+            json,
+        )
+    }
+
+    fn basic_auth_header(key_id: &str, secret: &str) -> String {
+        use base64::Engine as _;
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(format!("{key_id}:{secret}"));
+        format!("Basic {encoded}")
+    }
+
+    fn collect_call_payload(id: i64, arguments: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": SUBSCRIBE_COLLECT_TOOL,
+                "arguments": arguments,
+            }
+        })
+    }
+
+    fn mint_scoped_key(
+        state: &ApiState,
+        name: &str,
+        role: crate::v5::api_keys::KeyRole,
+        scopes: Option<Vec<String>>,
+        namespace: Option<&str>,
+    ) -> (String, String) {
+        let mut new = crate::v5::api_keys::NewApiKey::new(name);
+        new.role = role;
+        new.scopes = scopes;
+        new.namespace = namespace.map(str::to_string);
+        let (record, secret) = state.api_keys.create(new).expect("key mints");
+        (record.key_id, secret)
+    }
+
+    #[tokio::test]
+    async fn mcp_subscribe_collect_isolates_tenant_basic_and_bearer() {
+        let (state, _) = keyed_state();
+        let (key_id, secret) = mint_scoped_key(
+            &state,
+            "mcp-tenant-a",
+            crate::v5::api_keys::KeyRole::Administrator,
+            None,
+            Some("tenant-a"),
+        );
+        state
+            .retained
+            .set_retained_in_tenant(
+                broker_protocol::Topic::new("mcp/iso/ret").expect("topic"),
+                QoS::AtMostOnce,
+                Bytes::from_static(b"default-ret"),
+                None,
+                broker_session::tenant::DEFAULT_TENANT_ID,
+            )
+            .await
+            .expect("default retained stores");
+        state
+            .retained
+            .set_retained_in_tenant(
+                broker_protocol::Topic::new("mcp/iso/ret").expect("topic"),
+                QoS::AtMostOnce,
+                Bytes::from_static(b"tenant-b-ret"),
+                None,
+                "tenant-b",
+            )
+            .await
+            .expect("tenant-b retained stores");
+        state
+            .retained
+            .set_retained_in_tenant(
+                broker_protocol::Topic::new("mcp/iso/ret").expect("topic"),
+                QoS::AtMostOnce,
+                Bytes::from_static(b"tenant-a-ret"),
+                None,
+                "tenant-a",
+            )
+            .await
+            .expect("tenant-a retained stores");
+
+        let server = McpServer::start(state.clone()).await;
+        let bearer = format!("Bearer {secret}");
+        let basic = basic_auth_header(&key_id, &secret);
+        for (idx, auth) in [bearer, basic].into_iter().enumerate() {
+            let feed_state = state.clone();
+            let feeder = tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                let live_topic = broker_protocol::Topic::new("mcp/iso/live").expect("topic");
+                feed_state.collectors.feed(
+                    broker_session::tenant::DEFAULT_TENANT_ID,
+                    &live_topic,
+                    QoS::AtMostOnce,
+                    false,
+                    &Bytes::from_static(b"default-live"),
+                );
+                feed_state.collectors.feed(
+                    "tenant-b",
+                    &live_topic,
+                    QoS::AtMostOnce,
+                    false,
+                    &Bytes::from_static(b"tenant-b-live"),
+                );
+                feed_state.collectors.feed(
+                    "tenant-a",
+                    &live_topic,
+                    QoS::AtMostOnce,
+                    false,
+                    &Bytes::from_static(b"tenant-a-live"),
+                );
+            });
+            let (status, body) = post_with_auth_header(
+                &server.client,
+                &auth,
+                &collect_call_payload(
+                    idx as i64 + 1,
+                    serde_json::json!({
+                        "topic_filter": "mcp/iso/#",
+                        "max_messages": 2,
+                        "timeout_seconds": 2,
+                        "qos": 0,
+                    }),
+                ),
+            )
+            .await;
+            feeder.await.expect("feeder joins");
+            assert_eq!(status, StatusCode::OK);
+            let text = body["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text content");
+            let result: serde_json::Value = serde_json::from_str(text).expect("result JSON");
+            let messages = result["messages"].as_array().expect("messages array");
+            let payloads: Vec<&str> = messages
+                .iter()
+                .filter_map(|m| m["payload"].as_str())
+                .collect();
+            assert_eq!(payloads, vec!["tenant-a-ret", "tenant-a-live"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_subscribe_collect_rejects_publisher_only_key() {
+        let (state, _) = keyed_state();
+        let (key_id, secret) = mint_scoped_key(
+            &state,
+            "mcp-pub-only",
+            crate::v5::api_keys::KeyRole::Publisher,
+            None,
+            None,
+        );
+        let server = McpServer::start(state.clone()).await;
+        for auth in [
+            format!("Bearer {secret}"),
+            basic_auth_header(&key_id, &secret),
+        ] {
+            let (status, body) = post_with_auth_header(
+                &server.client,
+                &auth,
+                &collect_call_payload(
+                    1,
+                    serde_json::json!({"topic_filter": "mcp/pub/#", "qos": 0}),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["result"]["isError"], serde_json::json!(true), "{body}");
+            assert!(body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("FORBIDDEN"));
+        }
+        let entries = state.audit.query(&crate::v5::audit::AuditFilter {
+            operation_type: Some("mcp".to_string()),
+            ..Default::default()
+        });
+        assert!(entries
+            .iter()
+            .any(|e| e.operation_id == "mcp:subscribe_collect" && e.http_status_code == 403));
+    }
+
+    #[tokio::test]
+    async fn mcp_subscribe_collect_rejects_global_viewer_with_publish_only_scope() {
+        let (state, _) = keyed_state();
+        let (_, secret) = mint_scoped_key(
+            &state,
+            "mcp-viewer-pub-scope",
+            crate::v5::api_keys::KeyRole::Viewer,
+            Some(vec!["publish".to_string()]),
+            None,
+        );
+        let server = McpServer::start(state.clone()).await;
+        let (status, body) = post_with_auth_header(
+            &server.client,
+            &format!("Bearer {secret}"),
+            &collect_call_payload(
+                1,
+                serde_json::json!({"topic_filter": "mcp/scope/#", "qos": 0}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], serde_json::json!(true), "{body}");
+        assert!(body["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("FORBIDDEN"));
+        let entries = state.audit.query(&crate::v5::audit::AuditFilter {
+            operation_type: Some("mcp".to_string()),
+            ..Default::default()
+        });
+        assert!(entries
+            .iter()
+            .any(|e| e.operation_id == "mcp:subscribe_collect" && e.http_status_code == 403));
+    }
+
+    #[tokio::test]
+    async fn mcp_subscribe_collect_rejects_cross_tenant_override() {
+        let (state, _) = keyed_state();
+        let (_, secret) = mint_scoped_key(
+            &state,
+            "mcp-tenant-a-override",
+            crate::v5::api_keys::KeyRole::Administrator,
+            None,
+            Some("tenant-a"),
+        );
+        let server = McpServer::start(state.clone()).await;
+        for args in [
+            serde_json::json!({"topic_filter": "mcp/ov/#", "qos": 0, "namespace": "default"}),
+            serde_json::json!({"topic_filter": "mcp/ov/#", "qos": 0, "namespace": "tenant-b"}),
+            serde_json::json!({"topic_filter": "mcp/ov/#", "qos": 0, "ns": "tenant-b"}),
+        ] {
+            let (status, body) = post_with_auth_header(
+                &server.client,
+                &format!("Bearer {secret}"),
+                &collect_call_payload(1, args),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["result"]["isError"], serde_json::json!(true), "{body}");
+            assert!(body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("FORBIDDEN"));
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_subscribe_collect_allows_global_viewer_and_admin() {
+        let (state, admin_secret) = keyed_state();
+        let (_, viewer_secret) = mint_scoped_key(
+            &state,
+            "mcp-global-viewer",
+            crate::v5::api_keys::KeyRole::Viewer,
+            None,
+            None,
+        );
+        state
+            .retained
+            .set_retained_in_tenant(
+                broker_protocol::Topic::new("mcp/global/t").expect("topic"),
+                QoS::AtMostOnce,
+                Bytes::from_static(b"in-default"),
+                None,
+                broker_session::tenant::DEFAULT_TENANT_ID,
+            )
+            .await
+            .expect("default retained stores");
+        state
+            .retained
+            .set_retained_in_tenant(
+                broker_protocol::Topic::new("mcp/global/t").expect("topic"),
+                QoS::AtMostOnce,
+                Bytes::from_static(b"in-tenant-a"),
+                None,
+                "tenant-a",
+            )
+            .await
+            .expect("tenant-a retained stores");
+
+        state.mcp.set_read_only(true);
+        let server = McpServer::start(state.clone()).await;
+
+        for secret in [&viewer_secret, &admin_secret] {
+            let (status, body) = post_with_auth_header(
+                &server.client,
+                &format!("Bearer {secret}"),
+                &collect_call_payload(
+                    1,
+                    serde_json::json!({
+                        "topic_filter": "mcp/global/#",
+                        "max_messages": 1,
+                        "timeout_seconds": 1,
+                        "qos": 0,
+                    }),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let result: serde_json::Value = serde_json::from_str(
+                body["result"]["content"][0]["text"]
+                    .as_str()
+                    .expect("text content"),
+            )
+            .expect("result JSON");
+            assert_eq!(
+                result["messages"][0]["payload"],
+                serde_json::json!("in-default")
+            );
+
+            let (status, body) = post_with_auth_header(
+                &server.client,
+                &format!("Bearer {secret}"),
+                &collect_call_payload(
+                    2,
+                    serde_json::json!({
+                        "topic_filter": "mcp/global/#",
+                        "max_messages": 1,
+                        "timeout_seconds": 1,
+                        "qos": 0,
+                        "namespace": "tenant-a",
+                    }),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let result: serde_json::Value = serde_json::from_str(
+                body["result"]["content"][0]["text"]
+                    .as_str()
+                    .expect("text content"),
+            )
+            .expect("result JSON");
+            assert_eq!(
+                result["messages"][0]["payload"],
+                serde_json::json!("in-tenant-a")
+            );
+        }
+
+        let (status, bad_ns) = post_with_auth_header(
+            &server.client,
+            &format!("Bearer {admin_secret}"),
+            &collect_call_payload(
+                3,
+                serde_json::json!({
+                    "topic_filter": "mcp/global/#",
+                    "qos": 0,
+                    "namespace": "",
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bad_ns["error"]["code"], serde_json::json!(-32602));
+    }
+
+    #[tokio::test]
+    async fn mcp_subscribe_collect_releases_pending_bytes_on_dequeue_and_drop() {
+        let (state, admin_secret) = keyed_state();
+        let server = McpServer::start(state.clone()).await;
+        let client = server.client;
+        let auth = format!("Bearer {admin_secret}");
+
+        let task = tokio::spawn(async move {
+            post_with_auth_header(
+                &client,
+                &auth,
+                &collect_call_payload(
+                    1,
+                    serde_json::json!({
+                        "topic_filter": "budget/live/#",
+                        "max_messages": 3,
+                        "timeout_seconds": 5,
+                        "qos": 0,
+                    }),
+                ),
+            )
+            .await
+        });
+
+        for _ in 0..100 {
+            if state.collectors.count() == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(state.collectors.count(), 1, "collect slot should register");
+
+        let topic = broker_protocol::Topic::new("budget/live/1").expect("valid topic");
+        let payload = Bytes::from(vec![b'P'; 1024]);
+        state.collectors.feed(
+            broker_session::tenant::DEFAULT_TENANT_ID,
+            &topic,
+            QoS::AtMostOnce,
+            false,
+            &payload,
+        );
+
+        // Wait until call_collect dequeues the first message while the guard is still alive.
+        for _ in 0..100 {
+            if state.collectors.pending_bytes() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            state.collectors.pending_bytes(),
+            0,
+            "call_collect must release pending_bytes immediately on dequeue"
+        );
+        assert_eq!(
+            state.collectors.count(),
+            1,
+            "collect guard must still be active before max_messages is reached"
+        );
+
+        // Feed 4 more messages: 2 are dequeued to reach max_messages=3, 2 remain in rx for drop().
+        for _ in 0..4 {
+            state.collectors.feed(
+                broker_session::tenant::DEFAULT_TENANT_ID,
+                &topic,
+                QoS::AtMostOnce,
+                false,
+                &payload,
+            );
+        }
+
+        let (status, body) = task.await.expect("collect task completes");
+        assert_eq!(status, StatusCode::OK);
+        let result: serde_json::Value = serde_json::from_str(
+            body["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text content"),
+        )
+        .expect("result JSON");
+        assert_eq!(
+            result["messages"].as_array().map(Vec::len),
+            Some(3),
+            "should return max_messages=3"
+        );
+        assert_eq!(
+            state.collectors.pending_bytes(),
+            0,
+            "CollectGuard::drop must drain remaining messages from rx"
+        );
     }
 }

@@ -54,7 +54,9 @@ const CONNACK_NOT_AUTHORIZED_V3: u8 = 0x05;
 const CONNACK_CLIENT_ID_INVALID_V5: u8 = 0x85;
 const CONNACK_BAD_CREDENTIALS_V5: u8 = 0x86;
 const CONNACK_NOT_AUTHORIZED_V5: u8 = 0x87;
+const CONNACK_BANNED_V5: u8 = 0x8A;
 const CONNACK_QUOTA_EXCEEDED_V5: u8 = 0x97;
+const DISCONNECT_BANNED_V5: u8 = 0x8A;
 const SUBACK_FAILURE: u8 = 0x80;
 const SUBACK_NOT_AUTHORIZED_V5: u8 = 0x87;
 const PUBACK_NOT_AUTHORIZED_V5: u8 = 0x87;
@@ -229,6 +231,7 @@ pub async fn ws_mqtt_handler(
     ws: WebSocketUpgrade,
     uri: axum::http::Uri,
     headers: axum::http::HeaderMap,
+    connect_info: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
     State(state): State<ApiState>,
 ) -> Response {
     let expected_scheme = if state.api_https {
@@ -254,23 +257,29 @@ pub async fn ws_mqtt_handler(
     if !validate_ws_origin(&headers, expected_scheme) {
         return axum::http::StatusCode::FORBIDDEN.into_response();
     }
+    let peerhost = connect_info.map(|axum::extract::ConnectInfo(addr)| addr.ip().to_string());
     let ws_max_bytes = ws_max_message_bytes(&state);
     ws.protocols(["mqtt", "mqttv3.1"])
         .max_message_size(ws_max_bytes)
         .max_frame_size(ws_max_bytes)
-        .on_upgrade(|socket| handle_socket(state, socket))
+        .on_upgrade(move |socket| handle_socket(state, socket, peerhost))
 }
 
 struct WsSession {
     client_id: String,
+    session_id: u64,
     level: u8,
     username: Option<String>,
-    subscriptions: Vec<TopicFilter>,
+    raw_username: Option<String>,
+    peerhost: Option<String>,
+    tenant: String,
+    _tenant_conn_guard: Option<broker_session::tenant_limits::TenantConnGuard>,
 }
 
-async fn handle_socket(state: ApiState, mut socket: WebSocket) {
+async fn handle_socket(state: ApiState, mut socket: WebSocket, peerhost: Option<String>) {
     let conn_id = state.next_ws_conn_id();
     let (tx, mut rx) = mpsc::unbounded_channel::<BrokerFrame>();
+    let mut tx = Some(tx);
     // Directed QoS 0 wakeup for this connection (D1-02): fan-out signals
     // exactly this task, never another socket.
     let waker = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -294,7 +303,8 @@ async fn handle_socket(state: ApiState, mut socket: WebSocket) {
                     &mut socket,
                     &mut session,
                     conn_id,
-                    &tx,
+                    peerhost.as_deref(),
+                    &mut tx,
                     &waker,
                     &mut carry,
                     &bytes,
@@ -378,7 +388,7 @@ async fn handle_socket(state: ApiState, mut socket: WebSocket) {
         }
     }
 
-    teardown_ws_session(&state, &session, conn_id, &tx).await;
+    teardown_ws_session(&state, &session, conn_id, tx).await;
 }
 
 /// Process one WebSocket binary frame without copying an entire large frame
@@ -391,7 +401,8 @@ async fn drive_ws_binary_frame(
     socket: &mut WebSocket,
     session: &mut Option<WsSession>,
     conn_id: u64,
-    tx: &mpsc::UnboundedSender<BrokerFrame>,
+    peerhost: Option<&str>,
+    tx: &mut Option<mpsc::UnboundedSender<BrokerFrame>>,
     waker: &std::sync::Arc<tokio::sync::Notify>,
     carry: &mut Vec<u8>,
     bytes: &[u8],
@@ -403,7 +414,7 @@ async fn drive_ws_binary_frame(
         let take = rest.len().min(room);
         carry.extend_from_slice(&rest[..take]);
         rest = &rest[take..];
-        drive_packets(state, socket, session, conn_id, tx, waker, carry).await?;
+        drive_packets(state, socket, session, conn_id, peerhost, tx, waker, carry).await?;
         if !carry.is_empty() {
             // Incomplete packet stays in carry; leftover bytes mean the packet exceeds max_buf.
             if !rest.is_empty() || carry.len() > max_buf {
@@ -435,19 +446,24 @@ async fn drive_ws_binary_frame(
         }
         let payload = &rest[header.header_len..total];
         rest = &rest[total..];
-        handle_packet(state, socket, session, conn_id, tx, waker, header, payload).await?;
+        handle_packet(
+            state, socket, session, conn_id, peerhost, tx, waker, header, payload,
+        )
+        .await?;
     }
     Ok(())
 }
 
 /// Drain complete MQTT packets from the carry buffer. `Err(())` means a
 /// protocol violation: the caller closes the socket.
+#[allow(clippy::too_many_arguments)]
 async fn drive_packets(
     state: &ApiState,
     socket: &mut WebSocket,
     session: &mut Option<WsSession>,
     conn_id: u64,
-    tx: &mpsc::UnboundedSender<BrokerFrame>,
+    peerhost: Option<&str>,
+    tx: &mut Option<mpsc::UnboundedSender<BrokerFrame>>,
     waker: &std::sync::Arc<tokio::sync::Notify>,
     carry: &mut Vec<u8>,
 ) -> Result<(), ()> {
@@ -470,7 +486,10 @@ async fn drive_packets(
         }
         let packet: Vec<u8> = carry.drain(..total).collect();
         let payload = &packet[header.header_len..];
-        handle_packet(state, socket, session, conn_id, tx, waker, header, payload).await?;
+        handle_packet(
+            state, socket, session, conn_id, peerhost, tx, waker, header, payload,
+        )
+        .await?;
     }
 }
 
@@ -484,7 +503,8 @@ async fn handle_packet(
     socket: &mut WebSocket,
     session: &mut Option<WsSession>,
     conn_id: u64,
-    tx: &mpsc::UnboundedSender<BrokerFrame>,
+    peerhost: Option<&str>,
+    tx: &mut Option<mpsc::UnboundedSender<BrokerFrame>>,
     waker: &std::sync::Arc<tokio::sync::Notify>,
     header: FixedHeader,
     payload: &[u8],
@@ -510,6 +530,32 @@ async fn handle_packet(
                         false,
                         CONNACK_IDENTIFIER_REJECTED_V3,
                         CONNACK_CLIENT_ID_INVALID_V5,
+                    ),
+                )
+                .await;
+                return Err(());
+            }
+            // Enforce client, username, and peer-address bans before auth or quota.
+            if state.bans.is_banned_in_tenant(
+                broker_session::tenant::DEFAULT_TENANT_ID,
+                &conn.client_id,
+                conn.username.as_deref(),
+                peerhost,
+            ) {
+                state.metrics.inc_auth_failures();
+                state.alarms.activate_in_tenant(
+                    broker_session::tenant::DEFAULT_TENANT_ID,
+                    "banned_connect_rejected",
+                    &format!("banned CONNECT refused for {}", conn.client_id),
+                    serde_json::json!({"clientid": conn.client_id}),
+                );
+                send_bin(
+                    socket,
+                    encode_connack_for_level(
+                        conn.level,
+                        false,
+                        CONNACK_NOT_AUTHORIZED_V3,
+                        CONNACK_BANNED_V5,
                     ),
                 )
                 .await;
@@ -609,10 +655,31 @@ async fn handle_packet(
             // The liveness probe must precede get_or_create, which marks
             // resumed sessions connected.
             let incumbent_session = state.sessions.get(&conn.client_id);
+            let incumbent_conn_id = incumbent_session.as_ref().and_then(|s| *s.conn_id.read());
             let same_user_takeover = incumbent_session.as_ref().is_some_and(|stored| {
                 *stored.connected.read()
                     && stored.username.read().as_deref() == conn.username.as_deref()
             });
+            // /ws/mqtt authenticates and operates strictly in the default tenant,
+            // so quotas and bans must use the same default-tenant identity regardless
+            // of whether the username contains `/`.
+            let ws_tenant = broker_session::tenant::DEFAULT_TENANT_ID.to_string();
+            let tenant_conn_guard = match state.tenant_quotas.try_acquire_conn(&ws_tenant) {
+                Ok(guard) => guard,
+                Err(_) => {
+                    send_bin(
+                        socket,
+                        encode_connack_for_level(
+                            conn.level,
+                            false,
+                            CONNACK_SERVER_UNAVAILABLE_V3,
+                            CONNACK_QUOTA_EXCEEDED_V5,
+                        ),
+                    )
+                    .await;
+                    return Err(());
+                }
+            };
             let quota_key =
                 broker_session::quota_store::quota_key(conn.username.as_deref(), &conn.client_id);
             let quota_store = state.sessions.quota();
@@ -677,7 +744,13 @@ async fn handle_packet(
             let (stored, present) = state
                 .sessions
                 .get_or_create(&conn.client_id, conn.clean_start || principal_mismatch);
-            *stored.conn_id.write() = Some(conn_id);
+            {
+                let _route_guard = state.sessions.lock_route_guard();
+                state.sessions.bind_session(&stored, conn_id);
+            }
+            if let Some(old_conn_id) = incumbent_conn_id.filter(|&old| old != conn_id) {
+                state.conns.unregister(old_conn_id);
+            }
             *stored.keepalive_secs.write() = conn.keepalive;
             *stored.username.write() = conn.username.clone();
             stored.set_protocol_version(conn.level);
@@ -700,7 +773,9 @@ async fn handle_packet(
                 stored.set_quota_slot_key(acquired_slot);
             }
             state.metrics.inc_connections();
-            state.conns.register(conn_id, tx.clone());
+            if let Some(sender) = tx.take() {
+                state.conns.register(conn_id, sender);
+            }
             // D1-02: label the mailbox for per-client shed accounting and
             // point it at this socket's directed wakeup.
             state.conns.set_client_label(conn_id, &conn.client_id);
@@ -709,9 +784,13 @@ async fn handle_packet(
             let level = conn.level;
             *session = Some(WsSession {
                 client_id: conn.client_id,
+                session_id: stored.id.0,
                 level,
                 username: verified_username,
-                subscriptions: Vec::new(),
+                raw_username: conn.username,
+                peerhost: peerhost.map(str::to_owned),
+                tenant: ws_tenant,
+                _tenant_conn_guard: tenant_conn_guard,
             });
             if !send_bin(
                 socket,
@@ -728,7 +807,7 @@ async fn handle_packet(
             handle_subscribe(state, socket, session, conn_id, payload).await
         }
         (false, kind::PUBLISH) => {
-            handle_publish(state, socket, session, header.flags, payload).await
+            handle_publish(state, socket, session, conn_id, header.flags, payload).await
         }
         (false, kind::PINGREQ) => {
             if !payload.is_empty() {
@@ -763,7 +842,31 @@ async fn handle_subscribe(
     payload: &[u8],
 ) -> Result<(), ()> {
     let sess = session.as_mut().ok_or(())?;
+    if !state
+        .sessions
+        .session_for_conn(conn_id)
+        .is_some_and(|s| s.client_id == sess.client_id)
+    {
+        return Err(());
+    }
     let sub_pkt = wire::decode_subscribe(payload, sess.level).map_err(|_| ())?;
+    if state.bans.is_banned_in_tenant(
+        &sess.tenant,
+        &sess.client_id,
+        sess.raw_username.as_deref(),
+        sess.peerhost.as_deref(),
+    ) {
+        let code = if sess.level == 5 {
+            SUBACK_NOT_AUTHORIZED_V5
+        } else {
+            SUBACK_FAILURE
+        };
+        let codes = vec![code; sub_pkt.filters.len()];
+        let mut out = Vec::with_capacity(5 + codes.len());
+        wire::encode_suback(sub_pkt.packet_id, &codes, sess.level, &mut out);
+        send_bin(socket, out).await;
+        return Err(());
+    }
     let mut codes = Vec::with_capacity(sub_pkt.filters.len());
     for (filter_str, options) in sub_pkt.filters {
         if sess.level == 5 && ((options & 0xC0) != 0 || ((options >> 4) & 0x03) == 3) {
@@ -816,6 +919,14 @@ async fn handle_subscribe(
                     // until gateway identity is scoped.
                     // TODO(parity): what tenant should a console session
                     // act in once gateway identity carries one?
+                    let _route_guard = state.sessions.lock_route_guard();
+                    if !state
+                        .sessions
+                        .session_for_conn(conn_id)
+                        .is_some_and(|s| s.client_id == sess.client_id)
+                    {
+                        return Err(());
+                    }
                     let tenant = state
                         .sessions
                         .get(&sess.client_id)
@@ -833,7 +944,7 @@ async fn handle_subscribe(
                             retain_as_published: false,
                             retain_handling: 0,
                             subscription_id: 0,
-                            session_id: 0,
+                            session_id: sess.session_id,
                         },
                     );
                     if !stored {
@@ -856,7 +967,6 @@ async fn handle_subscribe(
                         state
                             .sessions
                             .add_subscription(&sess.client_id, filter.clone(), qos);
-                        sess.subscriptions.push(filter);
                         requested_qos
                     }
                 }
@@ -877,12 +987,78 @@ async fn handle_publish(
     state: &ApiState,
     socket: &mut WebSocket,
     session: &Option<WsSession>,
+    conn_id: u64,
     flags: u8,
     payload: &[u8],
 ) -> Result<(), ()> {
     let sess = session.as_ref().ok_or(())?;
+    if !state
+        .sessions
+        .session_for_conn(conn_id)
+        .is_some_and(|s| s.client_id == sess.client_id)
+    {
+        return Err(());
+    }
     let publish = wire::decode_publish(flags, payload, sess.level).map_err(|_| ())?;
     let qos = QoS::try_from(publish.qos).map_err(|_| ())?;
+    if !state.tenant_quotas.check_publish(&sess.tenant) {
+        if qos == QoS::AtMostOnce {
+            return Ok(());
+        }
+        let mut out = Vec::with_capacity(5);
+        let ack_kind = if qos == QoS::AtLeastOnce {
+            kind::PUBACK
+        } else {
+            kind::PUBREC
+        };
+        if sess.level == 5 {
+            wire::encode_ack(
+                ack_kind,
+                publish.packet_id,
+                CONNACK_QUOTA_EXCEEDED_V5,
+                sess.level,
+                &mut out,
+            );
+            let _ = send_bin(socket, out).await;
+            return Ok(());
+        }
+        return Err(());
+    }
+    if state.bans.is_banned_in_tenant(
+        broker_session::tenant::DEFAULT_TENANT_ID,
+        &sess.client_id,
+        sess.raw_username.as_deref(),
+        sess.peerhost.as_deref(),
+    ) {
+        if sess.level == 5 {
+            let mut out = Vec::with_capacity(5);
+            match qos {
+                QoS::AtMostOnce => {
+                    wire::encode_disconnect_v5(DISCONNECT_BANNED_V5, &mut out);
+                }
+                QoS::AtLeastOnce => {
+                    wire::encode_ack(
+                        kind::PUBACK,
+                        publish.packet_id,
+                        PUBACK_NOT_AUTHORIZED_V5,
+                        sess.level,
+                        &mut out,
+                    );
+                }
+                QoS::ExactlyOnce => {
+                    wire::encode_ack(
+                        kind::PUBREC,
+                        publish.packet_id,
+                        PUBACK_NOT_AUTHORIZED_V5,
+                        sess.level,
+                        &mut out,
+                    );
+                }
+            }
+            send_bin(socket, out).await;
+        }
+        return Err(());
+    }
     if publish.topic.starts_with("$delayed/") {
         // Console boundary: delayed markers are dropped, never stored.
         tracing::warn!("WS console dropped $delayed publish (unsupported here)");
@@ -1005,6 +1181,13 @@ async fn handle_publish(
             }
         }
     }
+    if !state
+        .sessions
+        .session_for_conn(conn_id)
+        .is_some_and(|s| s.client_id == sess.client_id)
+    {
+        return Err(());
+    }
     state.metrics.inc_messages_received();
     let mut delivered = 0u64;
     // Tenant scope (MT-02, MT-03): console publishes fan out in the
@@ -1126,16 +1309,24 @@ async fn teardown_ws_session(
     state: &ApiState,
     session: &Option<WsSession>,
     conn_id: u64,
-    tx: &mpsc::UnboundedSender<BrokerFrame>,
+    tx: Option<mpsc::UnboundedSender<BrokerFrame>>,
 ) {
-    state.conns.prune_sender(tx);
+    if let Some(sender) = tx {
+        state.conns.prune_sender(&sender);
+    }
     state.conns.unregister(conn_id);
     if let Some(sess) = session {
-        state.sessions.unbind_connection(&sess.client_id, conn_id);
-        state.metrics.dec_connections();
-        for filter in &sess.subscriptions {
-            state.router.unsubscribe(filter, &sess.client_id);
-            state.sessions.remove_subscription(&sess.client_id, filter);
+        let _route_guard = state.sessions.lock_route_guard();
+        if state
+            .sessions
+            .session_for_conn(conn_id)
+            .is_some_and(|s| s.client_id == sess.client_id)
+        {
+            let swept = state.sessions.unbind_connection(&sess.client_id, conn_id);
+            state.metrics.dec_connections();
+            for filter in &swept {
+                state.router.unsubscribe(filter, &sess.client_id);
+            }
         }
     }
 }
@@ -1287,5 +1478,597 @@ mod tests {
             .clamp(1024, MAX_PACKET_BYTES);
         assert_eq!(ws_max_message_bytes(&state), expected);
         assert!(ws_max_message_bytes(&state) < MAX_PACKET_BYTES);
+    }
+    fn mqtt_connect_with_clean_start(client_id: &str, clean_start: bool) -> Vec<u8> {
+        let mut body = vec![0, 4, b'M', b'Q', b'T', b'T', 4];
+        body.push(if clean_start { 0x02 } else { 0x00 });
+        body.extend_from_slice(&60u16.to_be_bytes());
+        crate::tests::mqtt_str(&mut body, client_id);
+        let mut packet = vec![0x10];
+        packet.extend_from_slice(&crate::tests::mqtt_remaining(body.len()));
+        packet.extend_from_slice(&body);
+        packet
+    }
+
+    async fn assert_ws_closed(client: &mut crate::tests::WsClient) {
+        let res = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while let Some(msg) = client.recv_msg().await {
+                assert!(
+                    msg.is_empty(),
+                    "expected close frame or EOF, got MQTT packet: {msg:?}"
+                );
+            }
+        })
+        .await;
+        assert!(
+            res.is_ok(),
+            "timed out waiting for superseded socket to close"
+        );
+    }
+
+    fn mqtt_connect_v5(
+        client_id: &str,
+        username: Option<&str>,
+        password: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let mut body = vec![0, 4, b'M', b'Q', b'T', b'T', 5];
+        let mut flags = 0x02u8;
+        if username.is_some() {
+            flags |= 0x80;
+        }
+        if password.is_some() {
+            flags |= 0x40;
+        }
+        body.push(flags);
+        body.extend_from_slice(&60u16.to_be_bytes());
+        body.push(0x00); // properties length
+        crate::tests::mqtt_str(&mut body, client_id);
+        if let Some(user) = username {
+            crate::tests::mqtt_str(&mut body, user);
+        }
+        if let Some(pass) = password {
+            body.extend_from_slice(&(pass.len() as u16).to_be_bytes());
+            body.extend_from_slice(pass);
+        }
+        let mut packet = vec![0x10];
+        packet.extend_from_slice(&crate::tests::mqtt_remaining(body.len()));
+        packet.extend_from_slice(&body);
+        packet
+    }
+
+    fn mqtt_subscribe_v5(pid: u16, subs: &[(&str, u8)]) -> Vec<u8> {
+        let mut body = pid.to_be_bytes().to_vec();
+        body.push(0x00); // properties length
+        for (filter, qos) in subs {
+            crate::tests::mqtt_str(&mut body, filter);
+            body.push(*qos);
+        }
+        let mut packet = vec![0x82];
+        packet.extend_from_slice(&crate::tests::mqtt_remaining(body.len()));
+        packet.extend_from_slice(&body);
+        packet
+    }
+
+    fn mqtt_publish_v5(topic: &str, pid: u16, qos: u8, payload: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        crate::tests::mqtt_str(&mut body, topic);
+        if qos > 0 {
+            body.extend_from_slice(&pid.to_be_bytes());
+        }
+        body.push(0x00); // properties length
+        body.extend_from_slice(payload);
+        let mut packet = vec![0x30 | (qos << 1)];
+        packet.extend_from_slice(&crate::tests::mqtt_remaining(body.len()));
+        packet.extend_from_slice(&body);
+        packet
+    }
+
+    async fn setup_ban_test_server(
+        username: &str,
+        password: &str,
+        ban_as: &str,
+        ban_who: &str,
+    ) -> (crate::tests::TestServer, crate::tests::TestState, String) {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let token = server.login_as_admin().await;
+        let (user_status, _) = server
+            .post_auth(
+                "/api/v1/auth/users",
+                serde_json::json!({
+                    "username": username,
+                    "password": password,
+                    "quotas": {"max_connections": 1}
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(user_status, 201);
+        let (ban_status, _) = server
+            .post_auth(
+                "/api/v1/banned",
+                serde_json::json!({
+                    "as": ban_as,
+                    "who": ban_who,
+                    "reason": "regression-test"
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(ban_status, 200);
+        (server, state, token)
+    }
+
+    async fn assert_connect_ban_rejected(
+        server: &crate::tests::TestServer,
+        state: &crate::tests::TestState,
+        client_id: &str,
+        username: &str,
+        password: &str,
+    ) {
+        let before_failures = state.metrics.snapshot().auth_failures;
+
+        let mut ws3 = crate::tests::WsClient::connect(server.port).await;
+        ws3.send_bin(&crate::tests::mqtt_connect(
+            client_id,
+            Some(username),
+            Some(password.as_bytes()),
+        ))
+        .await;
+        let ack3 = ws3.recv_msg().await.expect("v3.1.1 connack");
+        assert_eq!(crate::tests::mqtt_packet_type(&ack3), 2);
+        assert_eq!(ack3[3], CONNACK_NOT_AUTHORIZED_V3);
+        assert_ws_closed(&mut ws3).await;
+
+        let mut ws5 = crate::tests::WsClient::connect(server.port).await;
+        ws5.send_bin(&mqtt_connect_v5(
+            client_id,
+            Some(username),
+            Some(password.as_bytes()),
+        ))
+        .await;
+        let ack5 = ws5.recv_msg().await.expect("v5.0 connack");
+        assert_eq!(crate::tests::mqtt_packet_type(&ack5), 2);
+        assert_eq!(ack5[3], CONNACK_BANNED_V5);
+        assert_ws_closed(&mut ws5).await;
+
+        assert!(
+            state.sessions.get(client_id).is_none(),
+            "banned connect must not create a session"
+        );
+        assert_eq!(
+            state.sessions.quota().tracked_keys(),
+            0,
+            "banned connect must not consume a quota slot"
+        );
+        assert!(
+            state.metrics.snapshot().auth_failures >= before_failures + 2,
+            "banned connect must increment auth_failures"
+        );
+        assert!(
+            state
+                .alarms
+                .list_active_in_tenant(broker_session::tenant::DEFAULT_TENANT_ID)
+                .iter()
+                .any(|alarm| alarm.name == "banned_connect_rejected"),
+            "banned connect must raise banned_connect_rejected alarm"
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_rejects_banned_client_id_on_connect() {
+        let (server, state, _token) =
+            setup_ban_test_server("cid-user", "ban-pass", "clientid", "banned-cid").await;
+        assert_connect_ban_rejected(&server, &state, "banned-cid", "cid-user", "ban-pass").await;
+    }
+
+    #[tokio::test]
+    async fn ws_rejects_banned_username_on_connect() {
+        let (server, state, _token) =
+            setup_ban_test_server("banned-user", "ban-pass", "username", "banned-user").await;
+        assert_connect_ban_rejected(&server, &state, "allowed-cid", "banned-user", "ban-pass")
+            .await;
+    }
+
+    #[tokio::test]
+    async fn ws_rejects_banned_peerhost_on_connect() {
+        let (server, state, _token) =
+            setup_ban_test_server("ip-user", "ban-pass", "peerhost", "127.0.0.1").await;
+        assert_connect_ban_rejected(&server, &state, "ip-cid", "ip-user", "ban-pass").await;
+    }
+
+    async fn ban_client_id(server: &crate::tests::TestServer, token: &str, client_id: &str) {
+        let (status, _) = server
+            .post_auth(
+                "/api/v1/banned",
+                serde_json::json!({
+                    "as": "clientid",
+                    "who": client_id,
+                    "reason": "mid-session-ban"
+                }),
+                token,
+            )
+            .await;
+        assert_eq!(status, 200);
+    }
+
+    #[tokio::test]
+    async fn ws_disconnects_and_refuses_publish_and_subscribe_when_banned_mid_session() {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let token = server.login_as_admin().await;
+
+        let mut watcher = crate::tests::WsClient::connect(server.port).await;
+        watcher
+            .send_bin(&mqtt_connect_with_clean_start("ban-watcher", true))
+            .await;
+        let wack = watcher.recv_msg().await.expect("watcher connack");
+        assert_eq!(wack[3], 0);
+        watcher
+            .send_bin(&crate::tests::mqtt_subscribe(1, &[("ban/test/#", 1)]))
+            .await;
+        let wsub = watcher.recv_msg().await.expect("watcher suback");
+        assert_eq!(crate::tests::mqtt_packet_type(&wsub), 9);
+
+        // 1. MQTT v3.1.1 SUBSCRIBE refused with 0x80 and socket closed.
+        let mut sub3 = crate::tests::WsClient::connect(server.port).await;
+        sub3.send_bin(&mqtt_connect_with_clean_start("mid-sub-311", true))
+            .await;
+        assert_eq!(sub3.recv_msg().await.expect("sub3 connack")[3], 0);
+        ban_client_id(&server, &token, "mid-sub-311").await;
+        sub3.send_bin(&crate::tests::mqtt_subscribe(2, &[("ban/sub3", 1)]))
+            .await;
+        let suback3 = sub3.recv_msg().await.expect("sub3 suback");
+        assert_eq!(crate::tests::mqtt_packet_type(&suback3), 9);
+        assert_eq!(&suback3[4..], &[SUBACK_FAILURE]);
+        assert_ws_closed(&mut sub3).await;
+        assert!(state
+            .router
+            .matches(&Topic::new("ban/sub3").expect("valid topic"))
+            .is_empty());
+
+        // 2. MQTT v5.0 SUBSCRIBE refused with 0x87 and socket closed.
+        let mut sub5 = crate::tests::WsClient::connect(server.port).await;
+        sub5.send_bin(&mqtt_connect_v5("mid-sub-5", None, None))
+            .await;
+        assert_eq!(sub5.recv_msg().await.expect("sub5 connack")[3], 0);
+        ban_client_id(&server, &token, "mid-sub-5").await;
+        sub5.send_bin(&mqtt_subscribe_v5(3, &[("ban/sub5", 1)]))
+            .await;
+        let suback5 = sub5.recv_msg().await.expect("sub5 suback");
+        assert_eq!(crate::tests::mqtt_packet_type(&suback5), 9);
+        assert_eq!(&suback5[5..], &[SUBACK_NOT_AUTHORIZED_V5]);
+        assert_ws_closed(&mut sub5).await;
+        assert!(state
+            .router
+            .matches(&Topic::new("ban/sub5").expect("valid topic"))
+            .is_empty());
+
+        // 3. MQTT v3.1.1 PUBLISH QoS 0 dropped and socket closed.
+        let mut pub0_3 = crate::tests::WsClient::connect(server.port).await;
+        pub0_3
+            .send_bin(&mqtt_connect_with_clean_start("mid-pub0-311", true))
+            .await;
+        assert_eq!(pub0_3.recv_msg().await.expect("pub0_3 connack")[3], 0);
+        ban_client_id(&server, &token, "mid-pub0-311").await;
+        pub0_3
+            .send_bin(&crate::tests::mqtt_publish("ban/test/q0", 0, 0, b"drop"))
+            .await;
+        assert_ws_closed(&mut pub0_3).await;
+
+        // 4. MQTT v3.1.1 PUBLISH QoS 1 dropped and socket closed.
+        let mut pub1_3 = crate::tests::WsClient::connect(server.port).await;
+        pub1_3
+            .send_bin(&mqtt_connect_with_clean_start("mid-pub1-311", true))
+            .await;
+        assert_eq!(pub1_3.recv_msg().await.expect("pub1_3 connack")[3], 0);
+        ban_client_id(&server, &token, "mid-pub1-311").await;
+        pub1_3
+            .send_bin(&crate::tests::mqtt_publish("ban/test/q1", 10, 1, b"drop"))
+            .await;
+        assert_ws_closed(&mut pub1_3).await;
+
+        // 5. MQTT v5.0 PUBLISH QoS 0 sends DISCONNECT 0x8A and closes socket.
+        let mut pub0_5 = crate::tests::WsClient::connect(server.port).await;
+        pub0_5
+            .send_bin(&mqtt_connect_v5("mid-pub0-5", None, None))
+            .await;
+        assert_eq!(pub0_5.recv_msg().await.expect("pub0_5 connack")[3], 0);
+        ban_client_id(&server, &token, "mid-pub0-5").await;
+        pub0_5
+            .send_bin(&mqtt_publish_v5("ban/test/q0v5", 0, 0, b"drop"))
+            .await;
+        let disc5 = pub0_5.recv_msg().await.expect("pub0_5 disconnect");
+        assert_eq!(crate::tests::mqtt_packet_type(&disc5), 14);
+        assert_eq!(disc5[2], DISCONNECT_BANNED_V5);
+        assert_ws_closed(&mut pub0_5).await;
+
+        // 6. MQTT v5.0 PUBLISH QoS 1 sends PUBACK 0x87 and closes socket.
+        let mut pub1_5 = crate::tests::WsClient::connect(server.port).await;
+        pub1_5
+            .send_bin(&mqtt_connect_v5("mid-pub1-5", None, None))
+            .await;
+        assert_eq!(pub1_5.recv_msg().await.expect("pub1_5 connack")[3], 0);
+        ban_client_id(&server, &token, "mid-pub1-5").await;
+        pub1_5
+            .send_bin(&mqtt_publish_v5("ban/test/q1v5", 11, 1, b"drop"))
+            .await;
+        let puback5 = pub1_5.recv_msg().await.expect("pub1_5 puback");
+        assert_eq!(crate::tests::mqtt_packet_type(&puback5), 4);
+        assert_eq!(puback5[4], PUBACK_NOT_AUTHORIZED_V5);
+        assert_ws_closed(&mut pub1_5).await;
+
+        let no_delivery =
+            tokio::time::timeout(std::time::Duration::from_millis(100), watcher.recv_msg()).await;
+        assert!(
+            no_delivery.is_err(),
+            "banned mid-session publishes must not deliver"
+        );
+    }
+
+    async fn run_ws_to_ws_takeover(clean_start: bool) {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let client_id = if clean_start {
+            "ws-takeover-clean"
+        } else {
+            "ws-takeover-persistent"
+        };
+
+        let mut ws1 = crate::tests::WsClient::connect(server.port).await;
+        ws1.send_bin(&mqtt_connect_with_clean_start(client_id, clean_start))
+            .await;
+        let ack1 = ws1.recv_msg().await.expect("ws1 connack");
+        assert_eq!(crate::tests::mqtt_packet_type(&ack1), 2);
+        assert_eq!(ack1[3], 0);
+        ws1.send_bin(&crate::tests::mqtt_subscribe(1, &[("a/b", 1)]))
+            .await;
+        let suback1 = ws1.recv_msg().await.expect("ws1 suback");
+        assert_eq!(crate::tests::mqtt_packet_type(&suback1), 9);
+        assert_eq!(&suback1[4..], &[1]);
+
+        let mut ws2 = crate::tests::WsClient::connect(server.port).await;
+        ws2.send_bin(&mqtt_connect_with_clean_start(client_id, clean_start))
+            .await;
+        let ack2 = ws2.recv_msg().await.expect("ws2 connack");
+        assert_eq!(crate::tests::mqtt_packet_type(&ack2), 2);
+        assert_eq!(ack2[3], 0);
+        ws2.send_bin(&crate::tests::mqtt_subscribe(2, &[("a/b", 1)]))
+            .await;
+        let suback2 = ws2.recv_msg().await.expect("ws2 suback");
+        assert_eq!(crate::tests::mqtt_packet_type(&suback2), 9);
+        assert_eq!(&suback2[4..], &[1]);
+
+        assert_ws_closed(&mut ws1).await;
+        drop(ws1);
+
+        let subs = state
+            .router
+            .matches(&Topic::new("a/b").expect("valid topic"));
+        assert_eq!(
+            subs.len(),
+            1,
+            "replacement subscription must remain active after old socket closes"
+        );
+        assert_ne!(
+            subs.iter().next().expect("active subscription").session_id,
+            0,
+            "session_id must be non-zero"
+        );
+
+        let mut publ = crate::tests::WsClient::connect(server.port).await;
+        publ.send_bin(&mqtt_connect_with_clean_start("ws-pub", true))
+            .await;
+        let pub_ack = publ.recv_msg().await.expect("pub connack");
+        assert_eq!(pub_ack[3], 0);
+        publ.send_bin(&crate::tests::mqtt_publish("a/b", 10, 1, b"after-takeover"))
+            .await;
+        let puback = publ.recv_msg().await.expect("puback");
+        assert_eq!(crate::tests::mqtt_packet_type(&puback), 4);
+
+        let delivery = tokio::time::timeout(std::time::Duration::from_secs(2), ws2.recv_msg())
+            .await
+            .expect("delivery timeout")
+            .expect("ws2 delivery");
+        assert_eq!(crate::tests::mqtt_packet_type(&delivery), 3);
+        assert!(delivery.ends_with(b"after-takeover"));
+    }
+
+    #[tokio::test]
+    async fn ws_to_ws_takeover_preserves_replacement_subscriptions() {
+        run_ws_to_ws_takeover(true).await;
+        run_ws_to_ws_takeover(false).await;
+    }
+
+    async fn run_ws_to_native_takeover(clean_start: bool) {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let client_id = if clean_start {
+            "ws-to-native-clean"
+        } else {
+            "ws-to-native-persistent"
+        };
+
+        let mut ws1 = crate::tests::WsClient::connect(server.port).await;
+        ws1.send_bin(&mqtt_connect_with_clean_start(client_id, clean_start))
+            .await;
+        let ack1 = ws1.recv_msg().await.expect("ws1 connack");
+        assert_eq!(ack1[3], 0);
+        ws1.send_bin(&crate::tests::mqtt_subscribe(1, &[("a/b", 1)]))
+            .await;
+        let suback1 = ws1.recv_msg().await.expect("ws1 suback");
+        assert_eq!(crate::tests::mqtt_packet_type(&suback1), 9);
+
+        let old_conn_id = state
+            .sessions
+            .get(client_id)
+            .and_then(|s| *s.conn_id.read())
+            .expect("ws1 conn_id");
+
+        let native_conn_id = 900_001u64 + u64::from(!clean_start);
+        let (native_tx, mut native_rx) = mpsc::unbounded_channel();
+        state.conns.register(native_conn_id, native_tx);
+        if clean_start {
+            let stale = state.sessions.subscription_filters(client_id);
+            for filter in &stale {
+                state.router.unsubscribe(filter, client_id);
+            }
+        }
+        let (native_sess, _) = state.sessions.get_or_create(client_id, clean_start);
+        {
+            let _route_guard = state.sessions.lock_route_guard();
+            state.sessions.bind_session(&native_sess, native_conn_id);
+        }
+        let filter = TopicFilter::new("a/b").expect("valid filter");
+        assert!(state.router.subscribe(
+            &filter,
+            Subscription {
+                client_id: client_id.into(),
+                conn_id: native_conn_id,
+                qos: QoS::AtLeastOnce,
+                group: None,
+                tenant: broker_session::tenant::DEFAULT_TENANT_ID.into(),
+                no_local: false,
+                retain_as_published: false,
+                retain_handling: 0,
+                subscription_id: 0,
+                session_id: native_sess.id.0,
+            },
+        ));
+        state
+            .sessions
+            .add_subscription(client_id, filter, QoS::AtLeastOnce);
+        state.conns.unregister(old_conn_id);
+
+        assert_ws_closed(&mut ws1).await;
+        drop(ws1);
+
+        assert!(
+            state.sessions.session_for_conn(native_conn_id).is_some(),
+            "native connection must remain bound after WS teardown"
+        );
+        let subs = state
+            .router
+            .matches(&Topic::new("a/b").expect("valid topic"));
+        assert_eq!(subs.len(), 1);
+        assert_eq!(
+            subs.iter().next().expect("active subscription").conn_id,
+            native_conn_id
+        );
+
+        let mut publ = crate::tests::WsClient::connect(server.port).await;
+        publ.send_bin(&mqtt_connect_with_clean_start("native-pub", true))
+            .await;
+        let pub_ack = publ.recv_msg().await.expect("pub connack");
+        assert_eq!(pub_ack[3], 0);
+        publ.send_bin(&crate::tests::mqtt_publish("a/b", 11, 1, b"to-native"))
+            .await;
+        let puback = publ.recv_msg().await.expect("puback");
+        assert_eq!(crate::tests::mqtt_packet_type(&puback), 4);
+
+        let delivered = tokio::time::timeout(std::time::Duration::from_secs(2), native_rx.recv())
+            .await
+            .expect("native delivery timeout")
+            .expect("native frame");
+        assert_eq!(delivered.payload.as_ref(), b"to-native");
+    }
+
+    #[tokio::test]
+    async fn ws_to_native_takeover_preserves_native_subscriptions() {
+        run_ws_to_native_takeover(true).await;
+        run_ws_to_native_takeover(false).await;
+    }
+
+    async fn run_ws_superseded_cannot_subscribe_or_publish(clean_start: bool) {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let client_id = if clean_start {
+            "ws-superseded-clean"
+        } else {
+            "ws-superseded-persistent"
+        };
+
+        let mut ws1 = crate::tests::WsClient::connect(server.port).await;
+        ws1.send_bin(&mqtt_connect_with_clean_start(client_id, clean_start))
+            .await;
+        let ack1 = ws1.recv_msg().await.expect("ws1 connack");
+        assert_eq!(ack1[3], 0);
+
+        let mut watcher = crate::tests::WsClient::connect(server.port).await;
+        watcher
+            .send_bin(&mqtt_connect_with_clean_start("ws-watcher", true))
+            .await;
+        let wack = watcher.recv_msg().await.expect("watcher connack");
+        assert_eq!(wack[3], 0);
+        watcher
+            .send_bin(&crate::tests::mqtt_subscribe(1, &[("late/pub", 1)]))
+            .await;
+        let wsub = watcher.recv_msg().await.expect("watcher suback");
+        assert_eq!(crate::tests::mqtt_packet_type(&wsub), 9);
+
+        // Supersede ws1 via SessionManager without unregistering ws1's mailbox
+        // so late SUBSCRIBE and PUBLISH frames reach handle_subscribe / handle_publish
+        // on the open socket and must fail closed.
+        let replacement_conn_id = 910_001u64 + u64::from(!clean_start);
+        let (rep_tx, _rep_rx) = mpsc::unbounded_channel();
+        state.conns.register(replacement_conn_id, rep_tx);
+        let (rep_sess, _) = state.sessions.get_or_create(client_id, clean_start);
+        {
+            let _route_guard = state.sessions.lock_route_guard();
+            state.sessions.bind_session(&rep_sess, replacement_conn_id);
+        }
+
+        ws1.send_bin(&crate::tests::mqtt_subscribe(2, &[("late/sub", 1)]))
+            .await;
+        assert_ws_closed(&mut ws1).await;
+        assert!(
+            state
+                .router
+                .matches(&Topic::new("late/sub").expect("valid topic"))
+                .is_empty(),
+            "superseded socket must not register routes"
+        );
+        assert!(
+            state
+                .sessions
+                .get(client_id)
+                .is_some_and(|s| s.subscriptions.read().is_empty()),
+            "superseded socket must not mutate session subscriptions"
+        );
+
+        // Second superseded socket attempting late PUBLISH must also fail closed
+        // and deliver nothing to watcher.
+        let mut ws_pub = crate::tests::WsClient::connect(server.port).await;
+        let pub_cid = if clean_start {
+            "ws-sup-pub-clean"
+        } else {
+            "ws-sup-pub-persistent"
+        };
+        ws_pub
+            .send_bin(&mqtt_connect_with_clean_start(pub_cid, clean_start))
+            .await;
+        let pack = ws_pub.recv_msg().await.expect("ws_pub connack");
+        assert_eq!(pack[3], 0);
+
+        let rep_pub_conn_id = 920_001u64 + u64::from(!clean_start);
+        let (rep_pub_tx, _rep_pub_rx) = mpsc::unbounded_channel();
+        state.conns.register(rep_pub_conn_id, rep_pub_tx);
+        let (rep_pub_sess, _) = state.sessions.get_or_create(pub_cid, clean_start);
+        {
+            let _route_guard = state.sessions.lock_route_guard();
+            state.sessions.bind_session(&rep_pub_sess, rep_pub_conn_id);
+        }
+
+        ws_pub
+            .send_bin(&crate::tests::mqtt_publish("late/pub", 3, 1, b"stale-msg"))
+            .await;
+        assert_ws_closed(&mut ws_pub).await;
+        let no_delivery =
+            tokio::time::timeout(std::time::Duration::from_millis(100), watcher.recv_msg()).await;
+        assert!(
+            no_delivery.is_err(),
+            "superseded socket must not publish messages"
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_superseded_socket_cannot_subscribe_or_publish() {
+        run_ws_superseded_cannot_subscribe_or_publish(true).await;
+        run_ws_superseded_cannot_subscribe_or_publish(false).await;
     }
 }

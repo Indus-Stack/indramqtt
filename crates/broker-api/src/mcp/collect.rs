@@ -22,6 +22,12 @@ use crate::admin_users::RecoverGuard;
 /// Larger payloads are cut and flagged.
 pub const MAX_COLLECT_BYTES: usize = 64 * 1024;
 
+/// Global pending byte budget across all active collect queues (64 MiB).
+pub const MAX_GLOBAL_COLLECT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum CAS loop attempts when reserving from [`MAX_GLOBAL_COLLECT_BYTES`].
+pub const MAX_RESERVE_CAS_RETRIES: usize = 16;
+
 // Reason: the largest collect asks for 100 messages, and the queue
 // holds one burst past that while the handler drains.
 const COLLECT_QUEUE: usize = 128;
@@ -59,6 +65,7 @@ struct CollectSlot {
 pub struct CollectRegistry {
     active: AtomicUsize,
     next_id: AtomicU64,
+    pending_bytes: Arc<AtomicUsize>,
     inner: std::sync::Mutex<HashMap<u64, CollectSlot>>,
 }
 
@@ -85,7 +92,48 @@ impl CollectRegistry {
         Self {
             active: AtomicUsize::new(0),
             next_id: AtomicU64::new(1),
+            pending_bytes: Arc::new(AtomicUsize::new(0)),
             inner: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Current reserved pending bytes across all active collect queues.
+    #[cfg(test)]
+    pub(crate) fn pending_bytes(&self) -> usize {
+        self.pending_bytes.load(Ordering::Acquire)
+    }
+
+    /// Reserve `charge` bytes against [`MAX_GLOBAL_COLLECT_BYTES`].
+    /// Zero-byte payloads skip accounting and always succeed.
+    fn try_reserve_pending(&self, charge: usize) -> bool {
+        if charge == 0 {
+            return true;
+        }
+        let mut current = self.pending_bytes.load(Ordering::Relaxed);
+        for _ in 0..MAX_RESERVE_CAS_RETRIES {
+            let Some(next) = current.checked_add(charge) else {
+                return false;
+            };
+            if next > MAX_GLOBAL_COLLECT_BYTES {
+                return false;
+            }
+            match self.pending_bytes.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(observed) => current = observed,
+            }
+        }
+        false
+    }
+
+    /// Release `bytes` previously reserved by [`CollectRegistry::feed`].
+    pub(crate) fn release_pending(&self, bytes: usize) {
+        if bytes > 0 {
+            self.pending_bytes.fetch_sub(bytes, Ordering::AcqRel);
         }
     }
 
@@ -165,14 +213,24 @@ impl CollectRegistry {
             if !slot.filter.matches(topic) {
                 continue;
             }
+            let charge = payload.len().min(MAX_COLLECT_BYTES);
+            if !self.try_reserve_pending(charge) {
+                continue;
+            }
             let (bytes, truncated) = truncate_payload(payload);
-            let _ = slot.tx.try_send(CollectedMessage {
-                topic: topic.as_str().to_string(),
-                qos: std::cmp::min(qos_raw, slot.max_qos),
-                retain,
-                payload: bytes,
-                truncated,
-            });
+            if slot
+                .tx
+                .try_send(CollectedMessage {
+                    topic: topic.as_str().to_string(),
+                    qos: std::cmp::min(qos_raw, slot.max_qos),
+                    retain,
+                    payload: bytes,
+                    truncated,
+                })
+                .is_err()
+            {
+                self.release_pending(charge);
+            }
         }
     }
 }
@@ -180,7 +238,7 @@ impl CollectRegistry {
 /// Cut one payload to [`MAX_COLLECT_BYTES`]. Reports the cut.
 pub(crate) fn truncate_payload(payload: &Bytes) -> (Bytes, bool) {
     if payload.len() > MAX_COLLECT_BYTES {
-        (payload.slice(..MAX_COLLECT_BYTES), true)
+        (Bytes::copy_from_slice(&payload[..MAX_COLLECT_BYTES]), true)
     } else {
         (payload.clone(), false)
     }
@@ -212,11 +270,15 @@ pub(crate) struct CollectGuard {
     pub(crate) client_id: String,
     pub(crate) filter: TopicFilter,
     pub(crate) tenant: String,
+    pub(crate) rx: tokio::sync::mpsc::Receiver<CollectedMessage>,
 }
 
 impl Drop for CollectGuard {
     fn drop(&mut self) {
         self.registry.unregister(self.id);
+        while let Ok(msg) = self.rx.try_recv() {
+            self.registry.release_pending(msg.payload.len());
+        }
         self.router
             .unsubscribe_in_tenant(&self.filter, &self.client_id, &self.tenant);
     }
@@ -374,5 +436,100 @@ mod tests {
         use base64::engine::general_purpose::STANDARD as Base64;
         use base64::Engine as _;
         assert_eq!(Base64.decode(text).expect("payload decodes"), payload);
+    }
+
+    #[test]
+    fn truncate_payload_copies_prefix_and_does_not_pin_original() {
+        let original = Bytes::from(vec![b'X'; MAX_COLLECT_BYTES + 256]);
+        let orig_start = original.as_ptr() as usize;
+        let orig_end = orig_start + original.len();
+
+        let (cut, truncated) = truncate_payload(&original);
+        assert!(truncated);
+        assert_eq!(cut.len(), MAX_COLLECT_BYTES);
+        assert_eq!(cut.as_ref(), &original[..MAX_COLLECT_BYTES]);
+
+        let cut_ptr = cut.as_ptr() as usize;
+        assert!(
+            cut_ptr < orig_start || cut_ptr >= orig_end,
+            "truncated payload must use an independent backing allocation"
+        );
+
+        let small = Bytes::from_static(b"small-payload");
+        let (cloned, small_truncated) = truncate_payload(&small);
+        assert!(!small_truncated);
+        assert_eq!(cloned.as_ptr(), small.as_ptr());
+    }
+
+    #[test]
+    fn collect_registry_enforces_global_pending_byte_budget_and_reclaims_on_drop() {
+        let registry = Arc::new(CollectRegistry::new());
+        let router = Arc::new(broker_router::Router::new());
+        let filter = TopicFilter::new("budget/#").expect("test filter is valid");
+        let topic = Topic::new("budget/msg").expect("test topic is valid");
+        let full_chunk = Bytes::from(vec![b'B'; MAX_COLLECT_BYTES]);
+
+        // Part 1: channel-full try_send failure must release its reservation without leaking.
+        let h0 = registry
+            .register(filter.clone(), 0, broker_session::tenant::DEFAULT_TENANT_ID)
+            .expect("slot 0 registers");
+        let g0 = CollectGuard {
+            registry: registry.clone(),
+            router: router.clone(),
+            id: h0.id,
+            client_id: h0.client_id,
+            filter: h0.filter,
+            tenant: h0.tenant,
+            rx: h0.rx,
+        };
+        for _ in 0..(COLLECT_QUEUE + 2) {
+            registry.feed(
+                broker_session::tenant::DEFAULT_TENANT_ID,
+                &topic,
+                QoS::AtMostOnce,
+                false,
+                &full_chunk,
+            );
+        }
+        assert_eq!(
+            registry.pending_bytes(),
+            COLLECT_QUEUE * MAX_COLLECT_BYTES,
+            "failed try_send must release reserved bytes"
+        );
+        drop(g0);
+        assert_eq!(
+            registry.pending_bytes(),
+            0,
+            "dropping guard must drain rx and return pending_bytes to 0"
+        );
+
+        // Part 2: 8 concurrent slots fill MAX_GLOBAL_COLLECT_BYTES (64 MiB); excess is dropped.
+        let mut guards = Vec::with_capacity(MAX_COLLECTORS);
+        for _ in 0..MAX_COLLECTORS {
+            let h = registry
+                .register(filter.clone(), 0, broker_session::tenant::DEFAULT_TENANT_ID)
+                .expect("collect registers");
+            guards.push(CollectGuard {
+                registry: registry.clone(),
+                router: router.clone(),
+                id: h.id,
+                client_id: h.client_id,
+                filter: h.filter,
+                tenant: h.tenant,
+                rx: h.rx,
+            });
+        }
+        for _ in 0..(COLLECT_QUEUE + 2) {
+            registry.feed(
+                broker_session::tenant::DEFAULT_TENANT_ID,
+                &topic,
+                QoS::AtMostOnce,
+                false,
+                &full_chunk,
+            );
+        }
+        assert_eq!(registry.pending_bytes(), MAX_GLOBAL_COLLECT_BYTES);
+        drop(guards);
+        assert_eq!(registry.pending_bytes(), 0);
     }
 }

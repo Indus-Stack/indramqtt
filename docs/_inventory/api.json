@@ -3349,6 +3349,15 @@
       ]
     },
     {
+      "method": "put",
+      "operation_id": "putTenantLimits",
+      "path": "/api/v1/tenants/{namespace}/limits",
+      "summary": "Set per-tenant connection and publish-rate quotas",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
       "method": "get",
       "operation_id": "listTopics",
       "path": "/api/v1/topics",

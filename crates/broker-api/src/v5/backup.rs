@@ -1399,6 +1399,7 @@ async fn rollback(
     {
         let _ = guard.finish_post_commit(state, previous).await;
     }
+    crate::snapshot_reconcile::restore_namespaces_and_quotas_unconditional(state);
     // Restore retained rows. Best effort; errors stay swallowed.
     // The filter matches all topics, so the clear removes current rows.
     if let Ok(filter) = TopicFilter::new("#") {
@@ -1430,6 +1431,14 @@ async fn apply_materialized(
     pending: &Materialized,
     authorized_admin_users: Option<&AdminUsersConf>,
 ) -> Result<(), ApiError> {
+    if let Some(conf) = &pending.namespaces {
+        let mut quota_check = conf.clone();
+        if let Err(err) =
+            crate::v5::tenants::prepare_snapshot_quotas(&mut quota_check, &state.tenant_quotas)
+        {
+            return Err(crate::v5::tenants::snapshot_quota_error_to_api_error(err));
+        }
+    }
     let previous_bans = state.bans.list_live();
     let previous_retained = match TopicFilter::new("#") {
         Ok(filter) => match state.retained.find_matching(&filter).await {
@@ -1540,7 +1549,7 @@ async fn apply_materialized(
         commits.push(ConfigRoot::Namespaces(conf.clone()));
     }
 
-    let guard =
+    let mut guard =
         match crate::snapshot_reconcile::stage_pre_commit(state, &previous, &candidate).await {
             Ok(guard) => guard,
             Err(error) => {
@@ -1552,21 +1561,62 @@ async fn apply_materialized(
             }
         };
 
-    for root in &commits {
-        if let Err(error) = state.config.commit(root.clone()) {
+    if pending.namespaces.is_some() {
+        let mut prepared_namespaces = candidate.namespaces.clone();
+        match crate::snapshot_reconcile::commit_namespaces_and_quotas_locked(
+            state,
+            &mut prepared_namespaces,
+            |namespaces| {
+                for root in &commits {
+                    let to_commit = match root {
+                        ConfigRoot::Namespaces(_) => ConfigRoot::Namespaces(namespaces.clone()),
+                        other => other.clone(),
+                    };
+                    if let Err(error) = state.config.commit(to_commit) {
+                        return Err(format!("config commit failed: {error}"));
+                    }
+                }
+                if let Err(error) = state.config.save() {
+                    return Err(format!("config persist failed: {error}"));
+                }
+                Ok(())
+            },
+        ) {
+            Ok(()) => {
+                guard.mark_namespaces_reconciled();
+                candidate.namespaces = prepared_namespaces;
+            }
+            Err(crate::snapshot_reconcile::CommitWithQuotasError::Quota(err)) => {
+                guard.rollback_pre_commit(state);
+                state.bans.clear();
+                for old in &previous_bans {
+                    let _ = state.bans.insert(old.clone());
+                }
+                return Err(crate::v5::tenants::snapshot_quota_error_to_api_error(err));
+            }
+            Err(crate::snapshot_reconcile::CommitWithQuotasError::Commit(error)) => {
+                guard.rollback_pre_commit(state);
+                rollback_registry(state, &previous, &previous_bans, &commits, committed_admin);
+                return Err(ApiError::InternalError(error));
+            }
+        }
+    } else {
+        for root in &commits {
+            if let Err(error) = state.config.commit(root.clone()) {
+                guard.rollback_pre_commit(state);
+                rollback_registry(state, &previous, &previous_bans, &commits, committed_admin);
+                return Err(ApiError::InternalError(format!(
+                    "config commit failed: {error}"
+                )));
+            }
+        }
+        if let Err(error) = state.config.save() {
             guard.rollback_pre_commit(state);
             rollback_registry(state, &previous, &previous_bans, &commits, committed_admin);
             return Err(ApiError::InternalError(format!(
-                "config commit failed: {error}"
+                "config persist failed: {error}"
             )));
         }
-    }
-    if let Err(error) = state.config.save() {
-        guard.rollback_pre_commit(state);
-        rollback_registry(state, &previous, &previous_bans, &commits, committed_admin);
-        return Err(ApiError::InternalError(format!(
-            "config persist failed: {error}"
-        )));
     }
 
     let _pending_live = guard.finish_post_commit(state, &candidate).await;
@@ -1914,5 +1964,347 @@ mod tests {
             "concurrent admin update must survive rejected import"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn import_validates_fences_quotas_before_bans_and_rollback_restores_older_version() {
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("indra-backup-quota-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let registry = Arc::new(broker_config::ConfigRegistry::load_for_boot(&dir).unwrap());
+        let (edge_tx, _edge_rx) = tokio::sync::mpsc::unbounded_channel();
+        let state = ApiState::new(
+            Arc::new(broker_rules::RuleEngine::new(
+                16,
+                broker_rules::BackpressurePolicy::DropOldest,
+            )),
+            Arc::new(broker_session::SessionManager::new()),
+            Arc::new(broker_router::Router::new()),
+            Arc::new(broker_observability::Metrics::new()),
+            Arc::new(broker_auth::MemoryAuth::new()),
+            Arc::new(crate::ConnTable::default()),
+            Arc::clone(&registry),
+            "node-1".to_string(),
+            edge_tx,
+        );
+        let initial_ban = parse_bans(&json!([{"who": "keep-me", "as": "clientid", "reason": "r"}]))
+            .expect("valid ban")
+            .into_iter()
+            .next()
+            .expect("one ban");
+        state.bans.insert(initial_ban.clone()).expect("insert ban");
+
+        state.namespaces.create("acme").expect("create acme");
+        state
+            .tenant_quotas
+            .set_quota_versioned(
+                "acme",
+                broker_session::tenant_limits::TenantQuota {
+                    max_connections: Some(0),
+                    max_msg_rate: None,
+                },
+                Some(10),
+            )
+            .expect("seed quota");
+        crate::v5::tenants::persist_tenant_quota(
+            &state,
+            "acme",
+            broker_session::tenant_limits::TenantQuota {
+                max_connections: Some(0),
+                max_msg_rate: None,
+            },
+            Some(10),
+        )
+        .expect("persist quota");
+
+        let replacement_bans =
+            parse_bans(&json!([{"who": "new-ban", "as": "clientid", "reason": "r"}]))
+                .expect("valid replacement ban");
+
+        // Malformed quota returns BadRequest before touching bans.
+        let malformed = Materialized {
+            bans: Some(replacement_bans.clone()),
+            namespaces: Some(broker_config::NamespacesConf {
+                default_quota: None,
+                namespaces: vec![broker_config::NamespaceEntry {
+                    name: "acme".to_string(),
+                    created_at: 1,
+                    config_json: r#"{"quota":{"max_connections":"bad","version":11}}"#.to_string(),
+                }],
+            }),
+            ..Materialized::default()
+        };
+        let err = apply_materialized(&state, &malformed, None)
+            .await
+            .expect_err("malformed import must fail");
+        assert!(matches!(err, ApiError::BadRequest(_)), "got {err:?}");
+        assert_eq!(state.bans.list_live().len(), 1);
+        assert_eq!(state.bans.list_live()[0].who, "keep-me");
+
+        // Stale quota version returns Conflict before touching bans.
+        let stale = Materialized {
+            bans: Some(replacement_bans),
+            namespaces: Some(broker_config::NamespacesConf {
+                default_quota: None,
+                namespaces: vec![broker_config::NamespaceEntry {
+                    name: "acme".to_string(),
+                    created_at: 1,
+                    config_json: r#"{"quota":{"max_connections":5,"version":1}}"#.to_string(),
+                }],
+            }),
+            ..Materialized::default()
+        };
+        let err = apply_materialized(&state, &stale, None)
+            .await
+            .expect_err("stale import must fail");
+        assert!(matches!(err, ApiError::Conflict(_)), "got {err:?}");
+        assert_eq!(state.bans.list_live().len(), 1);
+        assert_eq!(state.bans.list_live()[0].who, "keep-me");
+
+        // Rollback restores an older persisted quota version unconditionally.
+        let mut older = (*state.config.snapshot()).clone();
+        older.namespaces = broker_config::NamespacesConf {
+            default_quota: None,
+            namespaces: vec![broker_config::NamespaceEntry {
+                name: "acme".to_string(),
+                created_at: 1,
+                config_json: r#"{"quota":{"max_connections":4,"version":1}}"#.to_string(),
+            }],
+        };
+        let previous = Arc::new(older);
+        let candidate = (*state.config.snapshot()).clone();
+        rollback(
+            &state,
+            &previous,
+            &candidate,
+            &[initial_ban],
+            &[],
+            &[ConfigRoot::Namespaces(candidate.namespaces.clone())],
+            None,
+        )
+        .await;
+        assert_eq!(
+            state.tenant_quotas.get_entry_snapshot("acme"),
+            Some((
+                broker_session::tenant_limits::TenantQuota {
+                    max_connections: Some(4),
+                    max_msg_rate: None,
+                },
+                Some(1),
+            ))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn backup_import_rejects_reserved_default_managed_namespace() {
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "indra-backup-reserved-default-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let registry = Arc::new(broker_config::ConfigRegistry::load_for_boot(&dir).unwrap());
+        let (edge_tx, _edge_rx) = tokio::sync::mpsc::unbounded_channel();
+        let state = ApiState::new(
+            Arc::new(broker_rules::RuleEngine::new(
+                16,
+                broker_rules::BackpressurePolicy::DropOldest,
+            )),
+            Arc::new(broker_session::SessionManager::new()),
+            Arc::new(broker_router::Router::new()),
+            Arc::new(broker_observability::Metrics::new()),
+            Arc::new(broker_auth::MemoryAuth::new()),
+            Arc::new(crate::ConnTable::default()),
+            Arc::clone(&registry),
+            "node-1".to_string(),
+            edge_tx,
+        );
+        state.readiness.mark_ready();
+
+        let app = crate::router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test server");
+        let port = listener.local_addr().expect("local addr").port();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve test app");
+        });
+
+        let send = |method: &'static str,
+                    path: &'static str,
+                    body: Value,
+                    token: Option<String>| async move {
+            let raw = serde_json::to_string(&body).expect("encode body");
+            let mut head = format!("{method} {path} HTTP/1.0\r\nHost: test\r\n");
+            if let Some(tok) = token {
+                head.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+            }
+            head.push_str(&format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{raw}",
+                raw.len()
+            ));
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("connect test server");
+            stream.write_all(head.as_bytes()).await.expect("write");
+            let mut buf = Vec::new();
+            stream.read_to_end(&mut buf).await.expect("read");
+            let text = String::from_utf8(buf).expect("UTF-8");
+            let (head, resp_body) = text.split_once("\r\n\r\n").expect("header/body split");
+            let status: u16 = head.lines().next().expect("status")[9..12]
+                .parse()
+                .expect("status code");
+            (status, resp_body.to_string())
+        };
+
+        let (login_status, login_body) = send(
+            "POST",
+            "/api/v1/login",
+            json!({"username": "admin", "password": "public"}),
+            None,
+        )
+        .await;
+        assert_eq!(login_status, 200, "admin login: {login_body}");
+        let login_json: Value = serde_json::from_str(&login_body).expect("login json");
+        let fresh_token = login_json["token"]
+            .as_str()
+            .expect("admin token")
+            .to_string();
+        let (pwd_status, pwd_body) = send(
+            "PUT",
+            "/api/v1/users/admin/change_pwd",
+            json!({"old_pwd": "public", "new_pwd": "Adm1n-test-pass!"}),
+            Some(fresh_token),
+        )
+        .await;
+        assert_eq!(pwd_status, 204, "change default admin password: {pwd_body}");
+        let (login_status, login_body) = send(
+            "POST",
+            "/api/v1/login",
+            json!({"username": "admin", "password": "Adm1n-test-pass!"}),
+            None,
+        )
+        .await;
+        assert_eq!(login_status, 200, "admin re-login: {login_body}");
+        let login_json: Value = serde_json::from_str(&login_body).expect("re-login json");
+        let token = login_json["token"]
+            .as_str()
+            .expect("admin token")
+            .to_string();
+
+        let (status, body) = send(
+            "PUT",
+            "/api/v1/tenants/default/limits",
+            json!({"max_connections": 0, "version": 10}),
+            Some(token.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "seed default tenant limit: {body}");
+
+        let expected_quota = Some((
+            broker_session::tenant_limits::TenantQuota {
+                max_connections: Some(0),
+                max_msg_rate: None,
+            },
+            Some(10),
+        ));
+        assert_eq!(
+            state.tenant_quotas.get_entry_snapshot("default"),
+            expected_quota
+        );
+
+        let history_len_before = state.config.history_list().len();
+        let state_toml_path = dir.join(broker_config::STATE_FILE_NAME);
+        let state_toml_before = std::fs::read_to_string(&state_toml_path).expect("read state.toml");
+
+        let archive = test_archive(&[
+            ("backup-1-0/META.json", test_meta(&["namespaces"], &[])),
+            (
+                "backup-1-0/snapshot/namespaces.json",
+                json!({
+                    "default_quota": "{\"max_connections\":0,\"version\":10}",
+                    "namespaces": [{
+                        "name": "default",
+                        "created_at": 1,
+                        "config_json": "{\"quota\":{\"max_connections\":1,\"version\":10}}"
+                    }]
+                }),
+            ),
+        ]);
+        let backups_dir = backup_dir(&state);
+        std::fs::create_dir_all(&backups_dir).expect("create backup dir");
+        std::fs::write(backups_dir.join("reserved-default.tar.gz"), archive)
+            .expect("write backup archive");
+
+        let (status, body) = send(
+            "POST",
+            "/api/v1/data/import",
+            json!({"filename": "reserved-default.tar.gz"}),
+            Some(token),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "backup import must reject reserved default managed namespace: {body}"
+        );
+
+        assert_eq!(
+            state.tenant_quotas.get_entry_snapshot("default"),
+            expected_quota,
+            "runtime default quota must remain unchanged"
+        );
+        let snap_after = state.config.snapshot();
+        assert!(
+            !snap_after
+                .namespaces
+                .namespaces
+                .iter()
+                .any(|ns| ns.name.eq_ignore_ascii_case("default")),
+            "persisted namespaces must not contain a default entry"
+        );
+        let persisted_default: Value = serde_json::from_str(
+            snap_after
+                .namespaces
+                .default_quota
+                .as_deref()
+                .expect("default_quota persisted"),
+        )
+        .expect("valid default_quota JSON");
+        assert_eq!(persisted_default["max_connections"], 0);
+        assert_eq!(persisted_default["version"], 10);
+        assert_eq!(
+            std::fs::read_to_string(&state_toml_path).expect("read state.toml after"),
+            state_toml_before,
+            "state.toml must remain untouched"
+        );
+        assert_eq!(
+            state.config.history_list().len(),
+            history_len_before,
+            "history must remain untouched"
+        );
+
+        // Simulated restart still enforces default max_connections: 0, version: 10.
+        let reloaded =
+            Arc::new(broker_config::ConfigRegistry::load_for_boot(&dir).expect("reload for boot"));
+        let restored_ns = crate::v5::mt::NamespaceStore::new();
+        restored_ns.seed_from_registry(&reloaded);
+        let restored_quotas = broker_session::tenant_limits::TenantQuotaStore::default();
+        crate::v5::tenants::restore_tenant_quotas_from_namespaces(&restored_ns, &restored_quotas);
+        assert_eq!(
+            restored_quotas.get_entry_snapshot("default"),
+            expected_quota,
+            "restarted broker must preserve default quota"
+        );
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

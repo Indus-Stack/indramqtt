@@ -1049,16 +1049,6 @@ async fn mv02d_disk_log_retention_arms(
     // The file and backup asserts stay.
     let retpath = format!("target/{unique}.log");
     let payload = "{\"v\":\"same\"}";
-    // Clear the earlier phase. It used the same file path.
-    std::fs::remove_file(dir.join(&retpath)).ok();
-    if let Ok(entries) = std::fs::read_dir(dir.join("target")) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with(&format!("{unique}.log.")) {
-                std::fs::remove_file(entry.path()).ok();
-            }
-        }
-    }
     let mut arm_backups = Vec::new();
     for (suffix, retention) in [("ret1", json!(1)), ("retinf", json!("infinity"))] {
         let conn = format!("mv02d-disk-{suffix}");
@@ -1100,7 +1090,13 @@ async fn mv02d_disk_log_retention_arms(
             mv02b_publish(server, token, topic.as_str(), payload).await;
         }
         mv02b_wait_success(server, token, act.as_str(), 4).await;
-        let text = std::fs::read_to_string(dir.join(&retpath)).unwrap_or_default();
+        let conn_active = dir
+            .join("connectors")
+            .join("default")
+            .join(&conn)
+            .join(&retpath);
+        let conn_target = conn_active.parent().expect("parent");
+        let text = std::fs::read_to_string(&conn_active).unwrap_or_default();
         assert!(
             text.contains(payload),
             "the {suffix} file must hold its record"
@@ -1110,7 +1106,7 @@ async fn mv02d_disk_log_retention_arms(
         // proves the pruning difference with exact timestamps.
         let active_name = format!("{unique}.log");
         let mut backups = 0;
-        if let Ok(entries) = std::fs::read_dir(dir.join("target")) {
+        if let Ok(entries) = std::fs::read_dir(conn_target) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if name.starts_with(&format!("{active_name}.")) {
@@ -1120,16 +1116,6 @@ async fn mv02d_disk_log_retention_arms(
         }
         assert!(backups > 0, "the {suffix} arm must keep one backup segment");
         arm_backups.push(backups);
-        // Clean the shared file before the next arm runs.
-        std::fs::remove_file(dir.join(&retpath)).ok();
-        if let Ok(entries) = std::fs::read_dir(dir.join("target")) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with(&format!("{active_name}.")) {
-                    std::fs::remove_file(entry.path()).ok();
-                }
-            }
-        }
     }
     assert_eq!(
         arm_backups.len(),
@@ -1189,7 +1175,8 @@ async fn mv02d_disk_log_writes_reads_and_rotates_through_the_broker() {
         mv02b_publish(&server, &token, "mv02d/disk", &format!("{{\"v\":{index}}}")).await;
     }
     mv02b_wait_success(&server, &token, "mv02d-disk-act", 10).await;
-    let active = dir.join(&filepath);
+    let managed_root = dir.join("connectors").join("default").join("mv02d-disk");
+    let active = managed_root.join(&filepath);
     assert!(active.exists(), "the disk log file must exist");
     let parent = active.parent().expect("parent");
     let prefix = active
@@ -1265,7 +1252,10 @@ async fn mv02d_disk_log_writes_reads_and_rotates_through_the_broker() {
     assert_eq!(status, 200);
     mv02b_publish(&server, &token, "mv02d/disk", "{\"v\":99}").await;
     mv02b_wait_success(&server, &token, "mv02d-disk-act", 11).await;
-    assert!(dir.join(&filepath2).exists(), "the updated file must exist");
+    assert!(
+        managed_root.join(&filepath2).exists(),
+        "the updated file must exist"
+    );
     // A refused update keeps the old delivery.
     let (status, _) = server
         .put_auth(
@@ -1281,9 +1271,9 @@ async fn mv02d_disk_log_writes_reads_and_rotates_through_the_broker() {
     mv02b_publish(&server, &token, "mv02d/disk", "{\"v\":100}").await;
     mv02b_wait_success(&server, &token, "mv02d-disk-act", 12).await;
     mv02d_disk_log_retention_arms(&server, &token, &dir, &unique).await;
-    std::fs::remove_file(dir.join(&filepath)).ok();
-    std::fs::remove_file(dir.join(&filepath2)).ok();
-    if let Ok(entries) = std::fs::read_dir(dir.join("target")) {
+    std::fs::remove_file(managed_root.join(&filepath)).ok();
+    std::fs::remove_file(managed_root.join(&filepath2)).ok();
+    if let Ok(entries) = std::fs::read_dir(managed_root.join("target")) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with(&unique) {

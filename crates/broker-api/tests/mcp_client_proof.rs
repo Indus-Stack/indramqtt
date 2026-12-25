@@ -333,7 +333,7 @@ async fn mcp_client_proof() {
         "{names:?}"
     );
     assert!(
-        !names.contains(&"subscribe_collect".to_string()),
+        names.contains(&"subscribe_collect".to_string()),
         "{names:?}"
     );
     let (_, body) = viewer

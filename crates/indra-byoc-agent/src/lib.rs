@@ -15,6 +15,8 @@ pub struct RegisterRequest {
     pub cloud_provider: String,
     pub region: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -629,6 +629,14 @@ pub fn field_docs() -> Vec<FieldDoc> {
             requires_restart: None,
             },
             FieldDoc {
+                path: "tenants.username_prefix",
+                setting_type: "bool",
+                default: "false",
+                range: "true | false",
+                doc: "Whether MQTT CONNECT usernames use `<namespace>/<username>` for tenant assignment.",
+                requires_restart: None,
+            },
+            FieldDoc {
                 path: "cluster.enabled",
                 setting_type: "bool",
                 default: "false",
@@ -2470,6 +2478,9 @@ impl AuthPolicyConf {
 /// places every client in the default tenant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TenantsConf {
+    /// Enable `<namespace>/<username>` tenant assignment on MQTT CONNECT.
+    #[serde(default)]
+    pub username_prefix: bool,
     /// Tenant assignment rules.
     #[serde(default)]
     pub rules: Vec<TenantRuleConf>,
@@ -4117,6 +4128,14 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
             ],
         ),
         (
+            "tenants",
+            vec![bool_field(
+                "username_prefix",
+                false,
+                "Whether MQTT CONNECT usernames use `<namespace>/<username>` for tenant assignment.",
+            )],
+        ),
+        (
             "cluster",
             vec![
                 bool_field(
@@ -4624,7 +4643,7 @@ fn section_diagram_group(section: &str) -> Option<&'static str> {
     match section {
         "listeners" => Some("listeners"),
         "session" | "quotas" => Some("session + quotas"),
-        "auth" | "licence" | "ldap" | "kerberos" | "jwks" | "dbauth" | "webhook" => {
+        "auth" | "tenants" | "licence" | "ldap" | "kerberos" | "jwks" | "dbauth" | "webhook" => {
             Some("auth + user stores")
         }
         "rules_engine" | "delayed" => Some("rules + delayed"),

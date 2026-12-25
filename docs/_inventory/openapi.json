@@ -24943,6 +24943,121 @@
         ]
       }
     },
+    "/api/v1/tenants/{namespace}/limits": {
+      "put": {
+        "operationId": "putTenantLimits",
+        "parameters": [
+          {
+            "description": "Existing tenant namespace identifier",
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "max_connections": {
+                    "maximum": 1000000,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "max_msg_rate": {
+                    "maximum": 10000000,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "max_connections",
+                  "max_msg_rate"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "description": "Request payload",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "max_connections": {
+                      "type": "integer"
+                    },
+                    "max_msg_rate": {
+                      "type": "integer"
+                    },
+                    "namespace": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "namespace",
+                    "max_connections",
+                    "max_msg_rate"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Updated tenant quotas"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid request parameter or payload"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing or invalid credentials"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Insufficient permissions or password change required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Requested resource was not found"
+          }
+        },
+        "summary": "Set per-tenant connection and publish-rate quotas",
+        "tags": [
+          "Authentication & ACL"
+        ]
+      }
+    },
     "/api/v1/topics": {
       "get": {
         "operationId": "listTopics",

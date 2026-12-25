@@ -196,6 +196,14 @@ async fn apply_candidate(
     if let Err(err) = validate_connector_io_settings(candidate) {
         return Err(Box::new(bad_request(err)));
     }
+    let mut quota_check = candidate.namespaces.clone();
+    if let Err(err) =
+        crate::v5::tenants::prepare_snapshot_quotas(&mut quota_check, &state.tenant_quotas)
+    {
+        return Err(Box::new(crate::v5::tenants::snapshot_quota_error_response(
+            err,
+        )));
+    }
     let previous = state.config.snapshot();
     // A new pending IoT record is refused at the file-load entry. A record
     // already stored by an older version stays readable and is kept.
@@ -229,28 +237,48 @@ async fn apply_candidate(
     // 2. Apply pre-commit live owners in order. None of these touches the
     // registry, so the persisted snapshot stays untouched until step 3.
     let _sink_guard = state.action_sink_lock.lock().await;
-    let guard = match crate::snapshot_reconcile::stage_pre_commit(state, &previous, candidate).await
-    {
-        Ok(guard) => guard,
-        Err(err) => {
-            let _ = ensure_history_truncated(&state.config, history_len_before);
-            return Err(Box::new(apply_failed(err)));
-        }
-    };
+    let mut guard =
+        match crate::snapshot_reconcile::stage_pre_commit(state, &previous, candidate).await {
+            Ok(guard) => guard,
+            Err(err) => {
+                let _ = ensure_history_truncated(&state.config, history_len_before);
+                return Err(Box::new(apply_failed(err)));
+            }
+        };
 
-    // 3. Single whole commit: validate again, swap, version, persist.
-    // On commit success, reconcile all remaining FullSnapshot roots into
-    // live stores; on failure, roll every pre-commit owner back to previous.
-    match state.config.commit_whole(candidate.clone(), actor, summary) {
+    // 3. Re-validate and fence quotas synchronously under `quota_tx_lock`,
+    // commit the prepared snapshot, re-seed namespaces, and apply the quota
+    // plan with zero `.await` held. On failure, roll every pre-commit owner
+    // back to previous and restore history length.
+    let mut prepared_namespaces = candidate.namespaces.clone();
+    match crate::snapshot_reconcile::commit_namespaces_and_quotas_locked(
+        state,
+        &mut prepared_namespaces,
+        |namespaces| {
+            let mut to_commit = candidate.clone();
+            to_commit.namespaces = namespaces.clone();
+            state.config.commit_whole(to_commit, actor, summary)
+        },
+    ) {
         Ok(version) => {
-            let pending_live = guard.finish_post_commit(state, candidate).await;
+            guard.mark_namespaces_reconciled();
+            let mut committed = candidate.clone();
+            committed.namespaces = prepared_namespaces;
+            let pending_live = guard.finish_post_commit(state, &committed).await;
             Ok(ReloadResult {
                 version,
                 diff,
                 pending_live,
             })
         }
-        Err(err) => {
+        Err(crate::snapshot_reconcile::CommitWithQuotasError::Quota(err)) => {
+            guard.rollback_pre_commit(state);
+            let _ = ensure_history_truncated(&state.config, history_len_before);
+            Err(Box::new(crate::v5::tenants::snapshot_quota_error_response(
+                err,
+            )))
+        }
+        Err(crate::snapshot_reconcile::CommitWithQuotasError::Commit(err)) => {
             guard.rollback_pre_commit(state);
             let _ = ensure_history_truncated(&state.config, history_len_before);
             Err(Box::new(apply_failed(format!(
@@ -285,6 +313,14 @@ async fn apply_restore(
     if let Err(err) = validate_connector_io_settings(&candidate) {
         return Err(Box::new(bad_request(err)));
     }
+    let mut quota_check = candidate.namespaces.clone();
+    if let Err(err) =
+        crate::v5::tenants::prepare_snapshot_quotas(&mut quota_check, &state.tenant_quotas)
+    {
+        return Err(Box::new(crate::v5::tenants::snapshot_quota_error_response(
+            err,
+        )));
+    }
     let previous = state.config.snapshot();
     if !is_full_admin
         && crate::v5::backup::admin_user_rights_change(
@@ -297,23 +333,49 @@ async fn apply_restore(
         )));
     }
     let diff = state.config.diff(&previous, &candidate);
+    let history_len_before = state.config.history_list().len();
     let _sink_guard = state.action_sink_lock.lock().await;
-    let guard =
+    let mut guard =
         match crate::snapshot_reconcile::stage_pre_commit(state, &previous, &candidate).await {
             Ok(guard) => guard,
-            Err(err) => return Err(Box::new(apply_failed(err))),
+            Err(err) => {
+                let _ = ensure_history_truncated(&state.config, history_len_before);
+                return Err(Box::new(apply_failed(err)));
+            }
         };
-    match state.config.history_restore(id, actor) {
+    let mut prepared_namespaces = candidate.namespaces.clone();
+    match crate::snapshot_reconcile::commit_namespaces_and_quotas_locked(
+        state,
+        &mut prepared_namespaces,
+        |namespaces| {
+            let mut to_commit = candidate.clone();
+            to_commit.namespaces = namespaces.clone();
+            state
+                .config
+                .commit_whole(to_commit, actor, &format!("restore version {id}"))
+        },
+    ) {
         Ok(version) => {
-            let pending_live = guard.finish_post_commit(state, &candidate).await;
+            guard.mark_namespaces_reconciled();
+            let mut committed = candidate.clone();
+            committed.namespaces = prepared_namespaces;
+            let pending_live = guard.finish_post_commit(state, &committed).await;
             Ok(ReloadResult {
                 version,
                 diff,
                 pending_live,
             })
         }
-        Err(err) => {
+        Err(crate::snapshot_reconcile::CommitWithQuotasError::Quota(err)) => {
             guard.rollback_pre_commit(state);
+            let _ = ensure_history_truncated(&state.config, history_len_before);
+            Err(Box::new(crate::v5::tenants::snapshot_quota_error_response(
+                err,
+            )))
+        }
+        Err(crate::snapshot_reconcile::CommitWithQuotasError::Commit(err)) => {
+            guard.rollback_pre_commit(state);
+            let _ = ensure_history_truncated(&state.config, history_len_before);
             Err(Box::new(apply_failed(format!(
                 "config commit failed: {err}"
             ))))
@@ -470,6 +532,7 @@ pub(crate) async fn apply_connectors_live(
     previous: &Arc<FullSnapshot>,
     candidate: &FullSnapshot,
     data_dir: &std::path::Path,
+    claims: &crate::v5::disk_log_paths::DiskLogPathClaims,
 ) -> (ConnectorLiveUndo, Vec<String>) {
     let mut undo = ConnectorLiveUndo {
         removed: Vec::new(),
@@ -500,6 +563,7 @@ pub(crate) async fn apply_connectors_live(
             // Disabled entries stop here (no live sink).
             take_live_sink(engine, &entry.id, &prev.connector_type, &mut undo);
             take_live_sink_alias(engine, &entry.connector_type, &entry.id, &mut undo);
+            claims.release_owner(&prev.tenant, &entry.id);
             if !entry.enable {
                 continue;
             }
@@ -514,6 +578,7 @@ pub(crate) async fn apply_connectors_live(
             if engine.connectors().get(&entry.id).is_some() {
                 take_live_sink(engine, &entry.id, &entry.connector_type, &mut undo);
                 take_live_sink_alias(engine, &entry.connector_type, &entry.id, &mut undo);
+                claims.release_owner(&entry.tenant, &entry.id);
             }
         }
         // KC-00: a kind whose capability state is not `ready` never goes
@@ -548,17 +613,53 @@ pub(crate) async fn apply_connectors_live(
             pending_live.push(entry.id.clone());
             continue;
         }
+        let is_disk_log = crate::v5::disk_log_paths::is_disk_log_kind(&entry.connector_type);
+        if is_disk_log {
+            match crate::v5::disk_log_paths::resolve_disk_log_target(
+                data_dir,
+                &entry.tenant,
+                &entry.id,
+                &params,
+            ) {
+                Ok(resolved) => {
+                    if let Err(claim_err) =
+                        claims.claim(&entry.tenant, &entry.id, &resolved.active_file)
+                    {
+                        tracing::warn!(
+                            connector = %entry.id,
+                            kind = %entry.connector_type,
+                            "{claim_err}"
+                        );
+                        pending_live.push(entry.id.clone());
+                        continue;
+                    }
+                }
+                Err(resolve_err) => {
+                    tracing::warn!(
+                        connector = %entry.id,
+                        kind = %entry.connector_type,
+                        "{resolve_err}"
+                    );
+                    pending_live.push(entry.id.clone());
+                    continue;
+                }
+            }
+        }
         // A refused build fails closed here: the entry stays
         // persist-only and the error is logged naming it.
-        if let Err(register_error) = super::v5::rules::try_register_live_sink(
+        if let Err(register_error) = super::v5::rules::try_register_live_sink_with_tenant(
             engine,
             &entry.connector_type,
             &entry.id,
             &params,
             data_dir,
+            &entry.tenant,
         )
         .await
         {
+            if is_disk_log {
+                claims.release_owner(&entry.tenant, &entry.id);
+            }
             tracing::warn!(
                 connector = %entry.id,
                 kind = %entry.connector_type,
@@ -574,6 +675,9 @@ pub(crate) async fn apply_connectors_live(
             undo.added
                 .push(format!("{}:{}", entry.connector_type, entry.id));
         } else {
+            if is_disk_log {
+                claims.release_owner(&entry.tenant, &entry.id);
+            }
             pending_live.push(entry.id.clone());
         }
     }
@@ -582,6 +686,7 @@ pub(crate) async fn apply_connectors_live(
             continue;
         }
         take_live_sink(engine, &entry.id, &entry.connector_type, &mut undo);
+        claims.release_owner(&entry.tenant, &entry.id);
         // The alias may carry the same type (common case) or, when the
         // type changed before removal, the candidate type; both are
         // covered by taking the previous type alias here and letting the
@@ -2606,5 +2711,545 @@ mod tests {
         assert!(!state.admin_users.verify_password("admin", "public"));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn reload_validates_fences_preserves_and_removes_tenant_quotas() {
+        let harness = Harness::start().await;
+        let token = harness.login_as_admin().await;
+
+        let (status, body) = harness
+            .post_auth("/api/v1/mt/ns/acme", json!({}), &token)
+            .await;
+        assert_eq!(status, 204, "create namespace: {body}");
+
+        let (status, body) = harness
+            .send(
+                "PUT",
+                "/api/v1/tenants/acme/limits",
+                Some(json!({"max_connections": 0, "version": 10})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, 200, "seed tenant limit: {body}");
+        let (status, body) = harness
+            .send(
+                "PUT",
+                "/api/v1/tenants/default/limits",
+                Some(json!({"max_connections": 20, "version": 5})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, 200, "seed default limit: {body}");
+
+        let history_len = harness.state.config.history_list().len();
+
+        // Stale candidate quota returns 409 and leaves live state and history untouched.
+        let mut stale = (*harness.state.config.snapshot()).clone();
+        stale
+            .namespaces
+            .namespaces
+            .iter_mut()
+            .find(|ns| ns.name == "acme")
+            .expect("acme present")
+            .config_json = r#"{"quota":{"max_connections":1,"version":1}}"#.to_string();
+        let (status, body) = harness
+            .post_auth("/api/v1/config/reload", json!({"snapshot": stale}), &token)
+            .await;
+        assert_eq!(status, 409, "stale reload must fail: {body}");
+        assert_eq!(body["current_version"], 10);
+        assert_eq!(body["provided_version"], 1);
+        assert_eq!(harness.state.config.history_list().len(), history_len);
+        assert_eq!(
+            harness.state.tenant_quotas.get_entry_snapshot("acme"),
+            Some((
+                broker_session::tenant_limits::TenantQuota {
+                    max_connections: Some(0),
+                    max_msg_rate: None,
+                },
+                Some(10),
+            ))
+        );
+
+        // Malformed candidate quota returns 400 and leaves live state and history untouched.
+        let mut malformed = (*harness.state.config.snapshot()).clone();
+        malformed
+            .namespaces
+            .namespaces
+            .iter_mut()
+            .find(|ns| ns.name == "acme")
+            .expect("acme present")
+            .config_json =
+            r#"{"quota":{"max_connections":"not-a-limit","version":11}}"#.to_string();
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": malformed}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 400, "malformed reload must fail: {body}");
+        assert_eq!(harness.state.config.history_list().len(), history_len);
+        assert_eq!(
+            harness.state.tenant_quotas.get_entry_snapshot("acme"),
+            Some((
+                broker_session::tenant_limits::TenantQuota {
+                    max_connections: Some(0),
+                    max_msg_rate: None,
+                },
+                Some(10),
+            ))
+        );
+
+        // Malformed default_quota returns 400; stale default_quota returns 409.
+        let mut bad_default = (*harness.state.config.snapshot()).clone();
+        bad_default.namespaces.default_quota = Some(r#"{"max_connections":"bad"}"#.to_string());
+        let (status, _) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": bad_default}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 400);
+
+        let mut stale_default = (*harness.state.config.snapshot()).clone();
+        stale_default.namespaces.default_quota =
+            Some(r#"{"max_connections":30,"version":4}"#.to_string());
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": stale_default}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 409, "stale default reload must fail: {body}");
+        assert_eq!(body["current_version"], 5);
+        assert_eq!(body["provided_version"], 4);
+
+        // Omitted version preserves live fences in memory and persisted snapshot.
+        let mut omitted = (*harness.state.config.snapshot()).clone();
+        omitted.namespaces.default_quota = Some(r#"{"max_connections":25}"#.to_string());
+        omitted
+            .namespaces
+            .namespaces
+            .iter_mut()
+            .find(|ns| ns.name == "acme")
+            .expect("acme present")
+            .config_json = r#"{"quota":{"max_connections":2}}"#.to_string();
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": omitted}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "omitted-version reload succeeds: {body}");
+        assert_eq!(
+            harness.state.tenant_quotas.get_entry_snapshot("acme"),
+            Some((
+                broker_session::tenant_limits::TenantQuota {
+                    max_connections: Some(2),
+                    max_msg_rate: None,
+                },
+                Some(10),
+            ))
+        );
+        let persisted_snap = harness.state.config.snapshot();
+        let persisted_acme = persisted_snap
+            .namespaces
+            .namespaces
+            .iter()
+            .find(|ns| ns.name == "acme")
+            .expect("acme persisted");
+        let parsed_acme: Value =
+            serde_json::from_str(&persisted_acme.config_json).expect("persisted acme json");
+        assert_eq!(parsed_acme["quota"]["version"], 10);
+        let parsed_default: Value = serde_json::from_str(
+            persisted_snap
+                .namespaces
+                .default_quota
+                .as_deref()
+                .expect("default_quota persisted"),
+        )
+        .expect("persisted default json");
+        assert_eq!(parsed_default["version"], 5);
+
+        let (status, _) = harness
+            .send(
+                "PUT",
+                "/api/v1/tenants/acme/limits",
+                Some(json!({"max_connections": 9, "version": 9})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, 409, "preserved fence rejects older PUT");
+
+        // Removing a namespace from an accepted snapshot clears its runtime quota.
+        let mut removed = (*harness.state.config.snapshot()).clone();
+        removed.namespaces.namespaces.retain(|ns| ns.name != "acme");
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": removed}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "removal reload succeeds: {body}");
+        assert!(harness
+            .state
+            .tenant_quotas
+            .get_entry_snapshot("acme")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn restore_validates_fences_and_preserves_quota_version() {
+        let harness = Harness::start().await;
+        let token = harness.login_as_admin().await;
+
+        let (status, _) = harness
+            .post_auth("/api/v1/mt/ns/acme", json!({}), &token)
+            .await;
+        assert_eq!(status, 204);
+
+        // Record a history version with omitted quota version.
+        let mut v1_snap = (*harness.state.config.snapshot()).clone();
+        v1_snap
+            .namespaces
+            .namespaces
+            .iter_mut()
+            .find(|ns| ns.name == "acme")
+            .expect("acme present")
+            .config_json = r#"{"quota":{"max_connections":3}}"#.to_string();
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": v1_snap}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "seed v1: {body}");
+        let v1_id = body["version"].as_u64().expect("version id");
+
+        // Record a history version with explicit stale version 1.
+        let mut stale_v_snap = (*harness.state.config.snapshot()).clone();
+        stale_v_snap
+            .namespaces
+            .namespaces
+            .iter_mut()
+            .find(|ns| ns.name == "acme")
+            .expect("acme present")
+            .config_json = r#"{"quota":{"max_connections":7,"version":1}}"#.to_string();
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": stale_v_snap}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "seed stale version history: {body}");
+        let stale_id = body["version"].as_u64().expect("stale version id");
+
+        // Advance live policy to version 10.
+        let (status, _) = harness
+            .send(
+                "PUT",
+                "/api/v1/tenants/acme/limits",
+                Some(json!({"max_connections": 0, "version": 10})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, 200);
+
+        let history_len = harness.state.config.history_list().len();
+
+        // Restoring the stale version must return 409 and leave state unchanged.
+        let (status, body) = harness
+            .post_auth(
+                &format!("/api/v1/config/history/{stale_id}/restore"),
+                json!({"actor": "tester"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 409, "stale restore must fail: {body}");
+        assert_eq!(harness.state.config.history_list().len(), history_len);
+        assert_eq!(
+            harness.state.tenant_quotas.get_entry_snapshot("acme"),
+            Some((
+                broker_session::tenant_limits::TenantQuota {
+                    max_connections: Some(0),
+                    max_msg_rate: None,
+                },
+                Some(10),
+            ))
+        );
+
+        // Restoring the omitted-version snapshot succeeds and persists fence version 10.
+        let (status, body) = harness
+            .post_auth(
+                &format!("/api/v1/config/history/{v1_id}/restore"),
+                json!({"actor": "tester"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "omitted-version restore succeeds: {body}");
+        assert_eq!(
+            harness.state.tenant_quotas.get_entry_snapshot("acme"),
+            Some((
+                broker_session::tenant_limits::TenantQuota {
+                    max_connections: Some(3),
+                    max_msg_rate: None,
+                },
+                Some(10),
+            ))
+        );
+        let persisted_acme = harness
+            .state
+            .config
+            .snapshot()
+            .namespaces
+            .namespaces
+            .iter()
+            .find(|ns| ns.name == "acme")
+            .expect("acme persisted")
+            .config_json
+            .clone();
+        let parsed: Value = serde_json::from_str(&persisted_acme).expect("valid json");
+        assert_eq!(parsed["quota"]["version"], 10);
+
+        let (status, _) = harness
+            .send(
+                "PUT",
+                "/api/v1/tenants/acme/limits",
+                Some(json!({"max_connections": 9, "version": 9})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, 409, "restored fence rejects older PUT");
+    }
+
+    #[tokio::test]
+    async fn reload_persistence_failure_rolls_back_without_mutating_quotas() {
+        let harness = Harness::start().await;
+        let token = harness.login_as_admin().await;
+
+        let (status, body) = harness
+            .post_auth("/api/v1/mt/ns/acme", json!({}), &token)
+            .await;
+        assert_eq!(status, 204, "create namespace: {body}");
+
+        let (status, body) = harness
+            .send(
+                "PUT",
+                "/api/v1/tenants/acme/limits",
+                Some(json!({"max_connections": 5, "version": 10})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, 200, "seed tenant limit: {body}");
+
+        let history_len = harness.state.config.history_list().len();
+        let prev_max_inflight = harness.state.sessions.max_qos1_inflight();
+        let prev_snap_max_inflight = harness.state.config.snapshot().global_zone.max_inflight;
+        let prev_ns = harness
+            .state
+            .namespaces
+            .get("acme")
+            .expect("acme namespace")
+            .config
+            .clone();
+        let prev_quota = harness.state.tenant_quotas.get_entry_snapshot("acme");
+        assert_eq!(
+            prev_quota,
+            Some((
+                broker_session::tenant_limits::TenantQuota {
+                    max_connections: Some(5),
+                    max_msg_rate: None,
+                },
+                Some(10),
+            ))
+        );
+
+        let mut candidate = (*harness.state.config.snapshot()).clone();
+        candidate.global_zone.max_inflight = prev_snap_max_inflight.saturating_add(7);
+        candidate
+            .namespaces
+            .namespaces
+            .iter_mut()
+            .find(|ns| ns.name == "acme")
+            .expect("acme present")
+            .config_json = r#"{"quota":{"max_connections":42,"version":11}}"#.to_string();
+
+        // Replace state.toml with a directory so commit_whole's atomic rename
+        // fails with EISDIR even when tests run as root.
+        let state_path = harness
+            .state
+            .config
+            .dir()
+            .join(broker_config::STATE_FILE_NAME);
+        let backup_bytes = std::fs::read(&state_path).expect("read state.toml");
+        std::fs::remove_file(&state_path).expect("remove state.toml");
+        std::fs::create_dir(&state_path).expect("replace state.toml with dir");
+
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": candidate}),
+                &token,
+            )
+            .await;
+
+        let _ = std::fs::remove_dir(&state_path);
+        let _ = std::fs::write(&state_path, &backup_bytes);
+
+        assert_eq!(status, 500, "persistence failure must return 500: {body}");
+        assert_eq!(
+            harness.state.sessions.max_qos1_inflight(),
+            prev_max_inflight,
+            "pre-commit global_zone must be rolled back"
+        );
+        assert_eq!(
+            harness.state.config.snapshot().global_zone.max_inflight,
+            prev_snap_max_inflight,
+            "persisted snapshot global_zone must be unchanged"
+        );
+        assert_eq!(
+            harness
+                .state
+                .namespaces
+                .get("acme")
+                .expect("acme namespace")
+                .config,
+            prev_ns,
+            "state.namespaces must remain unchanged"
+        );
+        assert_eq!(
+            harness.state.tenant_quotas.get_entry_snapshot("acme"),
+            prev_quota,
+            "runtime tenant quota and policy_version must remain unchanged"
+        );
+        assert_eq!(
+            harness.state.config.history_list().len(),
+            history_len,
+            "history length must remain unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn reload_and_validate_reject_reserved_default_managed_namespace() {
+        let dir = unique_dir("reserved_default_reload");
+        let registry = ConfigRegistry::load(&dir).expect("load registry");
+        let harness = Harness::start_with_registry(registry).await;
+        let token = harness.login_as_admin().await;
+
+        let (status, body) = harness
+            .send(
+                "PUT",
+                "/api/v1/tenants/default/limits",
+                Some(json!({"max_connections": 0, "version": 10})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, 200, "seed default tenant limit: {body}");
+
+        let expected_quota = Some((
+            broker_session::tenant_limits::TenantQuota {
+                max_connections: Some(0),
+                max_msg_rate: None,
+            },
+            Some(10),
+        ));
+        assert_eq!(
+            harness.state.tenant_quotas.get_entry_snapshot("default"),
+            expected_quota
+        );
+
+        let mut candidate = (*harness.state.config.snapshot()).clone();
+        candidate
+            .namespaces
+            .namespaces
+            .push(broker_config::NamespaceEntry {
+                name: "default".to_string(),
+                created_at: 1,
+                config_json: r#"{"quota":{"max_connections":1,"version":10}}"#.to_string(),
+            });
+
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/validate",
+                json!({"snapshot": candidate}),
+                &token,
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "validate must reject reserved default managed namespace: {body}"
+        );
+
+        let history_len_before = harness.state.config.history_list().len();
+        let state_toml_path = dir.join(broker_config::STATE_FILE_NAME);
+        let state_toml_before = std::fs::read_to_string(&state_toml_path).expect("read state.toml");
+
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": candidate}),
+                &token,
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "reload must reject reserved default managed namespace: {body}"
+        );
+
+        assert_eq!(
+            harness.state.tenant_quotas.get_entry_snapshot("default"),
+            expected_quota,
+            "runtime default quota must remain unchanged"
+        );
+        let snap_after = harness.state.config.snapshot();
+        assert!(
+            !snap_after
+                .namespaces
+                .namespaces
+                .iter()
+                .any(|ns| ns.name.eq_ignore_ascii_case("default")),
+            "persisted namespaces must not contain a default entry"
+        );
+        let persisted_default: Value = serde_json::from_str(
+            snap_after
+                .namespaces
+                .default_quota
+                .as_deref()
+                .expect("default_quota persisted"),
+        )
+        .expect("valid default_quota JSON");
+        assert_eq!(persisted_default["max_connections"], 0);
+        assert_eq!(persisted_default["version"], 10);
+        assert_eq!(
+            std::fs::read_to_string(&state_toml_path).expect("read state.toml after"),
+            state_toml_before,
+            "state.toml must remain untouched"
+        );
+        assert_eq!(
+            harness.state.config.history_list().len(),
+            history_len_before,
+            "history must remain untouched"
+        );
+
+        // Simulated restart still enforces default max_connections: 0, version: 10.
+        let reloaded = Arc::new(ConfigRegistry::load_for_boot(&dir).expect("reload for boot"));
+        let restored_ns = crate::v5::mt::NamespaceStore::new();
+        restored_ns.seed_from_registry(&reloaded);
+        let restored_quotas = broker_session::tenant_limits::TenantQuotaStore::default();
+        crate::v5::tenants::restore_tenant_quotas_from_namespaces(&restored_ns, &restored_quotas);
+        assert_eq!(
+            restored_quotas.get_entry_snapshot("default"),
+            expected_quota,
+            "restarted broker must preserve default quota"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

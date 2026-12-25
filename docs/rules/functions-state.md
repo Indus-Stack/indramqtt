@@ -23,7 +23,7 @@ flowchart LR
     Sel -- "republish action" --> Out["out/topic"]
 ```
 
-The `proc_dict` map is rule-local. The `kv_store` map is per-tenant (isolated per tenant namespace, capped at 10 000 entries per tenant, default namespace `"default"`). The test entry never writes: a put or a delete through it returns null and keeps the old state. A wrong argument count reads as null. A null value never stops the rule.
+The `proc_dict` map is rule-local. The `kv_store` map is per-tenant (isolated per tenant namespace, capped at 10 000 entries and 16 MiB per tenant, 64 KiB per value, and 128 MiB globally, default namespace `"default"`). The test entry never writes: a put or a delete through it returns null and keeps the old state. A wrong argument count reads as null. A null value never stops the rule.
 
 ## Before you start
 
@@ -156,7 +156,7 @@ Notes:
 
 The call takes one key and one value. It writes the per-tenant namespace map shared by rules in the same tenant namespace (default namespace `"default"`). It returns the stored value.
 
-A key longer than 4096 characters reads as null. A wrong argument count reads as null. The test entry never writes: it returns null and keeps the old state. Each tenant map holds 10 000 entries at most; a put past the cap returns null.
+A key longer than 4096 bytes reads as null. A wrong argument count reads as null. The test entry never writes: it returns null and keeps the old state. Each tenant map holds 10 000 entries at most and enforces estimated retained byte budgets: `64 KiB` (`65536` bytes) per value (with `32` bytes overhead per JSON node and max nesting depth `64`), `16 MiB` (`16777216` bytes) per tenant, and `128 MiB` (`134217728` bytes) globally across all tenants. A put past any cap fails closed, returns null, and keeps the previous state.
 
 Signature: `kv_store_put(<key>, <value>)`.
 
@@ -176,8 +176,9 @@ Notes:
 
 - The map is per-tenant. Rules in the same tenant namespace share one map (default namespace `default`).
 - The test entry never writes. It returns null and keeps the old state.
-- A key longer than 4096 characters reads as null. Each tenant map holds 10 000 entries at most.
-- A put past the cap returns null. A wrong argument count returns null.
+- A key longer than 4096 bytes reads as null. Each tenant map holds 10 000 entries at most.
+- Memory budgets cap retained size at `64 KiB` per value, `16 MiB` per tenant, and `128 MiB` globally across all tenants.
+- A put past any cap fails closed and returns null without evicting existing keys. A wrong argument count returns null.
 - Repeat the check with the same call against a live broker.
 
 ### `kv_store_del`

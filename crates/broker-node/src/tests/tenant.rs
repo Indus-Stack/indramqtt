@@ -2052,3 +2052,395 @@ async fn tenant_overlong_render_rejected_to_default_through_bind() {
     assert_eq!(tenant, DEFAULT_TENANT_ID);
     assert_eq!(shared.tenant_registry.fallback_count(), before + 1);
 }
+
+async fn prefix_test_tcp_listener(shared: Shared) -> u16 {
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("tcp binds");
+    let port = tcp.local_addr().expect("tcp addr").port();
+    tokio::spawn(async move {
+        crate::native::serve_native_mqtt(
+            tcp,
+            Some(1000),
+            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            shared,
+        )
+        .await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    port
+}
+
+fn prefix_encode_remaining_len(mut len: usize, out: &mut Vec<u8>) {
+    loop {
+        let mut byte = (len % 128) as u8;
+        len /= 128;
+        if len > 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if len == 0 {
+            break;
+        }
+    }
+}
+
+fn prefix_build_connect(
+    level: u8,
+    client_id: &str,
+    username: Option<&str>,
+    password: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut flags = 0x02u8;
+    if username.is_some() {
+        flags |= 0x80;
+    }
+    if password.is_some() {
+        flags |= 0x40;
+    }
+    let mut body = vec![0x00, 0x04, b'M', b'Q', b'T', b'T', level, flags, 0x00, 0x3C];
+    if level == 5 {
+        body.push(0x00); // empty CONNECT properties
+    }
+    body.extend_from_slice(&(client_id.len() as u16).to_be_bytes());
+    body.extend_from_slice(client_id.as_bytes());
+    if let Some(u) = username {
+        body.extend_from_slice(&(u.len() as u16).to_be_bytes());
+        body.extend_from_slice(u.as_bytes());
+    }
+    if let Some(pw) = password {
+        body.extend_from_slice(&(pw.len() as u16).to_be_bytes());
+        body.extend_from_slice(pw);
+    }
+    let mut packet = vec![0x10];
+    prefix_encode_remaining_len(body.len(), &mut packet);
+    packet.extend_from_slice(&body);
+    packet
+}
+
+fn prefix_build_subscribe(packet_id: u16, filter: &str) -> Vec<u8> {
+    let mut body = packet_id.to_be_bytes().to_vec();
+    body.extend_from_slice(&(filter.len() as u16).to_be_bytes());
+    body.extend_from_slice(filter.as_bytes());
+    body.push(0x00);
+    let mut packet = vec![0x82];
+    prefix_encode_remaining_len(body.len(), &mut packet);
+    packet.extend_from_slice(&body);
+    packet
+}
+
+fn prefix_build_publish(topic: &str, payload: &[u8]) -> Vec<u8> {
+    let mut body = (topic.len() as u16).to_be_bytes().to_vec();
+    body.extend_from_slice(topic.as_bytes());
+    body.extend_from_slice(payload);
+    let mut packet = vec![0x30];
+    prefix_encode_remaining_len(body.len(), &mut packet);
+    packet.extend_from_slice(&body);
+    packet
+}
+
+async fn prefix_recv_packet(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
+    use tokio::io::AsyncReadExt as _;
+    let mut fixed_first = [0u8; 1];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        stream.read_exact(&mut fixed_first),
+    )
+    .await
+    .expect("packet header in time")
+    .expect("socket open");
+    let mut multiplier = 1usize;
+    let mut rem_len = 0usize;
+    let mut header = vec![fixed_first[0]];
+    loop {
+        let mut b = [0u8; 1];
+        tokio::time::timeout(std::time::Duration::from_secs(5), stream.read_exact(&mut b))
+            .await
+            .expect("varint byte in time")
+            .expect("socket open");
+        header.push(b[0]);
+        rem_len += ((b[0] & 0x7f) as usize) * multiplier;
+        if (b[0] & 0x80) == 0 {
+            break;
+        }
+        multiplier *= 128;
+    }
+    let mut body = vec![0u8; rem_len];
+    if rem_len > 0 {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stream.read_exact(&mut body),
+        )
+        .await
+        .expect("packet body in time")
+        .expect("socket open");
+    }
+    header.extend_from_slice(&body);
+    header
+}
+
+fn load_username_prefix_from_toml(shared: &Shared, enabled: bool) {
+    let dir = tempfile::tempdir().expect("tempdir creates");
+    let toml_body = format!("[tenants]\nusername_prefix = {enabled}\n");
+    std::fs::write(dir.path().join("indra.toml"), toml_body).expect("indra.toml writes");
+    let layered = broker_config::layers::load_layered_with_env(
+        dir.path(),
+        &[],
+        &broker_config::layers::CliOverrides::default(),
+    )
+    .expect("toml config loads");
+    crate::install_tenant_rules(shared, layered.config()).expect("tenant rules install");
+}
+
+#[tokio::test]
+async fn username_prefix_two_tenants_isolated_over_real_mqtt_sockets() {
+    use tokio::io::AsyncWriteExt as _;
+    let shared = test_shared();
+    shared
+        .auth
+        .set_policy(broker_auth::PasswordHashPolicy::for_tests());
+    load_username_prefix_from_toml(&shared, true);
+    shared
+        .auth
+        .add_user_in_tenant("acme", "alice", b"pw-acme")
+        .expect("acme user stores");
+    shared
+        .auth
+        .add_user_in_tenant("globex", "alice", b"pw-globex")
+        .expect("globex user stores");
+    for tenant in ["acme", "globex"] {
+        for action in [
+            broker_auth::AclAction::Publish,
+            broker_auth::AclAction::Subscribe,
+        ] {
+            shared
+                .auth
+                .add_rule_in_tenant(
+                    tenant,
+                    broker_auth::AclRule::new("*", action, "shared/#", true),
+                )
+                .expect("tenant acl rule stores");
+        }
+    }
+
+    let port = prefix_test_tcp_listener(shared.clone()).await;
+
+    let mut client_a = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("tcp a connects");
+    client_a
+        .write_all(&prefix_build_connect(
+            4,
+            "c-a",
+            Some("acme/alice"),
+            Some(b"pw-acme"),
+        ))
+        .await
+        .expect("connect a writes");
+    assert_eq!(
+        prefix_recv_packet(&mut client_a).await,
+        vec![0x20, 0x02, 0x00, 0x00]
+    );
+    client_a
+        .write_all(&prefix_build_subscribe(1, "shared/topic"))
+        .await
+        .expect("sub a writes");
+    let suback_a = prefix_recv_packet(&mut client_a).await;
+    assert_eq!(suback_a[0], 0x90);
+
+    let mut client_b = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("tcp b connects");
+    client_b
+        .write_all(&prefix_build_connect(
+            4,
+            "c-b",
+            Some("globex/alice"),
+            Some(b"pw-globex"),
+        ))
+        .await
+        .expect("connect b writes");
+    assert_eq!(
+        prefix_recv_packet(&mut client_b).await,
+        vec![0x20, 0x02, 0x00, 0x00]
+    );
+    client_b
+        .write_all(&prefix_build_subscribe(1, "shared/topic"))
+        .await
+        .expect("sub b writes");
+    let suback_b = prefix_recv_packet(&mut client_b).await;
+    assert_eq!(suback_b[0], 0x90);
+
+    client_a
+        .write_all(&prefix_build_publish("shared/topic", b"from-acme"))
+        .await
+        .expect("pub a writes");
+    let got_a = prefix_recv_packet(&mut client_a).await;
+    assert!(got_a.ends_with(b"from-acme"), "acme receives own publish");
+    let cross_b = tokio::time::timeout(
+        std::time::Duration::from_millis(120),
+        prefix_recv_packet(&mut client_b),
+    )
+    .await;
+    assert!(cross_b.is_err(), "globex must not receive acme publish");
+
+    client_b
+        .write_all(&prefix_build_publish("shared/topic", b"from-globex"))
+        .await
+        .expect("pub b writes");
+    let got_b = prefix_recv_packet(&mut client_b).await;
+    assert!(
+        got_b.ends_with(b"from-globex"),
+        "globex receives own publish"
+    );
+    let cross_a = tokio::time::timeout(
+        std::time::Duration::from_millis(120),
+        prefix_recv_packet(&mut client_a),
+    )
+    .await;
+    assert!(cross_a.is_err(), "acme must not receive globex publish");
+}
+
+#[tokio::test]
+async fn username_prefix_rejects_all_invalid_and_cross_tenant_uniformly() {
+    use tokio::io::AsyncWriteExt as _;
+    let shared = test_shared();
+    shared
+        .auth
+        .set_policy(broker_auth::PasswordHashPolicy::for_tests());
+    load_username_prefix_from_toml(&shared, true);
+    shared
+        .auth
+        .add_user_in_tenant("acme", "alice", b"pw-acme")
+        .expect("acme user stores");
+    shared
+        .auth
+        .add_user_in_tenant("globex", "bob", b"pw-globex")
+        .expect("globex user stores");
+    // Suspended / empty tenant: user added then removed so tenant exists with 0 users.
+    shared
+        .auth
+        .add_user_in_tenant("empty-ns", "temp", b"pw-temp")
+        .expect("temp user stores");
+    shared
+        .auth
+        .remove_user_in_tenant("empty-ns", "temp")
+        .expect("temp user removed");
+
+    let port = prefix_test_tcp_listener(shared).await;
+    let overlong_user = format!("acme/{}", "u".repeat(129));
+    type RejectCase<'a> = (Option<&'a str>, Option<&'a [u8]>, &'a str);
+    let cases: Vec<RejectCase<'_>> = vec![
+        (Some("globex/alice"), Some(b"pw-acme"), "foreign tenant"),
+        (None, None, "anonymous"),
+        (Some("alice"), Some(b"pw-acme"), "unqualified"),
+        (Some("Acme/alice"), Some(b"pw-acme"), "uppercase ns"),
+        (Some("acme/a/b"), Some(b"pw-acme"), "extra slash"),
+        (Some("acme/.."), Some(b"pw-acme"), "dotdot"),
+        (Some("acme/ alice"), Some(b"pw-acme"), "leading space"),
+        (Some("acme/alice "), Some(b"pw-acme"), "trailing space"),
+        (
+            Some(overlong_user.as_str()),
+            Some(b"pw-acme"),
+            "overlong user",
+        ),
+        (Some("global/alice"), Some(b"pw-acme"), "reserved global"),
+        (Some("null/alice"), Some(b"pw-acme"), "reserved null"),
+        (Some("unknown-ns/alice"), Some(b"pw-acme"), "unknown ns"),
+        (Some("empty-ns/temp"), Some(b"pw-temp"), "empty ns"),
+        (Some("acme/alice"), Some(b"wrong-pw"), "wrong password"),
+    ];
+
+    for (idx, (user, pw, label)) in cases.iter().enumerate() {
+        for (level, expected_rc) in [(4u8, 0x04u8), (5u8, 0x86u8)] {
+            let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("tcp connects");
+            let cid = format!("rej-{idx}-{level}");
+            client
+                .write_all(&prefix_build_connect(level, &cid, *user, *pw))
+                .await
+                .expect("connect writes");
+            let connack = prefix_recv_packet(&mut client).await;
+            assert_eq!(connack[0], 0x20, "{label} level {level}: expected CONNACK");
+            assert_eq!(
+                connack[3], expected_rc,
+                "{label} level {level}: expected uniform rc 0x{expected_rc:02x}, got {connack:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn username_prefix_disabled_preserves_default_single_tenant_behavior() {
+    use tokio::io::AsyncWriteExt as _;
+    let shared = test_shared();
+    shared
+        .auth
+        .set_policy(broker_auth::PasswordHashPolicy::for_tests());
+    load_username_prefix_from_toml(&shared, false);
+    assert!(!shared.tenant_registry.username_prefix_enabled());
+    shared
+        .auth
+        .add_user("alice", b"pw-default")
+        .expect("default user stores");
+
+    let port = prefix_test_tcp_listener(shared).await;
+    let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("tcp connects");
+    client
+        .write_all(&prefix_build_connect(
+            4,
+            "default-c1",
+            Some("alice"),
+            Some(b"pw-default"),
+        ))
+        .await
+        .expect("connect writes");
+    assert_eq!(
+        prefix_recv_packet(&mut client).await,
+        vec![0x20, 0x02, 0x00, 0x00]
+    );
+}
+
+#[tokio::test]
+async fn username_prefix_chain_empty_store_fails_closed() {
+    use tokio::io::AsyncWriteExt as _;
+    let shared = test_shared();
+    load_username_prefix_from_toml(&shared, true);
+    assert_eq!(shared.auth.user_count(), 0);
+    shared
+        .authn_chain
+        .insert(AuthnEntry {
+            id: "password_based:built_in_database".to_string(),
+            mechanism: "password_based".to_string(),
+            backend: "built_in_database".to_string(),
+            enable: true,
+            config: serde_json::Value::Null,
+        })
+        .expect("chain insert");
+
+    let port = prefix_test_tcp_listener(shared).await;
+    for (level, expected_rc) in [(4u8, 0x04u8), (5u8, 0x86u8)] {
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("tcp connects");
+        let cid = format!("empty-store-{level}");
+        client
+            .write_all(&prefix_build_connect(
+                level,
+                &cid,
+                Some("unknown-ns/alice"),
+                Some(b"pw"),
+            ))
+            .await
+            .expect("connect writes");
+        let connack = prefix_recv_packet(&mut client).await;
+        assert_eq!(connack[0], 0x20, "level {level}: expected CONNACK");
+        assert_eq!(
+            connack[3], expected_rc,
+            "level {level}: expected rc 0x{expected_rc:02x}, got {connack:?}"
+        );
+    }
+}

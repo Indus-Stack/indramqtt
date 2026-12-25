@@ -1,6 +1,5 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-use crate::native::refuse_reserved_tenant_bind;
 use async_trait::async_trait;
 use broker_auth::{
     authenticate_chain_webhook, chain_config_ignores_backend_failures, AuthnChain, AuthnEntry,
@@ -64,6 +63,7 @@ mod retainer_gate;
 mod schema_validation;
 mod source_runtime;
 mod subscription_restore;
+mod tenant_bind;
 mod unbind_expiry;
 pub(crate) mod v5_props;
 mod will_delay;
@@ -552,6 +552,16 @@ struct Args {
     /// success. Read `indra.toml`, `conf.d` and the `INDRA_` variables.
     #[arg(long)]
     check_config: bool,
+    #[command(subcommand)]
+    command: Option<CliCommand>,
+}
+#[derive(clap::Subcommand, Debug)]
+enum CliCommand {
+    /// Tighten permissions/ACLs on a dedicated broker state directory and its secret files.
+    RepairStateAcl {
+        #[arg(long)]
+        data_dir: std::path::PathBuf,
+    },
 }
 
 /// Default monitor sampling interval in seconds (F1-02, T-72). Ten seconds
@@ -1161,7 +1171,9 @@ async fn decide_chain_auth(
                 // Open mode needs an empty store and no other live entry.
                 // A live entry decides, so the built-in entry abstains.
                 if !username.is_some_and(|name| shared.auth.has_user_in_tenant(tenant, name)) {
-                    if shared.auth.user_count() != 0 {
+                    if shared.tenant_registry.username_prefix_enabled()
+                        || shared.auth.user_count() != 0
+                    {
                         continue;
                     }
                     let other_live = entries.iter().any(|other| {
@@ -1469,16 +1481,18 @@ async fn apply_bind_request_inner(
         // session created and no quota slot consumed. A connect is not
         // the delivery path, so one read lock here costs the message
         // path nothing.
-        let tenant_for_ban = match bind_tenant_for_req(shared, &req, None) {
-            Ok(tenant) => tenant,
-            Err(_) => return refuse_reserved_tenant_bind(shared, frame, &req, None),
-        };
+        let prefix_mode = shared.tenant_registry.username_prefix_enabled();
+        let (tenant_for_ban, auth_username) =
+            match tenant_bind::resolve_bind_tenant_and_user(shared, frame, &req, prefix_mode) {
+                Ok(res) => res,
+                Err(reply) => return reply,
+            };
         // Store the render for later steps in this bind.
         cached_none_tenant = Some(tenant_for_ban.clone());
         if shared.bans.is_banned_in_tenant(
             &tenant_for_ban,
             &req.client_id,
-            req.username.as_deref(),
+            auth_username.as_deref(),
             req.peerhost.as_deref(),
         ) {
             shared.metrics.inc_auth_failures();
@@ -1544,9 +1558,9 @@ async fn apply_bind_request_inner(
         let mut local_has_users = false;
         let mut cred_auth_branch = false;
         if req.enhanced_auth_verified {
-            verified_connect_username = req.username.clone();
+            verified_connect_username = auth_username.clone();
         } else if shared.authn_chain.all_disabled() {
-            if req.username.is_some() && shared.auth.user_count() > 0 {
+            if prefix_mode || (req.username.is_some() && shared.auth.user_count() > 0) {
                 shared.metrics.inc_auth_failures();
                 shared.authn_chain.record_first_failed();
                 return Some(refusal_for_req(
@@ -1652,7 +1666,7 @@ async fn apply_bind_request_inner(
                     &chain_entries,
                     &tenant_for_auth,
                     &req.client_id,
-                    req.username.as_deref(),
+                    auth_username.as_deref(),
                     password,
                     ignore_backend_failures,
                 )
@@ -1673,7 +1687,7 @@ async fn apply_bind_request_inner(
                         }
                     }
                     Err(deny) => {
-                        if deny.id.is_empty() && ignore_backend_failures {
+                        if deny.id.is_empty() && ignore_backend_failures && !prefix_mode {
                             if !shared.allow_anonymous {
                                 shared.metrics.inc_auth_failures();
                                 return Some(refusal_for_req(
@@ -1692,10 +1706,11 @@ async fn apply_bind_request_inner(
                             } else {
                                 shared.authn_chain.record_failed(&deny.id);
                             }
+                            let rc = if prefix_mode { 0x86 } else { deny.reason_code };
                             return Some(refusal_for_req(
                                 frame,
                                 &req,
-                                deny.reason_code,
+                                rc,
                                 recv_max,
                                 alias_max,
                                 server_max_pkt,
@@ -1715,7 +1730,7 @@ async fn apply_bind_request_inner(
                     .authenticate_in_tenant(
                         &tenant_for_auth,
                         &req.client_id,
-                        req.username.as_deref(),
+                        auth_username.as_deref(),
                         password,
                     )
                     .await
@@ -1723,8 +1738,7 @@ async fn apply_bind_request_inner(
                 if local_ok {
                     // Local credential accepted; quotas apply below.
                     via_local = true;
-                } else if req
-                    .username
+                } else if auth_username
                     .as_deref()
                     .is_some_and(|u| shared.auth.has_user_in_tenant(&tenant_for_auth, u))
                 {
@@ -1841,7 +1855,7 @@ async fn apply_bind_request_inner(
                         .authenticate_in_tenant(
                             &tenant_for_auth,
                             &req.client_id,
-                            req.username.as_deref(),
+                            auth_username.as_deref(),
                             password,
                         )
                         .await
@@ -1872,7 +1886,7 @@ async fn apply_bind_request_inner(
                         .authenticate_in_tenant(
                             &tenant_for_auth,
                             &req.client_id,
-                            req.username.as_deref(),
+                            auth_username.as_deref(),
                             password,
                         )
                         .await
@@ -1907,7 +1921,7 @@ async fn apply_bind_request_inner(
                         .authenticate_in_tenant(
                             &tenant_for_auth,
                             &req.client_id,
-                            req.username.as_deref(),
+                            auth_username.as_deref(),
                             password,
                         )
                         .await
@@ -2047,7 +2061,7 @@ async fn apply_bind_request_inner(
                     .authenticate_in_tenant(
                         &tenant_for_auth,
                         &req.client_id,
-                        req.username.as_deref(),
+                        auth_username.as_deref(),
                         password,
                     )
                     .await
@@ -2079,7 +2093,7 @@ async fn apply_bind_request_inner(
                     .authenticate_in_tenant(
                         &tenant_for_auth,
                         &req.client_id,
-                        req.username.as_deref(),
+                        auth_username.as_deref(),
                         password,
                     )
                     .await
@@ -2110,7 +2124,7 @@ async fn apply_bind_request_inner(
                     .authenticate_in_tenant(
                         &tenant_for_auth,
                         &req.client_id,
-                        req.username.as_deref(),
+                        auth_username.as_deref(),
                         password,
                     )
                     .await
@@ -2160,16 +2174,17 @@ async fn apply_bind_request_inner(
                     alias_max,
                     server_max_pkt,
                 ));
-            } else if !shared.allow_anonymous {
-                // `auth.allow_anonymous = false` must still fail closed when
-                // no authentication backend is configured, even if CONNECT
-                // carries a username.
+            } else if prefix_mode || !shared.allow_anonymous {
+                // `auth.allow_anonymous = false` (and strict `username_prefix`
+                // mode when no tenant user exists) must fail closed even when
+                // no authentication backend is configured.
                 shared.metrics.inc_auth_failures();
                 shared.authn_chain.record_built_in_failed();
+                let rc = if prefix_mode { 0x86 } else { 0x87 };
                 return Some(refusal_for_req(
                     frame,
                     &req,
-                    0x87,
+                    rc,
                     recv_max,
                     alias_max,
                     server_max_pkt,
@@ -2188,7 +2203,7 @@ async fn apply_bind_request_inner(
         let effective_username: Option<String> = if via_jwks {
             jwks_subject.clone()
         } else {
-            kerberos_principal.clone().or_else(|| req.username.clone())
+            kerberos_principal.clone().or_else(|| auth_username.clone())
         };
         // Takeover pre-release: a live session for this client means
         // the previous holder was orphaned by this very bind. Resolved
@@ -2200,9 +2215,15 @@ async fn apply_bind_request_inner(
         let tenant_for_quota = if kerberos_principal.is_none() {
             tenant_for_ban.clone()
         } else {
-            let resolved = match bind_tenant_for_req(shared, &req, kerberos_principal.as_deref()) {
+            let resolved = match tenant_bind::resolve_bind_tenant_or_refuse(
+                shared,
+                frame,
+                &req,
+                kerberos_principal.as_deref(),
+                &mut None,
+            ) {
                 Ok(tenant) => tenant,
-                Err(_) => return refuse_reserved_tenant_bind(shared, frame, &req, None),
+                Err(reply) => return reply,
             };
             cached_verified_tenant = Some(resolved.clone());
             resolved
@@ -2382,12 +2403,15 @@ async fn apply_bind_request_inner(
             };
             match cached {
                 Some(tenant) => tenant,
-                None => match bind_tenant_for_req(shared, &req, kerberos_principal.as_deref()) {
+                None => match tenant_bind::resolve_bind_tenant_or_refuse(
+                    shared,
+                    frame,
+                    &req,
+                    kerberos_principal.as_deref(),
+                    &mut acquired_slot_user,
+                ) {
                     Ok(tenant) => tenant,
-                    Err(_) => {
-                        let slot = acquired_slot_user.take();
-                        return refuse_reserved_tenant_bind(shared, frame, &req, slot);
-                    }
+                    Err(reply) => return reply,
                 },
             }
         }
@@ -4732,6 +4756,7 @@ pub(crate) struct Shared {
     /// path never touches this store directly; retained caps live in
     /// the retained store under its own lock.
     tenant_limits: Arc<broker_session::tenant_limits::TenantLimitStore>,
+    tenant_quotas: Arc<broker_session::tenant_limits::TenantQuotaStore>,
     /// Whether the TLS listener verifies a client certificate (TM-08).
     /// Set once at boot from the resolved config. Read on connect only.
     /// Off by default keeps handshakes unchanged.
@@ -4859,6 +4884,7 @@ impl Shared {
         let retained: Arc<dyn RetainedStore> = expiry::new_retained_store(&metrics, &engine);
         let retainer_config = Arc::new(broker_api::v5::retainer::RetainerConfigStore::new());
         let tenant_limits = Arc::new(broker_session::tenant_limits::TenantLimitStore::default());
+        let tenant_quotas = Arc::new(broker_session::tenant_limits::TenantQuotaStore::default());
         let retain_writer = RetainWriter {
             retained: retained.clone(),
             config: retainer_config.clone(),
@@ -4978,6 +5004,7 @@ impl Shared {
             listener_store: Arc::new(broker_api::v5::listeners::ListenerStore::new()),
             api_startup_config: Arc::new(std::sync::RwLock::new(None)),
             tenant_limits,
+            tenant_quotas,
             tls_verify_client_cert: false,
             wss_verify_client_cert: false,
             tls_verify_peer: false,
@@ -5688,6 +5715,9 @@ fn install_tenant_rules(
             )
         })
         .collect();
+    shared
+        .tenant_registry
+        .set_username_prefix(cfg.tenants.username_prefix);
     shared
         .tenant_registry
         .replace(rules)
@@ -6724,8 +6754,24 @@ async fn apply_subscribe(
         return (unbind_expiry::protocol_error_close(frame), Vec::new());
     }
     let deny = |o, q, c| unbind_expiry::suback_deny_code(o, is_v31, q, c);
+    let sub_banned = owner.as_ref().is_some_and(|session| {
+        let username = session.username.read().clone();
+        let peerhost = session.peerhost.read().clone();
+        let local_ban_user = if shared.tenant_registry.username_prefix_enabled() {
+            username
+                .as_deref()
+                .and_then(broker_session::tenant::parse_username_prefix)
+                .map(|(_, local)| local)
+                .or(username.as_deref())
+        } else {
+            username.as_deref()
+        };
+        shared
+            .bans
+            .is_banned_in_tenant(&tenant, &client_id, local_ban_user, peerhost.as_deref())
+    });
     for entry in subs {
-        if superseded_conn {
+        if superseded_conn || sub_banned {
             codes.push(deny(
                 entry.has_options,
                 entry.opts_raw & 0x03,
@@ -8213,12 +8259,19 @@ async fn apply_publish(
             ),
             None => (None, None),
         };
-        if shared.bans.is_banned_in_tenant(
-            tenant,
-            &publisher,
-            username.as_deref(),
-            peerhost.as_deref(),
-        ) {
+        let local_ban_user = if shared.tenant_registry.username_prefix_enabled() {
+            username
+                .as_deref()
+                .and_then(broker_session::tenant::parse_username_prefix)
+                .map(|(_, local)| local)
+                .or(username.as_deref())
+        } else {
+            username.as_deref()
+        };
+        if shared
+            .bans
+            .is_banned_in_tenant(tenant, &publisher, local_ban_user, peerhost.as_deref())
+        {
             let protocol_version = publisher_session
                 .as_ref()
                 .map_or(4, |session| session.protocol_version());
@@ -10632,9 +10685,17 @@ async fn publish_session_last_will(
         client_id,
         will.topic.as_str()
     );
+    let will_ban_user = if shared.tenant_registry.username_prefix_enabled() {
+        username
+            .and_then(broker_session::tenant::parse_username_prefix)
+            .map(|(_, local)| local)
+            .or(username)
+    } else {
+        username
+    };
     if shared
         .bans
-        .is_banned_in_tenant(tenant, client_id, username, peerhost)
+        .is_banned_in_tenant(tenant, client_id, will_ban_user, peerhost)
     {
         return Vec::new();
     }
@@ -11416,6 +11477,7 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
     // are enforced by the connect and publish checks without a restart.
     // One Arc clone; checks take a short read lock, never a write.
     state.bans = shared.bans.clone();
+    state.tenant_quotas = shared.tenant_quotas.clone();
     // Share the authenticator chain (W2-02) so validated management
     // writes are visible to the CONNECT consult without a restart. One
     // `Arc` clone; CONNECT loads one lock-free snapshot per connect and
@@ -11654,6 +11716,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--jwks-insecure-skip-verify is a test-only flag and requires INDRA_ALLOW_INSECURE_TEST_FLAGS=1"
                 .into(),
         );
+    }
+
+    if let Some(CliCommand::RepairStateAcl { data_dir }) = args.command {
+        broker_config::repair_state_acl(&data_dir)?;
+        eprintln!(
+            "WARNING: Permissions on {} have been tightened to prevent future unauthorized access, but this command cannot establish whether previously writable state files were already modified.",
+            data_dir.display()
+        );
+        return Ok(());
     }
 
     // Resolve the startup configuration from the layers: the defaults,
@@ -12101,6 +12172,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // store keeps caps in memory only. One seed plus one scan at
     // boot; the connect path reads the live table.
     shared.namespaces.seed_from_registry(&shared.config);
+    broker_api::v5::tenants::restore_tenant_quotas_from_namespaces(
+        &shared.namespaces,
+        &shared.tenant_quotas,
+    );
     broker_api::v5::mt::apply_stored_retained_caps(&shared.namespaces, &*shared.retained);
     // Rule-engine settings (W3-10): seed the shared store in place and
     // apply it before connector replay so boot-replayed connectors and

@@ -852,6 +852,55 @@ impl AdminUsers {
         Some(hmac_sha256(&user.server_key, auth_message.as_bytes()))
     }
 
+    /// Offload synchronous password verification to `tokio::task::spawn_blocking`
+    /// while holding one permit from [`LoginAdmissionGate`].
+    pub async fn verify_password_guarded(
+        self: &Arc<Self>,
+        gate: &LoginAdmissionGate,
+        username: String,
+        password: String,
+    ) -> Result<bool, LoginAdmissionError> {
+        let permit = gate.try_acquire()?;
+        let store = Arc::clone(self);
+        match tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            store.verify_password(&username, &password)
+        })
+        .await
+        {
+            Ok(valid) => Ok(valid),
+            Err(err) => {
+                tracing::error!(error = %err, "password verification task failed");
+                Ok(false)
+            }
+        }
+    }
+
+    /// Offload synchronous SCRAM proof verification to `tokio::task::spawn_blocking`
+    /// while holding one permit from [`LoginAdmissionGate`].
+    pub async fn scram_verify_guarded(
+        self: &Arc<Self>,
+        gate: &LoginAdmissionGate,
+        username: String,
+        auth_message: String,
+        client_proof: Vec<u8>,
+    ) -> Result<Option<[u8; 32]>, LoginAdmissionError> {
+        let permit = gate.try_acquire()?;
+        let store = Arc::clone(self);
+        match tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            store.scram_verify(&username, &auth_message, &client_proof)
+        })
+        .await
+        {
+            Ok(sig) => Ok(sig),
+            Err(err) => {
+                tracing::error!(error = %err, "SCRAM verification task failed");
+                Ok(None)
+            }
+        }
+    }
+
     pub fn get(&self, username: &str) -> Option<AdminUserView> {
         let users = self.users.read().recover("admin users");
         users.get(username).map(|u| AdminUserView {
@@ -1413,6 +1462,164 @@ fn decode_verifier(hash: &str) -> Option<VerifierParts> {
     let stored_key: [u8; 32] = stored_key.try_into().ok()?;
     let server_key: [u8; 32] = server_key.try_into().ok()?;
     Some((salt, iterations, stored_key, server_key))
+}
+
+/// Maximum concurrent password-verification KDF tasks offloaded from async workers.
+pub const MAX_CONCURRENT_PASSWORD_VERIFS: usize = 8;
+/// Maximum distinct peer IP buckets tracked by [`LoginAdmissionGate`].
+pub const MAX_TRACKED_LOGIN_IPS: usize = 4096;
+/// Rate-limit window duration in seconds for login and password-check routes.
+pub const LOGIN_RATE_WINDOW_SECS: u64 = 60;
+/// Maximum admitted login attempts per peer IP within [`LOGIN_RATE_WINDOW_SECS`].
+pub const LOGIN_RATE_LIMIT_PER_IP: u32 = 30;
+/// Maximum admitted login attempts globally within [`LOGIN_RATE_WINDOW_SECS`].
+pub const LOGIN_RATE_LIMIT_GLOBAL: u32 = 300;
+
+/// Reason [`LoginAdmissionGate`] rejected an authentication attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginAdmissionError {
+    RateLimited,
+    Saturated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum LoginPeerKey {
+    Ip(std::net::IpAddr),
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct IpRateBucket {
+    window_start: Instant,
+    count: u32,
+}
+
+struct LoginRateState {
+    global_window_start: Instant,
+    global_count: u32,
+    per_ip: HashMap<LoginPeerKey, IpRateBucket>,
+}
+
+/// Bounded admission control for login and password-verification KDF work.
+///
+/// Enforces a per-peer-IP and global rate limit before KDF dispatch and caps
+/// concurrent `spawn_blocking` KDF tasks with a non-blocking semaphore.
+pub struct LoginAdmissionGate {
+    semaphore: Arc<tokio::sync::Semaphore>,
+    rate_state: Mutex<LoginRateState>,
+    per_ip_limit: u32,
+    global_limit: u32,
+    max_tracked_ips: usize,
+}
+
+impl LoginAdmissionGate {
+    pub fn new() -> Self {
+        Self::build(
+            MAX_CONCURRENT_PASSWORD_VERIFS,
+            LOGIN_RATE_LIMIT_PER_IP,
+            LOGIN_RATE_LIMIT_GLOBAL,
+            MAX_TRACKED_LOGIN_IPS,
+        )
+    }
+
+    fn build(
+        max_concurrent: usize,
+        per_ip_limit: u32,
+        global_limit: u32,
+        max_tracked_ips: usize,
+    ) -> Self {
+        Self {
+            semaphore: Arc::new(tokio::sync::Semaphore::new(max_concurrent)),
+            rate_state: Mutex::new(LoginRateState {
+                global_window_start: Instant::now(),
+                global_count: 0,
+                per_ip: HashMap::new(),
+            }),
+            per_ip_limit,
+            global_limit,
+            max_tracked_ips,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_limits(
+        per_ip_limit: u32,
+        global_limit: u32,
+        max_tracked_ips: usize,
+    ) -> Self {
+        Self::build(
+            MAX_CONCURRENT_PASSWORD_VERIFS,
+            per_ip_limit,
+            global_limit,
+            max_tracked_ips,
+        )
+    }
+
+    /// Check and record one attempt against the global and per-IP rate limits.
+    ///
+    /// Fails closed when the tracked IP table is full of active unexpired
+    /// windows instead of evicting rate-limited peers.
+    pub fn check_rate_limit(
+        &self,
+        peer_ip: Option<std::net::IpAddr>,
+    ) -> Result<(), LoginAdmissionError> {
+        let now = Instant::now();
+        let window = Duration::from_secs(LOGIN_RATE_WINDOW_SECS);
+        let mut state = self.rate_state.lock().recover("login admission rate");
+        if now.duration_since(state.global_window_start) >= window {
+            state.global_window_start = now;
+            state.global_count = 0;
+        }
+        if state.global_count >= self.global_limit {
+            return Err(LoginAdmissionError::RateLimited);
+        }
+
+        let key = peer_ip.map_or(LoginPeerKey::Unknown, LoginPeerKey::Ip);
+        if let Some(bucket) = state.per_ip.get_mut(&key) {
+            if now.duration_since(bucket.window_start) >= window {
+                bucket.window_start = now;
+                bucket.count = 0;
+            }
+            if bucket.count >= self.per_ip_limit {
+                return Err(LoginAdmissionError::RateLimited);
+            }
+            bucket.count += 1;
+            state.global_count += 1;
+            return Ok(());
+        }
+
+        if state.per_ip.len() >= self.max_tracked_ips {
+            state
+                .per_ip
+                .retain(|_, bucket| now.duration_since(bucket.window_start) < window);
+            if state.per_ip.len() >= self.max_tracked_ips {
+                return Err(LoginAdmissionError::RateLimited);
+            }
+        }
+
+        state.per_ip.insert(
+            key,
+            IpRateBucket {
+                window_start: now,
+                count: 1,
+            },
+        );
+        state.global_count += 1;
+        Ok(())
+    }
+
+    /// Acquire one KDF concurrency permit without waiting.
+    pub fn try_acquire(&self) -> Result<tokio::sync::OwnedSemaphorePermit, LoginAdmissionError> {
+        Arc::clone(&self.semaphore)
+            .try_acquire_owned()
+            .map_err(|_| LoginAdmissionError::Saturated)
+    }
+}
+
+impl Default for LoginAdmissionGate {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(test)]

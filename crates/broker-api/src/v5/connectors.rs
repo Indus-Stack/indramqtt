@@ -458,3 +458,36 @@ pub(crate) fn remove_tenants(store: &ConnectorStore, removed_ids: &[String], id:
         tenants.remove(cid);
     }
 }
+
+/// Map a `DiskLogPathClaims` error to its HTTP status and JSON body.
+pub(crate) fn disk_log_claim_error_response(
+    error: crate::v5::disk_log_paths::DiskLogClaimError,
+) -> Response {
+    match error {
+        crate::v5::disk_log_paths::DiskLogClaimError::Collision {
+            key,
+            existing_tenant,
+            existing_connector_id,
+        } => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "code": "CONFLICT",
+                "message": format!(
+                    "disk_log path {key:?} is already claimed by connector {existing_connector_id:?} in tenant {existing_tenant:?}"
+                ),
+            })),
+        )
+            .into_response(),
+        crate::v5::disk_log_paths::DiskLogClaimError::RegistryFull { max } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "code": "SERVICE_UNAVAILABLE",
+                "message": format!("disk_log path claims registry is full (limit {max})"),
+            })),
+        )
+            .into_response(),
+        crate::v5::disk_log_paths::DiskLogClaimError::InvalidPath(message) => {
+            ApiError::BadRequest(message).into_response()
+        }
+    }
+}

@@ -138,6 +138,12 @@ flowchart LR
 | `auth.allow_anonymous` | boolean | `false` | boolean | Whether anonymous connections are accepted while no users are configured. |
 | `auth.superusers` | array | `[]` | array | Superuser usernames bypassing ACL rules. |
 
+## tenants
+
+| Setting | Type | Default | Range | Description |
+|---|---|---|---|---|
+| `tenants.username_prefix` | boolean | `false` | boolean | Whether MQTT CONNECT usernames use `<namespace>/<username>` for tenant assignment. |
+
 ## cluster
 
 | Setting | Type | Default | Range | Description |
