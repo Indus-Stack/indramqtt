@@ -5,6 +5,10 @@ description: "Create, verify, and restore encrypted Cloud R2 backups."
 
 # Cloud R2 backups
 
+:::note[BYOC only]
+Cloud R2 backups are available on dedicated BYOC deployments only. They are not available on the shared Free tier.
+:::
+
 Use this guide to export dedicated BYOC broker state to tenant-scoped R2 storage, download or delete archives, and restore broker data.
 
 A **cloud backup** streams a gzipped `.tar.gz` archive of broker configuration, users, and retained messages into isolated R2 storage.

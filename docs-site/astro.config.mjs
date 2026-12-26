@@ -149,6 +149,7 @@ export default defineConfig({
                   items: [
                     { label: 'Sign in and switch organizations', slug: 'cloud/getting-started/sign-in-and-organizations' },
                     { label: 'Deploy a Mode A broker', slug: 'cloud/getting-started/deploy-mode-a-broker' },
+                    { label: 'Connect a client', slug: 'cloud/getting-started/connect-a-client' },
                   ],
                 },
                 {
@@ -342,6 +343,7 @@ export default defineConfig({
                 { label: 'Settings reference', slug: 'reference/settings' },
                 { label: 'Sources', slug: 'reference/sources' },
                 { label: 'Verification failures', slug: 'reference/verification-failures' },
+                { label: 'Error codes', slug: 'reference/error-codes' },
               ],
             },
           ],

@@ -26,26 +26,41 @@ flowchart LR
 
 ## Steps
 
-1. In the left navigation sidebar, click **Access**, then click **Users**.
-2. Click **Sign in** to switch accounts, or click **Sign out** to end the current session.
-3. Click **Create user** on the **Admin users** tab to open the user drawer.
-4. Fill **Username**, **Password**, **Role**, and **Description**, then click **Save user**.
-5. Click **Edit**, **Password**, or **Delete** on any user row to update or remove accounts.
-6. Click **Change password** next to **Signed in as:** to open the password modal.
-7. Enter **Username** if omitted, **Current password**, and **New password (min 12 chars)**, then click **Update password**.
-8. Click **Enable MFA** or **Disable MFA** on a user row to manage multi-factor enrollment.
-9. In the left navigation sidebar, click **Access**, then click **API keys**.
-10. Click **Refresh keys** to reload keys, or click **Edit** or **Delete** on any key row.
-11. Click **Create API key**, fill **Key name**, **Role**, **Description**, **Enabled**, **Expires at (ISO-8601)**, and **Scopes**, and click **Save API key**.
-12. Click **Copy secret** inside the **One-time API secret** banner, then click **Dismiss secret** to hide it.
-13. In the left navigation sidebar, click **Access**, then click **SSO**.
-14. Click **Configure OIDC / SAML / LDAP** or **Configure** on a row, fill fields, and click **Save backend**.
-15. Click **Refresh SSO** to reload providers, or click **Delete** on a provider row.
-16. Click **Copy** next to any endpoint under **Protocol callback URLs** to copy its callback path.
-17. Click **MFA setup** or **MFA setup info** under **SSO MFA setup** to initialize enrollment.
-18. Click **Advanced parameters** under **SSO MFA setup**, fill **Username** and **Verification code**, and click **Verify MFA**.
-19. In the left navigation sidebar, click **Access**, then click **Audit**.
-20. Enter optional **Action**, **Actor**, or **Result** filters, adjust **Page** and **Limit**, and click **Apply filters**.
+1. Click **Access** in the left navigation sidebar.
+2. Click **Users**.
+3. Click **Sign in** to switch accounts, or click **Sign out** to end the current session.
+4. Click **Create user** on the **Admin users** tab to open the user drawer.
+5. Fill **Username**, **Password**, **Role**, and **Description**.
+6. Click **Save user**.
+7. Click **Edit**, **Password**, or **Delete** on any user row to update or remove accounts.
+8. Click **Change password** next to **Signed in as:** to open the password modal.
+9. Enter **Username** if omitted, **Current password**, and **New password (min 12 chars)**.
+10. Click **Update password**.
+11. Click **Enable MFA** or **Disable MFA** on a user row to manage multi-factor enrollment.
+12. Click **Access** in the left navigation sidebar.
+13. Click **API keys**.
+14. Click **Refresh keys** to reload keys, or click **Edit** or **Delete** on any key row.
+15. Click **Create API key**.
+16. Fill **Key name**, **Role**, **Description**, **Enabled**, **Expires at (ISO-8601)**, and **Scopes**.
+17. Click **Save API key**.
+18. Click **Copy secret** inside the **One-time API secret** banner.
+19. Click **Dismiss secret** to hide the secret banner.
+20. Click **Access** in the left navigation sidebar.
+21. Click **SSO**.
+22. Click **Configure OIDC / SAML / LDAP** or **Configure** on a row.
+23. Fill the backend fields.
+24. Click **Save backend**.
+25. Click **Refresh SSO** to reload providers, or click **Delete** on a provider row.
+26. Click **Copy** next to any endpoint under **Protocol callback URLs** to copy its callback path.
+27. Click **MFA setup** or **MFA setup info** under **SSO MFA setup** to initialize enrollment.
+28. Click **Advanced parameters** under **SSO MFA setup**.
+29. Fill **Username** and **Verification code**.
+30. Click **Verify MFA**.
+31. Click **Access** in the left navigation sidebar.
+32. Click **Audit**.
+33. Enter optional **Action**, **Actor**, or **Result** filters.
+34. Adjust **Page** and **Limit**.
+35. Click **Apply filters**.
 
 ![Users page highlighting Access Users in the left navigation sidebar](../assets/screenshots/s06c/users-api-keys-sso-and-audit-step-01.png)
 

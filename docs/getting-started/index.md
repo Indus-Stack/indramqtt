@@ -17,6 +17,13 @@ flowchart LR
     User -- "view" --> Console["console"]
 ```
 
+## Choose Cloud or self-hosted
+
+| Option | Best for | Pricing | Start here |
+|---|---|---|---|
+| IndraMQTT Cloud | Managed broker with zero infrastructure setup | Free tier; paid plans: coming soon | [Cloud quickstart](../cloud/getting-started/sign-in-and-organizations.md) |
+| Self-hosted | Full control on your own servers or Kubernetes | Self-managed | [Install](./install.md) |
+
 ## Before you start
 
 - Install the binaries with [Install](./install.md).

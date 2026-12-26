@@ -15,27 +15,51 @@ Authorization checks each `PUBLISH` and `SUBSCRIBE` packet against ordered sourc
 
 ## Steps
 
-1. In the left navigation sidebar, click **Access**, then click **Authentication**.
-2. Click **Add authenticator** on the **AuthN chain** tab to open the authenticator drawer.
-3. Choose **Mechanism** (`password_based`, `jwt`, `scram`, or `cinfo`) and **Backend** (`built_in_database`, `http`, `postgresql`, `mysql`, or `redis`).
-4. Toggle **Enable** on, then click **Save authenticator** to append the provider to the chain.
-5. Click **Move up**, **Move down**, **Status**, **Reset metrics**, **Edit**, or **Delete** on any authenticator row.
-6. Click **Advanced parameters** under **AuthN chain**, set **No match action** and **Deny action**, and click **Save AuthN settings**.
-7. Click **Reset node cache** to clear cached authentication decisions across cluster nodes.
-8. Click the **Built-in users** tab, type an **Authenticator ID**, and click **Load users**.
-9. Fill **User ID**, **Password**, and **Superuser**, then click **Create built-in user** or **Update built-in user**.
-10. Paste a JSON array into **Import users JSON**, then click **Import users** to bulk-load accounts.
-11. Click the **Tenant MQTT users** tab, enter **Tenant namespace**, **MQTT username**, and **MQTT password**, and click **Create tenant user**.
-12. In the left navigation sidebar, click **Access**, then click **Authorization**.
-13. Click **Add source**, pick **Source type** and **Max rules**, and click **Save source**.
-14. Click **Up**, **Down**, **Status**, **Reset metrics**, **Edit**, or **Delete** on any source row.
-15. Click **Clear AuthZ cache** or **Reset node cache** on **AuthZ sources** to flush cached decisions.
-16. Click **Advanced parameters** under **AuthZ sources**, select `deny` for **No match action**, and click **Save AuthZ settings**.
-17. Under **Node cache config**, toggle **Enable node cache**, set **Max entries** and **TTL**, and click **Save node cache**.
-18. Click **Built-in rules**, choose **Rule scope**, fill the fields, and click **Add rule** or **Update rule**.
-19. Click **Clear built-in rules**, or click **Inspect** or **Delete rule** on any rule row.
-20. Click **Tenant ACLs**, enter **Tenant namespace**, fill the ACL form, and click **Create tenant ACL**.
-21. Click **Refresh ACLs** to reload tenant rules, or click **Delete ACL** on any ACL row.
+1. Click **Access** in the left navigation sidebar.
+2. Click **Authentication**.
+3. Click **Add authenticator** on the **AuthN chain** tab to open the authenticator drawer.
+4. Choose **Mechanism** (`password_based`, `jwt`, `scram`, or `cinfo`).
+5. Choose **Backend** (`built_in_database`, `http`, `postgresql`, `mysql`, or `redis`).
+6. Toggle **Enable** on.
+7. Click **Save authenticator** to append the provider to the chain.
+8. Click **Move up**, **Move down**, **Status**, **Reset metrics**, **Edit**, or **Delete** on any authenticator row.
+9. Click **Advanced parameters** under **AuthN chain**.
+10. Set **No match action** and **Deny action**.
+11. Click **Save AuthN settings**.
+12. Click **Reset node cache** to clear cached authentication decisions across cluster nodes.
+13. Click the **Built-in users** tab.
+14. Type an **Authenticator ID**.
+15. Click **Load users**.
+16. Fill **User ID**, **Password**, and **Superuser**.
+17. Click **Create built-in user** or **Update built-in user**.
+18. Paste a JSON array into **Import users JSON**.
+19. Click **Import users** to bulk-load accounts.
+20. Click the **Tenant MQTT users** tab.
+21. Enter **Tenant namespace**, **MQTT username**, and **MQTT password**.
+22. Click **Create tenant user**.
+23. Click **Access** in the left navigation sidebar.
+24. Click **Authorization**.
+25. Click **Add source**.
+26. Pick **Source type** and **Max rules**.
+27. Click **Save source**.
+28. Click **Up**, **Down**, **Status**, **Reset metrics**, **Edit**, or **Delete** on any source row.
+29. Click **Clear AuthZ cache** or **Reset node cache** on **AuthZ sources** to flush cached decisions.
+30. Click **Advanced parameters** under **AuthZ sources**.
+31. Select `deny` for **No match action**.
+32. Click **Save AuthZ settings**.
+33. Under **Node cache config**, toggle **Enable node cache**.
+34. Set **Max entries** and **TTL**.
+35. Click **Save node cache**.
+36. Click **Built-in rules**.
+37. Choose **Rule scope**.
+38. Fill the rule fields.
+39. Click **Add rule** or **Update rule**.
+40. Click **Clear built-in rules**, or click **Inspect** or **Delete rule** on any rule row.
+41. Click **Tenant ACLs**.
+42. Enter **Tenant namespace**.
+43. Fill the ACL form.
+44. Click **Create tenant ACL**.
+45. Click **Refresh ACLs** to reload tenant rules, or click **Delete ACL** on any ACL row.
 
 ![Authentication page highlighting Access Authentication in the left navigation sidebar](../assets/screenshots/s06c/authentication-and-authorization-step-01.png)
 

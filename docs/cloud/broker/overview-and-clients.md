@@ -25,20 +25,33 @@ flowchart LR
 
 ## Steps
 
-1. In the left navigation sidebar, click **Broker**, then click **Overview**.
-2. Review the four **Live broker KPIs** cards and the two five-minute telemetry charts.
-3. Click **Cluster & nodes** to view cluster nodes and click a node row to run rebalance actions.
-4. Click **License & system** to inspect license details or look up a broker error code.
-5. Click **Prometheus** and choose a scrape endpoint from **Scrape endpoint** to view raw metrics.
-6. Click **Edit Prometheus / Telemetry** to open the telemetry configuration drawer.
-7. Expand **Advanced parameters**, update **Enable Prometheus**, **Scrape interval**, or **OTLP endpoint**, and click **Save settings**.
-8. In the left navigation sidebar, click **Broker**, then click **Clients**.
-9. Expand **Advanced parameters**, enter filter values, and click **Apply v2 filters** to query clients.
-10. Click **sensor-01** in the table to open the **Client** inspection drawer.
-11. On the **Session** tab, enter `120` in **Keepalive (s)** and click **Update keepalive**.
-12. Click the **Subscriptions** tab to subscribe or unsubscribe topics for the selected client.
-13. Click the **Queues** tab, set **Queue parameters**, then click **Load message queue** or **Load inflight messages**.
-14. Select client checkboxes, click **Disconnect selected**, then click **Confirm disconnect** inside **Confirm bulk kick**.
+1. Click **Broker** in the left navigation sidebar.
+2. Click **Overview**.
+3. Review the four **Live broker KPIs** cards and the two five-minute telemetry charts.
+4. Click **Cluster & nodes** to view cluster nodes.
+5. Click a node row to run rebalance actions.
+6. Click **License & system** to inspect license details or look up a broker error code.
+7. Click **Prometheus**.
+8. Choose a scrape endpoint from **Scrape endpoint** to view raw metrics.
+9. Click **Edit Prometheus / Telemetry** to open the telemetry configuration drawer.
+10. Expand **Advanced parameters**.
+11. Update **Enable Prometheus**, **Scrape interval**, or **OTLP endpoint**.
+12. Click **Save settings**.
+13. Click **Broker** in the left navigation sidebar.
+14. Click **Clients**.
+15. Expand **Advanced parameters**.
+16. Enter your filter values.
+17. Click **Apply v2 filters** to query clients.
+18. Click **sensor-01** in the table to open the **Client** inspection drawer.
+19. On the **Session** tab, enter `120` in **Keepalive (s)**.
+20. Click **Update keepalive**.
+21. Click the **Subscriptions** tab to subscribe or unsubscribe topics for the selected client.
+22. Click the **Queues** tab.
+23. Set **Queue parameters**.
+24. Click **Load message queue** or **Load inflight messages**.
+25. Select the client checkboxes.
+26. Click **Disconnect selected**.
+27. Click **Confirm disconnect** inside **Confirm bulk kick**.
 
 ![Broker Overview page highlighting the Telemetry tab and live KPI cards](../assets/screenshots/s06a/overview-and-clients-step-01.png)
 

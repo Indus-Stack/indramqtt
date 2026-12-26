@@ -5,6 +5,10 @@ description: "Publish and subscribe directly from the browser WebSocket client."
 
 # MQTT WebSocket client
 
+:::note[BYOC only]
+The browser MQTT WebSocket client is available on dedicated BYOC deployments only. It is not available on the shared Free tier.
+:::
+
 Use this guide to connect to a dedicated BYOC broker over WebSocket, subscribe to a topic, and publish test messages.
 
 An **MQTT client** opens a live messaging session from your browser using a single-use ticket and the `mqtt` WebSocket subprotocol.
