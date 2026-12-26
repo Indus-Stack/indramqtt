@@ -19,6 +19,7 @@ fn resolve_connection_limit(
     tenant: &str,
     username: Option<&str>,
     is_external_auth: bool,
+    tenant_max: Option<u64>,
 ) -> Option<u32> {
     if !is_external_auth {
         if let Some(user) = username {
@@ -31,7 +32,11 @@ fn resolve_connection_limit(
             }
         }
     }
-    shared.quota.default_max_connections()
+    let default_max = shared.quota.default_max_connections()?;
+    match tenant_max {
+        Some(n) if n > 0 => Some(default_max.max(u32::try_from(n).unwrap_or(u32::MAX))),
+        _ => Some(default_max),
+    }
 }
 
 /// Acquire one connection slot for a CONNECT bind.
@@ -48,15 +53,15 @@ pub(crate) fn acquire_bind_slot(
     if same_user_takeover {
         return Ok(None);
     }
-    if shared
+    let tenant_max = shared
         .tenant_quotas
         .get_entry_snapshot(tenant)
-        .is_some_and(|(quota, _)| quota.max_connections == Some(0))
-    {
+        .and_then(|(quota, _)| quota.max_connections);
+    if tenant_max == Some(0) {
         return Err(());
     }
     let key = quota_key(username, client_id);
-    let max = resolve_connection_limit(shared, tenant, username, is_external_auth);
+    let max = resolve_connection_limit(shared, tenant, username, is_external_auth, tenant_max);
     match shared.quota.acquire_connection(tenant, key, max) {
         AcquireSlot::Acquired => Ok(Some((tenant.to_string(), key.to_string()))),
         AcquireSlot::Unlimited => Ok(None),
@@ -341,6 +346,162 @@ mod tests {
         let res = acquire_bind_slot(&shared, "acme", Some("alice"), "cid-1", false, false);
         assert_eq!(
             res,
+            Err(()),
+            "tenant max_connections: Some(0) must fail closed"
+        );
+        assert_eq!(
+            shared.quota.tracked_keys(),
+            0,
+            "tenant Some(0) refusal must happen before QuotaStore::acquire_connection"
+        );
+    }
+
+    #[test]
+    fn acquire_bind_slot_inherits_tenant_max_connections_when_override_unset() {
+        use broker_session::tenant_limits::TenantQuota;
+
+        let shared = crate::Shared::new();
+        shared.quota.configure(2, 100, 2.0, 65_535);
+        shared
+            .tenant_quotas
+            .set_quota(
+                "acme",
+                TenantQuota {
+                    max_connections: Some(5),
+                    max_msg_rate: None,
+                },
+            )
+            .expect("set tenant quota");
+
+        let mut tenant_guards = Vec::new();
+        for idx in 1..=5 {
+            let guard = shared
+                .tenant_quotas
+                .try_acquire_conn("acme")
+                .expect("tenant aggregate allows up to 5");
+            tenant_guards.push(guard);
+            let slot = acquire_bind_slot(
+                &shared,
+                "acme",
+                Some("alice"),
+                &format!("cid-{idx}"),
+                false,
+                false,
+            );
+            assert_eq!(
+                slot,
+                Ok(Some(("acme".to_string(), "alice".to_string()))),
+                "connection {idx} must inherit tenant cap 5 over default 2"
+            );
+        }
+
+        assert!(
+            shared.tenant_quotas.try_acquire_conn("acme").is_err(),
+            "6th tenant guard must be refused at tenant cap 5"
+        );
+        let sixth = acquire_bind_slot(&shared, "acme", Some("alice"), "cid-6", false, false);
+        assert_eq!(
+            sixth,
+            Err(()),
+            "6th bind slot must be refused at inherited tenant cap 5"
+        );
+        drop(tenant_guards);
+    }
+
+    #[test]
+    fn acquire_bind_slot_per_user_override_wins_over_tenant_cap() {
+        use broker_auth::UserQuotas;
+        use broker_session::tenant_limits::TenantQuota;
+
+        let shared = crate::Shared::new();
+        shared.quota.configure(2, 100, 2.0, 65_535);
+        shared
+            .tenant_quotas
+            .set_quota(
+                "acme",
+                TenantQuota {
+                    max_connections: Some(5),
+                    max_msg_rate: None,
+                },
+            )
+            .expect("set tenant quota");
+        shared
+            .auth
+            .add_user_in_tenant("acme", "bob", b"pw")
+            .expect("add tenant user");
+        assert!(shared
+            .auth
+            .set_quotas_in_tenant(
+                "acme",
+                "bob",
+                UserQuotas {
+                    max_connections: Some(1),
+                    max_publish_rate: None,
+                    max_publish_burst: None,
+                },
+            )
+            .expect("set per-user quotas"));
+
+        let first = acquire_bind_slot(&shared, "acme", Some("bob"), "cid-1", false, false);
+        assert_eq!(first, Ok(Some(("acme".to_string(), "bob".to_string()))));
+
+        let second = acquire_bind_slot(&shared, "acme", Some("bob"), "cid-2", false, false);
+        assert_eq!(
+            second,
+            Err(()),
+            "explicit per-user max_connections=1 must win over tenant cap 5"
+        );
+    }
+
+    #[test]
+    fn acquire_bind_slot_keeps_default_two_when_tenant_limit_is_none() {
+        use broker_session::tenant_limits::TenantQuota;
+
+        let shared = crate::Shared::new();
+        shared.quota.configure(2, 100, 2.0, 65_535);
+        shared
+            .tenant_quotas
+            .set_quota(
+                "acme",
+                TenantQuota {
+                    max_connections: None,
+                    max_msg_rate: None,
+                },
+            )
+            .expect("set tenant quota");
+
+        let first = acquire_bind_slot(&shared, "acme", Some("alice"), "cid-1", false, false);
+        assert_eq!(first, Ok(Some(("acme".to_string(), "alice".to_string()))));
+        let second = acquire_bind_slot(&shared, "acme", Some("alice"), "cid-2", false, false);
+        assert_eq!(second, Ok(Some(("acme".to_string(), "alice".to_string()))));
+        let third = acquire_bind_slot(&shared, "acme", Some("alice"), "cid-3", false, false);
+        assert_eq!(
+            third,
+            Err(()),
+            "3rd bind slot must be refused at default_max_connections=2 when tenant limit is None"
+        );
+    }
+
+    #[test]
+    fn acquire_bind_slot_refuses_before_acquire_when_tenant_limit_is_zero_with_default_two() {
+        use broker_session::tenant_limits::TenantQuota;
+
+        let shared = crate::Shared::new();
+        shared.quota.configure(2, 100, 2.0, 65_535);
+        shared
+            .tenant_quotas
+            .set_quota(
+                "acme",
+                TenantQuota {
+                    max_connections: Some(0),
+                    max_msg_rate: None,
+                },
+            )
+            .expect("set tenant quota");
+
+        let first = acquire_bind_slot(&shared, "acme", Some("alice"), "cid-1", false, false);
+        assert_eq!(
+            first,
             Err(()),
             "tenant max_connections: Some(0) must fail closed"
         );
