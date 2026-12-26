@@ -1867,8 +1867,8 @@ async fn cf05_v5_connector_valid_but_unreachable_stays_stored() {
     assert_eq!(status, 200, "stored entry survives the restart");
     assert_eq!(read["status"], json!("disconnected"));
     assert!(
-        state.engine.connectors().get("cf05-dl-down").is_none(),
-        "no live sink while the target stays down"
+        state.engine.connectors().get("cf05-dl-down").is_some(),
+        "enabled unreachable connector stays registered as a live sink for reconnect"
     );
     drop(server);
     std::fs::remove_dir_all(&dir).ok();

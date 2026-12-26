@@ -8,11 +8,14 @@
 //! mailboxes in the shared [`ConnTable`], so edge publishes fan out to console
 //! clients and console publishes fan out to edge clients through one directory.
 //!
+//! Publishes dispatch rules in the default tenant via
+//! `dispatch_ingress_in_tenant`, bounded by [`ws_rule_dispatch_semaphore`],
+//! without blocking QoS 1 PUBACK.
+//!
 //! Deliberate test-console boundaries (documented, not bugs): no retained
-//! fetch/store, no rule execution, no cluster forwarding, no offline queue
-//! (online-only delivery), no `$delayed` publishes, no `$share` subscribes,
-//! and no will execution. Production MQTT stays on the BEAM edge and
-//! BrokerLink path.
+//! fetch/store, no cluster forwarding, no offline queue (online-only
+//! delivery), no `$delayed` publishes, no `$share` subscribes, and no will
+//! execution. Production MQTT stays on the BEAM edge and BrokerLink path.
 
 use axum::{
     extract::{
@@ -39,6 +42,17 @@ use super::ApiState;
 
 // Reason: caps pre-authentication incoming buffer to 64 KiB to prevent memory exhaustion.
 const PRE_AUTH_MAX_BYTES: usize = 65_536;
+
+// Reason: bounds concurrent rule dispatches spawned from WebSocket publishes.
+const WS_RULE_DISPATCH_MAX_IN_FLIGHT: usize = 64;
+
+fn ws_rule_dispatch_semaphore() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    static SEMAPHORE: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    SEMAPHORE.get_or_init(|| {
+        std::sync::Arc::new(tokio::sync::Semaphore::new(WS_RULE_DISPATCH_MAX_IN_FLIGHT))
+    })
+}
 
 // Reason: maximum MQTT packet size per protocol specification (4 continuation bytes + 1 type byte).
 const MAX_PACKET_BYTES: usize = 268_435_460;
@@ -1206,6 +1220,37 @@ async fn handle_publish(
         state.metrics.inc_tenant_mismatch_dropped_by(tenant_skipped);
     }
     let payload_bytes = Bytes::copy_from_slice(publish.payload);
+    match ws_rule_dispatch_semaphore().clone().try_acquire_owned() {
+        Ok(permit) => {
+            let engine = state.engine.clone();
+            let metrics = state.metrics.clone();
+            let rule_topic = topic.clone();
+            let rule_payload = payload_bytes.clone();
+            let sink: std::sync::Arc<dyn broker_rules::BrokerSink> =
+                std::sync::Arc::new(crate::v5::clients::ApiBrokerSink {
+                    router: state.router.clone(),
+                    sessions: state.sessions.clone(),
+                    conns: state.conns.clone(),
+                    metrics: state.metrics.clone(),
+                });
+            tokio::spawn(async move {
+                let _permit = permit;
+                let fired = engine
+                    .dispatch_ingress_in_tenant(
+                        broker_session::tenant::DEFAULT_TENANT_ID,
+                        &rule_topic,
+                        &rule_payload,
+                        qos,
+                        &sink,
+                    )
+                    .await;
+                metrics.inc_rules_executed_by(fired as u64);
+            });
+        }
+        Err(_) => {
+            state.metrics.inc_overload_dropped();
+        }
+    }
     for sub in matched {
         let Some(target) = state.sessions.get_in_tenant(
             broker_session::tenant::DEFAULT_TENANT_ID,
@@ -2070,5 +2115,76 @@ mod tests {
     async fn ws_superseded_socket_cannot_subscribe_or_publish() {
         run_ws_superseded_cannot_subscribe_or_publish(true).await;
         run_ws_superseded_cannot_subscribe_or_publish(false).await;
+    }
+
+    #[tokio::test]
+    async fn ws_publish_triggers_registered_rule() {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let before = state.metrics.rules_executed();
+        state
+            .engine
+            .create_rule(
+                "ws-rule-test".to_string(),
+                TopicFilter::new("ws/in").expect("valid filter"),
+                None,
+                true,
+                vec![broker_rules::RuleAction::Republish {
+                    topic: Topic::new("ws/out").expect("valid output topic"),
+                    qos: QoS::AtMostOnce,
+                }],
+            )
+            .expect("register ws rule");
+
+        let mut ws_sub = crate::tests::WsClient::connect(server.port).await;
+        ws_sub
+            .send_bin(&mqtt_connect_with_clean_start("ws-rule-sub", true))
+            .await;
+        let sub_connack = ws_sub.recv_msg().await.expect("ws_sub connack");
+        assert_eq!(crate::tests::mqtt_packet_type(&sub_connack), 2);
+        assert_eq!(sub_connack[3], 0);
+        ws_sub
+            .send_bin(&crate::tests::mqtt_subscribe(1, &[("ws/out", 0)]))
+            .await;
+        let suback = ws_sub.recv_msg().await.expect("ws_sub suback");
+        assert_eq!(crate::tests::mqtt_packet_type(&suback), 9);
+        assert_eq!(&suback[4..], &[0]);
+
+        let mut ws_pub = crate::tests::WsClient::connect(server.port).await;
+        ws_pub
+            .send_bin(&mqtt_connect_with_clean_start("ws-rule-pub", true))
+            .await;
+        let pub_connack = ws_pub.recv_msg().await.expect("ws_pub connack");
+        assert_eq!(crate::tests::mqtt_packet_type(&pub_connack), 2);
+        assert_eq!(pub_connack[3], 0);
+
+        let payload = b"hello-ws-rule";
+        ws_pub
+            .send_bin(&crate::tests::mqtt_publish("ws/in", 7, 1, payload))
+            .await;
+        let puback = ws_pub.recv_msg().await.expect("ws_pub puback");
+        assert_eq!(crate::tests::mqtt_packet_type(&puback), 4);
+
+        let delivered = tokio::time::timeout(std::time::Duration::from_secs(2), ws_sub.recv_msg())
+            .await
+            .expect("rule republish timed out")
+            .expect("rule republish frame");
+        assert_eq!(crate::tests::mqtt_packet_type(&delivered), 3);
+        assert!(
+            delivered.windows(payload.len()).any(|w| w == payload),
+            "expected republished payload in frame: {delivered:?}"
+        );
+
+        let mut observed = state.metrics.rules_executed();
+        for _ in 0..50 {
+            if observed > before {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            observed = state.metrics.rules_executed();
+        }
+        assert!(
+            observed > before,
+            "expected rules_executed to increase from {before}, got {observed}"
+        );
     }
 }
