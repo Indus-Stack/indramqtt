@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" width="960" height="340" role="img" aria-labelledby="mb-title mb-desc">
+  <title id="mb-title">Metering Rollup and Provider-Neutral Billing Flow</title>
+  <desc id="mb-desc">Broker metrics are polled every 5 minutes into reset-safe D1 usage rollups, rendered in Console usage charts with quota alerts, and connected to a provider-neutral billing gateway.</desc>
+  <defs>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F6E56" />
+    </marker>
+    <marker id="arrow-alert" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#C2410C" />
+    </marker>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect x="0" y="0" width="960" height="340" rx="12" fill="#F8F9F7" />
+
+  <!-- Header -->
+  <text x="32" y="38" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="16" font-weight="600" fill="#141916">Usage metering rollup and provider-neutral billing flow</text>
+  <text x="32" y="58" font-family="'IBM Plex Sans', sans-serif" font-size="12" fill="#56635B">A 5-minute cron computes reset-safe deltas from broker metrics into hourly rollups, usage charts, and a modular billing gateway.</text>
+
+  <!-- Stage 1: Broker Metrics -->
+  <rect x="32" y="108" width="196" height="148" rx="8" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" />
+  <rect x="32" y="108" width="196" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="130" y="126" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#0F6E56">1. BROKER METRICS</text>
+  <text x="130" y="164" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Live broker telemetry</text>
+  <text x="130" y="186" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Connections &amp; messages</text>
+  <text x="130" y="206" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Bytes in and out</text>
+  <text x="130" y="232" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">/api/v1/prometheus</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="228" y1="182" x2="262" y2="182" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 2: 5m Cron Delta Rollup -->
+  <rect x="266" y="108" width="196" height="148" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <rect x="266" y="108" width="196" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="364" y="126" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916" opacity="0.75">2. 5M CRON ROLLUP</text>
+  <text x="364" y="164" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Reset-safe delta</text>
+  <text x="364" y="186" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">KV watermark comparison</text>
+  <text x="364" y="206" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Hourly D1 usage_rollups</text>
+  <text x="364" y="232" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#141916" opacity="0.75">*/5 * * * * UTC</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="462" y1="182" x2="496" y2="182" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 3: Usage Charts -->
+  <rect x="500" y="108" width="196" height="148" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <rect x="500" y="108" width="196" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="598" y="126" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916" opacity="0.75">3. USAGE CHARTS</text>
+  <text x="598" y="164" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Console &amp; quotas</text>
+  <text x="598" y="186" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">7 days / 30 days window</text>
+  <text x="598" y="206" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#C2410C">Warning above 85% quota</text>
+  <text x="598" y="232" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">/console-api/billing/usage</text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="696" y1="182" x2="730" y2="182" stroke="#C2410C" stroke-width="2" marker-end="url(#arrow-alert)" />
+
+  <!-- Stage 4: Provider-Neutral Billing Gateway -->
+  <rect x="734" y="108" width="194" height="148" rx="8" fill="#FFFFFF" stroke="#C2410C" stroke-width="1.5" />
+  <rect x="734" y="108" width="194" height="28" rx="8" fill="#FFF7F4" stroke="#C2410C" stroke-width="1" />
+  <text x="831" y="126" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#C2410C">4. BILLING GATEWAY</text>
+  <text x="831" y="164" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Provider-neutral</text>
+  <text x="831" y="186" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Developer (Free) plan active</text>
+  <text x="831" y="206" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Invoices &amp; HMAC webhooks</text>
+  <text x="831" y="232" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#C2410C">BillingGateway adapter</text>
+
+  <!-- Footer note -->
+  <text x="32" y="302" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Every organization starts on the Developer (Free) plan. Paid plans: coming soon. Contact sales for custom limits.</text>
+</svg>

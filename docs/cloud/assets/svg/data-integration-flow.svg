@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 240" width="880" height="240" role="img" aria-label="End-to-end MQTT data integration flow from device to connector action sink">
+  <rect width="880" height="240" fill="#F8F9F7" rx="10" />
+  <rect x="20" y="20" width="840" height="200" fill="#FFFFFF" stroke="#D7DDD8" stroke-width="1.5" rx="8" />
+  <text x="40" y="50" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#18221D">Visual Flow Designer: End-to-End MQTT Data Pipeline</text>
+
+  <!-- Stage 1: MQTT Device -->
+  <rect x="40" y="82" width="160" height="84" fill="#F8F9F7" stroke="#CBD5E1" stroke-width="1.5" rx="6" />
+  <text x="120" y="108" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#18221D">MQTT Device</text>
+  <text x="120" y="130" text-anchor="middle" font-family="monospace" font-size="11" fill="#475569">sensors/+/telemetry</text>
+  <text x="120" y="149" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#64748B">Publishes JSON payload</text>
+
+  <!-- Arrow 1 -->
+  <line x1="200" y1="124" x2="244" y2="124" stroke="#0F6E56" stroke-width="2" />
+  <polygon points="244,119 254,124 244,129" fill="#0F6E56" />
+
+  <!-- Stage 2: Source Node -->
+  <rect x="254" y="82" width="160" height="84" fill="#F0FDF4" stroke="#0F6E56" stroke-width="1.5" rx="6" />
+  <text x="334" y="108" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#0F6E56">Source Node</text>
+  <text x="334" y="130" text-anchor="middle" font-family="monospace" font-size="11" fill="#18221D">Phase 1 · /sources</text>
+  <text x="334" y="149" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#475569">mqtt / bridge / webhook</text>
+
+  <!-- Arrow 2 -->
+  <line x1="414" y1="124" x2="458" y2="124" stroke="#0F6E56" stroke-width="2" />
+  <polygon points="458,119 468,124 458,129" fill="#0F6E56" />
+
+  <!-- Stage 3: SQL Rule / Transform -->
+  <rect x="468" y="82" width="170" height="84" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" rx="6" />
+  <text x="553" y="108" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#0F6E56">SQL Rule / Transform</text>
+  <text x="553" y="130" text-anchor="middle" font-family="monospace" font-size="11" fill="#18221D">Phase 2 · /rules</text>
+  <text x="553" y="149" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#475569">SELECT payload FROM ...</text>
+
+  <!-- Arrow 3 -->
+  <line x1="638" y1="124" x2="682" y2="124" stroke="#0F6E56" stroke-width="2" />
+  <polygon points="682,119 692,124 682,129" fill="#0F6E56" />
+
+  <!-- Stage 4: Connector Action Sink -->
+  <rect x="692" y="82" width="150" height="84" fill="#F0FDF4" stroke="#0F6E56" stroke-width="1.5" rx="6" />
+  <text x="767" y="108" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#0F6E56">Action Sink</text>
+  <text x="767" y="130" text-anchor="middle" font-family="monospace" font-size="11" fill="#18221D">Phase 1 · /actions</text>
+  <text x="767" y="149" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#475569">republish / sink / console</text>
+
+  <text x="40" y="196" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#64748B">Apply flow syncs sources and actions in Phase 1, rules in Phase 2, and deleted nodes in Phase 3.</text>
+</svg>

@@ -1,4 +1,4 @@
-// Test sidebar navigation and redirects (DS-04, R-NOFAKE).
+// Test sidebar navigation, topic isolation, and redirects (DS-04, DOCS-01, R-NOFAKE).
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -11,35 +11,32 @@ function parseSidebar(html) {
     html.match(/<nav[^>]*aria-label="Main"[^>]*>([\s\S]*?)<\/nav>/) ||
     html.match(/<div[^>]*id="starlight__sidebar"[^>]*>([\s\S]*?)<\/div>\s*<\/div>/);
   assert.ok(navMatch, 'sidebar navigation must exist in HTML');
-  const navHtml = navMatch[0];
+  const navHtml = navMatch[1];
 
   const openGroups = [];
   const closedGroups = [];
-  const visibleLinks = [];
-
-  // Match each details group and its summary
-  const detailsMatches = [...navHtml.matchAll(/<details\b([^>]*)>([\s\S]*?)<\/details>/gi)];
-  for (const dm of detailsMatches) {
-    const attrs = dm[1];
-    const inner = dm[2];
-    const summaryMatch = inner.match(/<summary\b[^>]*>([\s\S]*?)<\/summary>/i);
-    const label = summaryMatch ? summaryMatch[1].replace(/<[^>]+>/g, '').trim() : '';
-    if (/\bopen\b/i.test(attrs)) {
-      openGroups.push(label);
+  const groupRegex = /<details\b([^>]*)>(?:(?!<details\b)[\s\S])*?<summary\b[^>]*>([\s\S]*?)<\/summary>/gi;
+  let m;
+  while ((m = groupRegex.exec(navHtml)) !== null) {
+    const isOpen = /\bopen\b/i.test(m[1]);
+    const labelText = m[2].replace(/<[^>]+>/g, '').trim();
+    if (isOpen) {
+      openGroups.push(labelText);
     } else {
-      closedGroups.push(label);
+      closedGroups.push(labelText);
     }
   }
 
-  // Count visible links (links where every ancestor details has 'open')
-  const tagRegex = /<(\/)?(details|a)\b([^>]*)>/gi;
-  let match;
-  const detailsStack = [];
-  while ((match = tagRegex.exec(navHtml)) !== null) {
-    const isClosing = match[1] === '/';
-    const tag = match[2].toLowerCase();
-    const attrs = match[3];
-
+  // Count visible links (links inside no closed <details>) and collect all sidebar hrefs
+  const visibleLinks = [];
+  const allLinks = [];
+  const tokenRegex = /<(\/?)(details|a)\b([^>]*)>/gi;
+  const detailsStack = []; // stack of booleans: true if open, false if closed
+  let tm;
+  while ((tm = tokenRegex.exec(navHtml)) !== null) {
+    const isClosing = tm[1] === '/';
+    const tag = tm[2].toLowerCase();
+    const attrs = tm[3];
     if (tag === 'details') {
       if (isClosing) {
         detailsStack.pop();
@@ -48,16 +45,20 @@ function parseSidebar(html) {
         detailsStack.push(isOpen);
       }
     } else if (tag === 'a' && !isClosing) {
-      const isVisible = detailsStack.every((open) => open);
-      if (isVisible) {
-        const hrefMatch = attrs.match(/href="([^"]*)"/i);
-        const href = hrefMatch ? hrefMatch[1] : '';
+      const hrefMatch = attrs.match(/href="([^"]*)"/i);
+      const href = hrefMatch ? hrefMatch[1] : '';
+      allLinks.push(href);
+      if (detailsStack.every((open) => open)) {
         visibleLinks.push(href);
       }
     }
   }
 
-  return { openGroups, closedGroups, visibleLinks };
+  return { openGroups, closedGroups, visibleLinks, allLinks };
+}
+
+function normalizeHref(href) {
+  return href.replace(/\/$/, '') || '/';
 }
 
 function parseRedirectsFromConfig() {
@@ -75,7 +76,7 @@ function parseRedirectsFromConfig() {
   return redirects;
 }
 
-describe('navigation and redirects tests (DS-04)', () => {
+describe('navigation and redirects tests (DS-04, DOCS-01)', () => {
   it('fails when dist is absent (R-NOFAKE)', () => {
     assert.ok(
       existsSync(distDir),
@@ -83,55 +84,72 @@ describe('navigation and redirects tests (DS-04)', () => {
     );
   });
 
+  const allSectionGroups = [
+    'Guides',
+    'Security',
+    'Rules (SQL)',
+    'Connectors',
+    'Operate',
+    'API reference',
+    'Connector actions',
+  ];
+
   const testPages = [
     {
       path: '/getting-started/install/',
-      expectedOpenGroup: 'Get started',
+      expectedOpenGroups: [],
+      expectedSidebarHref: '/getting-started/install/',
+      forbiddenSidebarHrefs: ['/connectors/kafka/', '/reference/configuration/'],
+    },
+    {
+      path: '/cloud/',
+      expectedOpenGroups: [],
+      expectedSidebarHref: '/cloud/',
+      forbiddenSidebarHrefs: ['/connectors/kafka/', '/reference/configuration/'],
     },
     {
       path: '/connectors/kafka/',
-      expectedOpenGroup: 'Connectors',
-      expectedOpenSubGroup: 'Message brokers',
+      expectedOpenGroups: ['Connectors', 'Message brokers'],
+      expectedSidebarHref: '/connectors/kafka/',
+      forbiddenSidebarHrefs: ['/getting-started/install/', '/reference/configuration/'],
     },
     {
       path: '/reference/configuration/',
-      expectedOpenGroup: 'Reference',
+      expectedOpenGroups: [],
+      expectedSidebarHref: '/reference/configuration/',
+      forbiddenSidebarHrefs: ['/getting-started/install/', '/connectors/kafka/'],
     },
   ];
 
-  for (const { path: pagePath, expectedOpenGroup, expectedOpenSubGroup } of testPages) {
-    it(`verifies sidebar on ${pagePath} shows <= 30 links and only current group is open`, () => {
+  for (const {
+    path: pagePath,
+    expectedOpenGroups,
+    expectedSidebarHref,
+    forbiddenSidebarHrefs,
+  } of testPages) {
+    it(`verifies topic sidebar on ${pagePath} shows <= 30 links and isolates topics`, () => {
       assert.ok(existsSync(distDir), 'dist directory must exist');
       const normPath = pagePath.replace(/^\/|\/$/g, '');
       const filePath = path.join(distDir, normPath, 'index.html');
       assert.ok(existsSync(filePath), `HTML file for ${pagePath} must exist at ${filePath}`);
 
       const html = readFileSync(filePath, 'utf8');
-      const { openGroups, closedGroups, visibleLinks } = parseSidebar(html);
+      const { openGroups, visibleLinks, allLinks } = parseSidebar(html);
 
       assert.ok(
         visibleLinks.length <= 30,
         `Page ${pagePath} shows ${visibleLinks.length} sidebar links on load, expected at most 30`
       );
 
-      // Verify the current group is open
-      assert.ok(
-        openGroups.includes(expectedOpenGroup),
-        `Group "${expectedOpenGroup}" must be open on ${pagePath}. Open groups: ${JSON.stringify(openGroups)}`
-      );
+      for (const expectedGroup of expectedOpenGroups) {
+        assert.ok(
+          openGroups.includes(expectedGroup),
+          `Group "${expectedGroup}" must be open on ${pagePath}. Open groups: ${JSON.stringify(openGroups)}`
+        );
+      }
 
-      // Verify other top-level groups are not open
-      const topLevelGroups = [
-        'Get started',
-        'Guides',
-        'Security',
-        'Rules (SQL)',
-        'Connectors',
-        'Operate',
-        'Reference',
-      ];
-      for (const group of topLevelGroups) {
-        if (group !== expectedOpenGroup) {
+      for (const group of allSectionGroups) {
+        if (!expectedOpenGroups.includes(group)) {
           assert.ok(
             !openGroups.includes(group),
             `Group "${group}" must NOT be open on ${pagePath}. Open groups: ${JSON.stringify(openGroups)}`
@@ -139,11 +157,16 @@ describe('navigation and redirects tests (DS-04)', () => {
         }
       }
 
-      // If a sub-group was expected open, verify it
-      if (expectedOpenSubGroup) {
+      const normalizedExpected = normalizeHref(expectedSidebarHref);
+      assert.ok(
+        allLinks.some((href) => normalizeHref(href) === normalizedExpected),
+        `Sidebar on ${pagePath} must include link to ${expectedSidebarHref}`
+      );
+      for (const forbidden of forbiddenSidebarHrefs) {
+        const normalizedForbidden = normalizeHref(forbidden);
         assert.ok(
-          openGroups.includes(expectedOpenSubGroup),
-          `Sub-group "${expectedOpenSubGroup}" must be open on ${pagePath}`
+          !allLinks.some((href) => normalizeHref(href) === normalizedForbidden),
+          `Sidebar on ${pagePath} must NOT include link ${forbidden} from another topic`
         );
       }
     });
