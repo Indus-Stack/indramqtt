@@ -52,7 +52,7 @@ HEX32_RE = re.compile(r"\b[0-9a-f]{32}\b")
 
 # IPv4 candidate matcher validated with ipaddress.IPv4Address.
 IPV4_RE = re.compile(
-    r"(?<![0-9.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?![0-9.])"
+    r"(?<![0-9.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?![0-9]|\.[0-9])"
 )
 
 # Tailscale CGNAT range; Alibaba Cloud SSRF metadata IP is explicitly allowed.
