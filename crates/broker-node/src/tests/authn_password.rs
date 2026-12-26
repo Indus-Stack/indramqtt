@@ -380,7 +380,14 @@ async fn password_hashing_migrated_credential_binds_end_to_end() {
         bind_rc(addr, 911, "migr-1", "migr", b"migr-secret").await,
         0
     );
-    let migrated = shared.auth.verifier_string("migr").expect("migrated");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let migrated = loop {
+        let current = shared.auth.verifier_string("migr").expect("migrated");
+        if current.starts_with("$argon2id$") || std::time::Instant::now() >= deadline {
+            break current;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    };
     assert!(
         migrated.starts_with("$argon2id$"),
         "legacy entry must migrate to Argon2id, got {migrated}"

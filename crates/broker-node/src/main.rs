@@ -4956,7 +4956,7 @@ impl Shared {
             metrics,
             stats,
             readiness,
-            auth: Arc::new(MemoryAuth::new()),
+            auth: Arc::new(MemoryAuth::new().with_node_cache(Arc::clone(&authn_node_cache))),
             authn_chain: Arc::new(AuthnChain::new()),
             authn_node_cache,
             authn_settings,
