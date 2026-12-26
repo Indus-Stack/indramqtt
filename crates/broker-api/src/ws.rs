@@ -2187,4 +2187,107 @@ mod tests {
             "expected rules_executed to increase from {before}, got {observed}"
         );
     }
+
+    #[tokio::test]
+    async fn ws_refuses_tenant_max_connections_zero_before_acquire_connection() {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let token = server.login_as_admin().await;
+        let (user_status, _) = server
+            .post_auth(
+                "/api/v1/auth/users",
+                serde_json::json!({
+                    "username": "ws-zero-user",
+                    "password": "pw",
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(user_status, 201);
+        state.sessions.quota().configure(5, 100, 2.0, 65_535);
+        let (limit_status, _) = server
+            .put_auth(
+                "/api/v1/tenants/default/limits",
+                serde_json::json!({
+                    "max_connections": 0,
+                    "max_msg_rate": null,
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(limit_status, 200);
+
+        let mut ws = crate::tests::WsClient::connect(server.port).await;
+        ws.send_bin(&crate::tests::mqtt_connect(
+            "ws-zero-cid",
+            Some("ws-zero-user"),
+            Some(b"pw"),
+        ))
+        .await;
+        let connack = ws.recv_msg().await.expect("connack");
+        assert_eq!(crate::tests::mqtt_packet_type(&connack), 2);
+        assert_ne!(
+            connack.get(3).copied(),
+            Some(0),
+            "expected refusal CONNACK for tenant max_connections Some(0), got {connack:?}"
+        );
+        assert_eq!(
+            state.sessions.quota().tracked_keys(),
+            0,
+            "try_acquire_conn must refuse before QuotaStore::acquire_connection"
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_preserves_default_max_connections_when_tenant_limit_is_none() {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let token = server.login_as_admin().await;
+        let (user_status, _) = server
+            .post_auth(
+                "/api/v1/auth/users",
+                serde_json::json!({
+                    "username": "ws-none-user",
+                    "password": "pw",
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(user_status, 201);
+        state.sessions.quota().configure(1, 100, 2.0, 65_535);
+        let (limit_status, _) = server
+            .put_auth(
+                "/api/v1/tenants/default/limits",
+                serde_json::json!({
+                    "max_connections": null,
+                    "max_msg_rate": null,
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(limit_status, 200);
+
+        let mut ws1 = crate::tests::WsClient::connect(server.port).await;
+        ws1.send_bin(&crate::tests::mqtt_connect(
+            "ws-none-cid-1",
+            Some("ws-none-user"),
+            Some(b"pw"),
+        ))
+        .await;
+        let connack1 = ws1.recv_msg().await.expect("connack1");
+        assert_eq!(connack1.get(3).copied(), Some(0), "first conn accepted");
+
+        let mut ws2 = crate::tests::WsClient::connect(server.port).await;
+        ws2.send_bin(&crate::tests::mqtt_connect(
+            "ws-none-cid-2",
+            Some("ws-none-user"),
+            Some(b"pw"),
+        ))
+        .await;
+        let connack2 = ws2.recv_msg().await.expect("connack2");
+        assert_eq!(crate::tests::mqtt_packet_type(&connack2), 2);
+        assert_ne!(
+            connack2.get(3).copied(),
+            Some(0),
+            "second conn must be refused by default_max_connections=1 even when tenant max_connections is None"
+        );
+    }
 }

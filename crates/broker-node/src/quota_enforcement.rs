@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use broker_config::{ConfigError, ConfigRegistry, LayeredConfig};
 use broker_session::quota_store::{compute_burst, quota_key, AcquireSlot};
 use broker_session::Session;
 use brokerlink::BrokerFrame;
@@ -46,6 +47,13 @@ pub(crate) fn acquire_bind_slot(
 ) -> Result<Option<(String, String)>, ()> {
     if same_user_takeover {
         return Ok(None);
+    }
+    if shared
+        .tenant_quotas
+        .get_entry_snapshot(tenant)
+        .is_some_and(|(quota, _)| quota.max_connections == Some(0))
+    {
+        return Err(());
     }
     let key = quota_key(username, client_id);
     let max = resolve_connection_limit(shared, tenant, username, is_external_auth);
@@ -161,6 +169,72 @@ pub(crate) fn check_publish_quota(frame: &BrokerFrame, shared: &super::Shared) -
     allowed
 }
 
+/// Seed startup-layer `quotas.*` and `session.max_inflight_messages` settings
+/// into the config registry when explicitly provided by a startup layer, then
+/// configure the live `QuotaStore` from the effective registry snapshot.
+///
+/// Keys absent from the startup layers retain their stored `state.toml` values
+/// so live-reloaded quota defaults survive restart, and explicitly set startup
+/// values are persisted in `state.toml` so unrelated live reloads cannot reset
+/// them to schema defaults.
+pub(crate) fn apply_quota_and_session_file_settings(
+    layered: &LayeredConfig,
+    registry: &ConfigRegistry,
+    quota: &broker_session::quota_store::QuotaStore,
+) -> Result<(), ConfigError> {
+    let provenance = layered.provenance();
+    let file = layered.config();
+    let current = registry.snapshot();
+    let mut next_quotas = current.quotas.clone();
+    let mut next_session = current.session.clone();
+    let mut touched = false;
+
+    if provenance.contains_key("quotas.default_max_connections") {
+        next_quotas.default_max_connections = file.quotas.default_max_connections;
+        touched = true;
+    }
+    if provenance.contains_key("quotas.default_max_publish_rate") {
+        next_quotas.default_max_publish_rate = file.quotas.default_max_publish_rate;
+        touched = true;
+    }
+    if provenance.contains_key("quotas.burst_multiplier") {
+        next_quotas.burst_multiplier = file.quotas.burst_multiplier;
+        touched = true;
+    }
+    if provenance.contains_key("quotas.max_connections_per_tenant") {
+        next_quotas.max_connections_per_tenant = file.quotas.max_connections_per_tenant;
+        touched = true;
+    }
+    if provenance.contains_key("quotas.max_sessions_per_tenant") {
+        next_quotas.max_sessions_per_tenant = file.quotas.max_sessions_per_tenant;
+        touched = true;
+    }
+    if provenance.contains_key("quotas.max_retained_per_tenant") {
+        next_quotas.max_retained_per_tenant = file.quotas.max_retained_per_tenant;
+        touched = true;
+    }
+    if provenance.contains_key("session.max_inflight_messages") {
+        next_session.max_inflight_messages = file.session.max_inflight_messages;
+        touched = true;
+    }
+
+    if touched && (next_quotas != current.quotas || next_session != current.session) {
+        next_quotas.validate()?;
+        next_session.validate()?;
+        registry.commit_quotas_and_session(next_quotas, next_session)?;
+        registry.save()?;
+    }
+
+    let effective = registry.snapshot();
+    quota.configure(
+        effective.quotas.default_max_connections,
+        effective.quotas.default_max_publish_rate,
+        effective.quotas.burst_multiplier,
+        effective.session.max_inflight_messages,
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +279,75 @@ mod tests {
         assert!(
             !check_publish_quota(&frame, &shared),
             "external-auth session must use default rate=1, not local override 100"
+        );
+    }
+
+    #[test]
+    fn acquire_bind_slot_returns_ok_none_when_default_max_connections_is_zero() {
+        let shared = crate::Shared::new();
+        shared.quota.configure(0, 100, 2.0, 65_535);
+        assert_eq!(shared.quota.default_max_connections(), None);
+
+        let res = acquire_bind_slot(&shared, "default", Some("alice"), "cid-1", false, false);
+        assert_eq!(res, Ok(None));
+        assert_eq!(shared.quota.tracked_keys(), 0);
+    }
+
+    #[test]
+    fn acquire_bind_slot_keeps_default_cap_when_tenant_limit_is_none() {
+        use broker_session::tenant_limits::TenantQuota;
+
+        let shared = crate::Shared::new();
+        shared.quota.configure(1, 100, 2.0, 65_535);
+        shared
+            .tenant_quotas
+            .set_quota(
+                "acme",
+                TenantQuota {
+                    max_connections: None,
+                    max_msg_rate: None,
+                },
+            )
+            .expect("set tenant quota");
+
+        let first = acquire_bind_slot(&shared, "acme", Some("alice"), "cid-1", false, false);
+        assert_eq!(first, Ok(Some(("acme".to_string(), "alice".to_string()))));
+
+        let second = acquire_bind_slot(&shared, "acme", Some("alice"), "cid-2", false, false);
+        assert_eq!(
+            second,
+            Err(()),
+            "tenant max_connections: None must not disable default per-user cap"
+        );
+    }
+
+    #[test]
+    fn acquire_bind_slot_refuses_before_acquire_connection_when_tenant_limit_is_zero() {
+        use broker_session::tenant_limits::TenantQuota;
+
+        let shared = crate::Shared::new();
+        shared.quota.configure(10, 100, 2.0, 65_535);
+        shared
+            .tenant_quotas
+            .set_quota(
+                "acme",
+                TenantQuota {
+                    max_connections: Some(0),
+                    max_msg_rate: None,
+                },
+            )
+            .expect("set tenant quota");
+
+        let res = acquire_bind_slot(&shared, "acme", Some("alice"), "cid-1", false, false);
+        assert_eq!(
+            res,
+            Err(()),
+            "tenant max_connections: Some(0) must fail closed"
+        );
+        assert_eq!(
+            shared.quota.tracked_keys(),
+            0,
+            "tenant Some(0) refusal must happen before QuotaStore::acquire_connection"
         );
     }
 }

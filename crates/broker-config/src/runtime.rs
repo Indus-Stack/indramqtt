@@ -61,7 +61,7 @@ fn default_diff_layer() -> String {
 }
 
 /// One applied configuration version.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConfigVersion {
     /// Monotonic version id (0 is the boot snapshot).
     pub id: u64,
@@ -796,6 +796,55 @@ pub fn diff_snapshots(old: &FullSnapshot, new: &FullSnapshot) -> Vec<ConfigDiff>
             )),
             (None, None) => {}
         }
+    }
+    if old.quotas.default_max_connections != new.quotas.default_max_connections {
+        out.push(row(
+            "quotas.default_max_connections".to_string(),
+            &old.quotas.default_max_connections.to_string(),
+            &new.quotas.default_max_connections.to_string(),
+        ));
+    }
+    if old.quotas.default_max_publish_rate != new.quotas.default_max_publish_rate {
+        out.push(row(
+            "quotas.default_max_publish_rate".to_string(),
+            &old.quotas.default_max_publish_rate.to_string(),
+            &new.quotas.default_max_publish_rate.to_string(),
+        ));
+    }
+    if old.quotas.burst_multiplier != new.quotas.burst_multiplier {
+        out.push(row(
+            "quotas.burst_multiplier".to_string(),
+            &old.quotas.burst_multiplier.to_string(),
+            &new.quotas.burst_multiplier.to_string(),
+        ));
+    }
+    if old.quotas.max_connections_per_tenant != new.quotas.max_connections_per_tenant {
+        out.push(row(
+            "quotas.max_connections_per_tenant".to_string(),
+            &old.quotas.max_connections_per_tenant.to_string(),
+            &new.quotas.max_connections_per_tenant.to_string(),
+        ));
+    }
+    if old.quotas.max_sessions_per_tenant != new.quotas.max_sessions_per_tenant {
+        out.push(row(
+            "quotas.max_sessions_per_tenant".to_string(),
+            &old.quotas.max_sessions_per_tenant.to_string(),
+            &new.quotas.max_sessions_per_tenant.to_string(),
+        ));
+    }
+    if old.quotas.max_retained_per_tenant != new.quotas.max_retained_per_tenant {
+        out.push(row(
+            "quotas.max_retained_per_tenant".to_string(),
+            &old.quotas.max_retained_per_tenant.to_string(),
+            &new.quotas.max_retained_per_tenant.to_string(),
+        ));
+    }
+    if old.session.max_inflight_messages != new.session.max_inflight_messages {
+        out.push(row(
+            "session.max_inflight_messages".to_string(),
+            &old.session.max_inflight_messages.to_string(),
+            &new.session.max_inflight_messages.to_string(),
+        ));
     }
     out.sort_by(|a, b| a.setting.cmp(&b.setting));
     out

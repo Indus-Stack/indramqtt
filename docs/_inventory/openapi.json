@@ -24944,6 +24944,100 @@
       }
     },
     "/api/v1/tenants/{namespace}/limits": {
+      "get": {
+        "operationId": "getTenantLimits",
+        "parameters": [
+          {
+            "description": "Existing tenant namespace identifier",
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "max_connections": {
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_msg_rate": {
+                      "maximum": 10000000,
+                      "minimum": 0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "namespace": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "minimum": 0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "namespace",
+                    "max_connections",
+                    "max_msg_rate",
+                    "version"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Current tenant quotas"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing or invalid credentials"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Insufficient permissions or password change required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Requested resource was not found"
+          }
+        },
+        "summary": "Get per-tenant connection and publish-rate quotas",
+        "tags": [
+          "Authentication & ACL"
+        ]
+      },
       "put": {
         "operationId": "putTenantLimits",
         "parameters": [

@@ -265,6 +265,12 @@ async fn apply_candidate(
             let mut committed = candidate.clone();
             committed.namespaces = prepared_namespaces;
             let pending_live = guard.finish_post_commit(state, &committed).await;
+            state.sessions.quota().configure(
+                committed.quotas.default_max_connections,
+                committed.quotas.default_max_publish_rate,
+                committed.quotas.burst_multiplier,
+                committed.session.max_inflight_messages,
+            );
             Ok(ReloadResult {
                 version,
                 diff,
@@ -360,6 +366,12 @@ async fn apply_restore(
             let mut committed = candidate.clone();
             committed.namespaces = prepared_namespaces;
             let pending_live = guard.finish_post_commit(state, &committed).await;
+            state.sessions.quota().configure(
+                committed.quotas.default_max_connections,
+                committed.quotas.default_max_publish_rate,
+                committed.quotas.burst_multiplier,
+                committed.session.max_inflight_messages,
+            );
             Ok(ReloadResult {
                 version,
                 diff,
@@ -3251,5 +3263,75 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reload_and_restore_update_live_quota_defaults_without_restart() {
+        let harness = Harness::start().await;
+        let token = harness.login_as_admin().await;
+
+        let mut snap_capped = (*harness.state.config.snapshot()).clone();
+        snap_capped.quotas.default_max_connections = 42;
+        snap_capped.quotas.default_max_publish_rate = 1234;
+        snap_capped.quotas.burst_multiplier = 3.0;
+        snap_capped.session.max_inflight_messages = 1024;
+        let (status, body_capped) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": snap_capped, "actor": "op-a", "summary": "cap 42"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "reload capped must succeed: {body_capped}");
+        let version_capped = body_capped["version"].as_u64().expect("version capped");
+        assert_eq!(
+            harness.state.sessions.quota().default_max_connections(),
+            Some(42)
+        );
+        assert_eq!(
+            harness.state.sessions.quota().default_max_publish_rate(),
+            1234
+        );
+        assert_eq!(harness.state.sessions.quota().burst_multiplier(), 3.0);
+        assert_eq!(harness.state.sessions.quota().receive_maximum(), 1024);
+
+        let mut snap_unlimited = (*harness.state.config.snapshot()).clone();
+        snap_unlimited.quotas.default_max_connections = 0;
+        let (status, body_unlimited) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": snap_unlimited, "actor": "op-b", "summary": "lift cap"}),
+                &token,
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "reload unlimited must succeed: {body_unlimited}"
+        );
+        assert_eq!(
+            harness.state.sessions.quota().default_max_connections(),
+            None,
+            "default_max_connections = 0 must lift the live cap without restart"
+        );
+        let diff = body_unlimited["diff"].as_array().expect("diff array");
+        assert!(
+            diff.iter()
+                .any(|row| row["setting"] == "quotas.default_max_connections"),
+            "diff must include quotas.default_max_connections: {diff:?}"
+        );
+
+        let (status, body_restore) = harness
+            .post_auth(
+                &format!("/api/v1/config/history/{version_capped}/restore"),
+                json!({"actor": "op-c"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "restore must succeed: {body_restore}");
+        assert_eq!(
+            harness.state.sessions.quota().default_max_connections(),
+            Some(42),
+            "restore must reapply the restored quota defaults without restart"
+        );
     }
 }

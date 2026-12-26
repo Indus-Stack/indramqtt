@@ -298,6 +298,9 @@ impl QuotaStore {
     /// Acquire one connection slot for `(tenant, key)` under `max`.
     /// Returns [`AcquireSlot::Unlimited`] when `max` is `None` or `Some(0)`
     /// without incrementing any slot counter.
+    ///
+    /// Callers enforcing tenant-level limits must refuse tenant
+    /// `max_connections == Some(0)` before calling this method.
     pub fn acquire_connection(&self, tenant: &str, key: &str, max: Option<u32>) -> AcquireSlot {
         let Some(max) = max.filter(|&m| m > 0) else {
             return AcquireSlot::Unlimited;
@@ -514,6 +517,18 @@ mod tests {
             AcquireSlot::Refused
         );
         store.release_connection("default", "alice");
+        assert_eq!(store.tracked_keys(), 0);
+    }
+
+    #[test]
+    fn zero_configured_default_max_connections_returns_none_and_unlimited() {
+        let store = QuotaStore::default();
+        store.configure(0, 100, 2.0, 65_535);
+        assert_eq!(store.default_max_connections(), None);
+        assert_eq!(
+            store.acquire_connection("default", "alice", store.default_max_connections()),
+            AcquireSlot::Unlimited
+        );
         assert_eq!(store.tracked_keys(), 0);
     }
 

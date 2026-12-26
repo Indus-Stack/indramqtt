@@ -1009,7 +1009,7 @@ fn build_router_routes() -> Router<ApiState> {
         .route("/api/v1/licence/status", get(licence::get_status))
         .route(
             "/api/v1/tenants/:namespace/limits",
-            axum::routing::put(v5::tenants::put_tenant_limits),
+            axum::routing::get(v5::tenants::get_tenant_limits).put(v5::tenants::put_tenant_limits),
         )
         .layer(axum::middleware::from_fn(api_auth::require_api_auth));
     let public: Router<ApiState> = Router::new()

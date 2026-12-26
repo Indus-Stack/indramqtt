@@ -184,9 +184,9 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `operations/sizing.md` | 71 | `ok` |
 | `operations/troubleshooting.md` | 111 | `ok` |
 | `operations/upgrade.md` | 68 | `ok` |
-| `reference/api/authentication-acl.md` | 10127 | `OK` |
-| `reference/api/authentication-acl.md` | 10190 | `OK` |
-| `reference/api/authentication-acl.md` | 10206 | `OK` |
+| `reference/api/authentication-acl.md` | 10242 | `OK` |
+| `reference/api/authentication-acl.md` | 10305 | `OK` |
+| `reference/api/authentication-acl.md` | 10321 | `OK` |
 | `reference/api/clients-sessions.md` | 4735 | `OK` |
 | `reference/api/clients-sessions.md` | 4789 | `OK` |
 | `reference/api/clients-sessions.md` | 4805 | `OK` |

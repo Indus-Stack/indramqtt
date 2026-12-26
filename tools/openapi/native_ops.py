@@ -57,6 +57,32 @@ def register_paths(paths: dict[str, Any]) -> None:
         ("/api/v1/direct/rules/{id}", "delete", op(_RULE, "deleteDirectRule", "Delete super-admin direct sink rule", params=_RULE_ID, responses={"204": json_resp("Direct rule deleted"), **error_responses("404")})),
         (
             "/api/v1/tenants/{namespace}/limits",
+            "get",
+            op(
+                _AUTH,
+                "getTenantLimits",
+                "Get per-tenant connection and publish-rate quotas",
+                params=[path_param("namespace", "Existing tenant namespace identifier")],
+                responses={
+                    "200": json_resp(
+                        "Current tenant quotas",
+                        {
+                            "type": "object",
+                            "required": ["namespace", "max_connections", "max_msg_rate", "version"],
+                            "properties": {
+                                "namespace": _STR,
+                                "max_connections": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000000},
+                                "max_msg_rate": {"type": ["integer", "null"], "minimum": 0, "maximum": 10000000},
+                                "version": {"type": ["integer", "null"], "minimum": 0},
+                            },
+                        },
+                    ),
+                    **error_responses("403", "404"),
+                },
+            ),
+        ),
+        (
+            "/api/v1/tenants/{namespace}/limits",
             "put",
             op(
                 _AUTH,

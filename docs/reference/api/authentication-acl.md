@@ -9186,6 +9186,121 @@ curl -s -X PUT 'http://127.0.0.1:18083/api/v1/sso/1' \
   -d '{}'
 ```
 
+### `GET /api/v1/tenants/{namespace}/limits`
+
+Get per-tenant connection and publish-rate quotas
+
+Operation id: `getTenantLimits`.
+
+Parameters:
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `namespace` | path | true | string | Existing tenant namespace identifier |
+
+Request body:
+
+No request body.
+
+Responses:
+
+| Status | Description |
+|---|---|
+| 200 | Current tenant quotas |
+| 401 | Missing or invalid credentials |
+| 403 | Insufficient permissions or password change required |
+| 404 | Requested resource was not found |
+
+Response `200` body:
+
+Media type `application/json`:
+
+```json
+{
+  "properties": {
+    "max_connections": {
+      "maximum": 1000000,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "max_msg_rate": {
+      "maximum": 10000000,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "namespace": {
+      "type": "string"
+    },
+    "version": {
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "namespace",
+    "max_connections",
+    "max_msg_rate",
+    "version"
+  ],
+  "type": "object"
+}
+```
+
+Response `401` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+
+Notes:
+
+- An unknown id fails with 404.
+
+- Related calls sit on the same tag page.
+
+Example:
+
+```curl
+# Illustrative request. Values come from the schema above.
+# The example flow below runs verified calls on a live broker.
+curl -s -X GET 'http://127.0.0.1:18083/api/v1/tenants/1/limits' \
+  -H "Authorization: Bearer $INDRA_API_KEY"
+```
+
 ### `PUT /api/v1/tenants/{namespace}/limits`
 
 Set per-tenant connection and publish-rate quotas

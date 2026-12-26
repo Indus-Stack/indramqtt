@@ -34,6 +34,14 @@ struct PutTenantLimitsResponse {
     version: Option<u64>,
 }
 
+#[derive(Debug, Serialize)]
+struct GetTenantLimitsResponse {
+    namespace: String,
+    max_connections: Option<u64>,
+    max_msg_rate: Option<u64>,
+    version: Option<u64>,
+}
+
 fn quota_to_json(quota: TenantQuota, version: Option<u64>) -> serde_json::Value {
     let mut obj = serde_json::Map::new();
     obj.insert(
@@ -438,6 +446,41 @@ pub fn restore_tenant_quotas_from_namespaces(
     }
 }
 
+/// `GET /api/v1/tenants/:namespace/limits`: read per-tenant connection and publish quotas.
+///
+/// Requires full global administrator credentials; returns `403` for non-admin
+/// or tenant-scoped keys, `404` for unknown namespaces, and `200` with explicit
+/// `null` fields when no quota entry exists for a known namespace.
+pub async fn get_tenant_limits(
+    State(state): State<ApiState>,
+    full_admin: Option<Extension<FullAdministrator>>,
+    Path(namespace): Path<String>,
+) -> Response {
+    if !full_admin.is_some_and(|Extension(flag)| flag.0) {
+        return ApiError::Forbidden("global administrator role required".to_string())
+            .into_response();
+    }
+    if !state.namespaces.contains(&namespace) {
+        return ApiError::NotFound(format!("tenant namespace '{namespace}' not found"))
+            .into_response();
+    }
+    let (max_connections, max_msg_rate, version) =
+        match state.tenant_quotas.get_entry_snapshot(&namespace) {
+            Some((quota, version)) => (quota.max_connections, quota.max_msg_rate, version),
+            None => (None, None, None),
+        };
+    (
+        StatusCode::OK,
+        Json(GetTenantLimitsResponse {
+            namespace,
+            max_connections,
+            max_msg_rate,
+            version,
+        }),
+    )
+        .into_response()
+}
+
 /// `PUT /api/v1/tenants/:namespace/limits`: set per-tenant connection and publish quotas.
 ///
 /// Requires full global administrator credentials; returns `403` for non-admin
@@ -542,6 +585,23 @@ mod tests {
             )
             .expect("tenant admin creates");
         state
+    }
+
+    async fn send_get(state: ApiState, uri: &str, bearer: &str) -> (StatusCode, serde_json::Value) {
+        let app = crate::router(state);
+        let req = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header("authorization", format!("Bearer {bearer}"))
+            .body(Body::empty())
+            .expect("request builds");
+        let resp = app.oneshot(req).await.expect("router responds");
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+            .await
+            .expect("body reads");
+        let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, json)
     }
 
     async fn send_put(
@@ -1072,5 +1132,81 @@ mod tests {
             )),
             "TenantQuotaStore must remain completely unmutated"
         );
+    }
+
+    #[tokio::test]
+    async fn get_tenant_limits_returns_200_with_stored_or_null_values() {
+        let state = standalone_state();
+        state.namespaces.create("acme").expect("namespace creates");
+        let admin_tok = state.tokens.issue("op-admin", AdminRole::Administrator);
+
+        let (status, unset) =
+            send_get(state.clone(), "/api/v1/tenants/acme/limits", &admin_tok).await;
+        assert_eq!(status, StatusCode::OK);
+        let obj = unset.as_object().expect("JSON object");
+        assert_eq!(obj.get("namespace"), Some(&serde_json::json!("acme")));
+        assert_eq!(obj.get("max_connections"), Some(&serde_json::Value::Null));
+        assert_eq!(obj.get("max_msg_rate"), Some(&serde_json::Value::Null));
+        assert_eq!(obj.get("version"), Some(&serde_json::Value::Null));
+
+        let (put_status, _) = send_put(
+            state.clone(),
+            "/api/v1/tenants/acme/limits",
+            &admin_tok,
+            r#"{"max_connections": 12, "max_msg_rate": 34, "version": 7}"#,
+        )
+        .await;
+        assert_eq!(put_status, StatusCode::OK);
+
+        let (status, stored) =
+            send_get(state.clone(), "/api/v1/tenants/acme/limits", &admin_tok).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            stored,
+            serde_json::json!({
+                "namespace": "acme",
+                "max_connections": 12,
+                "max_msg_rate": 34,
+                "version": 7,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn get_tenant_limits_returns_404_for_unknown_namespace() {
+        let state = standalone_state();
+        let admin_tok = state.tokens.issue("op-admin", AdminRole::Administrator);
+        let (status, _) =
+            send_get(state, "/api/v1/tenants/does-not-exist/limits", &admin_tok).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn get_tenant_limits_rejects_non_admin_and_tenant_scoped_keys() {
+        let state = standalone_state();
+        state.namespaces.create("acme").expect("namespace creates");
+
+        let viewer_tok = state.tokens.issue("viewer", AdminRole::Viewer);
+        let (status, _) = send_get(state.clone(), "/api/v1/tenants/acme/limits", &viewer_tok).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let tenant_admin_tok = state.tokens.issue(
+            "t-admin",
+            AdminRole::TenantAdministrator("acme".to_string()),
+        );
+        let (status, _) = send_get(
+            state.clone(),
+            "/api/v1/tenants/acme/limits",
+            &tenant_admin_tok,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let mut new_key = NewApiKey::new("acme-key");
+        new_key.role = KeyRole::Administrator;
+        new_key.namespace = Some("acme".to_string());
+        let (_rec, tenant_key) = state.api_keys.create(new_key).expect("tenant key creates");
+        let (status, _) = send_get(state, "/api/v1/tenants/acme/limits", &tenant_key).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
     }
 }

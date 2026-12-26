@@ -3349,6 +3349,15 @@
       ]
     },
     {
+      "method": "get",
+      "operation_id": "getTenantLimits",
+      "path": "/api/v1/tenants/{namespace}/limits",
+      "summary": "Get per-tenant connection and publish-rate quotas",
+      "tags": [
+        "Authentication & ACL"
+      ]
+    },
+    {
       "method": "put",
       "operation_id": "putTenantLimits",
       "path": "/api/v1/tenants/{namespace}/limits",
