@@ -193,10 +193,12 @@ pub struct Session {
     /// then spill oldest-first, every entry with DUP set and its original
     /// packet id. Bounded per session by [`Session::max_spill`] (default
     /// [`DEFAULT_MAX_QOS1_SPILL`]); past it the newest downlink is
-    /// delivered live once but left untracked (counted). Lock order is
-    /// always `inflight` then `inflight_spill`; the fast publish path
-    /// takes only the `inflight` lock and touches this deque solely on
-    /// window overflow. The kernel (not the edge) owns this state.
+    /// delivered live once but left untracked (counted). Canonical lock
+    /// order on `Session`: `inflight` -> `inflight_spill` -> `retry_state`
+    /// -> `shared_inflight_groups` (and `qos2_outbound` before `retry_state`
+    /// / `shared_inflight_groups`). The fast publish path takes only the
+    /// `inflight` lock and touches this deque solely on window overflow.
+    /// The kernel (not the edge) owns this state.
     /// TODO(parity): coordinate spill backing with the durable offline
     /// queue once B4-06 lands (disk-backed replay surviving a restart);
     /// today spill is memory-backed and lost on restart like the window.
@@ -247,8 +249,12 @@ pub struct Session {
     /// [`MAX_QOS2_INFLIGHT`]; the kernel owns this state.
     pub qos2_outbound: RwLock<VecDeque<Qos2OutboundEntry>>,
     /// Per-downlink retry tracking (`packet_id -> (last_sent_ms, retry_count)`).
+    /// Lock order: always acquired after `inflight` / `inflight_spill` / `qos2_outbound`,
+    /// and before `shared_inflight_groups`.
     retry_state: RwLock<HashMap<u16, (u64, u8)>>,
     /// Tracks which inflight downlink packet ids belong to a shared subscription group.
+    /// Lock order: always acquired last (after `inflight`, `inflight_spill`,
+    /// `qos2_outbound`, and `retry_state`).
     shared_inflight_groups: RwLock<HashMap<u16, Arc<str>>>,
     /// Inbound topic-alias table (B4-05, T-92): `alias -> topic` for
     /// publishes the client sends with an alias. Index 0 is always
@@ -1679,46 +1685,52 @@ impl Session {
     /// and lock order as [`Session::ack_inflight`]; `None` for stale ids.
     /// Ack path only: the publish fast path never calls this.
     pub fn ack_inflight_timed(&self, packet_id: u16) -> Option<InflightMessage> {
-        let mut inflight = self.inflight.write();
-        if let Some(pos) = inflight.iter().position(|m| m.packet_id == packet_id) {
-            // INVARIANT: position was found within inflight queue bounds immediately before removal.
-            #[allow(clippy::expect_used)]
-            let entry = inflight.remove(pos).expect("position checked");
-            // Promote the oldest spill so the window stays the oldest
-            // entries. Nested `inflight` -> `inflight_spill` order matches
-            // the documented lock order; no other path nests in reverse.
-            // The nested spill lock runs only when spill is non-empty
-            // (one relaxed atomic load); steady-state ack with empty
-            // spill holds exactly the 1 window write lock as before
-            // B4-01. Spill-nonempty ack-with-promotion throughput is
-            // printed by `test_qos1_inflight_hot_path_timings`
-            // (slow-path section). A missed promotion under a concurrent
-            // spill push only defers promotion to the next ack; replay
-            // still covers window then spill oldest-first.
+        // Release `inflight` / `inflight_spill` before touching `retry_state`
+        // or `shared_inflight_groups` so canonical lock order holds.
+        let removed = {
+            let mut inflight = self.inflight.write();
+            if let Some(pos) = inflight.iter().position(|m| m.packet_id == packet_id) {
+                // INVARIANT: position was found within inflight queue bounds immediately before removal.
+                #[allow(clippy::expect_used)]
+                let entry = inflight.remove(pos).expect("position checked");
+                // Promote the oldest spill so the window stays the oldest
+                // entries. Nested `inflight` -> `inflight_spill` order matches
+                // the canonical lock order; no other path nests in reverse.
+                // The nested spill lock runs only when spill is non-empty
+                // (one relaxed atomic load); steady-state ack with empty
+                // spill holds exactly the 1 window write lock as before
+                // B4-01. Spill-nonempty ack-with-promotion throughput is
+                // printed by `test_qos1_inflight_hot_path_timings`
+                // (slow-path section). A missed promotion under a concurrent
+                // spill push only defers promotion to the next ack; replay
+                // still covers window then spill oldest-first.
+                if self.spill_count.load(Ordering::Relaxed) != 0 {
+                    let promoted = self.inflight_spill.write().pop_front();
+                    if let Some(promoted_entry) = promoted {
+                        self.spill_count.fetch_sub(1, Ordering::Relaxed);
+                        inflight.push_back(promoted_entry);
+                    }
+                }
+                Some(entry)
+            } else {
+                drop(inflight);
+                let mut spill = self.inflight_spill.write();
+                if let Some(pos) = spill.iter().position(|m| m.packet_id == packet_id) {
+                    // INVARIANT: position was found within spill queue bounds immediately before removal.
+                    #[allow(clippy::expect_used)]
+                    let entry = spill.remove(pos).expect("position checked");
+                    self.spill_count.fetch_sub(1, Ordering::Relaxed);
+                    Some(entry)
+                } else {
+                    None
+                }
+            }
+        };
+        if removed.is_some() {
             self.retry_state.write().remove(&packet_id);
             self.shared_inflight_groups.write().remove(&packet_id);
-            if self.spill_count.load(Ordering::Relaxed) == 0 {
-                return Some(entry);
-            }
-            let promoted = self.inflight_spill.write().pop_front();
-            if let Some(promoted_entry) = promoted {
-                self.spill_count.fetch_sub(1, Ordering::Relaxed);
-                inflight.push_back(promoted_entry);
-            }
-            return Some(entry);
         }
-        drop(inflight);
-        let mut spill = self.inflight_spill.write();
-        if let Some(pos) = spill.iter().position(|m| m.packet_id == packet_id) {
-            // INVARIANT: position was found within spill queue bounds immediately before removal.
-            #[allow(clippy::expect_used)]
-            let entry = spill.remove(pos).expect("position checked");
-            self.spill_count.fetch_sub(1, Ordering::Relaxed);
-            self.retry_state.write().remove(&packet_id);
-            self.shared_inflight_groups.write().remove(&packet_id);
-            return Some(entry);
-        }
-        None
+        removed
     }
 
     /// Ordered snapshot of unacked window downlinks for reconnect replay.
@@ -1754,7 +1766,9 @@ impl Session {
     /// Window plus spill: every QoS 1 downlink currently tracked for
     /// redelivery on this session.
     pub fn inflight_total_len(&self) -> usize {
-        self.inflight.read().len() + self.inflight_spill.read().len()
+        let inflight_len = self.inflight.read().len();
+        let spill_len = self.inflight_spill.read().len();
+        inflight_len + spill_len
     }
 
     pub fn clear_inflight(&self) {
@@ -2529,14 +2543,14 @@ impl Session {
         let mut out = Vec::new();
         let groups_map = self.shared_inflight_groups.read().clone();
         if !groups_map.is_empty() {
+            let mut removed_ids = Vec::new();
             {
                 let mut inflight = self.inflight.write();
                 let mut kept = VecDeque::with_capacity(inflight.len());
                 while let Some(msg) = inflight.pop_front() {
                     if let Some(group) = groups_map.get(&msg.packet_id) {
                         if has_other_member(group) {
-                            self.retry_state.write().remove(&msg.packet_id);
-                            self.shared_inflight_groups.write().remove(&msg.packet_id);
+                            removed_ids.push(msg.packet_id);
                             out.push((
                                 group.clone(),
                                 msg.topic,
@@ -2561,8 +2575,7 @@ impl Session {
                     if let Some(group) = groups_map.get(&msg.packet_id) {
                         if has_other_member(group) {
                             self.spill_count.fetch_sub(1, Ordering::Relaxed);
-                            self.retry_state.write().remove(&msg.packet_id);
-                            self.shared_inflight_groups.write().remove(&msg.packet_id);
+                            removed_ids.push(msg.packet_id);
                             out.push((
                                 group.clone(),
                                 msg.topic,
@@ -2579,6 +2592,17 @@ impl Session {
                     kept.push_back(msg);
                 }
                 *spill = kept;
+            }
+            if !removed_ids.is_empty() {
+                let mut retry_map = self.retry_state.write();
+                for packet_id in &removed_ids {
+                    retry_map.remove(packet_id);
+                }
+                drop(retry_map);
+                let mut shared_groups = self.shared_inflight_groups.write();
+                for packet_id in &removed_ids {
+                    shared_groups.remove(packet_id);
+                }
             }
             // Already-transmitted QoS 2 outbound entries are never redispatched
             // to another shared-group member (MQTT 5.0 [MQTT-4.8.2-4..5]).
@@ -2621,16 +2645,17 @@ impl Session {
         let mut due_qos1 = Vec::new();
         let mut due_qos2_pub = Vec::new();
         let mut due_qos2_rel = Vec::new();
-        let mut retry_map = self.retry_state.write();
-
-        // 1. QoS 1 inflight window
+        // 1. QoS 1 inflight window.
+        // Lock order: `inflight` -> `retry_state` -> `shared_inflight_groups`.
         {
+            let mut expired_ids = Vec::new();
             let mut inflight = self.inflight.write();
+            let mut retry_map = self.retry_state.write();
             let mut kept = VecDeque::with_capacity(inflight.len());
             while let Some(msg) = inflight.pop_front() {
                 if msg.is_expired() {
                     retry_map.remove(&msg.packet_id);
-                    self.shared_inflight_groups.write().remove(&msg.packet_id);
+                    expired_ids.push(msg.packet_id);
                     expired.push((msg.topic, u8::from(msg.qos)));
                     continue;
                 }
@@ -2652,12 +2677,22 @@ impl Session {
                 kept.push_back(msg);
             }
             *inflight = kept;
+            drop(retry_map);
+            drop(inflight);
+            if !expired_ids.is_empty() {
+                let mut shared_groups = self.shared_inflight_groups.write();
+                for packet_id in &expired_ids {
+                    shared_groups.remove(packet_id);
+                }
+            }
         }
 
         // 2. QoS 2 outbound — MQTT 5.0 [MQTT-4.3.3-7]: never drop an
         // already-transmitted outbound QoS 2 entry on message expiry.
+        // Lock order: `qos2_outbound` -> `retry_state`.
         {
             let mut outbound = self.qos2_outbound.write();
+            let mut retry_map = self.retry_state.write();
             let mut kept = VecDeque::with_capacity(outbound.len());
             while let Some(msg) = outbound.pop_front() {
                 if retry_interval_ms > 0 {
@@ -7719,5 +7754,87 @@ mod tests {
         assert_eq!(sess.protocol_version(), 3);
         sess.set_protocol_version(5);
         assert_eq!(sess.protocol_version(), 5);
+    }
+
+    #[test]
+    fn test_concurrent_inflight_ack_retry_and_len_no_deadlock() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let manager = SessionManager::new();
+        let (session, _) = manager.get_or_create("lock-order-stress", false);
+        session.set_max_inflight(8);
+        session.set_max_spill(32);
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let iters = 2_000u32;
+
+        let s1 = Arc::clone(&session);
+        let tx1 = done_tx.clone();
+        let h1 = std::thread::spawn(move || {
+            for i in 0..iters {
+                let pid = ((i % 64) + 1) as u16;
+                let msg = InflightMessage {
+                    packet_id: pid,
+                    topic: Topic::new("stress/topic").expect("valid topic"),
+                    qos: broker_protocol::QoS::AtLeastOnce,
+                    retain: false,
+                    payload: Bytes::from_static(b"p"),
+                    enqueued_at: Instant::now(),
+                    publish_at_ms: Some(1_000),
+                    message_expiry_interval: if i % 5 == 0 { Some(0) } else { Some(60) },
+                    v5_props: StoredV5Props::default(),
+                };
+                let _ = s1.track_inflight_or_spill(msg);
+                if i % 3 == 0 {
+                    s1.record_shared_inflight(pid, Arc::from("grp"));
+                }
+                if i % 4 == 0 {
+                    let _ = s1.ack_inflight_timed(pid);
+                }
+            }
+            let _ = tx1.send("track_ack");
+        });
+
+        let s2 = Arc::clone(&session);
+        let tx2 = done_tx.clone();
+        let h2 = std::thread::spawn(move || {
+            for i in 0..iters {
+                let now = 2_000u64 + u64::from(i);
+                let _ = s2.collect_expired_and_due_retries(now, 1, 10);
+            }
+            let _ = tx2.send("retry");
+        });
+
+        let s3 = Arc::clone(&session);
+        let tx3 = done_tx.clone();
+        let h3 = std::thread::spawn(move || {
+            for _ in 0..iters {
+                let _ = s3.inflight_total_len();
+            }
+            let _ = tx3.send("len");
+        });
+
+        let s4 = Arc::clone(&session);
+        let tx4 = done_tx;
+        let h4 = std::thread::spawn(move || {
+            for i in 0..iters {
+                let _ = s4.take_shared_unacked(|_| i % 2 == 0);
+            }
+            let _ = tx4.send("shared");
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        for expected in 0..4 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            done_rx.recv_timeout(remaining).unwrap_or_else(|_| {
+                panic!("deadlock detected: worker {expected}/4 did not finish within 10s")
+            });
+        }
+
+        h1.join().expect("track_ack thread panicked");
+        h2.join().expect("retry thread panicked");
+        h3.join().expect("len thread panicked");
+        h4.join().expect("shared thread panicked");
     }
 }
