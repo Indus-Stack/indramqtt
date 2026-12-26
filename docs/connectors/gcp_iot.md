@@ -58,7 +58,7 @@ Example:
     "cloud_region": "us-central1",
     "registry_id": "telemetry-registry",
     "device_id": "edge-7",
-    "private_key_pem": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n",
+    "private_key_pem": "<PEM-encoded private key block>",
     "algorithm": "RS256",
     "token_lifetime_secs": 3600,
     "endpoint": "mqtt.googleapis.com:8883",

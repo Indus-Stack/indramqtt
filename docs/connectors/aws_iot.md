@@ -61,7 +61,7 @@ Example:
     "auth": {"type": "mtls",
               "ca_cert_pem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
               "client_cert_pem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
-              "client_key_pem": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"},
+              "client_key_pem": "<PEM-encoded private key block>"},
     "topic_mappings": [{"local_topic": "sensors/+",
                         "remote_topic": "indra/up",
                         "direction": "localtoremote"}],
@@ -99,7 +99,11 @@ allow_anonymous = true
 
 ```sh test
 python3 - <<'PY'
-import json, os, urllib.request, urllib.error
+import json, os, subprocess, urllib.request, urllib.error
+client_key_pem = subprocess.run(
+    ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"],
+    capture_output=True, text=True, check=True,
+).stdout
 port = os.environ.get("API_PORT", "18083")
 key = os.environ["API_KEY"]
 body = json.dumps({"id": "aws-iot-1", "kind": "aws_iot",
@@ -109,7 +113,7 @@ body = json.dumps({"id": "aws-iot-1", "kind": "aws_iot",
                               "auth": {"type": "mtls",
                                         "ca_cert_pem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
                                         "client_cert_pem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
-                                        "client_key_pem": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"},
+                                        "client_key_pem": client_key_pem},
                               "topic_mappings": [{"local_topic": "sensors/+",
                                                   "remote_topic": "indra/up",
                                                   "direction": "localtoremote"}],

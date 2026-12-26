@@ -254,8 +254,8 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `security/authentication-builtin.md` | 102 | `ok<br>denied` |
 | `security/authentication-jwt.md` | 63 | `ok` |
 | `security/authentication-jwt.md` | 75 | `denied` |
-| `security/authentication-jwt.md` | 109 | `ok` |
-| `security/authentication-jwt.md` | 156 | `ok` |
+| `security/authentication-jwt.md` | 112 | `ok` |
+| `security/authentication-jwt.md` | 163 | `ok` |
 | `security/authentication.md` | 71 | `ok` |
 | `security/authentication.md` | 83 | `201` |
 | `security/authorization.md` | 66 | `ok` |

@@ -4,11 +4,13 @@
 Run: python3 tools/test_check_public_docs_hygiene.py -v
 """
 import contextlib
+import hashlib
 import io
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_public_docs_hygiene as hygiene  # noqa: E402
@@ -33,9 +35,10 @@ class CheckPublicDocsHygiene(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def _seed_clean_cloud(self):
+    def _seed_clean_cloud(self, root=None):
+        target = root or self.docs
         write(
-            self.docs,
+            target,
             "cloud/index.md",
             "---\ntitle: Cloud\n---\n\n# Cloud\n\n"
             "![Architecture](./arch.svg)\n\n"
@@ -43,14 +46,14 @@ class CheckPublicDocsHygiene(unittest.TestCase):
             "Every example uses 192.0.2.10 or 127.0.0.1 safely.\n",
         )
         write(
-            self.docs,
+            target,
             "cloud/byoc/setup.md",
             "# BYOC Setup\n\nStatus: Experimental.\n\n"
             "Run the agent with a short token. "
             "Use 198.51.100.4 or 203.0.113.8 for documentation examples.\n",
         )
         write(
-            self.docs,
+            target,
             "cloud/account/usage-and-billing.md",
             "# Usage and Billing\n\nPaid plans: coming soon.\n\n"
             "Track your message volume in the dashboard. Bind locally to 0.0.0.0 if needed.\n",
@@ -65,17 +68,78 @@ class CheckPublicDocsHygiene(unittest.TestCase):
         self.assertEqual(violations, [])
         self.assertEqual(overflows, [])
 
-    def test_internal_underscore_dirs_are_skipped(self):
+    def test_internal_underscore_dirs_are_skipped_under_docs_root(self):
+        docs_root = os.path.join(self.docs, "docs")
         write(
-            self.docs,
+            docs_root,
             "_internal/notes.md",
             "sk_live_abc PR2A-1 100.64.0.1 tunnel-setup.md foo.cfargotunnel.com\n",
         )
-        write(self.docs, "index.md", "# Public\n\nClean page.\n")
-        files, _, violations, overflows = hygiene.check(self.docs)
+        write(
+            docs_root,
+            "_inventory/api.json",
+            '{"secret": "sk_test_123456"}\n',
+        )
+        write(docs_root, "index.md", "# Public\n\nClean page.\n")
+        files, _, violations, overflows = hygiene.check(docs_root)
         self.assertEqual(files, 1)
         self.assertEqual(violations, [])
         self.assertEqual(overflows, [])
+
+    def test_skipped_build_dirs_and_self_scan_skip(self):
+        tools_root = os.path.join(self.docs, "tools")
+        write(tools_root, "check_public_docs_hygiene.py", "sk_live_fake_regex\n")
+        write(tools_root, "test_check_public_docs_hygiene.py", "sk_test_fake_fixture\n")
+        write(tools_root, "__pycache__/mod.py", "sk_live_cached\n")
+        write(tools_root, "helper.py", "# Clean helper\n")
+
+        for skip_dir in ("node_modules", "dist", ".astro", ".git"):
+            write(tools_root, f"{skip_dir}/ignored.py", "sk_live_ignored\n")
+
+        files, _, violations, _ = hygiene.check(tools_root)
+        self.assertEqual(files, 1)
+        self.assertEqual(violations, [])
+
+        # Also skipped when walking a parent directory containing tools/.
+        files, _, violations, _ = hygiene.check(self.docs)
+        self.assertEqual(files, 1)
+        self.assertEqual(violations, [])
+
+    def test_docs_site_generated_dirs_are_skipped(self):
+        site_root = os.path.join(self.docs, "docs-site")
+        write(site_root, "src/content/docs/stale.md", "sk_live_stale\n")
+        write(site_root, "src/data/stale.json", '{"key": "whsec_stale"}\n')
+        write(site_root, "astro.config.mjs", "export default {};\n")
+        files, _, violations, _ = hygiene.check(site_root)
+        self.assertEqual(files, 1)
+        self.assertEqual(violations, [])
+
+    def test_new_extensions_are_scanned(self):
+        exts = (
+            ".md",
+            ".mdx",
+            ".svg",
+            ".json",
+            ".mjs",
+            ".ts",
+            ".astro",
+            ".css",
+            ".yml",
+            ".yaml",
+            ".py",
+            ".toml",
+            ".sh",
+        )
+        for ext in exts:
+            with self.subTest(ext=ext):
+                sub = tempfile.TemporaryDirectory()
+                try:
+                    write(sub.name, f"sample{ext}", "sk_test_EXAMPLE\n")
+                    files, _, violations, _ = hygiene.check(sub.name)
+                    self.assertEqual(files, 1)
+                    self.assertIn("secret-prefix", rule_names(violations))
+                finally:
+                    sub.cleanup()
 
     def test_legacy_rfc1918_and_internal_host_allowed_outside_cloud(self):
         write(
@@ -101,31 +165,124 @@ class CheckPublicDocsHygiene(unittest.TestCase):
         _, _, violations, _ = hygiene.check(self.docs)
         self.assertEqual(violations, [])
 
-        for bad_ip in ("100.64.0.1", "100.104.51.36", "100.127.255.254"):
+        for bad_ip in ("100.64.0.1", "100.64.0.2", "100.127.255.254"):
             with self.subTest(ip=bad_ip):
                 write(self.docs, "concepts/net.md", f"Host IP {bad_ip}.\n")
                 _, _, violations, _ = hygiene.check(self.docs)
                 self.assertIn("tailscale-ip", rule_names(violations))
 
-    def test_df_prefix_allowed_only_in_reference_api(self):
+    def test_public_ipv4_blocked_and_section_refs_and_multicast_allowed(self):
         write(
             self.docs,
-            "reference/api/clients-sessions.md",
-            "Generated note referencing DF-01 stays allowed here.\n",
+            "conformance.sh",
+            'echo "MQTT 3.1.1 \u00a73.3.1.3 and \\u00a73.1.2.4 and 224.0.0.0/4"\n',
         )
         _, _, violations, _ = hygiene.check(self.docs)
         self.assertEqual(violations, [])
 
-        write(self.docs, "concepts/overview.md", "See DF-02 for details.\n")
+        write(self.docs, "concepts/ssrf.md", "Bad example http://1.2.3.4/x\n")
         _, _, violations, _ = hygiene.check(self.docs)
-        self.assertIn("internal-prefix", rule_names(violations))
+        self.assertIn("public-ip", rule_names(violations))
+
+    def test_df_prefix_blocked_everywhere(self):
+        for rel in ("reference/api/clients-sessions.md", "concepts/overview.md"):
+            with self.subTest(rel=rel):
+                sub = tempfile.TemporaryDirectory()
+                try:
+                    write(sub.name, rel, "See DF-02 for details.\n")
+                    _, _, violations, _ = hygiene.check(sub.name)
+                    self.assertIn("internal-prefix", rule_names(violations))
+                finally:
+                    sub.cleanup()
 
     def test_secret_prefixes_are_blocked_globally(self):
-        for prefix in ("sk_live_", "pk_live_", "byoc_tok_live_", "ghp_", "AKIA"):
+        for prefix in (
+            "sk_live_",
+            "pk_live_",
+            "sk_test_",
+            "whsec_",
+            "byoc_tok_live_",
+            "ghp_",
+            "AKIA",
+        ):
             with self.subTest(prefix=prefix):
                 write(self.docs, "guide.md", f"token = {prefix}EXAMPLE123\n")
                 _, _, violations, _ = hygiene.check(self.docs)
                 self.assertIn("secret-prefix", rule_names(violations))
+
+    def test_jwt_and_pem_private_key_are_blocked(self):
+        jwt_sample = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.c2ln"
+        write(self.docs, "jwt.md", f"Authorization: Bearer {jwt_sample}\n")
+        _, _, violations, _ = hygiene.check(self.docs)
+        self.assertIn("jwt-token", rule_names(violations))
+
+        write(self.docs, "key.md", "Example: -----BEGIN PRIVATE KEY-----\n")
+        _, _, violations, _ = hygiene.check(self.docs)
+        self.assertIn("pem-private-key", rule_names(violations))
+
+        write(self.docs, "rsa.md", "-----BEGIN RSA PRIVATE KEY-----\n")
+        _, _, violations, _ = hygiene.check(self.docs)
+        self.assertIn("pem-private-key", rule_names(violations))
+
+    def test_internal_domains_and_personal_emails(self):
+        for host in ("node1.nicesrv.de", "box.ts.net"):
+            with self.subTest(host=host):
+                write(self.docs, "net.md", f"Connect to {host}.\n")
+                _, _, violations, _ = hygiene.check(self.docs)
+                self.assertIn("internal-domain", rule_names(violations))
+                os.remove(os.path.join(self.docs, "net.md"))
+
+        write(
+            self.docs,
+            "emails.md",
+            "Allowed: ops@example.com, a@sub.example.org, b@example.net, c@svc.cluster.local.\n",
+        )
+        _, _, violations, _ = hygiene.check(self.docs)
+        self.assertEqual(violations, [])
+
+        write(self.docs, "emails.md", "Contact: alice@private-company.io\n")
+        _, _, violations, _ = hygiene.check(self.docs)
+        self.assertIn("personal-email", rule_names(violations))
+
+    def test_image_alt_text_is_scanned(self):
+        write(
+            self.docs,
+            "guide.md",
+            "![Architecture sk_test_altleak](./diagram.svg)\n",
+        )
+        _, _, violations, _ = hygiene.check(self.docs)
+        self.assertIn("secret-prefix", rule_names(violations))
+
+    def test_hashed_term_matching_and_compound_split(self):
+        comp_hash = hashlib.sha256(b"synthcomp").hexdigest()
+        infra_hash = hashlib.sha256(b"synthinfra").hexdigest()
+        repo_hash = hashlib.sha256(b"synthrepo").hexdigest()
+        groups = (
+            ("competitor-name", frozenset((comp_hash,))),
+            ("internal-infra", frozenset((infra_hash,))),
+            ("private-repo", frozenset((repo_hash,))),
+        )
+        with mock.patch.object(hygiene, "HASH_RULE_GROUPS", groups):
+            write(self.docs, "terms.md", "Compare SynthComp and node@my-SynthInfra_01 in synthrepo.\n")
+            _, _, violations, _ = hygiene.check(self.docs)
+            names = rule_names(violations)
+            self.assertIn("competitor-name", names)
+            self.assertIn("internal-infra", names)
+            self.assertIn("private-repo", names)
+
+    def test_npm_integrity_hash_ignored_by_hashed_term_scan(self):
+        # Simulate a random 3-char token inside an npm integrity base64 string.
+        tok = "i0g"
+        tok_hash = hashlib.sha256(tok.encode("utf-8")).hexdigest()
+        groups = (("internal-infra", frozenset((tok_hash,))),)
+        with mock.patch.object(hygiene, "HASH_RULE_GROUPS", groups):
+            write(
+                self.docs,
+                "package-lock.json",
+                '{"integrity": "sha512-abc/i0g+xyz=="}\n',
+            )
+            _, _, violations, _ = hygiene.check(self.docs)
+            self.assertEqual(violations, [])
 
     def test_cloudflare_hostnames_are_blocked_globally(self):
         for host in ("abc123.cfargotunnel.com", "demo.workers.dev"):
@@ -134,7 +291,7 @@ class CheckPublicDocsHygiene(unittest.TestCase):
                 _, _, violations, _ = hygiene.check(self.docs)
                 self.assertIn("cf-tunnel-host", rule_names(violations))
 
-    def test_cloudflare_tunnel_uuid_requires_context(self):
+    def test_cloudflare_tunnel_uuid_context_and_optional_hash(self):
         sample_uuid = "12345678-1234-4123-8123-123456789abc"
         write(self.docs, "guide.md", f"Generic request id {sample_uuid}.\n")
         _, _, violations, _ = hygiene.check(self.docs)
@@ -146,7 +303,13 @@ class CheckPublicDocsHygiene(unittest.TestCase):
                 _, _, violations, _ = hygiene.check(self.docs)
                 self.assertIn("cf-tunnel-uuid", rule_names(violations))
 
-    def test_cloudflare_account_id_requires_context(self):
+        uuid_hash = hashlib.sha256(sample_uuid.lower().encode("utf-8")).hexdigest()
+        with mock.patch.object(hygiene, "CF_TUNNEL_ID_HASHES", frozenset((uuid_hash,))):
+            write(self.docs, "guide.md", f"No context {sample_uuid}.\n")
+            _, _, violations, _ = hygiene.check(self.docs)
+            self.assertIn("cf-tunnel-uuid", rule_names(violations))
+
+    def test_cloudflare_account_id_context_and_optional_hash(self):
         hex32 = "0123456789abcdef0123456789abcdef"
         write(self.docs, "guide.md", f"Checksum: {hex32}\n")
         _, _, violations, _ = hygiene.check(self.docs)
@@ -154,25 +317,32 @@ class CheckPublicDocsHygiene(unittest.TestCase):
 
         for line in (
             f"https://dash.cloudflare.com/{hex32}/workers",
-            f"account_id = \"{hex32}\"",
+            f'account_id = "{hex32}"',
+            f"cloudflare id {hex32}",
         ):
             with self.subTest(line=line):
                 write(self.docs, "guide.md", line + "\n")
                 _, _, violations, _ = hygiene.check(self.docs)
                 self.assertIn("cf-account-id", rule_names(violations))
 
+        hex_hash = hashlib.sha256(hex32.lower().encode("utf-8")).hexdigest()
+        with mock.patch.object(hygiene, "CF_ACCOUNT_ID_HASHES", frozenset((hex_hash,))):
+            write(self.docs, "guide.md", f"No context {hex32}.\n")
+            _, _, violations, _ = hygiene.check(self.docs)
+            self.assertIn("cf-account-id", rule_names(violations))
+
     def test_internal_prefixes_blocked_without_false_positives(self):
         write(self.docs, "guide.md", "Uses jwt-auth and SHA1 checksums cleanly.\n")
         _, _, violations, _ = hygiene.check(self.docs)
         self.assertEqual(violations, [])
 
-        for token in ("PR2A-01", "PR2B-02", "PR2C-03", "SH1", "SH1C-01", "TC-99", "wt-docs"):
+        for token in ("PR2A-01", "PR2B-02", "PR2C-03", "SH1", "SH1C-01", "TC-99", "wt-docs", "DF-15"):
             with self.subTest(token=token):
                 write(self.docs, "guide.md", f"Ref {token}.\n")
                 _, _, violations, _ = hygiene.check(self.docs)
                 self.assertIn("internal-prefix", rule_names(violations))
 
-    def test_runbook_filenames_and_mentions_are_blocked(self):
+    def test_runbook_filenames_and_mentions_are_blocked_by_hash(self):
         for name in ("tunnel-setup.md", "mode-a-production-deploy.md"):
             with self.subTest(file=name):
                 write(self.docs, f"ops/{name}", "# Private\n")
@@ -181,7 +351,7 @@ class CheckPublicDocsHygiene(unittest.TestCase):
                 os.remove(os.path.join(self.docs, "ops", name))
 
             with self.subTest(mention=name):
-                write(self.docs, "guide.md", f"See {name} for steps.\n")
+                write(self.docs, "guide.md", f"See {name.upper()} for steps.\n")
                 _, _, violations, _ = hygiene.check(self.docs)
                 self.assertIn("runbook-ref", rule_names(violations))
 
@@ -228,7 +398,6 @@ class CheckPublicDocsHygiene(unittest.TestCase):
 
     def test_cloud_ste_sentence_limit_and_stripping(self):
         self._seed_clean_cloud()
-        # Stripped non-prose constructs should not push a short sentence over 25 words.
         write(
             self.docs,
             "cloud/index.md",
@@ -246,7 +415,6 @@ class CheckPublicDocsHygiene(unittest.TestCase):
         _, _, violations, _ = hygiene.check(self.docs)
         self.assertNotIn("cloud-ste-sentence", rule_names(violations))
 
-        # A 26-word prose sentence must fail.
         write(self.docs, "cloud/index.md", "![d](./d.svg)\n\n" + " ".join(["word"] * 26) + ".\n")
         _, _, violations, _ = hygiene.check(self.docs)
         self.assertIn("cloud-ste-sentence", rule_names(violations))
@@ -265,22 +433,29 @@ class CheckPublicDocsHygiene(unittest.TestCase):
         self.assertEqual(len(violations), 2)
         self.assertTrue(any("MAX_VIOLATIONS" in msg for msg in overflows))
 
-    def test_main_exit_codes(self):
-        self._seed_clean_cloud()
-        out = io.StringIO()
-        err = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            self.assertEqual(hygiene.main([self.docs]), 0)
+    def test_main_multi_directory_and_exit_codes(self):
+        docs_dir = os.path.join(self.docs, "docs")
+        tools_dir = os.path.join(self.docs, "tools")
+        self._seed_clean_cloud(docs_dir)
+        write(tools_dir, "ok.py", "# clean tool\n")
 
-        write(self.docs, "leak.md", "sk_live_secret\n")
         out = io.StringIO()
         err = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            self.assertEqual(hygiene.main([self.docs]), 1)
+            self.assertEqual(hygiene.main([docs_dir, tools_dir]), 0)
+        self.assertIn("files: 4", out.getvalue())
+        self.assertIn("cloud_files: 3", out.getvalue())
+
+        write(tools_dir, "leak.sh", "echo whsec_secret\n")
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(hygiene.main([docs_dir, tools_dir]), 1)
         self.assertIn("secret-prefix", out.getvalue())
+        self.assertIn("tools/leak.sh", out.getvalue())
 
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(hygiene.main([os.path.join(self.docs, "missing")]), 2)
+            self.assertEqual(hygiene.main([docs_dir, os.path.join(self.docs, "missing")]), 2)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(hygiene.main([]), 2)
 

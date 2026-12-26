@@ -73,7 +73,7 @@ if [ "$user_code" != "201" ]; then
     exit 1
 fi
 
-# 3. Provision explicit DF-15 allow ACLs for publish and subscribe.
+# 3. Provision explicit allow ACLs for publish and subscribe.
 acls_resp="$(curl -sS -w '\n%{http_code}' --max-time 5 \
     -H "Authorization: Bearer $token" \
     "$E2E_API_URL/api/v1/auth/acls?tenant=e2e-tenant")"

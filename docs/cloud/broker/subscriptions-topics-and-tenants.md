@@ -183,4 +183,4 @@ _Step 4: Verify the saved certificate bundle under the Certificates tab._
 - **Option label and key:** **Private key** (`key`).
 - **What it does:** Stores the PEM-encoded private key matching the leaf certificate.
 - **Default and allowed values:** Default is empty. Accepts a PEM private key block.
-- **Example and error behavior:** Example: `-----BEGIN PRIVATE KEY-----...`. Mismatched keys are rejected by the broker.
+- **Example and error behavior:** Example: a PEM-encoded private key block. Mismatched keys are rejected by the broker.

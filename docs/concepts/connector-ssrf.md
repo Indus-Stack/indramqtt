@@ -143,7 +143,7 @@ Authorization: Bearer <api_key>
 {
   "type": "http",
   "name": "conn-existing",
-  "url": "http://1.2.3.4/x"
+  "url": "http://203.0.113.10/x"
 }
 ```
 

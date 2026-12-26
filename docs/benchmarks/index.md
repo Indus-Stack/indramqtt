@@ -31,7 +31,7 @@ The rates are single-threaded and in memory. They change with the hardware. They
 
 ## Broker comparison
 
-The [November 14 four-CPU measurements](../../benchmark/2026-11-14.md) cover MQTT 5 throughput and idle-client memory for IndraMQTT and EMQX, plus a repeated MQTT 3.1.1 SQL republish test. The [October 5 one-CPU comparison](../../benchmark/README.md) includes EMQX and rumqttd, its harness, and raw load-step results.
+The [November 14 four-CPU measurements](../../benchmark/2026-11-14.md) cover MQTT 5 throughput and idle-client memory for IndraMQTT and other MQTT brokers, plus a repeated MQTT 3.1.1 SQL republish test. The [October 5 one-CPU comparison](../../benchmark/README.md) includes other MQTT brokers, its harness, and raw load-step results.
 
 ## Microbenchmarks
 

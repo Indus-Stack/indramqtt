@@ -188,7 +188,7 @@ On Mode A tenants, transformation endpoints display exact scope notices:
 - **Node lifecycle target** (`node`)
   - **What it does:** Targets a specific broker node for **Node start** or **Node stop** when an action row is selected.
   - **Default and allowed values:** `"node1@cluster.local"`; non-empty cluster node name string.
-  - **Example and error behavior:** `indra-node-1@indra-connectors`. Unknown node names return HTTP `404` or `400`.
+  - **Example and error behavior:** `indramqtt@node-1.example.com`. Unknown node names return HTTP `404` or `400`.
 
 - **Node start** / **Node stop** (`nodes.{node}.actions.{id}.{operation}`)
   - **What it does:** Starts or stops the selected action on the single node named in **Node lifecycle target**.

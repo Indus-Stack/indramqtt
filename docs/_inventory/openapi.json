@@ -1242,7 +1242,7 @@
             "description": "Insufficient permissions or password change required"
           }
         },
-        "summary": "Probe action connectivity. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+        "summary": "Probe action connectivity. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
         "tags": [
           "Data Connectors"
         ]
@@ -10555,7 +10555,7 @@
             "description": "Insufficient permissions or password change required"
           }
         },
-        "summary": "List registered data connectors. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+        "summary": "List registered data connectors. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
         "tags": [
           "Data Connectors"
         ]
@@ -10734,7 +10734,7 @@
             "description": "Resource conflict or duplicate entry"
           }
         },
-        "summary": "Create data connector. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+        "summary": "Create data connector. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
         "tags": [
           "Data Connectors"
         ]
@@ -11055,7 +11055,7 @@
             "description": "Requested resource was not found"
           }
         },
-        "summary": "Update connector by ID. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+        "summary": "Update connector by ID. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
         "tags": [
           "Data Connectors"
         ]
@@ -11387,7 +11387,7 @@
             "description": "Insufficient permissions or password change required"
           }
         },
-        "summary": "Probe connector connectivity. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+        "summary": "Probe connector connectivity. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
         "tags": [
           "Data Connectors"
         ]
@@ -13346,7 +13346,7 @@
             "description": "Insufficient permissions or password change required"
           }
         },
-        "summary": "Create listener (refused at runtime per DF-20)",
+        "summary": "Create listener (refused at runtime)",
         "tags": [
           "Configuration"
         ]
@@ -13577,7 +13577,7 @@
             "description": "Insufficient permissions or password change required"
           }
         },
-        "summary": "Create listener by ID (refused at runtime per DF-20)",
+        "summary": "Create listener by ID (refused at runtime)",
         "tags": [
           "Configuration"
         ]
@@ -16345,7 +16345,7 @@
             }
           },
           {
-            "description": "Wildcard topic filter (DF-43)",
+            "description": "Wildcard topic filter",
             "in": "query",
             "name": "topic",
             "required": false,
@@ -23456,7 +23456,7 @@
             "description": "Insufficient permissions or password change required"
           }
         },
-        "summary": "Probe source connectivity. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+        "summary": "Probe source connectivity. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
         "tags": [
           "Data Connectors"
         ]
