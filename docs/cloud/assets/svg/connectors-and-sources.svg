@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 250" width="880" height="250" role="img" aria-label="External systems connected through the Source and Connector pool to the MQTT Broker">
+  <rect width="880" height="250" fill="#F8F9F7" rx="10" />
+  <rect x="20" y="20" width="840" height="210" fill="#FFFFFF" stroke="#D7DDD8" stroke-width="1.5" rx="8" />
+  <text x="40" y="50" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#18221D">Connectors and Data Sources: Bidirectional Integration Pipeline</text>
+
+  <!-- External System -->
+  <rect x="40" y="80" width="210" height="96" fill="#F8F9F7" stroke="#CBD5E1" stroke-width="1.5" rx="6" />
+  <text x="145" y="106" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#18221D">External System</text>
+  <text x="145" y="128" text-anchor="middle" font-family="monospace" font-size="11" fill="#475569">HTTP / Kafka / Pulsar / S3</text>
+  <text x="145" y="148" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#64748B">RabbitMQ, Tablestore, SQL DB</text>
+  <text x="145" y="165" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="10" fill="#0F6E56">SSRF &amp; TLS verified</text>
+
+  <!-- Bidirectional Arrows 1 -->
+  <line x1="250" y1="114" x2="314" y2="114" stroke="#0F6E56" stroke-width="2" />
+  <polygon points="314,109 324,114 314,119" fill="#0F6E56" />
+  <line x1="324" y1="142" x2="260" y2="142" stroke="#0F6E56" stroke-width="2" />
+  <polygon points="260,137 250,142 260,147" fill="#0F6E56" />
+
+  <!-- Source / Connector Pool -->
+  <rect x="324" y="80" width="232" height="96" fill="#F0FDF4" stroke="#0F6E56" stroke-width="1.5" rx="6" />
+  <text x="440" y="106" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#0F6E56">Source / Connector Pool</text>
+  <text x="440" y="128" text-anchor="middle" font-family="monospace" font-size="11" fill="#18221D">/connectors &amp; /sources</text>
+  <text x="440" y="148" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#475569">Pool type, retries, health check</text>
+  <text x="440" y="165" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="10" fill="#0F6E56">NDJSON batching &amp; TLS/SSL</text>
+
+  <!-- Bidirectional Arrows 2 -->
+  <line x1="556" y1="114" x2="620" y2="114" stroke="#0F6E56" stroke-width="2" />
+  <polygon points="620,109 630,114 620,119" fill="#0F6E56" />
+  <line x1="630" y1="142" x2="566" y2="142" stroke="#0F6E56" stroke-width="2" />
+  <polygon points="566,137 556,142 566,147" fill="#0F6E56" />
+
+  <!-- MQTT Broker -->
+  <rect x="630" y="80" width="210" height="96" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" rx="6" />
+  <text x="735" y="106" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#0F6E56">MQTT Broker</text>
+  <text x="735" y="128" text-anchor="middle" font-family="monospace" font-size="11" fill="#18221D">Rules &amp; Topic Tree</text>
+  <text x="735" y="148" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#475569">Sources ingest; Actions emit</text>
+  <text x="735" y="165" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="10" fill="#64748B">Live metrics &amp; node lifecycle</text>
+
+  <text x="40" y="206" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#64748B">Connectors manage shared external connections. Sources bind to a Connector ID to ingest external events into the broker.</text>
+</svg>

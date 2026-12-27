@@ -1028,6 +1028,11 @@
     },
     {
       "method": "GET",
+      "name": "get_api_v1_tenants_by_namespace_limits",
+      "path": "/api/v1/tenants/:namespace/limits"
+    },
+    {
+      "method": "GET",
       "name": "get_api_v1_topics",
       "path": "/api/v1/topics"
     },

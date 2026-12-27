@@ -29,7 +29,7 @@ READY_ACTION_KINDS = list(READY_CONNECTOR_KINDS)
 READY_SOURCE_KINDS = [k for k in READY_CONNECTOR_KINDS if k != "gcp_pubsub"]
 
 _SSRF_NOTE = (
-    "DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and "
+    "SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and "
     "link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects."
 )
 _CONNECTOR_PROPS = {

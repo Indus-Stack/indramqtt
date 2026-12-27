@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" role="img" aria-labelledby="title desc">
+  <title id="title">Listener lifecycle and configuration validation flow</title>
+  <desc id="desc">How operators inspect listeners, edit runtime settings, validate indra.toml configuration, and control listener states.</desc>
+  <rect x="0" y="0" width="760" height="220" rx="8" fill="#FAFBFD" stroke="#E2E8F0"/>
+  <rect x="24" y="34" width="160" height="68" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="104" y="62" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="600" fill="#0F172A">indra.toml</text>
+  <text x="104" y="82" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="#475569">Static port definitions</text>
+
+  <rect x="220" y="34" width="160" height="68" rx="6" fill="#FFFFFF" stroke="#0284C7"/>
+  <text x="300" y="62" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="600" fill="#0F172A">Validate Drawer</text>
+  <text x="300" y="82" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="#475569">Dry-run TOML and explain</text>
+
+  <rect x="416" y="34" width="150" height="68" rx="6" fill="#FFFFFF" stroke="#0D9488"/>
+  <text x="491" y="62" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="600" fill="#0F172A">Listeners Table</text>
+  <text x="491" y="82" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="#475569">Start, stop, restart, delete</text>
+
+  <rect x="596" y="34" width="140" height="68" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="666" y="62" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13" font-weight="600" fill="#0F172A">Edit Drawer</text>
+  <text x="666" y="82" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="#475569">TLS, TCP, WS options</text>
+
+  <rect x="180" y="136" width="400" height="58" rx="6" fill="#F1F5F9" stroke="#CBD5E1"/>
+  <text x="380" y="160" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="600" fill="#0F172A">Live Broker Runtime</text>
+  <text x="380" y="179" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="#475569">Applies runtime edits and reports active connections per listener</text>
+
+  <line x1="184" y1="68" x2="218" y2="68" stroke="#64748B" stroke-width="1.5"/>
+  <polygon points="218,68 211,64 211,72" fill="#64748B"/>
+  <line x1="380" y1="68" x2="414" y2="68" stroke="#64748B" stroke-width="1.5"/>
+  <polygon points="414,68 407,64 407,72" fill="#64748B"/>
+  <line x1="566" y1="68" x2="594" y2="68" stroke="#64748B" stroke-width="1.5"/>
+  <polygon points="594,68 587,64 587,72" fill="#64748B"/>
+  <line x1="491" y1="102" x2="491" y2="134" stroke="#0D9488" stroke-width="1.5"/>
+  <polygon points="491,134 487,127 495,127" fill="#0D9488"/>
+  <line x1="666" y1="102" x2="580" y2="165" stroke="#64748B" stroke-width="1.5"/>
+</svg>

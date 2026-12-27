@@ -65,6 +65,30 @@ function stripDuplicateTitle(content) {
   return prefix + outLines.join('\n');
 }
 
+function topicForDoc(relPath) {
+  const norm = relPath.replace(/\\/g, '/');
+  if (norm === 'index.md') return null;
+  if (norm.startsWith('getting-started/')) return 'get-started';
+  if (norm.startsWith('cloud/')) return 'cloud';
+  if (
+    norm.startsWith('reference/') ||
+    norm === 'rules/actions-a.md' ||
+    norm === 'rules/actions-b.md' ||
+    norm === 'rules/actions-c.md'
+  ) {
+    return 'reference';
+  }
+  return 'self-hosted';
+}
+
+function injectTopic(content, relPath) {
+  const topic = topicForDoc(relPath);
+  if (!topic) return content;
+  const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!fmMatch || /^topic:/m.test(fmMatch[1])) return content;
+  return content.replace(/^---\r?\n/, `---\ntopic: ${topic}\n`);
+}
+
 function injectEditUrl(content, relPath) {
   const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!fmMatch || /^editUrl:/m.test(fmMatch[1])) return content;
@@ -80,7 +104,7 @@ function processMarkdownFiles(folder, root = folder) {
     } else if (entry.isFile() && entry.name.endsWith('.md')) {
       const rel = path.slice(root.length + 1);
       const content = readFileSync(path, 'utf8');
-      const updated = injectEditUrl(stripDuplicateTitle(content), rel);
+      const updated = injectTopic(injectEditUrl(stripDuplicateTitle(content), rel), rel);
       if (updated !== content) {
         writeFileSync(path, updated, 'utf8');
       }

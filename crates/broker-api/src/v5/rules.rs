@@ -1291,8 +1291,9 @@ impl ConnectorStore {
                     // accept queue. InfluxDB runs an authenticated
                     // HTTP probe at boot so its live status is
                     // accurate. Other kinds keep the probe, so a
-                    // target that is down now reads `disconnected`
-                    // and stays persist-only until a send retries.
+                    // target that is down now reads `disconnected`,
+                    // while enabled available connectors are still
+                    // registered as live sinks for reconnect.
                     let has_target = extract_target_host_port(&params).is_some();
                     let lazy_http = matches!(
                         canonical_connector_kind(conn_type.as_str()),
@@ -1327,7 +1328,7 @@ impl ConnectorStore {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(true);
                     self.upsert(params.clone());
-                    if enabled && reachable && !unavailable {
+                    if enabled && !unavailable {
                         if let Err(register_error) = try_register_live_sink_with_tenant(
                             engine,
                             &conn_type,
@@ -2639,10 +2640,14 @@ fn connector_doc_matches(doc: &serde_json::Value, requested: &str) -> bool {
     requested == bare || requested == super::typed::bridge_key(kind, &bare)
 }
 
-/// Render one stored connector with live health, never the write-time
-/// snapshot: `status`/`node_status` are recomputed from the live
-/// connector manager (`engine.connectors()`), so a restart or a later
-/// delete is visible on the next read. Only the inputs persist (see
+/// Render one stored connector with live health from the connector
+/// manager (`engine.connectors()`), so a restart or a later delete is
+/// visible on the next read. When a sink reports `health()`, its probe
+/// result overrides the stored `status`; when `health()` returns `None`
+/// (no probe implemented by the sink), the view falls back to
+/// registration presence and still honours a stored `"disconnected"`
+/// status from boot/write time until a health result or stored update
+/// marks it connected. Only the inputs persist (see
 /// [`ConnectorStore::export_conf`]); display values are derived here per
 /// request. Management-plane only: one short store lock plus lock-free
 /// manager lookups, and publish and deliver never call this.
@@ -2659,11 +2664,15 @@ pub(crate) fn connector_live_view(
     let registered = engine.connectors().get(id);
     let health = registered.as_ref().and_then(|sink| sink.health());
     // A sink that reports its own probe result decides the state. A sink
-    // without a probe falls back to registration presence. Never assume
+    // without a probe falls back to registration presence unless the
+    // stored boot/write-time status is `"disconnected"`. Never assume
     // a webhook target is reachable because it is registered.
     let live = match &health {
         Some(result) => result.healthy,
-        None => registered.is_some(),
+        None => {
+            registered.is_some()
+                && body.get("status").and_then(|v| v.as_str()) != Some("disconnected")
+        }
     };
     // KC-00/D2: a stored record whose kind is removed or not `ready` is
     // kept and visible but reads back `disconnected` with a reason.
@@ -10155,3 +10164,6 @@ pub async fn probe_source(
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
 mod connector_feature_tests;
+
+#[cfg(test)]
+mod boot_replay_tests;

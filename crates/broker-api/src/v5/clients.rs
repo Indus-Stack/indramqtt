@@ -1755,11 +1755,11 @@ fn parse_publish_entry(value: &serde_json::Value) -> Result<(Topic, Bytes, QoS, 
 /// fan-out through the same session-aware builder as direct publishes,
 /// so rule output observes identical QoS downgrade, packet id and
 /// offline/inflight semantics. No sockets, no MQTT loopback.
-struct ApiBrokerSink {
-    router: std::sync::Arc<broker_router::Router>,
-    sessions: std::sync::Arc<broker_session::SessionManager>,
-    conns: std::sync::Arc<broker_router::ConnTable>,
-    metrics: std::sync::Arc<broker_observability::Metrics>,
+pub(crate) struct ApiBrokerSink {
+    pub(crate) router: std::sync::Arc<broker_router::Router>,
+    pub(crate) sessions: std::sync::Arc<broker_session::SessionManager>,
+    pub(crate) conns: std::sync::Arc<broker_router::ConnTable>,
+    pub(crate) metrics: std::sync::Arc<broker_observability::Metrics>,
 }
 
 #[async_trait::async_trait]

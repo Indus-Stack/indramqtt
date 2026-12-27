@@ -94,7 +94,7 @@
       "method": "post",
       "operation_id": "probeAction",
       "path": "/api/v1/actions_probe",
-      "summary": "Probe action connectivity. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+      "summary": "Probe action connectivity. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
       "tags": [
         "Data Connectors"
       ]
@@ -1363,7 +1363,7 @@
       "method": "get",
       "operation_id": "listConnectors",
       "path": "/api/v1/connectors",
-      "summary": "List registered data connectors. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+      "summary": "List registered data connectors. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
       "tags": [
         "Data Connectors"
       ]
@@ -1372,7 +1372,7 @@
       "method": "post",
       "operation_id": "createConnector",
       "path": "/api/v1/connectors",
-      "summary": "Create data connector. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+      "summary": "Create data connector. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
       "tags": [
         "Data Connectors"
       ]
@@ -1399,7 +1399,7 @@
       "method": "put",
       "operation_id": "updateConnector",
       "path": "/api/v1/connectors/{id}",
-      "summary": "Update connector by ID. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+      "summary": "Update connector by ID. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
       "tags": [
         "Data Connectors"
       ]
@@ -1426,7 +1426,7 @@
       "method": "post",
       "operation_id": "probeConnector",
       "path": "/api/v1/connectors_probe",
-      "summary": "Probe connector connectivity. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+      "summary": "Probe connector connectivity. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
       "tags": [
         "Data Connectors"
       ]
@@ -1732,7 +1732,7 @@
       "method": "post",
       "operation_id": "createListener",
       "path": "/api/v1/listeners",
-      "summary": "Create listener (refused at runtime per DF-20)",
+      "summary": "Create listener (refused at runtime)",
       "tags": [
         "Configuration"
       ]
@@ -1759,7 +1759,7 @@
       "method": "post",
       "operation_id": "createListenerWithId",
       "path": "/api/v1/listeners/{id}",
-      "summary": "Create listener by ID (refused at runtime per DF-20)",
+      "summary": "Create listener by ID (refused at runtime)",
       "tags": [
         "Configuration"
       ]
@@ -3100,7 +3100,7 @@
       "method": "post",
       "operation_id": "probeSource",
       "path": "/api/v1/sources_probe",
-      "summary": "Probe source connectivity. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
+      "summary": "Probe source connectivity. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.",
       "tags": [
         "Data Connectors"
       ]
@@ -3346,6 +3346,15 @@
       "summary": "Update telemetry status",
       "tags": [
         "Observability"
+      ]
+    },
+    {
+      "method": "get",
+      "operation_id": "getTenantLimits",
+      "path": "/api/v1/tenants/{namespace}/limits",
+      "summary": "Get per-tenant connection and publish-rate quotas",
+      "tags": [
+        "Authentication & ACL"
       ]
     },
     {

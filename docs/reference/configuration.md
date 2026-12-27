@@ -90,16 +90,16 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `listeners.api.bind` | socket address string | `"0.0.0.0:18083"` | valid host:port, port 1..=65535; empty disables the API | Bind address for the management REST API. Empty disables the API. |  |
 | `listeners.api.post_quantum` | string | `"hybrid"` | hybrid \| required \| disabled | Post-quantum hybrid key exchange mode for management API TLS 1.3 handshakes. |  |
 | **quotas** | | | | | |
-| `quotas.default_max_connections` | u32 | `10000` | 0..=1000000 (0 = unlimited opt-in) | Default max connections per username or anonymous client_id when no per-user override exists (0 = unlimited). |  |
-| `quotas.max_connections_per_tenant` | u32 | `0` | 0..=1000000 (0 = unlimited opt-in) | Default max live connections per tenant, including the default tenant (0 = unlimited). |  |
-| `quotas.max_sessions_per_tenant` | u32 | `0` | 0..=100000 (0 = unlimited opt-in) | Default max sessions per tenant, including the default tenant (0 = unlimited). |  |
-| `quotas.max_retained_per_tenant` | u32 | `0` | 0..=100000 (0 = unlimited opt-in) | Default max retained topics per tenant, including the default tenant (0 = unlimited). |  |
-| `quotas.default_max_publish_rate` | u32 | `50000` | 0..=10000000 msg/s (0 = unlimited opt-in) | Default token-bucket publish rate limit in messages per second per username or anonymous client_id (0 = unlimited). |  |
-| `quotas.burst_multiplier` | f64 | `2.0` | 1.0..=10.0 | Token bucket burst multiplier; burst equals ceil(rate * burst_multiplier). |  |
+| `quotas.default_max_connections` | u32 | `10000` | 0..=1000000 (0 = unlimited opt-in) | Default max connections per username (or anonymous client_id) when no per-user override exists (0 = unlimited). Live-reloaded without restart. | no |
+| `quotas.max_connections_per_tenant` | u32 | `0` | 0..=1000000 (0 = unlimited opt-in) | Default max live connections per tenant (aggregate cap across the tenant), including the default tenant (0 = unlimited). Requires a broker restart. | yes |
+| `quotas.max_sessions_per_tenant` | u32 | `0` | 0..=100000 (0 = unlimited opt-in) | Default max sessions per tenant, including the default tenant (0 = unlimited). Requires a broker restart. | yes |
+| `quotas.max_retained_per_tenant` | u32 | `0` | 0..=100000 (0 = unlimited opt-in) | Default max retained topics per tenant, including the default tenant (0 = unlimited). Requires a broker restart. | yes |
+| `quotas.default_max_publish_rate` | u32 | `50000` | 0..=10000000 msg/s (0 = unlimited opt-in) | Default token-bucket publish rate limit in messages per second per username or anonymous client_id (0 = unlimited). | no |
+| `quotas.burst_multiplier` | f64 | `2.0` | 1.0..=10.0 | Token bucket burst multiplier; burst equals ceil(rate * burst_multiplier). | no |
 | **session** | | | | | |
 | `session.max_session_expiry_secs` | u64 | `86400` | 0..=4294967295 seconds | Max session expiry interval in seconds. |  |
 | `session.max_offline_queue` | u32 | `50000` | 1..=1000000 | Maximum queued offline messages per session. |  |
-| `session.max_inflight_messages` | u32 | `65535` | 1..=65535 | Maximum inflight unacknowledged QoS 1 and QoS 2 messages; bounds MQTT 5.0 CONNACK Receive-Maximum. |  |
+| `session.max_inflight_messages` | u32 | `65535` | 1..=65535 | Maximum inflight unacknowledged QoS 1 and QoS 2 messages; bounds MQTT 5.0 CONNACK Receive-Maximum. | no |
 | `session.max_qos0_backlog` | usize | `1000` | 1..=100000 | Per-subscriber QoS 0 egress backlog bound; past it the oldest queued QoS 0 frame drops. |  |
 | `session.keep_alive_grace` | f64 | `1.5` | 1.0..=5.0 | Keep-alive grace multiplier before disconnect. |  |
 | `session.max_qos1_inflight` | usize | `100` | 1..=65535 | Per-session QoS 1 inflight window bound. |  |
@@ -1765,7 +1765,7 @@ Cap connections, sessions and publish rates.
 
 `quotas.default_max_connections` sets the default cap for concurrent connections per username or anonymous client ID when no per-user override exists. Excess connections fail with `0x97` on MQTT 5.0 or `0x03` on MQTT 3.1.1. The default is 10000. 0 means unlimited, as an explicit opt-in.
 
-Type: `u32`. Default: `10000`. Range: `0..=1000000 (0 = unlimited opt-in)`. Restart: `not proven`.
+Type: `u32`. Default: `10000`. Range: `0..=1000000 (0 = unlimited opt-in)`. Restart: `no`.
 
 Notes:
 
@@ -1776,7 +1776,7 @@ Notes:
 
 `quotas.max_connections_per_tenant` caps live connections in each tenant, including the `default` tenant. The file value seeds the default for every tenant. A namespace `limits` block overrides it for a managed tenant. The default is 0, which means unlimited.
 
-Type: `u32`. Default: `0`. Range: `0..=1000000 (0 = unlimited opt-in)`. Restart: `not proven`.
+Type: `u32`. Default: `0`. Range: `0..=1000000 (0 = unlimited opt-in)`. Restart: `yes`.
 
 Example configuration:
 
@@ -1812,7 +1812,7 @@ Notes:
 
 `quotas.max_sessions_per_tenant` caps sessions in each tenant, including the `default` tenant. The file value seeds the default for every tenant. A namespace `limits` block overrides it for a managed tenant. The default is 0, which means unlimited.
 
-Type: `u32`. Default: `0`. Range: `0..=100000 (0 = unlimited opt-in)`. Restart: `not proven`.
+Type: `u32`. Default: `0`. Range: `0..=100000 (0 = unlimited opt-in)`. Restart: `yes`.
 
 Example configuration:
 
@@ -1848,7 +1848,7 @@ Notes:
 
 `quotas.max_retained_per_tenant` caps retained topics in each tenant, including the `default` tenant. The file value seeds the default for every tenant. A namespace `limits` block overrides it for a managed tenant. Past the cap, new topics drop while delivery continues. The default is 0, which means unlimited.
 
-Type: `u32`. Default: `0`. Range: `0..=100000 (0 = unlimited opt-in)`. Restart: `not proven`.
+Type: `u32`. Default: `0`. Range: `0..=100000 (0 = unlimited opt-in)`. Restart: `yes`.
 
 Example configuration:
 
@@ -1884,7 +1884,7 @@ Notes:
 
 `quotas.default_max_publish_rate` sets the default token-bucket publish rate in messages per second per username or anonymous client ID when no per-user override exists. Excess QoS 1 and QoS 2 publishes return `0x97` on MQTT 5.0 or close on MQTT 3.1.1, and excess QoS 0 publishes drop. The default is 50000. 0 means unlimited, as an explicit opt-in.
 
-Type: `u32`. Default: `50000`. Range: `0..=10000000 msg/s (0 = unlimited opt-in)`. Restart: `not proven`.
+Type: `u32`. Default: `50000`. Range: `0..=10000000 msg/s (0 = unlimited opt-in)`. Restart: `no`.
 
 Notes:
 
@@ -1895,7 +1895,7 @@ Notes:
 
 `quotas.burst_multiplier` scales the token-bucket burst above the publish rate as `ceil(rate * burst_multiplier)` when no explicit burst override is set. The default is 2.0. The range is 1.0 to 10.0.
 
-Type: `f64`. Default: `2.0`. Range: `1.0..=10.0`. Restart: `not proven`.
+Type: `f64`. Default: `2.0`. Range: `1.0..=10.0`. Restart: `no`.
 
 Notes:
 
@@ -1952,7 +1952,7 @@ Notes:
 
 The boot path wires this field into the MQTT 5.0 `CONNACK` `Receive-Maximum` property. The per-session QoS 1 egress window stays on `session.max_qos1_inflight`.
 
-Type: `u32`. Default: `65535`. Range: `1..=65535`. Restart: `not proven`.
+Type: `u32`. Default: `65535`. Range: `1..=65535`. Restart: `no`.
 
 Notes:
 

@@ -4956,7 +4956,7 @@ impl Shared {
             metrics,
             stats,
             readiness,
-            auth: Arc::new(MemoryAuth::new()),
+            auth: Arc::new(MemoryAuth::new().with_node_cache(Arc::clone(&authn_node_cache))),
             authn_chain: Arc::new(AuthnChain::new()),
             authn_node_cache,
             authn_settings,
@@ -11925,17 +11925,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // binds. One store write at boot; the connect path reads the
     // effective triple and the retained store holds the same default.
     apply_tenant_limit_defaults(&shared, &cfg);
-    shared.quota.configure(
-        cfg.quotas.default_max_connections,
-        cfg.quotas.default_max_publish_rate,
-        cfg.quotas.burst_multiplier,
-        cfg.session.max_inflight_messages,
-    );
     // Config registry: create the data dir when missing, then load
     // `state.toml` (missing file yields validated defaults). A corrupt
     // file is a fatal boot error naming the file and the field, never a
     // silent boot with defaults.
     shared.config = Arc::new(load_data_dir_registry(&args.data_dir)?);
+    // Seed startup-layer quota and session defaults into `shared.config` and
+    // configure the live `QuotaStore` from the effective snapshot so
+    // live-reloaded values survive restart and unrelated reloads preserve
+    // startup-layer values.
+    quota_enforcement::apply_quota_and_session_file_settings(
+        &layered,
+        &shared.config,
+        &shared.quota,
+    )?;
     // Exporter file settings (AP-09): seed the registry rows the
     // operator set through the startup layers (`indra.toml`,
     // `conf.d`, `INDRA_*`), so the management API and the text

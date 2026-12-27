@@ -4403,7 +4403,7 @@ curl -s -X GET 'http://127.0.0.1:18083/api/v1/listeners' \
 
 ### `POST /api/v1/listeners`
 
-Create listener (refused at runtime per DF-20)
+Create listener (refused at runtime)
 
 Operation id: `createListener`.
 
@@ -4665,7 +4665,7 @@ curl -s -X GET 'http://127.0.0.1:18083/api/v1/listeners/1' \
 
 ### `POST /api/v1/listeners/{id}`
 
-Create listener by ID (refused at runtime per DF-20)
+Create listener by ID (refused at runtime)
 
 Operation id: `createListenerWithId`.
 

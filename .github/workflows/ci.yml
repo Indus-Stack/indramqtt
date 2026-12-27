@@ -197,6 +197,12 @@ jobs:
       - name: Check every link of the built site
         run: python3 tools/check_site_links.py docs-site/dist
 
+      - name: Test public docs hygiene checker
+        run: python3 tools/test_check_public_docs_hygiene.py -v
+
+      - name: Check public docs hygiene
+        run: python3 tools/check_public_docs_hygiene.py docs
+
   byoc-agent-windows:
     name: BYOC Agent (Windows)
     runs-on: windows-latest

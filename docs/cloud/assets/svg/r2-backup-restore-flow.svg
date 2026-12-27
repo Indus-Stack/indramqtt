@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 270" width="920" height="270" role="img" aria-label="BYOC Broker backup export and two-step restore flow with 50 MiB guard and tenant R2 bucket">
+  <rect width="920" height="270" fill="#F8F9F7" rx="10" />
+  <rect x="20" y="20" width="880" height="230" fill="#FFFFFF" stroke="#D7DDD8" stroke-width="1.5" rx="8" />
+  <text x="40" y="50" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#18221D">Cloud R2 Backups: Streamed 50 MiB Export and Two-Step Restore</text>
+
+  <rect x="40" y="80" width="175" height="98" fill="#F8F9F7" stroke="#CBD5E1" stroke-width="1.5" rx="6" />
+  <text x="127" y="106" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#18221D">BYOC Broker</text>
+  <text x="127" y="128" text-anchor="middle" font-family="monospace" font-size="11" fill="#475569">/api/v1/data/export</text>
+  <text x="127" y="148" text-anchor="middle" font-family="monospace" font-size="11" fill="#475569">/api/v1/data/files/*</text>
+  <text x="127" y="166" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#64748B">Configs, users, retained</text>
+
+  <line x1="215" y1="115" x2="255" y2="115" stroke="#0F6E56" stroke-width="2" />
+  <polygon points="255,110 265,115 255,120" fill="#0F6E56" />
+
+  <rect x="265" y="80" width="185" height="98" fill="#F0FDF4" stroke="#0F6E56" stroke-width="1.5" rx="6" />
+  <text x="357" y="106" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#0F6E56">Streamed 50 MiB Guard</text>
+  <text x="357" y="128" text-anchor="middle" font-family="monospace" font-size="11" fill="#18221D">MAX_BACKUP = 50 MiB</text>
+  <text x="357" y="148" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#475569">Multipart stream check</text>
+  <text x="357" y="166" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#B45309">HTTP 413 if oversized</text>
+
+  <line x1="450" y1="115" x2="490" y2="115" stroke="#0F6E56" stroke-width="2" />
+  <polygon points="490,110 500,115 490,120" fill="#0F6E56" />
+
+  <rect x="500" y="80" width="180" height="98" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" rx="6" />
+  <text x="590" y="106" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#0F6E56">Tenant R2 Bucket</text>
+  <text x="590" y="128" text-anchor="middle" font-family="monospace" font-size="11" fill="#18221D">backups/&lt;org&gt;/&lt;dep&gt;/</text>
+  <text x="590" y="148" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#475569">Gzipped .tar.gz archive</text>
+  <text x="590" y="166" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#475569">Download or Delete</text>
+
+  <line x1="680" y1="129" x2="715" y2="129" stroke="#B45309" stroke-width="2" />
+  <polygon points="715,124 725,129 715,134" fill="#B45309" />
+
+  <rect x="725" y="80" width="155" height="98" fill="#FFFBEB" stroke="#B45309" stroke-width="1.5" rx="6" />
+  <text x="802" y="106" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#B45309">2-Step Restore</text>
+  <text x="802" y="128" text-anchor="middle" font-family="monospace" font-size="11" fill="#18221D">confirm_restore=true</text>
+  <text x="802" y="148" text-anchor="middle" font-family="monospace" font-size="11" fill="#475569">/api/v1/data/import</text>
+  <text x="802" y="166" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#475569">Admin org:admin only</text>
+
+  <text x="40" y="212" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#64748B">Dedicated BYOC deployments support full-broker export and restore; shared Mode A deployments return HTTP 403.</text>
+  <text x="40" y="230" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#64748B">Unstaged fallback uploads during restore are capped at 1.5 MiB; larger restores import from staged broker files.</text>
+</svg>

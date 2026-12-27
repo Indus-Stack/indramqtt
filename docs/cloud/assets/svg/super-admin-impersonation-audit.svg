@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" width="960" height="340" role="img" aria-labelledby="sa-title sa-desc">
+  <title id="sa-title">Super-Admin Impersonation and Atomic Audit Flow</title>
+  <desc id="sa-desc">Cloudflare Access verifies the super-admin assertion, creates a hashed 15-minute KV session, writes an atomic audit log row, and displays a vermilion impersonation banner.</desc>
+  <defs>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F6E56" />
+    </marker>
+    <marker id="arrow-alert" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#C2410C" />
+    </marker>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect x="0" y="0" width="960" height="340" rx="12" fill="#F8F9F7" />
+
+  <!-- Header -->
+  <text x="32" y="38" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="16" font-weight="600" fill="#141916">Super-admin impersonation and atomic audit flow</text>
+  <text x="32" y="58" font-family="'IBM Plex Sans', sans-serif" font-size="12" fill="#56635B">Every impersonation session requires Cloudflare Access verification, a written reason, and an immutable audit record.</text>
+
+  <!-- Stage 1: CF Access Guard -->
+  <rect x="32" y="108" width="196" height="148" rx="8" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" />
+  <rect x="32" y="108" width="196" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="130" y="126" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#0F6E56">1. CF ACCESS GUARD</text>
+  <text x="130" y="164" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Verify assertion</text>
+  <text x="130" y="186" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">RS256 JWKS check</text>
+  <text x="130" y="206" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">SUPER_ADMIN_EMAILS</text>
+  <text x="130" y="232" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">POST /admin/orgs/:id</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="228" y1="182" x2="262" y2="182" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 2: Hashed 15-min KV Session -->
+  <rect x="266" y="108" width="196" height="148" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <rect x="266" y="108" width="196" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="364" y="126" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916" opacity="0.75">2. KV SESSION</text>
+  <text x="364" y="164" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Hashed 15-min token</text>
+  <text x="364" y="186" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">SHA-256 hex digest only</text>
+  <text x="364" y="206" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">900-second TTL expiry</text>
+  <text x="364" y="232" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#141916" opacity="0.75">impersonate:&lt;tokenId&gt;</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="462" y1="182" x2="496" y2="182" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 3: Atomic Audit Log -->
+  <rect x="500" y="108" width="196" height="148" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <rect x="500" y="108" width="196" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="598" y="126" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916" opacity="0.75">3. AUDIT LOG</text>
+  <text x="598" y="164" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Atomic D1 record</text>
+  <text x="598" y="186" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Actor email + reason</text>
+  <text x="598" y="206" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Before and after JSON</text>
+  <text x="598" y="232" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">db.batch() rollback safe</text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="696" y1="182" x2="730" y2="182" stroke="#C2410C" stroke-width="2" marker-end="url(#arrow-alert)" />
+
+  <!-- Stage 4: Vermilion Banner -->
+  <rect x="734" y="108" width="194" height="148" rx="8" fill="#FFFFFF" stroke="#C2410C" stroke-width="1.5" />
+  <rect x="734" y="108" width="194" height="28" rx="8" fill="#FFF7F4" stroke="#C2410C" stroke-width="1" />
+  <text x="831" y="126" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#C2410C">4. VERMILION BANNER</text>
+  <text x="831" y="164" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Impersonation active</text>
+  <text x="831" y="186" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Live countdown timer</text>
+  <text x="831" y="206" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Stop impersonating button</text>
+  <text x="831" y="232" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#C2410C">X-Indra-Impersonation-Token</text>
+
+  <!-- Footer note -->
+  <text x="32" y="302" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Stopping impersonation deletes the KV token immediately and clears the header from the browser session.</text>
+</svg>

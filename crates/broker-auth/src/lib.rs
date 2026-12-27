@@ -392,7 +392,7 @@ pub struct MemoryAuth {
     /// (no users, no rules, deny). One short lock; the publish/deliver
     /// authorisation reads state the check already holds (no new lock:
     /// one guard covers the tenant map plus the tenant's rule scan).
-    tenants: RwLock<HashMap<String, TenantState>>,
+    tenants: Arc<RwLock<HashMap<String, TenantState>>>,
     /// True while the default tenant holds no ACL rule. The publish check
     /// reads it with one atomic load and skips the tenant lock then: an
     /// empty default tenant allows every publish. Every change of the
@@ -416,7 +416,7 @@ pub struct MemoryAuth {
     registry: RwLock<Option<Arc<ConfigRegistry>>>,
     /// Serialises export-commit-save so concurrent mutations cannot
     /// interleave into a lost update on disk.
-    save_lock: parking_lot::Mutex<()>,
+    save_lock: Arc<parking_lot::Mutex<()>>,
     /// Hashing policy for new credentials and migrations (see
     /// [`PasswordHashPolicy`]). Replaced atomically; reads take a short
     /// read lock on the management plane only, never on delivery.
@@ -447,6 +447,9 @@ pub struct MemoryAuth {
     /// load each. It loads only on the unmatched or denied path, never
     /// a snapshot clone per message.
     authz_settings: arc_swap::ArcSwapOption<AuthzSettingsStore>,
+    /// Shared bounded positive-only verified-credential cache. Shares the
+    /// same instance as management status and invalidation hooks.
+    node_cache: Arc<NodeAuthCache>,
     /// Node-wide publish/subscribe authorization decision cache.
     authz_node_cache: arc_swap::ArcSwapOption<AuthzNodeCache>,
     /// Last seen `AuthzSourceRegistry` version for cache invalidation.
@@ -498,13 +501,14 @@ impl std::fmt::Debug for MemoryAuth {
 impl Default for MemoryAuth {
     fn default() -> Self {
         Self {
-            tenants: RwLock::new(HashMap::new()),
+            tenants: Arc::new(RwLock::new(HashMap::new())),
             tenant_denials: std::sync::atomic::AtomicU64::new(0),
             registry: RwLock::new(None),
-            save_lock: parking_lot::Mutex::new(()),
+            save_lock: Arc::new(parking_lot::Mutex::new(())),
             policy: RwLock::new(PasswordHashPolicy::default()),
             authz_sources: arc_swap::ArcSwapOption::empty(),
             authz_settings: arc_swap::ArcSwapOption::empty(),
+            node_cache: Arc::new(NodeAuthCache::new()),
             authz_node_cache: arc_swap::ArcSwapOption::empty(),
             last_authz_sources_version: std::sync::atomic::AtomicU64::new(0),
             last_authz_settings_version: std::sync::atomic::AtomicU64::new(0),
@@ -1037,6 +1041,13 @@ impl MemoryAuth {
         self.invalidate_authz_node_cache();
     }
 
+    /// Link the shared node authentication cache so verified-credential
+    /// lookups and management invalidation hooks use one live instance.
+    pub fn with_node_cache(mut self, cache: Arc<NodeAuthCache>) -> Self {
+        self.node_cache = cache;
+        self
+    }
+
     /// Link the shared node-wide authorization decision cache.
     pub fn set_authz_node_cache(&self, cache: Arc<AuthzNodeCache>) {
         self.authz_node_cache.store(Some(cache));
@@ -1526,82 +1537,87 @@ impl MemoryAuth {
     /// quota bounds export alongside the user record they belong to. Every
     /// table persists, so a restart and a reload keep all tenants.
     fn export_conf(&self) -> MqttUsersConf {
-        let tenants = self.tenants.read();
-        let state = tenants.get(DEFAULT_TENANT_ID);
-        let mut entries: Vec<MqttUser> = state
-            .map(|s| {
-                s.users
-                    .iter()
-                    .map(|(username, entry)| MqttUser {
-                        username: username.clone(),
-                        password_hash: encode_stored_verifier(&entry.verifier),
-                        max_connections: entry.quotas.max_connections,
-                        max_publish_rate: entry.quotas.max_publish_rate,
-                        max_publish_burst: entry.quotas.max_publish_burst,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        entries.sort_by(|a, b| a.username.cmp(&b.username));
-        let acls = state
-            .map(|s| {
-                s.rules
-                    .iter()
-                    .map(|rule| AclConf {
-                        username: rule.client_pattern.clone(),
-                        topic: rule.topic_pattern.clone(),
-                        action: action_to_conf(rule.action).to_string(),
-                        allow: rule.allow,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        // One table per non-default tenant with users or rules. Tables
-        // that are empty on both sides stay absent: unknown and empty
-        // tenants both deny (closed, counted, logged).
-        let mut tables: Vec<broker_config::TenantMqttConf> = tenants
-            .iter()
-            .filter(|(id, state)| {
-                *id != DEFAULT_TENANT_ID && (!state.users.is_empty() || !state.rules.is_empty())
-            })
-            .map(|(id, state)| {
-                let mut users: Vec<MqttUser> = state
-                    .users
-                    .iter()
-                    .map(|(username, entry)| MqttUser {
-                        username: username.clone(),
-                        password_hash: encode_stored_verifier(&entry.verifier),
-                        max_connections: entry.quotas.max_connections,
-                        max_publish_rate: entry.quotas.max_publish_rate,
-                        max_publish_burst: entry.quotas.max_publish_burst,
-                    })
-                    .collect();
-                users.sort_by(|a, b| a.username.cmp(&b.username));
-                let acls: Vec<AclConf> = state
-                    .rules
-                    .iter()
-                    .map(|rule| AclConf {
-                        username: rule.client_pattern.clone(),
-                        topic: rule.topic_pattern.clone(),
-                        action: action_to_conf(rule.action).to_string(),
-                        allow: rule.allow,
-                    })
-                    .collect();
-                broker_config::TenantMqttConf {
-                    tenant: id.clone(),
-                    users,
-                    acls,
-                }
-            })
-            .collect();
-        tables.sort_by(|a, b| a.tenant.cmp(&b.tenant));
-        MqttUsersConf {
-            users: entries,
-            acls,
-            tenants: tables,
-        }
+        export_conf_from_tenants(&self.tenants.read())
     }
+}
 
+fn export_conf_from_tenants(tenants: &HashMap<String, TenantState>) -> MqttUsersConf {
+    let state = tenants.get(DEFAULT_TENANT_ID);
+    let mut entries: Vec<MqttUser> = state
+        .map(|s| {
+            s.users
+                .iter()
+                .map(|(username, entry)| MqttUser {
+                    username: username.clone(),
+                    password_hash: encode_stored_verifier(&entry.verifier),
+                    max_connections: entry.quotas.max_connections,
+                    max_publish_rate: entry.quotas.max_publish_rate,
+                    max_publish_burst: entry.quotas.max_publish_burst,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    entries.sort_by(|a, b| a.username.cmp(&b.username));
+    let acls = state
+        .map(|s| {
+            s.rules
+                .iter()
+                .map(|rule| AclConf {
+                    username: rule.client_pattern.clone(),
+                    topic: rule.topic_pattern.clone(),
+                    action: action_to_conf(rule.action).to_string(),
+                    allow: rule.allow,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // One table per non-default tenant with users or rules. Tables
+    // that are empty on both sides stay absent: unknown and empty
+    // tenants both deny (closed, counted, logged).
+    let mut tables: Vec<broker_config::TenantMqttConf> = tenants
+        .iter()
+        .filter(|(id, state)| {
+            *id != DEFAULT_TENANT_ID && (!state.users.is_empty() || !state.rules.is_empty())
+        })
+        .map(|(id, state)| {
+            let mut users: Vec<MqttUser> = state
+                .users
+                .iter()
+                .map(|(username, entry)| MqttUser {
+                    username: username.clone(),
+                    password_hash: encode_stored_verifier(&entry.verifier),
+                    max_connections: entry.quotas.max_connections,
+                    max_publish_rate: entry.quotas.max_publish_rate,
+                    max_publish_burst: entry.quotas.max_publish_burst,
+                })
+                .collect();
+            users.sort_by(|a, b| a.username.cmp(&b.username));
+            let acls: Vec<AclConf> = state
+                .rules
+                .iter()
+                .map(|rule| AclConf {
+                    username: rule.client_pattern.clone(),
+                    topic: rule.topic_pattern.clone(),
+                    action: action_to_conf(rule.action).to_string(),
+                    allow: rule.allow,
+                })
+                .collect();
+            broker_config::TenantMqttConf {
+                tenant: id.clone(),
+                users,
+                acls,
+            }
+        })
+        .collect();
+    tables.sort_by(|a, b| a.tenant.cmp(&b.tenant));
+    MqttUsersConf {
+        users: entries,
+        acls,
+        tenants: tables,
+    }
+}
+
+impl MemoryAuth {
     /// Commit the exported root and atomically save it. A no-op without
     /// a registry; any commit or save failure surfaces as
     /// [`broker_config::ConfigError`] so callers answer 500 and the loss
@@ -1975,6 +1991,7 @@ impl MemoryAuth {
             .get_mut(key)
             .is_some_and(|state| state.users.remove(username).is_some());
         if removed {
+            self.node_cache.remove_user_in_tenant(key, username);
             self.persist()?;
         }
         Ok(removed)
@@ -3126,20 +3143,18 @@ impl MemoryAuth {
             let candidate = MemoryAuth::digest(&owned_password);
             if constant_time_eq_32(&candidate, expected) {
                 if needs_migration {
-                    // Default-tenant logins migrate through the shared
-                    // default helper; other tenants migrate in place so one
-                    // tenant never rewrites another's entry.
-                    if is_default_tenant(&owned_tenant) {
-                        migrate_legacy_hash_gated(self, &owned_username, &owned_password).await;
-                    } else {
-                        migrate_legacy_hash_gated_in_tenant(
-                            self,
-                            &owned_tenant,
-                            &owned_username,
-                            &owned_password,
-                        )
-                        .await;
-                    }
+                    let task = LegacyMigrationTask {
+                        tenants: Arc::clone(&self.tenants),
+                        registry: self.registry.read().clone(),
+                        save_lock: Arc::clone(&self.save_lock),
+                        migrate_gate: Arc::clone(&self.migrate_gate),
+                        policy: self.policy(),
+                        tenant: owned_tenant,
+                        username: owned_username,
+                        password: owned_password,
+                        expected: *expected,
+                    };
+                    tokio::spawn(run_legacy_migration(task));
                 }
                 return Ok(());
             }
@@ -3148,13 +3163,20 @@ impl MemoryAuth {
             )));
         }
 
-        // Expensive verifiers share one check for the same credential.
-        // Concurrent CONNECTs with the same tenant, username, password
-        // and verifier await the leader result instead of hashing again.
-        // The sharing stays bounded by [`MAX_VERIFY_DEDUP_INFLIGHT`];
-        // past the cap new CONNECTs verify directly.
+        // Expensive verifiers consult the positive-only credential cache
+        // before deduplication or blocking KDF work. Legacy SHA-256
+        // entries returned above and never enter this cache.
         let pwd_hash = Self::digest(&owned_password);
         let verifier_encoded = encode_stored_verifier(&verifier);
+        let cache_key = (
+            owned_tenant.clone(),
+            owned_username.clone(),
+            pwd_hash,
+            verifier_encoded.clone(),
+        );
+        if self.node_cache.check_verified(&cache_key) {
+            return Ok(());
+        }
         let dedup_key = VerifyDedupKey {
             tenant: owned_tenant.clone(),
             username: owned_username.clone(),
@@ -3240,6 +3262,7 @@ impl MemoryAuth {
             .await
             .unwrap_or(false);
             if verified {
+                self.node_cache.insert_verified(cache_key);
                 return Ok(());
             }
             return Err(AuthError::AuthenticationFailed(format!(
@@ -3303,6 +3326,7 @@ impl MemoryAuth {
         }
         guard.completed = true;
         if verified {
+            self.node_cache.insert_verified(cache_key);
             Ok(())
         } else {
             Err(AuthError::AuthenticationFailed(format!(
@@ -3312,40 +3336,41 @@ impl MemoryAuth {
     }
 }
 
+/// Owned `'static` state for a detached legacy SHA-256 migration task.
+struct LegacyMigrationTask {
+    tenants: Arc<RwLock<HashMap<String, TenantState>>>,
+    registry: Option<Arc<ConfigRegistry>>,
+    save_lock: Arc<parking_lot::Mutex<()>>,
+    migrate_gate: Arc<tokio::sync::Semaphore>,
+    policy: PasswordHashPolicy,
+    tenant: String,
+    username: String,
+    password: Vec<u8>,
+    expected: [u8; 32],
+}
+
 /// Re-hash a legacy SHA-256 password to the configured default after a
-/// successful login (migration window). The password already proved
+/// successful login (migration window), swapping it in only if the stored
+/// digest still equals `task.expected`. The password already proved
 /// correct, so every failure mode keeps the legacy entry (still
 /// verifiable) instead of locking the user out, and the next login
 /// retries. The production-cost hash runs in `spawn_blocking` off the
-/// connect task, gated by [`MAX_CONCURRENT_MIGRATIONS`] permits: a burst
-/// of legacy logins cannot grow unbounded blocking work, and exhaustion
-/// defers the migration. A persist failure is logged and keeps the
-/// in-memory migration; the next login retries it.
-async fn migrate_legacy_hash_gated(auth: &MemoryAuth, username: &str, password: &[u8]) {
-    migrate_legacy_hash_gated_in_tenant(auth, DEFAULT_TENANT_ID, username, password).await;
-}
-
-/// Per-tenant legacy-hash migration (MT-06): re-hashes in the connection's
-/// own tenant so one tenant's login never rewrites another tenant's
-/// entry. Every tenant persists (TM-01); a persist failure keeps the
-/// in-memory migration and the next login retries it.
-async fn migrate_legacy_hash_gated_in_tenant(
-    auth: &MemoryAuth,
-    tenant: &str,
-    username: &str,
-    password: &[u8],
-) {
-    let Ok(permit) = auth.migrate_gate.clone().try_acquire_owned() else {
+/// CONNECT await path, gated by [`MAX_CONCURRENT_MIGRATIONS`] permits: a
+/// burst of legacy logins cannot grow unbounded blocking work, and
+/// exhaustion defers the migration. A persist failure is logged and keeps
+/// the in-memory migration; the next login retries it.
+async fn run_legacy_migration(task: LegacyMigrationTask) {
+    let Ok(permit) = task.migrate_gate.try_acquire_owned() else {
         // Bounded burst: defer instead of queueing unboundedly.
         tracing::warn!(
-            username,
+            username = task.username.as_str(),
             "mqtt password migration deferred: migration permits exhausted; legacy verifier retained"
         );
         return;
     };
-    let policy = auth.policy();
+    let policy = task.policy;
     let algorithm = policy.default_algorithm;
-    let password = password.to_vec();
+    let password = task.password;
     let next = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         hash_password_for_policy(&policy, &password, algorithm)
@@ -3354,31 +3379,47 @@ async fn migrate_legacy_hash_gated_in_tenant(
     .unwrap_or(None);
     let Some(next) = next else {
         tracing::warn!(
-            username,
+            username = task.username.as_str(),
             "mqtt password migration skipped: default hash failed; legacy verifier retained"
         );
         return;
     };
-    {
-        let key = tenant_key(tenant);
-        let mut tenants = auth.tenants_mut();
+    let updated = {
+        let key = tenant_key(&task.tenant);
+        let mut tenants = task.tenants.write();
         let Some(state) = tenants.get_mut(key) else {
             return;
         };
-        let Some(entry) = state.users.get_mut(username) else {
+        let Some(entry) = state.users.get_mut(&task.username) else {
             return;
         };
-        if !matches!(entry.verifier, PasswordVerifier::Sha256(_)) {
-            return;
+        match &entry.verifier {
+            // Only replace the exact legacy digest verified at login so a
+            // concurrent password change to a different legacy hash is never
+            // reverted.
+            PasswordVerifier::Sha256(current) if constant_time_eq_32(current, &task.expected) => {
+                entry.verifier = next;
+                true
+            }
+            _ => false,
         }
-        entry.verifier = next;
+    };
+    if !updated {
+        return;
     }
-    if let Err(error) = auth.persist() {
-        tracing::warn!(
-            username,
-            reason = error.to_string(),
-            "mqtt password migration kept in memory only: persist failed"
-        );
+    if let Some(registry) = task.registry {
+        let _guard = task.save_lock.lock();
+        let conf = export_conf_from_tenants(&task.tenants.read());
+        if let Err(error) = registry
+            .commit_mqtt_users(conf)
+            .and_then(|()| registry.save())
+        {
+            tracing::warn!(
+                username = task.username.as_str(),
+                reason = error.to_string(),
+                "mqtt password migration kept in memory only: persist failed"
+            );
+        }
     }
 }
 
@@ -4402,7 +4443,14 @@ mod tests {
             .authenticate("c", Some("legacy"), Some(b"old-secret"))
             .await
             .is_ok());
-        let after = auth.verifier_string("legacy").expect("user stored");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let after = loop {
+            let current = auth.verifier_string("legacy").expect("user stored");
+            if current.starts_with("$argon2id$") || std::time::Instant::now() >= deadline {
+                break current;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        };
         assert!(
             after.starts_with("$argon2id$"),
             "migrated verifier must be Argon2id PHC, got {after}"
@@ -5430,5 +5478,234 @@ mod tests {
             .authenticate_in_tenant("tenant-a", "c", Some("sam"), Some(b"pw-for-a"))
             .await
             .is_ok());
+    }
+
+    #[tokio::test]
+    async fn credential_cache_hits_and_never_caches_negatives() {
+        let auth = MemoryAuth::with_policy(PasswordHashPolicy::for_tests());
+        auth.add_user("alice", b"correct-horse")
+            .expect("add user succeeds");
+        assert_eq!(auth.verify_run_count(), 0);
+
+        assert!(auth
+            .authenticate("c1", Some("alice"), Some(b"correct-horse"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 1);
+
+        // Repeat login within TTL hits cache without re-running KDF.
+        assert!(auth
+            .authenticate("c2", Some("alice"), Some(b"correct-horse"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 1);
+
+        // Wrong password misses, returns Err, does not poison valid entry,
+        // and does not insert a negative cache entry.
+        assert!(auth
+            .authenticate("c3", Some("alice"), Some(b"wrong-horse"))
+            .await
+            .is_err());
+        assert_eq!(auth.verify_run_count(), 2);
+        assert_eq!(auth.node_cache.verified_len(), 1);
+
+        assert!(auth
+            .authenticate("c4", Some("alice"), Some(b"correct-horse"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn credential_cache_invalidates_on_change_remove_and_shared_reset() {
+        let shared_cache = Arc::new(NodeAuthCache::new());
+        let auth = MemoryAuth::with_policy(PasswordHashPolicy::for_tests())
+            .with_node_cache(Arc::clone(&shared_cache));
+        auth.add_user("alice", b"pw-one")
+            .expect("add user succeeds");
+
+        assert!(auth
+            .authenticate("c1", Some("alice"), Some(b"pw-one"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 1);
+
+        // Password change alters encoded verifier key component.
+        auth.add_user("alice", b"pw-two")
+            .expect("replace user succeeds");
+        assert!(auth
+            .authenticate("c2", Some("alice"), Some(b"pw-one"))
+            .await
+            .is_err());
+        assert_eq!(auth.verify_run_count(), 2);
+        assert!(auth
+            .authenticate("c3", Some("alice"), Some(b"pw-two"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 3);
+
+        // Shared cache remove_user (matching management auth-user hooks).
+        shared_cache.remove_user("alice");
+        assert!(auth
+            .authenticate("c4", Some("alice"), Some(b"pw-two"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 4);
+
+        // Shared cache reset (matching management auth-chain/reset hooks).
+        shared_cache.reset();
+        assert!(auth
+            .authenticate("c5", Some("alice"), Some(b"pw-two"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 5);
+
+        // remove_user clears cache entry in default scope.
+        assert!(auth.remove_user("alice").expect("remove succeeds"));
+        auth.add_user("alice", b"pw-two")
+            .expect("re-add user succeeds");
+        assert!(auth
+            .authenticate("c6", Some("alice"), Some(b"pw-two"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 6);
+
+        // remove_user_in_tenant clears cache entry in tenant scope.
+        auth.add_user_in_tenant("tenant-x", "bob", b"pw-bob")
+            .expect("add tenant user succeeds");
+        assert!(auth
+            .authenticate_in_tenant("tenant-x", "c7", Some("bob"), Some(b"pw-bob"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 7);
+        assert!(auth
+            .remove_user_in_tenant("tenant-x", "bob")
+            .expect("remove tenant user succeeds"));
+        auth.add_user_in_tenant("tenant-x", "bob", b"pw-bob")
+            .expect("re-add tenant user succeeds");
+        assert!(auth
+            .authenticate_in_tenant("tenant-x", "c8", Some("bob"), Some(b"pw-bob"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 8);
+    }
+
+    #[tokio::test]
+    async fn credential_cache_isolates_tenants() {
+        let auth = MemoryAuth::with_policy(PasswordHashPolicy::for_tests());
+        auth.add_user_in_tenant("tenant-a", "sam", b"shared-pw")
+            .expect("add tenant-a user");
+        auth.add_user_in_tenant("tenant-b", "sam", b"shared-pw")
+            .expect("add tenant-b user");
+
+        assert!(auth
+            .authenticate_in_tenant("tenant-a", "c1", Some("sam"), Some(b"shared-pw"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 1);
+
+        // Same username and password in tenant-b must miss and verify.
+        assert!(auth
+            .authenticate_in_tenant("tenant-b", "c2", Some("sam"), Some(b"shared-pw"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 2);
+
+        // Tenant-a remains cached.
+        assert!(auth
+            .authenticate_in_tenant("tenant-a", "c3", Some("sam"), Some(b"shared-pw"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn credential_cache_respects_disabled_flag_and_ttl() {
+        let shared_cache = Arc::new(NodeAuthCache::new());
+        let auth = MemoryAuth::with_policy(PasswordHashPolicy::for_tests())
+            .with_node_cache(Arc::clone(&shared_cache));
+        auth.add_user("alice", b"pw-one")
+            .expect("add user succeeds");
+
+        shared_cache.apply_settings(false, broker_config::DEFAULT_AUTHN_NODE_CACHE_MAX);
+        assert!(auth
+            .authenticate("c1", Some("alice"), Some(b"pw-one"))
+            .await
+            .is_ok());
+        assert!(auth
+            .authenticate("c2", Some("alice"), Some(b"pw-one"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 2);
+        assert_eq!(auth.node_cache.verified_len(), 0);
+
+        // Verify TTL expiry on the exact key format stored by MemoryAuth.
+        shared_cache.apply_settings(true, broker_config::DEFAULT_AUTHN_NODE_CACHE_MAX);
+        let verifier = auth.verifier_string("alice").expect("verifier stored");
+        let key = (
+            DEFAULT_TENANT_ID.to_string(),
+            "alice".to_string(),
+            MemoryAuth::digest(b"pw-one"),
+            verifier,
+        );
+        let past = std::time::Instant::now()
+            - node_cache::VERIFIED_CREDENTIAL_CACHE_TTL
+            - std::time::Duration::from_secs(1);
+        shared_cache.insert_verified_at(key, past, node_cache::VERIFIED_CREDENTIAL_CACHE_TTL);
+        assert!(auth
+            .authenticate("c3", Some("alice"), Some(b"pw-one"))
+            .await
+            .is_ok());
+        assert_eq!(auth.verify_run_count(), 3);
+    }
+
+    #[tokio::test]
+    async fn legacy_sha256_bypasses_cache_and_migration_never_reverts_concurrent_change() {
+        let auth = MemoryAuth::with_policy(PasswordHashPolicy::for_tests());
+        auth.add_user_with_algorithm("legacy", b"old-secret", PasswordAlgorithm::Sha256Legacy)
+            .expect("add legacy user");
+        let expected_old = MemoryAuth::digest(b"old-secret");
+
+        // Hold all migration permits so login succeeds without migrating yet.
+        let held: Vec<_> = (0..MAX_CONCURRENT_MIGRATIONS)
+            .map(|_| {
+                auth.migrate_gate
+                    .clone()
+                    .try_acquire_owned()
+                    .expect("acquire migration permit")
+            })
+            .collect();
+        assert!(auth
+            .authenticate("c1", Some("legacy"), Some(b"old-secret"))
+            .await
+            .is_ok());
+        assert_eq!(auth.node_cache.verified_len(), 0);
+        assert_eq!(auth.verify_run_count(), 0);
+        tokio::task::yield_now().await;
+        drop(held);
+
+        // Concurrent password change to a different legacy SHA-256 hash.
+        auth.add_user_with_algorithm("legacy", b"new-secret", PasswordAlgorithm::Sha256Legacy)
+            .expect("update legacy user");
+        let expected_new_hex = encode_hex(&MemoryAuth::digest(b"new-secret"));
+
+        // Delayed migration task carrying expected_old must not overwrite new-secret.
+        run_legacy_migration(LegacyMigrationTask {
+            tenants: Arc::clone(&auth.tenants),
+            registry: None,
+            save_lock: Arc::clone(&auth.save_lock),
+            migrate_gate: Arc::clone(&auth.migrate_gate),
+            policy: auth.policy(),
+            tenant: DEFAULT_TENANT_ID.to_string(),
+            username: "legacy".to_string(),
+            password: b"old-secret".to_vec(),
+            expected: expected_old,
+        })
+        .await;
+
+        assert_eq!(
+            auth.verifier_string("legacy").expect("verifier stored"),
+            expected_new_hex
+        );
     }
 }

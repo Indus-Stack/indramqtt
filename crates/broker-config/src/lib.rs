@@ -36,7 +36,9 @@ pub use layers::{
     load_layered, load_layered_with_env, CliOverrides, LayeredConfig, DEFAULT_CONFIG_DIR,
 };
 pub use runtime::{ConfigDiff, ConfigHistory, ConfigVersion};
-pub use schema::{build_crypto_provider, is_pqc_kx_group, BrokerConfig, PqcMode};
+pub use schema::{
+    build_crypto_provider, is_pqc_kx_group, BrokerConfig, PqcMode, QuotasConf, SessionConf,
+};
 
 /// Name of the persistence file inside the state directory.
 pub const STATE_FILE_NAME: &str = "state.toml";
@@ -4343,7 +4345,7 @@ impl RetainerConf {
 }
 
 /// The full validated configuration: all roots in one snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct FullSnapshot {
     #[serde(default)]
     pub admin_users: AdminUsersConf,
@@ -4394,6 +4396,12 @@ pub struct FullSnapshot {
     /// Retained-delivery settings (DF-20).
     #[serde(default)]
     pub retainer: RetainerConf,
+    /// Per-user and per-tenant quota defaults.
+    #[serde(default)]
+    pub quotas: QuotasConf,
+    /// Session limits (including `max_inflight_messages`).
+    #[serde(default)]
+    pub session: SessionConf,
 }
 
 impl FullSnapshot {
@@ -4440,6 +4448,8 @@ impl FullSnapshot {
         self.prometheus.validate()?;
         self.namespaces.validate()?;
         self.retainer.validate()?;
+        self.quotas.validate()?;
+        self.session.validate()?;
         Ok(())
     }
 
@@ -4478,6 +4488,8 @@ impl FullSnapshot {
         self.prometheus.validate()?;
         self.namespaces.validate()?;
         self.retainer.validate()?;
+        self.quotas.validate()?;
+        self.session.validate()?;
         Ok(())
     }
 
@@ -5255,6 +5267,25 @@ impl ConfigRegistry {
         Ok(())
     }
 
+    /// Atomically replace the stored `quotas` and `session` blocks after
+    /// validating both. Used at boot to seed startup-layer values into the
+    /// registry without appending a synthetic history version.
+    pub fn commit_quotas_and_session(
+        &self,
+        quotas: QuotasConf,
+        session: SessionConf,
+    ) -> Result<(), ConfigError> {
+        quotas.validate()?;
+        session.validate()?;
+        self.current.rcu(|snapshot| {
+            let mut next = (**snapshot).clone();
+            next.quotas = quotas.clone();
+            next.session = session.clone();
+            next
+        });
+        Ok(())
+    }
+
     /// Serialises the current snapshot to TOML and writes it atomically.
     ///
     /// The snapshot is written to a unique temp file in the same
@@ -5983,6 +6014,8 @@ mod tests {
             prometheus: PrometheusConf::default(),
             namespaces: NamespacesConf::default(),
             retainer: RetainerConf::default(),
+            quotas: QuotasConf::default(),
+            session: SessionConf::default(),
         }
     }
 
@@ -7246,5 +7279,54 @@ exit 1
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn load_for_boot_rejects_invalid_quotas_and_session() {
+        let dir_q = unique_dir("boot_invalid_quotas");
+        let reg = ConfigRegistry::load(&dir_q).expect("seed state dir");
+        reg.save().expect("persist baseline state.toml");
+        let state_file = state_path(&dir_q);
+        let raw = std::fs::read_to_string(&state_file).expect("read state.toml");
+        let mut doc: toml::Value = toml::from_str(&raw).expect("parse baseline state.toml");
+        doc.as_table_mut()
+            .expect("state.toml root table")
+            .get_mut("quotas")
+            .expect("[quotas] section")
+            .as_table_mut()
+            .expect("[quotas] table")
+            .insert("burst_multiplier".to_string(), toml::Value::Float(0.5));
+        let poisoned = toml::to_string(&doc).expect("serialize poisoned state.toml");
+        std::fs::write(&state_file, poisoned).expect("write poisoned state.toml");
+        let err = ConfigRegistry::load_for_boot(&dir_q)
+            .expect_err("boot load must reject invalid [quotas]");
+        assert!(
+            err.to_string().contains("burst_multiplier"),
+            "expected burst_multiplier error, got: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir_q);
+
+        let dir_s = unique_dir("boot_invalid_session");
+        let reg = ConfigRegistry::load(&dir_s).expect("seed state dir");
+        reg.save().expect("persist baseline state.toml");
+        let state_file = state_path(&dir_s);
+        let raw = std::fs::read_to_string(&state_file).expect("read state.toml");
+        let mut doc: toml::Value = toml::from_str(&raw).expect("parse baseline state.toml");
+        doc.as_table_mut()
+            .expect("state.toml root table")
+            .get_mut("session")
+            .expect("[session] section")
+            .as_table_mut()
+            .expect("[session] table")
+            .insert("max_inflight_messages".to_string(), toml::Value::Integer(0));
+        let poisoned = toml::to_string(&doc).expect("serialize poisoned state.toml");
+        std::fs::write(&state_file, poisoned).expect("write poisoned state.toml");
+        let err = ConfigRegistry::load_for_boot(&dir_s)
+            .expect_err("boot load must reject invalid [session]");
+        assert!(
+            err.to_string().contains("max_inflight_messages"),
+            "expected max_inflight_messages error, got: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir_s);
     }
 }

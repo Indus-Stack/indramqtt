@@ -3828,6 +3828,13 @@ AssertionError: (32, '0005')`.
 - Broker gave: not run in docs harness yet; queued for Wave API5 live verification.
 - Date: 2026-12-20.
 
+## `GET /api/v1/tenants/{namespace}/limits`
+- Operation id: `getTenantLimits`.
+- Input: consolidated `/api/v1` operation exposed in `docs/_inventory/openapi.json`.
+- Expected: live API verification record under `docs/_verified/api/`.
+- Broker gave: not run in docs harness yet; queued for Wave API5 live verification.
+- Date: 2026-12-26.
+
 ## `PUT /api/v1/tenants/{namespace}/limits`
 - Operation id: `putTenantLimits`.
 - Input: consolidated `/api/v1` operation exposed in `docs/_inventory/openapi.json`.

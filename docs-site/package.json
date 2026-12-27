@@ -17,6 +17,7 @@
     "@vercel/analytics": "^2.0.1",
     "astro": "^5.0.0",
     "mermaid": "12.2.0",
-    "sharp": "^0.33.0"
+    "sharp": "^0.33.0",
+    "starlight-sidebar-topics": "^0.3.0"
   }
 }

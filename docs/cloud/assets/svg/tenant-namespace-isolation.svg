@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-labelledby="tenant-iso-title tenant-iso-desc">
+  <title id="tenant-iso-title">Tenant Namespace and Certificate Isolation</title>
+  <desc id="tenant-iso-desc">Diagram showing how the console validates namespace names against reserved words, applies per-namespace session and rate limits, and separates namespace certificates from global certificates.</desc>
+  <defs>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F6E56" />
+    </marker>
+    <marker id="arrow-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#141916" />
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="360" rx="12" fill="#F8F9F7" />
+
+  <text x="32" y="38" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="16" font-weight="600" fill="#141916">Tenant namespaces, limits, and certificate scope</text>
+  <text x="32" y="58" font-family="'IBM Plex Sans', sans-serif" font-size="12" fill="#141916" opacity="0.72">Each tenant namespace isolates client sessions, message rate limits, and TLS certificate bundles.</text>
+
+  <!-- Box 1: Console Tenants Form -->
+  <rect x="32" y="108" width="200" height="164" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <rect x="32" y="108" width="200" height="26" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="132" y="125" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916" opacity="0.65">1. BROKER -> TENANTS</text>
+  <text x="132" y="160" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Create namespace</text>
+  <text x="132" y="182" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="11" fill="#0F6E56">tenant-a</text>
+  <line x1="52" y1="198" x2="212" y2="198" stroke="#E2E6E0" stroke-width="1" />
+  <text x="132" y="218" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#B42318">Rejects reserved names:</text>
+  <text x="132" y="236" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#B42318">global, default, null,</text>
+  <text x="132" y="252" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#B42318">undefined, none</text>
+
+  <line x1="232" y1="190" x2="278" y2="190" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Box 2: Namespace Config & Limits -->
+  <rect x="284" y="108" width="212" height="164" rx="8" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" />
+  <rect x="284" y="108" width="212" height="26" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="390" y="125" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#0F6E56">2. NAMESPACE LIMITS</text>
+  <text x="390" y="160" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Per-tenant quotas</text>
+  <text x="304" y="188" font-family="'JetBrains Mono', monospace" font-size="11" fill="#141916">max_sessions</text>
+  <text x="304" y="210" font-family="'JetBrains Mono', monospace" font-size="11" fill="#141916">limiter_msg_rate</text>
+  <text x="304" y="232" font-family="'JetBrains Mono', monospace" font-size="11" fill="#141916">limiter_bytes_rate</text>
+  <text x="390" y="258" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#141916" opacity="0.72">Isolates client_list &amp; metrics</text>
+
+  <line x1="496" y1="160" x2="544" y2="145" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+  <line x1="496" y1="220" x2="544" y2="235" stroke="#141916" stroke-width="1.75" marker-end="url(#arrow-ink)" />
+
+  <!-- Box 3: Namespace Certificates -->
+  <rect x="550" y="96" width="184" height="106" rx="8" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" />
+  <text x="642" y="120" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#0F6E56">3A. NAMESPACE CERTS</text>
+  <text x="642" y="144" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="13" font-weight="600" fill="#141916">Scope: Namespace</text>
+  <text x="642" y="164" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#141916" opacity="0.78">Available in Mode A &amp; BYOC</text>
+  <text x="642" y="182" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" fill="#0F6E56">cacert / cert / key</text>
+
+  <!-- Box 4: Global Certificates -->
+  <rect x="550" y="216" width="184" height="106" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <text x="642" y="240" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916" opacity="0.65">3B. GLOBAL CERTS</text>
+  <text x="642" y="264" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="13" font-weight="600" fill="#141916">Scope: Global</text>
+  <text x="642" y="284" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#141916" opacity="0.78">Cluster-wide BYOC only</text>
+  <text x="642" y="302" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="10" fill="#B42318">403 in Mode A tenant scope</text>
+
+  <!-- Box 5: Broker Runtime -->
+  <line x1="734" y1="149" x2="774" y2="180" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+  <line x1="734" y1="269" x2="774" y2="210" stroke="#141916" stroke-width="1.75" marker-end="url(#arrow-ink)" />
+  <rect x="780" y="136" width="148" height="120" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <text x="854" y="162" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916" opacity="0.65">4. BROKER</text>
+  <text x="854" y="190" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Isolated MQTT</text>
+  <text x="854" y="212" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#141916" opacity="0.78">Kick clients or</text>
+  <text x="854" y="228" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#141916" opacity="0.78">inspect metrics</text>
+</svg>

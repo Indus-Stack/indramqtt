@@ -136,7 +136,7 @@
     display: inline-flex;
   }
 
-  :global([data-has-toc]) .header {
+  html[data-has-toc] .indra-header-nav {
     padding-inline-end: 2.75rem;
   }
 

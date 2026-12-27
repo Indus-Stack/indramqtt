@@ -271,7 +271,7 @@ with socket.create_connection((host, port), timeout=5.0) as sock:
     sock.sendall(b"\xe0\x00")
 PY
 
-# 10. DF-36 WebSocket /ws/mqtt subprotocol handshake (5s timeout)
+# 10. WebSocket /ws/mqtt subprotocol handshake (5s timeout)
 python3 - <<'PY'
 import base64
 import os

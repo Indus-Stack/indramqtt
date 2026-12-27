@@ -8,11 +8,14 @@
 //! mailboxes in the shared [`ConnTable`], so edge publishes fan out to console
 //! clients and console publishes fan out to edge clients through one directory.
 //!
+//! Publishes dispatch rules in the default tenant via
+//! `dispatch_ingress_in_tenant`, bounded by [`ws_rule_dispatch_semaphore`],
+//! without blocking QoS 1 PUBACK.
+//!
 //! Deliberate test-console boundaries (documented, not bugs): no retained
-//! fetch/store, no rule execution, no cluster forwarding, no offline queue
-//! (online-only delivery), no `$delayed` publishes, no `$share` subscribes,
-//! and no will execution. Production MQTT stays on the BEAM edge and
-//! BrokerLink path.
+//! fetch/store, no cluster forwarding, no offline queue (online-only
+//! delivery), no `$delayed` publishes, no `$share` subscribes, and no will
+//! execution. Production MQTT stays on the BEAM edge and BrokerLink path.
 
 use axum::{
     extract::{
@@ -39,6 +42,17 @@ use super::ApiState;
 
 // Reason: caps pre-authentication incoming buffer to 64 KiB to prevent memory exhaustion.
 const PRE_AUTH_MAX_BYTES: usize = 65_536;
+
+// Reason: bounds concurrent rule dispatches spawned from WebSocket publishes.
+const WS_RULE_DISPATCH_MAX_IN_FLIGHT: usize = 64;
+
+fn ws_rule_dispatch_semaphore() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    static SEMAPHORE: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    SEMAPHORE.get_or_init(|| {
+        std::sync::Arc::new(tokio::sync::Semaphore::new(WS_RULE_DISPATCH_MAX_IN_FLIGHT))
+    })
+}
 
 // Reason: maximum MQTT packet size per protocol specification (4 continuation bytes + 1 type byte).
 const MAX_PACKET_BYTES: usize = 268_435_460;
@@ -686,13 +700,39 @@ async fn handle_packet(
             let acquired_slot: Option<String> = if same_user_takeover {
                 None
             } else {
+                let tenant_max = state
+                    .tenant_quotas
+                    .get_quota(&ws_tenant)
+                    .and_then(|q| q.max_connections);
+                if tenant_max == Some(0) {
+                    send_bin(
+                        socket,
+                        encode_connack_for_level(
+                            conn.level,
+                            false,
+                            CONNACK_SERVER_UNAVAILABLE_V3,
+                            CONNACK_QUOTA_EXCEEDED_V5,
+                        ),
+                    )
+                    .await;
+                    return Err(());
+                }
                 let max = conn
                     .username
                     .as_deref()
                     .and_then(|u| state.auth.get_quotas(u))
                     .and_then(|quotas| quotas.max_connections)
                     .map(|limit| (limit > 0).then_some(limit))
-                    .unwrap_or_else(|| quota_store.default_max_connections());
+                    .unwrap_or_else(|| {
+                        quota_store
+                            .default_max_connections()
+                            .map(|default_max| match tenant_max {
+                                Some(n) if n > 0 => {
+                                    default_max.max(u32::try_from(n).unwrap_or(u32::MAX))
+                                }
+                                _ => default_max,
+                            })
+                    });
                 match quota_store.acquire_connection(
                     broker_session::tenant::DEFAULT_TENANT_ID,
                     quota_key,
@@ -1206,6 +1246,37 @@ async fn handle_publish(
         state.metrics.inc_tenant_mismatch_dropped_by(tenant_skipped);
     }
     let payload_bytes = Bytes::copy_from_slice(publish.payload);
+    match ws_rule_dispatch_semaphore().clone().try_acquire_owned() {
+        Ok(permit) => {
+            let engine = state.engine.clone();
+            let metrics = state.metrics.clone();
+            let rule_topic = topic.clone();
+            let rule_payload = payload_bytes.clone();
+            let sink: std::sync::Arc<dyn broker_rules::BrokerSink> =
+                std::sync::Arc::new(crate::v5::clients::ApiBrokerSink {
+                    router: state.router.clone(),
+                    sessions: state.sessions.clone(),
+                    conns: state.conns.clone(),
+                    metrics: state.metrics.clone(),
+                });
+            tokio::spawn(async move {
+                let _permit = permit;
+                let fired = engine
+                    .dispatch_ingress_in_tenant(
+                        broker_session::tenant::DEFAULT_TENANT_ID,
+                        &rule_topic,
+                        &rule_payload,
+                        qos,
+                        &sink,
+                    )
+                    .await;
+                metrics.inc_rules_executed_by(fired as u64);
+            });
+        }
+        Err(_) => {
+            state.metrics.inc_overload_dropped();
+        }
+    }
     for sub in matched {
         let Some(target) = state.sessions.get_in_tenant(
             broker_session::tenant::DEFAULT_TENANT_ID,
@@ -2070,5 +2141,414 @@ mod tests {
     async fn ws_superseded_socket_cannot_subscribe_or_publish() {
         run_ws_superseded_cannot_subscribe_or_publish(true).await;
         run_ws_superseded_cannot_subscribe_or_publish(false).await;
+    }
+
+    #[tokio::test]
+    async fn ws_publish_triggers_registered_rule() {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let before = state.metrics.rules_executed();
+        state
+            .engine
+            .create_rule(
+                "ws-rule-test".to_string(),
+                TopicFilter::new("ws/in").expect("valid filter"),
+                None,
+                true,
+                vec![broker_rules::RuleAction::Republish {
+                    topic: Topic::new("ws/out").expect("valid output topic"),
+                    qos: QoS::AtMostOnce,
+                }],
+            )
+            .expect("register ws rule");
+
+        let mut ws_sub = crate::tests::WsClient::connect(server.port).await;
+        ws_sub
+            .send_bin(&mqtt_connect_with_clean_start("ws-rule-sub", true))
+            .await;
+        let sub_connack = ws_sub.recv_msg().await.expect("ws_sub connack");
+        assert_eq!(crate::tests::mqtt_packet_type(&sub_connack), 2);
+        assert_eq!(sub_connack[3], 0);
+        ws_sub
+            .send_bin(&crate::tests::mqtt_subscribe(1, &[("ws/out", 0)]))
+            .await;
+        let suback = ws_sub.recv_msg().await.expect("ws_sub suback");
+        assert_eq!(crate::tests::mqtt_packet_type(&suback), 9);
+        assert_eq!(&suback[4..], &[0]);
+
+        let mut ws_pub = crate::tests::WsClient::connect(server.port).await;
+        ws_pub
+            .send_bin(&mqtt_connect_with_clean_start("ws-rule-pub", true))
+            .await;
+        let pub_connack = ws_pub.recv_msg().await.expect("ws_pub connack");
+        assert_eq!(crate::tests::mqtt_packet_type(&pub_connack), 2);
+        assert_eq!(pub_connack[3], 0);
+
+        let payload = b"hello-ws-rule";
+        ws_pub
+            .send_bin(&crate::tests::mqtt_publish("ws/in", 7, 1, payload))
+            .await;
+        let puback = ws_pub.recv_msg().await.expect("ws_pub puback");
+        assert_eq!(crate::tests::mqtt_packet_type(&puback), 4);
+
+        let delivered = tokio::time::timeout(std::time::Duration::from_secs(2), ws_sub.recv_msg())
+            .await
+            .expect("rule republish timed out")
+            .expect("rule republish frame");
+        assert_eq!(crate::tests::mqtt_packet_type(&delivered), 3);
+        assert!(
+            delivered.windows(payload.len()).any(|w| w == payload),
+            "expected republished payload in frame: {delivered:?}"
+        );
+
+        let mut observed = state.metrics.rules_executed();
+        for _ in 0..50 {
+            if observed > before {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            observed = state.metrics.rules_executed();
+        }
+        assert!(
+            observed > before,
+            "expected rules_executed to increase from {before}, got {observed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_refuses_tenant_max_connections_zero_before_acquire_connection() {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let token = server.login_as_admin().await;
+        let (user_status, _) = server
+            .post_auth(
+                "/api/v1/auth/users",
+                serde_json::json!({
+                    "username": "ws-zero-user",
+                    "password": "pw",
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(user_status, 201);
+        state.sessions.quota().configure(5, 100, 2.0, 65_535);
+        let (limit_status, _) = server
+            .put_auth(
+                "/api/v1/tenants/default/limits",
+                serde_json::json!({
+                    "max_connections": 0,
+                    "max_msg_rate": null,
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(limit_status, 200);
+
+        let mut ws = crate::tests::WsClient::connect(server.port).await;
+        ws.send_bin(&crate::tests::mqtt_connect(
+            "ws-zero-cid",
+            Some("ws-zero-user"),
+            Some(b"pw"),
+        ))
+        .await;
+        let connack = ws.recv_msg().await.expect("connack");
+        assert_eq!(crate::tests::mqtt_packet_type(&connack), 2);
+        assert_ne!(
+            connack.get(3).copied(),
+            Some(0),
+            "expected refusal CONNACK for tenant max_connections Some(0), got {connack:?}"
+        );
+        assert_eq!(
+            state.sessions.quota().tracked_keys(),
+            0,
+            "try_acquire_conn must refuse before QuotaStore::acquire_connection"
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_preserves_default_max_connections_when_tenant_limit_is_none() {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let token = server.login_as_admin().await;
+        let (user_status, _) = server
+            .post_auth(
+                "/api/v1/auth/users",
+                serde_json::json!({
+                    "username": "ws-none-user",
+                    "password": "pw",
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(user_status, 201);
+        state.sessions.quota().configure(1, 100, 2.0, 65_535);
+        let (limit_status, _) = server
+            .put_auth(
+                "/api/v1/tenants/default/limits",
+                serde_json::json!({
+                    "max_connections": null,
+                    "max_msg_rate": null,
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(limit_status, 200);
+
+        let mut ws1 = crate::tests::WsClient::connect(server.port).await;
+        ws1.send_bin(&crate::tests::mqtt_connect(
+            "ws-none-cid-1",
+            Some("ws-none-user"),
+            Some(b"pw"),
+        ))
+        .await;
+        let connack1 = ws1.recv_msg().await.expect("connack1");
+        assert_eq!(connack1.get(3).copied(), Some(0), "first conn accepted");
+
+        let mut ws2 = crate::tests::WsClient::connect(server.port).await;
+        ws2.send_bin(&crate::tests::mqtt_connect(
+            "ws-none-cid-2",
+            Some("ws-none-user"),
+            Some(b"pw"),
+        ))
+        .await;
+        let connack2 = ws2.recv_msg().await.expect("connack2");
+        assert_eq!(crate::tests::mqtt_packet_type(&connack2), 2);
+        assert_ne!(
+            connack2.get(3).copied(),
+            Some(0),
+            "second conn must be refused by default_max_connections=1 even when tenant max_connections is None"
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_inherits_tenant_max_connections_when_override_unset() {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let token = server.login_as_admin().await;
+        let (user_status, _) = server
+            .post_auth(
+                "/api/v1/auth/users",
+                serde_json::json!({
+                    "username": "ws-inherit-user",
+                    "password": "pw",
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(user_status, 201);
+        state.sessions.quota().configure(2, 100, 2.0, 65_535);
+        let (limit_status, _) = server
+            .put_auth(
+                "/api/v1/tenants/default/limits",
+                serde_json::json!({
+                    "max_connections": 5,
+                    "max_msg_rate": null,
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(limit_status, 200);
+
+        let mut clients = Vec::new();
+        for idx in 1..=5 {
+            let mut ws = crate::tests::WsClient::connect(server.port).await;
+            ws.send_bin(&crate::tests::mqtt_connect(
+                &format!("ws-inherit-cid-{idx}"),
+                Some("ws-inherit-user"),
+                Some(b"pw"),
+            ))
+            .await;
+            let connack = ws.recv_msg().await.expect("connack");
+            assert_eq!(
+                connack.get(3).copied(),
+                Some(0),
+                "conn {idx} must be accepted under inherited tenant cap 5"
+            );
+            clients.push(ws);
+        }
+
+        let mut ws6 = crate::tests::WsClient::connect(server.port).await;
+        ws6.send_bin(&crate::tests::mqtt_connect(
+            "ws-inherit-cid-6",
+            Some("ws-inherit-user"),
+            Some(b"pw"),
+        ))
+        .await;
+        let connack6 = ws6.recv_msg().await.expect("connack6");
+        assert_eq!(crate::tests::mqtt_packet_type(&connack6), 2);
+        assert_ne!(
+            connack6.get(3).copied(),
+            Some(0),
+            "6th conn must be refused at tenant cap 5"
+        );
+        drop(clients);
+    }
+
+    #[tokio::test]
+    async fn ws_per_user_override_wins_over_tenant_cap() {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let token = server.login_as_admin().await;
+        let (user_status, _) = server
+            .post_auth(
+                "/api/v1/auth/users",
+                serde_json::json!({
+                    "username": "ws-override-user",
+                    "password": "pw",
+                    "quotas": { "max_connections": 1 },
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(user_status, 201);
+        state.sessions.quota().configure(2, 100, 2.0, 65_535);
+        let (limit_status, _) = server
+            .put_auth(
+                "/api/v1/tenants/default/limits",
+                serde_json::json!({
+                    "max_connections": 5,
+                    "max_msg_rate": null,
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(limit_status, 200);
+
+        let mut ws1 = crate::tests::WsClient::connect(server.port).await;
+        ws1.send_bin(&crate::tests::mqtt_connect(
+            "ws-override-cid-1",
+            Some("ws-override-user"),
+            Some(b"pw"),
+        ))
+        .await;
+        let connack1 = ws1.recv_msg().await.expect("connack1");
+        assert_eq!(connack1.get(3).copied(), Some(0), "first conn accepted");
+
+        let mut ws2 = crate::tests::WsClient::connect(server.port).await;
+        ws2.send_bin(&crate::tests::mqtt_connect(
+            "ws-override-cid-2",
+            Some("ws-override-user"),
+            Some(b"pw"),
+        ))
+        .await;
+        let connack2 = ws2.recv_msg().await.expect("connack2");
+        assert_eq!(crate::tests::mqtt_packet_type(&connack2), 2);
+        assert_ne!(
+            connack2.get(3).copied(),
+            Some(0),
+            "second conn must be refused by per-user max_connections=1"
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_keeps_default_two_when_tenant_limit_is_none() {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let token = server.login_as_admin().await;
+        let (user_status, _) = server
+            .post_auth(
+                "/api/v1/auth/users",
+                serde_json::json!({
+                    "username": "ws-default-two-user",
+                    "password": "pw",
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(user_status, 201);
+        state.sessions.quota().configure(2, 100, 2.0, 65_535);
+        let (limit_status, _) = server
+            .put_auth(
+                "/api/v1/tenants/default/limits",
+                serde_json::json!({
+                    "max_connections": null,
+                    "max_msg_rate": null,
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(limit_status, 200);
+
+        let mut ws1 = crate::tests::WsClient::connect(server.port).await;
+        ws1.send_bin(&crate::tests::mqtt_connect(
+            "ws-default-two-cid-1",
+            Some("ws-default-two-user"),
+            Some(b"pw"),
+        ))
+        .await;
+        assert_eq!(
+            ws1.recv_msg().await.expect("connack1").get(3).copied(),
+            Some(0)
+        );
+
+        let mut ws2 = crate::tests::WsClient::connect(server.port).await;
+        ws2.send_bin(&crate::tests::mqtt_connect(
+            "ws-default-two-cid-2",
+            Some("ws-default-two-user"),
+            Some(b"pw"),
+        ))
+        .await;
+        assert_eq!(
+            ws2.recv_msg().await.expect("connack2").get(3).copied(),
+            Some(0)
+        );
+
+        let mut ws3 = crate::tests::WsClient::connect(server.port).await;
+        ws3.send_bin(&crate::tests::mqtt_connect(
+            "ws-default-two-cid-3",
+            Some("ws-default-two-user"),
+            Some(b"pw"),
+        ))
+        .await;
+        let connack3 = ws3.recv_msg().await.expect("connack3");
+        assert_eq!(crate::tests::mqtt_packet_type(&connack3), 2);
+        assert_ne!(
+            connack3.get(3).copied(),
+            Some(0),
+            "third conn must be refused at default_max_connections=2 when tenant limit is None"
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_refuses_tenant_zero_with_default_two_before_acquire_connection() {
+        let (server, state) = crate::tests::TestServer::start().await;
+        let token = server.login_as_admin().await;
+        let (user_status, _) = server
+            .post_auth(
+                "/api/v1/auth/users",
+                serde_json::json!({
+                    "username": "ws-zero-two-user",
+                    "password": "pw",
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(user_status, 201);
+        state.sessions.quota().configure(2, 100, 2.0, 65_535);
+        let (limit_status, _) = server
+            .put_auth(
+                "/api/v1/tenants/default/limits",
+                serde_json::json!({
+                    "max_connections": 0,
+                    "max_msg_rate": null,
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(limit_status, 200);
+
+        let mut ws = crate::tests::WsClient::connect(server.port).await;
+        ws.send_bin(&crate::tests::mqtt_connect(
+            "ws-zero-two-cid",
+            Some("ws-zero-two-user"),
+            Some(b"pw"),
+        ))
+        .await;
+        let connack = ws.recv_msg().await.expect("connack");
+        assert_eq!(crate::tests::mqtt_packet_type(&connack), 2);
+        assert_ne!(
+            connack.get(3).copied(),
+            Some(0),
+            "expected refusal CONNACK for tenant max_connections Some(0), got {connack:?}"
+        );
+        assert_eq!(
+            state.sessions.quota().tracked_keys(),
+            0,
+            "tenant Some(0) refusal must happen before QuotaStore::acquire_connection"
+        );
     }
 }

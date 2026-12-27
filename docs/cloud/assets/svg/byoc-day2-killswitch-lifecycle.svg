@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-labelledby="byoc-day2-title byoc-day2-desc">
+  <title id="byoc-day2-title">BYOC Day-2 Command Queue and Agent Kill-Switch</title>
+  <desc id="byoc-day2-desc">Day-2 actions for Scale, Upgrade, Pause, and Destroy enter the control plane command queue and pass through the agent heartbeat gate, where paused: true halts execution before reaching the customer VPC agent.</desc>
+  <defs>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F6E56" />
+    </marker>
+    <marker id="arrow-alert" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#B42318" />
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="360" rx="12" fill="#F8F9F7" />
+
+  <text x="32" y="38" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="16" font-weight="600" fill="#141916">BYOC Day-2 lifecycle and agent kill-switch</text>
+  <text x="32" y="58" font-family="'IBM Plex Sans', sans-serif" font-size="12" fill="#56635B">Queued Day-2 actions pass through the heartbeat gate; setting paused: true halts agent execution immediately.</text>
+
+  <!-- Stage 1: Console Day-2 Actions -->
+  <rect x="32" y="96" width="200" height="196" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <rect x="32" y="96" width="200" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="132" y="114" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916" opacity="0.75">1. CONSOLE ACTIONS</text>
+  <rect x="52" y="138" width="160" height="28" rx="5" fill="#F8F9F7" stroke="#E2E6E0" stroke-width="1" />
+  <text x="132" y="156" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" font-weight="600" fill="#141916">Scale cluster (size_tier)</text>
+  <rect x="52" y="174" width="160" height="28" rx="5" fill="#F8F9F7" stroke="#E2E6E0" stroke-width="1" />
+  <text x="132" y="192" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" font-weight="600" fill="#141916">Upgrade broker (target_version)</text>
+  <rect x="52" y="210" width="160" height="28" rx="5" fill="#FEF3F2" stroke="#FECDCA" stroke-width="1" />
+  <text x="132" y="228" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" font-weight="600" fill="#B42318">Pause / Resume agent</text>
+  <rect x="52" y="246" width="160" height="28" rx="5" fill="#FEF3F2" stroke="#FECDCA" stroke-width="1" />
+  <text x="132" y="264" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" font-weight="600" fill="#B42318">Destroy cluster (name guard)</text>
+
+  <line x1="232" y1="194" x2="268" y2="194" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 2: Control Plane Queue -->
+  <rect x="272" y="96" width="204" height="196" rx="8" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" />
+  <rect x="272" y="96" width="204" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="374" y="114" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#0F6E56">2. CONTROL PLANE QUEUE</text>
+  <text x="374" y="154" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Command queue</text>
+  <text x="374" y="176" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Persists Day-2 jobs</text>
+  <rect x="292" y="196" width="164" height="36" rx="6" fill="#F8F9F7" stroke="#E2E6E0" stroke-width="1" />
+  <text x="374" y="218" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916">org:admin role check</text>
+  <rect x="292" y="242" width="164" height="36" rx="6" fill="#F8F9F7" stroke="#E2E6E0" stroke-width="1" />
+  <text x="374" y="264" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#0F6E56">status: queued</text>
+
+  <line x1="476" y1="194" x2="512" y2="194" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 3: Agent Heartbeat Gate -->
+  <rect x="516" y="96" width="204" height="196" rx="8" fill="#FFFFFF" stroke="#B42318" stroke-width="1.5" />
+  <rect x="516" y="96" width="204" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="618" y="114" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#B42318">3. HEARTBEAT GATE</text>
+  <text x="618" y="152" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">Kill-switch check</text>
+  <rect x="534" y="168" width="168" height="48" rx="6" fill="#FEF3F2" stroke="#FECDCA" stroke-width="1" />
+  <text x="618" y="188" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#B42318">paused: true</text>
+  <text x="618" y="205" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="10" fill="#B42318">Halts command execution</text>
+  <rect x="534" y="226" width="168" height="48" rx="6" fill="#ECFDF3" stroke="#ABEFC6" stroke-width="1" />
+  <text x="618" y="246" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#0F6E56">paused: false</text>
+  <text x="618" y="263" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="10" fill="#0F6E56">Dispatches next command</text>
+
+  <line x1="720" y1="250" x2="756" y2="250" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 4: Agent Execution & SSE Logs -->
+  <rect x="760" y="96" width="168" height="196" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1.5" />
+  <rect x="760" y="96" width="168" height="28" rx="8" fill="#FFFFFF" stroke="#E2E6E0" stroke-width="1" />
+  <text x="844" y="114" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916" opacity="0.75">4. AGENT &amp; LOGS</text>
+  <text x="844" y="156" text-anchor="middle" font-family="'Space Grotesk', 'IBM Plex Sans', sans-serif" font-size="14" font-weight="600" fill="#141916">VPC execution</text>
+  <text x="844" y="178" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Applies scale, upgrade,</text>
+  <text x="844" y="194" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">or teardown locally</text>
+  <rect x="776" y="220" width="136" height="54" rx="6" fill="#F8F9F7" stroke="#E2E6E0" stroke-width="1" />
+  <text x="844" y="242" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="10" font-weight="600" fill="#141916">Command logs</text>
+  <text x="844" y="259" text-anchor="middle" font-family="'IBM Plex Sans', sans-serif" font-size="10" fill="#56635B">Streams SSE output</text>
+
+  <!-- Footer -->
+  <text x="32" y="330" font-family="'IBM Plex Sans', sans-serif" font-size="11" fill="#56635B">Outbound-only pull model: the console never opens inbound connections into your cloud VPC.</text>
+</svg>

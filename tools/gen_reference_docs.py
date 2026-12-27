@@ -1136,7 +1136,7 @@ FIELD_RE = re.compile(
     r'default:\s*"(?P<default>(?:[^"\\]|\\.)*)",\s*'
     r'range:\s*"(?P<range>(?:[^"\\]|\\.)*)",\s*'
     r'doc:\s*"(?P<doc>(?:[^"\\]|\\.)*)",\s*'
-    r"requires_restart:\s*(?P<restart>true|false|None),?\s*"
+    r"requires_restart:\s*(?:Some\((?P<restart>true|false)\)|(?P<restart_raw>true|false|None)),?\s*"
     r"\},",
     re.DOTALL,
 )
@@ -1153,7 +1153,7 @@ def load_fields() -> list:
     fields = []
     for match in FIELD_RE.finditer(src):
         row = {key: unescape(match.group(key)) for key in ("path", "type", "default", "range", "doc")}
-        raw = match.group("restart")
+        raw = match.group("restart") or match.group("restart_raw")
         if raw == "true":
             row["restart"] = "yes"
         elif raw == "false":

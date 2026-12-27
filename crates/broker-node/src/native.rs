@@ -50,7 +50,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Largest number of frames in one write to the socket.
 const EGRESS_BATCH_FRAMES: usize = 64;
 /// Largest number of frame bytes in one write to the socket.
-const EGRESS_BATCH_BYTES: usize = 64 * 1024;
+const EGRESS_BATCH_BYTES: usize = 256 * 1024;
+/// Largest idle capacity retained by either swapped egress buffer after a
+/// non-empty flush.
+const EGRESS_BUF_IDLE_CAP: usize = 64 * 1024;
 /// Largest CONNECT packet. A client that is not authenticated yet must
 /// not make the broker keep more than this.
 const MAX_CONNECT_PACKET_BYTES: usize = 64 * 1024;
@@ -66,6 +69,12 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Initial size of the read buffer of one connection. An idle
 /// connection keeps only this much. The buffer grows for a larger packet.
 const READ_BUFFER_BYTES: usize = 256;
+/// Upper bound for the adaptive per-connection read target after connect.
+const MAX_ADAPTIVE_READ_TARGET: usize = 64 * 1024;
+/// Consecutive small inbound packets required before halving `read_target`.
+const READ_TARGET_DECAY_STREAK: u32 = 8;
+/// Idle interval with an empty read buffer after which `read_target` resets.
+const READ_TARGET_IDLE_RESET: Duration = Duration::from_secs(30);
 
 /// Refuse a kernel that would serve no MQTT client at all.
 ///
@@ -2055,8 +2064,12 @@ impl NativeSink {
     }
 
     fn encode(&self, frame: &BrokerFrame) {
-        let level = self.level();
         let mut out = self.out.lock();
+        self.encode_into(frame, &mut out);
+    }
+
+    fn encode_into(&self, frame: &BrokerFrame, out: &mut Vec<u8>) {
+        let level = self.level();
         let effect = match frame.header.opcode {
             OpCode::SessionBinding => {
                 let Some((_session_id, present, reason, alias_max, v5)) =
@@ -2096,9 +2109,9 @@ impl NativeSink {
                     } else {
                         0
                     };
-                    wire::encode_connack_v5_bounded(present, reason, &props, max_pkt, &mut out);
+                    wire::encode_connack_v5_bounded(present, reason, &props, max_pkt, out);
                 } else {
-                    wire::encode_connack(present, connack_return_code(reason), level, &mut out);
+                    wire::encode_connack(present, connack_return_code(reason), level, out);
                 }
                 if reason == 0 {
                     FrameEffect::Accepted
@@ -2111,7 +2124,7 @@ impl NativeSink {
                 level,
                 self.client_max_packet_size.load(Ordering::Relaxed),
                 self.request_problem_info.load(Ordering::Relaxed),
-                &mut out,
+                out,
             ),
         };
         match effect {
@@ -2125,6 +2138,7 @@ impl NativeSink {
         }
     }
 
+    #[cfg(test)]
     fn take(&self) -> Vec<u8> {
         std::mem::take(&mut *self.out.lock())
     }
@@ -2585,6 +2599,10 @@ struct Conn {
     tenant: String,
     /// RAII slot guard for per-tenant `max_connections` enforcement.
     tenant_conn_guard: Option<broker_session::tenant_limits::TenantConnGuard>,
+    /// Adaptive target size for the next socket read.
+    read_target: usize,
+    /// Consecutive inbound packets smaller than `read_target / 2`.
+    small_pkt_streak: u32,
 }
 
 impl Conn {
@@ -3220,9 +3238,51 @@ impl Drop for ConnGuard {
 /// needs two reads. The call reuses the consumed space in place when no
 /// other handle holds the allocation. It does nothing when the room is
 /// enough, thus an idle connection does not grow.
-fn ensure_read_room(inbuf: &mut BytesMut) {
-    if inbuf.capacity() - inbuf.len() < READ_BUFFER_BYTES {
-        inbuf.reserve(READ_BUFFER_BYTES);
+fn ensure_read_room(inbuf: &mut BytesMut, target: usize) {
+    if inbuf.capacity() - inbuf.len() < target {
+        inbuf.reserve(target);
+    }
+}
+
+/// Updates the per-connection adaptive read target after a valid packet
+/// arrives on a connected session.
+fn update_read_target(
+    read_target: &mut usize,
+    small_pkt_streak: &mut u32,
+    packet_len: usize,
+    connected: bool,
+) {
+    if !connected {
+        return;
+    }
+    let needed = packet_len
+        .next_power_of_two()
+        .clamp(READ_BUFFER_BYTES, MAX_ADAPTIVE_READ_TARGET);
+    if needed > *read_target {
+        *read_target = needed;
+        *small_pkt_streak = 0;
+    } else if packet_len >= *read_target / 2 || *read_target == READ_BUFFER_BYTES {
+        *small_pkt_streak = 0;
+    } else {
+        *small_pkt_streak += 1;
+        if *small_pkt_streak >= READ_TARGET_DECAY_STREAK {
+            *read_target = (*read_target / 2).max(READ_BUFFER_BYTES);
+            *small_pkt_streak = 0;
+        }
+    }
+}
+
+/// Resets the adaptive read target to baseline when the read buffer is empty
+/// and the connection has been idle for at least `READ_TARGET_IDLE_RESET`.
+fn reset_read_target_if_idle(
+    read_target: &mut usize,
+    small_pkt_streak: &mut u32,
+    idle_for: Duration,
+    inbuf_empty: bool,
+) {
+    if inbuf_empty && idle_for >= READ_TARGET_IDLE_RESET {
+        *read_target = READ_BUFFER_BYTES;
+        *small_pkt_streak = 0;
     }
 }
 
@@ -3250,6 +3310,7 @@ where
         released: false,
     };
     let sink = NativeSink::new();
+    let mut flush_buf = Vec::new();
     let mut inbuf = BytesMut::with_capacity(READ_BUFFER_BYTES);
     let mut conn = Conn {
         conn_id,
@@ -3268,11 +3329,19 @@ where
         pending_connect: None,
         tenant: String::new(),
         tenant_conn_guard: None,
+        read_target: READ_BUFFER_BYTES,
+        small_pkt_streak: 0,
     };
     let mut last_packet = Instant::now();
 
     let stop = loop {
-        ensure_read_room(&mut inbuf);
+        reset_read_target_if_idle(
+            &mut conn.read_target,
+            &mut conn.small_pkt_streak,
+            last_packet.elapsed(),
+            inbuf.is_empty(),
+        );
+        ensure_read_room(&mut inbuf, conn.read_target);
         // One deadline: CONNECT in time, then the keepalive of the client,
         // an open re-authentication or the current authentication expiry.
         let deadline = if conn.connected {
@@ -3323,7 +3392,7 @@ where
                 match drained {
                     Ok(None) => {}
                     Ok(Some(stop)) => {
-                        let _ = flush(&sink, &mut io).await;
+                        let _ = flush(&sink, &mut flush_buf, &mut io).await;
                         break stop;
                     }
                     Err(reason) => {
@@ -3340,7 +3409,7 @@ where
                                 WireError::Protocol(_) | WireError::Unsupported(_) => 0x82,
                             };
                             wire::encode_disconnect_v5(rc, &mut sink.out.lock());
-                            let _ = flush(&sink, &mut io).await;
+                            let _ = flush(&sink, &mut flush_buf, &mut io).await;
                         }
                         break Stop::Abnormal;
                     }
@@ -3373,12 +3442,12 @@ where
                             false, reauth::RC_NOT_AUTHORIZED, &ConnackProperties::default(), &mut sink.out.lock(),
                         );
                     }
-                    let _ = flush(&sink, &mut io).await;
+                    let _ = flush(&sink, &mut flush_buf, &mut io).await;
                 }
                 break Stop::Abnormal;
             }
         }
-        if flush(&sink, &mut io).await.is_err() {
+        if flush(&sink, &mut flush_buf, &mut io).await.is_err() {
             break Stop::Abnormal;
         }
         if sink.close.load(Ordering::Relaxed) {
@@ -3407,27 +3476,58 @@ where
     Ok(())
 }
 
-/// Writes the collected bytes to the socket in one write.
-async fn flush<W>(sink: &NativeSink, writer: &mut W) -> std::io::Result<()>
+/// Writes the collected bytes to the socket by swapping `sink.out` with
+/// the reusable `flush_buf`, shrinking idle capacity on both buffers.
+async fn flush_with_buf<W>(
+    sink: &NativeSink,
+    flush_buf: &mut Vec<u8>,
+    writer: &mut W,
+) -> std::io::Result<()>
 where
     W: AsyncWrite + Unpin + Send,
 {
-    let bytes = sink.take();
-    if bytes.is_empty() {
-        return Ok(());
+    {
+        let mut out = sink.out.lock();
+        std::mem::swap(&mut *out, flush_buf);
+        if flush_buf.is_empty() {
+            if out.capacity() > 0 {
+                out.shrink_to(0);
+            }
+            drop(out);
+            if flush_buf.capacity() > 0 {
+                flush_buf.shrink_to(0);
+            }
+            return Ok(());
+        }
+        if out.is_empty() && out.capacity() > EGRESS_BUF_IDLE_CAP {
+            out.shrink_to(EGRESS_BUF_IDLE_CAP);
+        }
     }
     let write = async {
-        writer.write_all(&bytes).await?;
+        writer.write_all(flush_buf).await?;
         // A TLS stream keeps the record until the flush.
         writer.flush().await
     };
-    match tokio::time::timeout(WRITE_TIMEOUT, write).await {
+    let result = match tokio::time::timeout(WRITE_TIMEOUT, write).await {
         Ok(result) => result,
         Err(_) => Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
             "the client does not read",
         )),
+    };
+    flush_buf.clear();
+    if flush_buf.capacity() > EGRESS_BUF_IDLE_CAP {
+        flush_buf.shrink_to(EGRESS_BUF_IDLE_CAP);
     }
+    result
+}
+
+/// Writes the collected bytes to the socket in one write.
+async fn flush<W>(sink: &NativeSink, flush_buf: &mut Vec<u8>, writer: &mut W) -> std::io::Result<()>
+where
+    W: AsyncWrite + Unpin + Send,
+{
+    flush_with_buf(sink, flush_buf, writer).await
 }
 
 /// Encodes the frames that wait for this connection: the guaranteed
@@ -3462,8 +3562,11 @@ fn collect_egress(
     }
     let batch = merge_egress_batch(guaranteed, qos0);
     let batch_bytes: usize = batch.iter().map(BrokerFrame::total_frame_len).sum();
-    for frame in &batch {
-        sink.encode(frame);
+    {
+        let mut out = sink.out.lock();
+        for frame in &batch {
+            sink.encode_into(frame, &mut out);
+        }
     }
     shared.metrics.inc_transport_sent_by(batch.len() as u64);
     if batch.len() >= EGRESS_BATCH_FRAMES || batch_bytes >= EGRESS_BATCH_BYTES {
@@ -3541,6 +3644,12 @@ async fn drain_inbound(
             }
             return Ok(Some(Stop::Abnormal));
         }
+        update_read_target(
+            &mut conn.read_target,
+            &mut conn.small_pkt_streak,
+            header.packet_len(),
+            conn.connected,
+        );
         if inbuf.len() < header.packet_len() {
             inbuf.reserve(header.packet_len() - inbuf.len());
             return Ok(None);
@@ -7837,7 +7946,7 @@ mod tests {
             max_empty_capacity: 0,
         };
         while run.consumed < expected {
-            ensure_read_room(&mut inbuf);
+            ensure_read_room(&mut inbuf, READ_BUFFER_BYTES);
             if inbuf.is_empty() {
                 run.max_empty_capacity = run.max_empty_capacity.max(inbuf.capacity());
             }
@@ -7875,6 +7984,58 @@ mod tests {
         );
     }
 
+    /// The buffer logic of `run_connection` with adaptive `read_target`
+    /// tracking and optional slice pinning across packets.
+    async fn drive_read_loop_with_state(
+        packets: Vec<Vec<u8>>,
+        connected: bool,
+        hold_slices: bool,
+    ) -> ReadRun {
+        let expected = packets.len();
+        let mut io = PacketReader {
+            packets: packets.into(),
+            reads: 0,
+        };
+        let mut inbuf = BytesMut::with_capacity(READ_BUFFER_BYTES);
+        let mut read_target = READ_BUFFER_BYTES;
+        let mut small_pkt_streak = 0u32;
+        let mut held = Vec::new();
+        let mut run = ReadRun {
+            reads: 0,
+            consumed: 0,
+            bytes: 0,
+            max_empty_capacity: 0,
+        };
+        while run.consumed < expected {
+            ensure_read_room(&mut inbuf, read_target);
+            if inbuf.is_empty() {
+                run.max_empty_capacity = run.max_empty_capacity.max(inbuf.capacity());
+            }
+            let read = io.read_buf(&mut inbuf).await.expect("the reader works");
+            assert!(read > 0, "the reader ended before all packets arrived");
+            while let Ok(Some(header)) = wire::fixed_header(&inbuf) {
+                update_read_target(
+                    &mut read_target,
+                    &mut small_pkt_streak,
+                    header.packet_len(),
+                    connected,
+                );
+                if inbuf.len() < header.packet_len() {
+                    inbuf.reserve(header.packet_len() - inbuf.len());
+                    break;
+                }
+                let packet = inbuf.split_to(header.packet_len()).freeze();
+                run.bytes += packet.len();
+                run.consumed += 1;
+                if hold_slices {
+                    held.push(packet);
+                }
+            }
+        }
+        run.reads = io.reads;
+        run
+    }
+
     /// A packet larger than the buffer is read completely. The buffer
     /// grows to the size of the packet, as `drain_inbound` reserves the
     /// missing bytes. It keeps that capacity until the connection ends.
@@ -7885,6 +8046,178 @@ mod tests {
         assert_eq!(run.consumed, 1);
         assert_eq!(run.bytes, 600);
         assert!(run.reads <= 3, "reads for 600 bytes: {}", run.reads);
+    }
+
+    /// Number of packets sent in the pinned 8 KB adaptive read test.
+    const LARGE_PINNED_PACKET_COUNT: usize = 100;
+    /// Wire size of an 8 KB packet for adaptive read-target warmup tests.
+    const LARGE_PACKET_BYTES: usize = 8 * 1024;
+    /// Upper bound on total reads for 100 x 8 KB packets (2 for warmup,
+    /// then 1 read each).
+    const LARGE_PINNED_MAX_READS: usize = LARGE_PINNED_PACKET_COUNT + 1;
+    /// Number of frames in one steady-state egress flush cycle.
+    const FLUSH_TEST_FRAME_COUNT: usize = 8;
+    /// Number of steady-state flush cycles used to verify stable capacity.
+    const FLUSH_TEST_CYCLES: usize = 4;
+    /// Oversize burst used to trigger shrinking back to `EGRESS_BUF_IDLE_CAP`.
+    const FLUSH_BURST_BYTES: usize = EGRESS_BUF_IDLE_CAP * 2;
+    /// Small non-empty payload for exercising `out` shrink on flush.
+    const FLUSH_SMALL_BYTES: usize = 16;
+    /// Small control packet size (well below half of an 8 KB target).
+    const SMALL_CONTROL_BYTES: usize = 146;
+    /// Packet size equal to half of an 8 KB target; resets decay streak.
+    const HALF_LARGE_TARGET_BYTES: usize = LARGE_PACKET_BYTES / 2;
+    /// Elapsed time one second below `READ_TARGET_IDLE_RESET`.
+    const BELOW_IDLE_RESET: Duration = Duration::from_secs(29);
+
+    /// After the first packet warms `read_target` up to 8 KB, pinned 8 KB
+    /// packets complete in one read each instead of two.
+    #[tokio::test]
+    async fn large_pinned_packets_one_read_each() {
+        let packets: Vec<Vec<u8>> = (0..LARGE_PINNED_PACKET_COUNT)
+            .map(|_| test_publish_packet(LARGE_PACKET_BYTES))
+            .collect();
+        let run = drive_read_loop_with_state(packets, true, true).await;
+        assert_eq!(run.consumed, LARGE_PINNED_PACKET_COUNT);
+        assert_eq!(run.bytes, LARGE_PINNED_PACKET_COUNT * LARGE_PACKET_BYTES);
+        assert!(
+            run.reads <= LARGE_PINNED_MAX_READS,
+            "expected <= {} reads for {} pinned 8 KB packets, got {}",
+            LARGE_PINNED_MAX_READS,
+            LARGE_PINNED_PACKET_COUNT,
+            run.reads
+        );
+    }
+
+    /// `flush_with_buf` reuses the swapped buffers across repeated 8 x 8 KB
+    /// flushes, shrinks both swapped buffers to `EGRESS_BUF_IDLE_CAP` after
+    /// an oversize burst on a non-empty flush, and shrinks both to `0` on a
+    /// truly idle flush.
+    #[tokio::test]
+    async fn native_sink_reuses_buffer_across_flushes() {
+        let sink = NativeSink::new();
+        let mut flush_buf = Vec::new();
+        let mut writer = tokio::io::sink();
+        let frame = vec![b'a'; LARGE_PACKET_BYTES];
+
+        let mut stable_cap = 0usize;
+        for cycle in 0..FLUSH_TEST_CYCLES {
+            {
+                let mut out = sink.out.lock();
+                for _ in 0..FLUSH_TEST_FRAME_COUNT {
+                    out.extend_from_slice(&frame);
+                }
+            }
+            flush_with_buf(&sink, &mut flush_buf, &mut writer)
+                .await
+                .expect("flush succeeds");
+            assert!(flush_buf.is_empty(), "flush_buf cleared after flush");
+            if cycle == 0 {
+                stable_cap = flush_buf.capacity();
+                assert!(stable_cap >= FLUSH_TEST_FRAME_COUNT * LARGE_PACKET_BYTES);
+            } else {
+                assert_eq!(
+                    flush_buf.capacity(),
+                    stable_cap,
+                    "flush_buf capacity stayed stable on cycle {cycle}"
+                );
+            }
+        }
+
+        // Oversize burst in sink.out shrinks flush_buf after the write.
+        sink.out.lock().resize(FLUSH_BURST_BYTES, b'b');
+        flush_with_buf(&sink, &mut flush_buf, &mut writer)
+            .await
+            .expect("burst flush succeeds");
+        assert!(flush_buf.is_empty());
+        assert_eq!(
+            flush_buf.capacity(),
+            EGRESS_BUF_IDLE_CAP,
+            "flush_buf shrunk to EGRESS_BUF_IDLE_CAP after burst"
+        );
+
+        // Oversize empty flush_buf swapped into sink.out shrinks out under lock.
+        flush_buf.reserve(FLUSH_BURST_BYTES);
+        assert!(flush_buf.capacity() > EGRESS_BUF_IDLE_CAP);
+        sink.out.lock().resize(FLUSH_SMALL_BYTES, b'c');
+        flush_with_buf(&sink, &mut flush_buf, &mut writer)
+            .await
+            .expect("non-empty swap flush succeeds");
+        assert!(flush_buf.is_empty());
+        assert_eq!(
+            sink.out.lock().capacity(),
+            EGRESS_BUF_IDLE_CAP,
+            "sink.out shrunk to EGRESS_BUF_IDLE_CAP when swapped in empty"
+        );
+
+        // Truly idle flush shrinks both buffers to zero capacity.
+        flush_with_buf(&sink, &mut flush_buf, &mut writer)
+            .await
+            .expect("idle flush succeeds");
+        assert_eq!(sink.out.lock().capacity(), 0, "idle sink.out shrunk to 0");
+        assert_eq!(flush_buf.capacity(), 0, "idle flush_buf shrunk to 0");
+    }
+
+    /// `read_target` stays at baseline before connect, ignores interleaved
+    /// small packets below the decay streak, halves after 8 consecutive
+    /// small packets, and resets after an empty-buffer idle timeout.
+    #[test]
+    fn read_target_guards_pre_connect_and_decays() {
+        let mut read_target = READ_BUFFER_BYTES;
+        let mut streak = 0u32;
+
+        // Pre-connect packets must never ratchet read_target.
+        update_read_target(&mut read_target, &mut streak, LARGE_PACKET_BYTES, false);
+        assert_eq!(read_target, READ_BUFFER_BYTES);
+        assert_eq!(streak, 0);
+
+        // Connected 8 KB packet ratchets read_target to 8 KB.
+        update_read_target(&mut read_target, &mut streak, LARGE_PACKET_BYTES, true);
+        assert_eq!(read_target, LARGE_PACKET_BYTES);
+        assert_eq!(streak, 0);
+
+        // Fewer than READ_TARGET_DECAY_STREAK small packets followed by a
+        // packet >= read_target / 2 keep the 8 KB target intact.
+        for _ in 0..(READ_TARGET_DECAY_STREAK - 1) {
+            update_read_target(&mut read_target, &mut streak, SMALL_CONTROL_BYTES, true);
+        }
+        assert_eq!(read_target, LARGE_PACKET_BYTES);
+        assert_eq!(streak, READ_TARGET_DECAY_STREAK - 1);
+        update_read_target(&mut read_target, &mut streak, HALF_LARGE_TARGET_BYTES, true);
+        assert_eq!(read_target, LARGE_PACKET_BYTES);
+        assert_eq!(streak, 0);
+
+        // Eight consecutive small packets halve step by step back to 256.
+        let mut expected_target = LARGE_PACKET_BYTES;
+        while expected_target > READ_BUFFER_BYTES {
+            for _ in 0..READ_TARGET_DECAY_STREAK {
+                update_read_target(&mut read_target, &mut streak, SMALL_CONTROL_BYTES, true);
+            }
+            expected_target = (expected_target / 2).max(READ_BUFFER_BYTES);
+            assert_eq!(read_target, expected_target);
+            assert_eq!(streak, 0);
+        }
+        assert_eq!(read_target, READ_BUFFER_BYTES);
+
+        // Extra small packets at baseline do not drop below 256 or build streak.
+        update_read_target(&mut read_target, &mut streak, SMALL_CONTROL_BYTES, true);
+        assert_eq!(read_target, READ_BUFFER_BYTES);
+        assert_eq!(streak, 0);
+
+        // Idle reset guards: non-empty buffer or shorter idle keeps state.
+        read_target = LARGE_PACKET_BYTES;
+        streak = READ_TARGET_DECAY_STREAK - 1;
+        reset_read_target_if_idle(&mut read_target, &mut streak, READ_TARGET_IDLE_RESET, false);
+        assert_eq!(read_target, LARGE_PACKET_BYTES);
+        assert_eq!(streak, READ_TARGET_DECAY_STREAK - 1);
+        reset_read_target_if_idle(&mut read_target, &mut streak, BELOW_IDLE_RESET, true);
+        assert_eq!(read_target, LARGE_PACKET_BYTES);
+        assert_eq!(streak, READ_TARGET_DECAY_STREAK - 1);
+
+        // Idle reset fires when buffer is empty and idle >= 30s.
+        reset_read_target_if_idle(&mut read_target, &mut streak, READ_TARGET_IDLE_RESET, true);
+        assert_eq!(read_target, READ_BUFFER_BYTES);
+        assert_eq!(streak, 0);
     }
 
     /// MV-09a: built-in credential CONNECTs through a real TCP socket

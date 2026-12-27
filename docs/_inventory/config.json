@@ -380,28 +380,28 @@
     },
     {
       "default": "10000",
-      "doc": "Default max connections per username or anonymous client_id when no per-user override exists (0 = unlimited).",
+      "doc": "Default max connections per username (or anonymous client_id) when no per-user override exists (0 = unlimited). Live-reloaded without restart.",
       "path": "quotas.default_max_connections",
       "range": "0..=1000000 (0 = unlimited opt-in)",
       "type": "u32"
     },
     {
       "default": "0",
-      "doc": "Default max live connections per tenant, including the default tenant (0 = unlimited).",
+      "doc": "Default max live connections per tenant (aggregate cap across the tenant), including the default tenant (0 = unlimited). Requires a broker restart.",
       "path": "quotas.max_connections_per_tenant",
       "range": "0..=1000000 (0 = unlimited opt-in)",
       "type": "u32"
     },
     {
       "default": "0",
-      "doc": "Default max sessions per tenant, including the default tenant (0 = unlimited).",
+      "doc": "Default max sessions per tenant, including the default tenant (0 = unlimited). Requires a broker restart.",
       "path": "quotas.max_sessions_per_tenant",
       "range": "0..=100000 (0 = unlimited opt-in)",
       "type": "u32"
     },
     {
       "default": "0",
-      "doc": "Default max retained topics per tenant, including the default tenant (0 = unlimited).",
+      "doc": "Default max retained topics per tenant, including the default tenant (0 = unlimited). Requires a broker restart.",
       "path": "quotas.max_retained_per_tenant",
       "range": "0..=100000 (0 = unlimited opt-in)",
       "type": "u32"

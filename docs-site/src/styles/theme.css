@@ -1,79 +1,93 @@
-/* Brand theme for the documentation site (DS-01, D1). */
+/* Landing-aligned theme for the documentation site (DOCS-03). */
 
 :root {
-  /* Dark mode colours (default) */
-  --sl-color-accent: #00D8F6;
-  --sl-color-accent-high: #67E8F9;
-  --sl-color-accent-hover: #67E8F9;
-  --sl-color-accent-low: #083344;
-
-  --sl-color-black: #18181B;
-  --sl-color-gray-7: #09090B;
-  --sl-color-gray-6: #27272A;
-  --sl-color-gray-5: #3F3F46;
-  --sl-color-gray-4: #71717A;
-  --sl-color-gray-3: #D4D4D8;
-  --sl-color-gray-2: #F4F4F5;
-  --sl-color-gray-1: #FAFAFA;
-  --sl-color-white: #FFFFFF;
-
-  --sl-color-bg: #18181B;
-  --sl-color-bg-nav: #09090B;
-  --sl-color-bg-sidebar: #09090B;
-  --sl-color-bg-inline-code: #27272A;
-  --sl-color-bg-accent: #00D8F6;
-
-  --sl-color-text: #F4F4F5;
-  --sl-color-text-accent: #00D8F6;
-  --sl-color-text-invert: #18181B;
-
-  --sl-color-hairline-shade: #09090B;
-  --sl-color-hairline: #27272A;
-  --sl-color-hairline-light: #3F3F46;
-
-  /* Layout and typography */
+  /* Typography and layout tokens */
+  --sl-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --sl-font-mono: "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   --sl-content-width: 45rem;
   --sl-text-base: 1rem;
   --sl-line-height: 1.6;
 }
 
+:root,
 :root[data-theme='light'],
 [data-theme='light'] ::backdrop {
-  /* Light mode colours */
-  --sl-color-accent: #0E7490;
-  --sl-color-accent-high: #155E75;
-  --sl-color-accent-hover: #155E75;
-  --sl-color-accent-low: #ECFEFF;
+  /* Light mode colours (default) */
+  --sl-color-accent: #0066cc;
+  --sl-color-accent-high: #004499;
+  --sl-color-accent-hover: #004499;
+  --sl-color-accent-low: #e6f0fa;
 
-  --sl-color-black: #FFFFFF;
-  --sl-color-gray-7: #F4F4F5;
-  --sl-color-gray-6: #E4E4E7;
-  --sl-color-gray-5: #D4D4D8;
-  --sl-color-gray-4: #71717A;
-  --sl-color-gray-3: #3F3F46;
-  --sl-color-gray-2: #18181B;
-  --sl-color-gray-1: #09090B;
-  --sl-color-white: #09090B;
+  --sl-color-black: #ffffff;
+  --sl-color-gray-7: #f5f5f7;
+  --sl-color-gray-6: #e4e4e7;
+  --sl-color-gray-5: #d2d2d7;
+  --sl-color-gray-4: #86868b;
+  --sl-color-gray-3: #6e6e73;
+  --sl-color-gray-2: #1d1d1f;
+  --sl-color-gray-1: #09090b;
+  --sl-color-white: #09090b;
 
-  --sl-color-bg: #FFFFFF;
-  --sl-color-bg-nav: #FAFAFA;
-  --sl-color-bg-sidebar: #FAFAFA;
-  --sl-color-bg-inline-code: #F4F4F5;
-  --sl-color-bg-accent: #0E7490;
+  --sl-color-bg: #ffffff;
+  --sl-color-bg-nav: #fafafa;
+  --sl-color-bg-sidebar: #fafafa;
+  --sl-color-bg-inline-code: #f5f5f7;
+  --sl-color-bg-accent: #0066cc;
 
-  --sl-color-text: #18181B;
-  --sl-color-text-accent: #0E7490;
-  --sl-color-text-invert: #FFFFFF;
+  --sl-color-text: #1d1d1f;
+  --sl-color-text-accent: #0066cc;
+  --sl-color-text-invert: #ffffff;
 
-  --sl-color-hairline-shade: #E4E4E7;
-  --sl-color-hairline: #E4E4E7;
-  --sl-color-hairline-light: #F4F4F5;
+  --sl-color-hairline-shade: #d2d2d7;
+  --sl-color-hairline: #d2d2d7;
+  --sl-color-hairline-light: #e4e4e7;
+}
+
+:root[data-theme='dark'],
+[data-theme='dark'] ::backdrop {
+  /* Dark mode colours */
+  --sl-color-accent: #3b82f6;
+  --sl-color-accent-high: #60a5fa;
+  --sl-color-accent-hover: #60a5fa;
+  --sl-color-accent-low: #172554;
+
+  --sl-color-black: #09090b;
+  --sl-color-gray-7: #09090b;
+  --sl-color-gray-6: #27272a;
+  --sl-color-gray-5: #3f3f46;
+  --sl-color-gray-4: #71717a;
+  --sl-color-gray-3: #a1a1aa;
+  --sl-color-gray-2: #f4f4f5;
+  --sl-color-gray-1: #fafafa;
+  --sl-color-white: #ffffff;
+
+  --sl-color-bg: #09090b;
+  --sl-color-bg-nav: #09090b;
+  --sl-color-bg-sidebar: #09090b;
+  --sl-color-bg-inline-code: #18181b;
+  --sl-color-bg-accent: #3b82f6;
+
+  --sl-color-text: #fafafa;
+  --sl-color-text-accent: #3b82f6;
+  --sl-color-text-invert: #09090b;
+
+  --sl-color-hairline-shade: #09090b;
+  --sl-color-hairline: #27272a;
+  --sl-color-hairline-light: #3f3f46;
 }
 
 /* Base typography */
 body {
+  font-family: var(--sl-font);
   font-size: 16px;
   line-height: 1.6;
+}
+
+code,
+kbd,
+pre,
+samp {
+  font-family: var(--sl-font-mono);
 }
 
 .sl-markdown-content {
@@ -117,6 +131,77 @@ body {
   background-color: var(--sl-color-accent);
   color: var(--sl-color-text-invert);
   font-weight: 600;
+}
+
+/* Header navigation links (DOCS-03) */
+.indra-header-shell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.25rem;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: 100%;
+}
+
+.indra-header-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.indra-header-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem 0.875rem;
+  font-size: 0.75rem;
+  line-height: 1.25;
+  max-width: 100%;
+  padding-block-end: 0.125rem;
+}
+
+.indra-header-nav a {
+  color: var(--sl-color-gray-2);
+  text-decoration: none;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.indra-header-nav a:hover {
+  color: var(--sl-color-text-accent);
+}
+
+@media (max-width: 1023px) {
+  :root {
+    --sl-nav-height: 5.25rem;
+  }
+
+  header.header {
+    height: auto;
+    min-height: var(--sl-nav-height);
+    padding-block: 0.375rem;
+  }
+}
+
+@media (min-width: 1024px) {
+  .indra-header-shell {
+    flex-direction: row;
+    align-items: center;
+    gap: 1rem;
+  }
+
+  .indra-header-nav {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    gap: 1rem;
+    font-size: 0.875rem;
+    padding-block-end: 0;
+    padding-inline-end: 0.5rem;
+  }
 }
 
 /* Box scroll for tables and code blocks */
@@ -233,4 +318,19 @@ pre.mermaid svg,
 
 .home-install-box {
   margin-top: 1rem !important;
+}
+
+/* Topic badge inside Pagefind search results (DOCS-01) */
+.pagefind-ui__result .pagefind-topic-badge {
+  display: inline-block;
+  margin-inline-end: 0.5rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 0.25rem;
+  border: 1px solid var(--sl-color-hairline-shade);
+  background-color: var(--sl-color-gray-6);
+  color: var(--sl-color-text-accent);
+  font-size: var(--sl-text-2xs);
+  font-weight: 600;
+  line-height: 1.4;
+  vertical-align: middle;
 }

@@ -66,7 +66,7 @@ Example:
     "tenancy_ocid": "ocid1.tenancy.oc1..example",
     "user_ocid": "ocid1.user.oc1..example",
     "fingerprint": "20:3b:97:13:aa:bb:cc:dd:ee:ff:00:11:22:33:44:55",
-    "private_key_pem": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----",
+    "private_key_pem": "<PEM-encoded private key block>",
     "partition_key_template": "${topic}",
     "batch_size": 500,
     "batch_bytes": 4194304,

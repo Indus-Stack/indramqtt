@@ -172,7 +172,7 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `getting-started/install.md` | 66 | `indramqtt 2026.11.0-beta.1` |
 | `getting-started/install.md` | 74 | `indra 2026.11.0-beta.1` |
 | `index.md` | 67 | `OK` |
-| `mcp.md` | 3359 | `401` |
+| `mcp.md` | 3366 | `401` |
 | `migration.md` | 94 | `OK` |
 | `multi-tenancy/index.md` | 100 | `isolated` |
 | `multi-tenancy/quotas.md` | 141 | `ok` |
@@ -184,9 +184,9 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `operations/sizing.md` | 71 | `ok` |
 | `operations/troubleshooting.md` | 111 | `ok` |
 | `operations/upgrade.md` | 68 | `ok` |
-| `reference/api/authentication-acl.md` | 10127 | `OK` |
-| `reference/api/authentication-acl.md` | 10190 | `OK` |
-| `reference/api/authentication-acl.md` | 10206 | `OK` |
+| `reference/api/authentication-acl.md` | 10242 | `OK` |
+| `reference/api/authentication-acl.md` | 10305 | `OK` |
+| `reference/api/authentication-acl.md` | 10321 | `OK` |
 | `reference/api/clients-sessions.md` | 4735 | `OK` |
 | `reference/api/clients-sessions.md` | 4789 | `OK` |
 | `reference/api/clients-sessions.md` | 4805 | `OK` |
@@ -254,8 +254,8 @@ The list holds one row per `sh test` block. The output column holds the real out
 | `security/authentication-builtin.md` | 102 | `ok<br>denied` |
 | `security/authentication-jwt.md` | 63 | `ok` |
 | `security/authentication-jwt.md` | 75 | `denied` |
-| `security/authentication-jwt.md` | 109 | `ok` |
-| `security/authentication-jwt.md` | 156 | `ok` |
+| `security/authentication-jwt.md` | 112 | `ok` |
+| `security/authentication-jwt.md` | 163 | `ok` |
 | `security/authentication.md` | 71 | `ok` |
 | `security/authentication.md` | 83 | `201` |
 | `security/authorization.md` | 66 | `ok` |

@@ -3020,7 +3020,7 @@ Parameters:
 |---|---|---|---|---|
 | `page` | query | false | integer | 1-based page number |
 | `limit` | query | false | integer | Maximum items per page |
-| `topic` | query | false | string | Wildcard topic filter (DF-43) |
+| `topic` | query | false | string | Wildcard topic filter |
 
 Request body:
 

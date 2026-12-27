@@ -939,7 +939,7 @@ curl -s -X POST 'http://127.0.0.1:18083/api/v1/actions/1/1' \
 
 ### `POST /api/v1/actions_probe`
 
-Probe action connectivity. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.
+Probe action connectivity. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.
 
 Operation id: `probeAction`.
 
@@ -1104,7 +1104,7 @@ curl -s -X GET 'http://127.0.0.1:18083/api/v1/actions_summary' \
 
 ### `GET /api/v1/connectors`
 
-List registered data connectors. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.
+List registered data connectors. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.
 
 Operation id: `listConnectors`.
 
@@ -1195,7 +1195,7 @@ curl -s -X GET 'http://127.0.0.1:18083/api/v1/connectors?page=1&limit=100' \
 
 ### `POST /api/v1/connectors`
 
-Create data connector. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.
+Create data connector. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.
 
 Operation id: `createConnector`.
 
@@ -1476,7 +1476,7 @@ curl -s -X GET 'http://127.0.0.1:18083/api/v1/connectors/1' \
 
 ### `PUT /api/v1/connectors/{id}`
 
-Update connector by ID. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.
+Update connector by ID. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.
 
 Operation id: `updateConnector`.
 
@@ -1767,7 +1767,7 @@ curl -s -X POST 'http://127.0.0.1:18083/api/v1/connectors/1/1' \
 
 ### `POST /api/v1/connectors_probe`
 
-Probe connector connectivity. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.
+Probe connector connectivity. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.
 
 Operation id: `probeConnector`.
 
@@ -3239,7 +3239,7 @@ curl -s -X POST 'http://127.0.0.1:18083/api/v1/sources/1/1' \
 
 ### `POST /api/v1/sources_probe`
 
-Probe source connectivity. DF-15 SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.
+Probe source connectivity. SSRF guard: targets are validated against rule_engine.ssrf (including deny_loopback and link-local metadata CIDRs 169.254.0.0/16, fe80::/10, ::ffff:169.254.0.0/112); HTTP sinks do not follow 3xx redirects.
 
 Operation id: `probeSource`.
 

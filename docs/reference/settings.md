@@ -92,12 +92,12 @@ flowchart LR
 
 | Setting | Type | Default | Range | Description |
 |---|---|---|---|---|
-| `quotas.default_max_connections` | integer | `10000` | 0..=1000000 | Default max connections per username or anonymous client_id when no per-user override exists (0 = unlimited). |
+| `quotas.default_max_connections` | integer | `10000` | 0..=1000000 | Default max connections per username (or anonymous client_id) when no per-user override exists (0 = unlimited). Live-reloaded without restart. |
 | `quotas.default_max_publish_rate` | integer | `50000` | 0..=10000000 | Default token-bucket publish rate limit in messages per second per username or anonymous client_id (0 = unlimited). |
 | `quotas.burst_multiplier` | number | `2.0` | 1.0..=10.0 | Token bucket burst multiplier; burst equals ceil(rate * burst_multiplier). |
-| `quotas.max_connections_per_tenant` | integer | `0` | 0..=1000000 | Default max live connections per tenant, including the default tenant (0 = unlimited). |
-| `quotas.max_sessions_per_tenant` | integer | `0` | 0..=100000 | Default max sessions per tenant, including the default tenant (0 = unlimited). |
-| `quotas.max_retained_per_tenant` | integer | `0` | 0..=100000 | Default max retained topics per tenant, including the default tenant (0 = unlimited). |
+| `quotas.max_connections_per_tenant` | integer | `0` | 0..=1000000 | Default max live connections per tenant (aggregate cap across the tenant), including the default tenant (0 = unlimited). Requires a broker restart. |
+| `quotas.max_sessions_per_tenant` | integer | `0` | 0..=100000 | Default max sessions per tenant, including the default tenant (0 = unlimited). Requires a broker restart. |
+| `quotas.max_retained_per_tenant` | integer | `0` | 0..=100000 | Default max retained topics per tenant, including the default tenant (0 = unlimited). Requires a broker restart. |
 
 ## session
 
