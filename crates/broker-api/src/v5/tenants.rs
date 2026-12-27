@@ -585,6 +585,26 @@ mod tests {
             )
             .expect("tenant admin creates");
         state
+            .admin_users
+            .create_with_scopes(
+                "admin-sys",
+                "SysAdm1n-test-pass!",
+                AdminRole::Administrator,
+                "",
+                Some(vec!["system".to_string()]),
+            )
+            .expect("scoped system admin creates");
+        state
+            .admin_users
+            .create_with_scopes(
+                "admin-nosys",
+                "NoSysAdm1n-test-pass!",
+                AdminRole::Administrator,
+                "",
+                Some(vec!["monitoring".to_string()]),
+            )
+            .expect("scoped non-system admin creates");
+        state
     }
 
     async fn send_get(state: ApiState, uri: &str, bearer: &str) -> (StatusCode, serde_json::Value) {
@@ -633,7 +653,7 @@ mod tests {
         state.namespaces.create("acme").expect("namespace creates");
 
         let viewer_tok = state.tokens.issue("viewer", AdminRole::Viewer);
-        let (status, _) = send_put(
+        let (status, body) = send_put(
             state.clone(),
             "/api/v1/tenants/acme/limits",
             &viewer_tok,
@@ -641,6 +661,42 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            body.get("message"),
+            Some(&serde_json::json!(
+                "the scopes of this user do not allow this path"
+            ))
+        );
+
+        let scoped_nosys_tok = state.tokens.issue("admin-nosys", AdminRole::Administrator);
+        let (status, body) = send_put(
+            state.clone(),
+            "/api/v1/tenants/acme/limits",
+            &scoped_nosys_tok,
+            r#"{"max_connections": 10, "max_msg_rate": 20}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            body.get("message"),
+            Some(&serde_json::json!(
+                "the scopes of this user do not allow this path"
+            ))
+        );
+
+        let scoped_sys_tok = state.tokens.issue("admin-sys", AdminRole::Administrator);
+        let (status, body) = send_put(
+            state.clone(),
+            "/api/v1/tenants/acme/limits",
+            &scoped_sys_tok,
+            r#"{"max_connections": 10, "max_msg_rate": 20}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            body.get("message"),
+            Some(&serde_json::json!("global administrator role required"))
+        );
 
         let tenant_admin_tok = state.tokens.issue(
             "t-admin",
@@ -668,6 +724,21 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!(state.tenant_quotas.is_empty());
+
+        let mut admin_key_req = NewApiKey::new("global-admin-key");
+        admin_key_req.role = KeyRole::Administrator;
+        let (_rec, admin_key) = state
+            .api_keys
+            .create(admin_key_req)
+            .expect("admin key creates");
+        let (status, _) = send_put(
+            state.clone(),
+            "/api/v1/tenants/acme/limits",
+            &admin_key,
+            r#"{"max_connections": 10, "max_msg_rate": 20}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[tokio::test]
@@ -1187,8 +1258,43 @@ mod tests {
         state.namespaces.create("acme").expect("namespace creates");
 
         let viewer_tok = state.tokens.issue("viewer", AdminRole::Viewer);
-        let (status, _) = send_get(state.clone(), "/api/v1/tenants/acme/limits", &viewer_tok).await;
+        let (status, body) =
+            send_get(state.clone(), "/api/v1/tenants/acme/limits", &viewer_tok).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            body.get("message"),
+            Some(&serde_json::json!(
+                "the scopes of this user do not allow this path"
+            ))
+        );
+
+        let scoped_nosys_tok = state.tokens.issue("admin-nosys", AdminRole::Administrator);
+        let (status, body) = send_get(
+            state.clone(),
+            "/api/v1/tenants/acme/limits",
+            &scoped_nosys_tok,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            body.get("message"),
+            Some(&serde_json::json!(
+                "the scopes of this user do not allow this path"
+            ))
+        );
+
+        let scoped_sys_tok = state.tokens.issue("admin-sys", AdminRole::Administrator);
+        let (status, body) = send_get(
+            state.clone(),
+            "/api/v1/tenants/acme/limits",
+            &scoped_sys_tok,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            body.get("message"),
+            Some(&serde_json::json!("global administrator role required"))
+        );
 
         let tenant_admin_tok = state.tokens.issue(
             "t-admin",
@@ -1206,7 +1312,16 @@ mod tests {
         new_key.role = KeyRole::Administrator;
         new_key.namespace = Some("acme".to_string());
         let (_rec, tenant_key) = state.api_keys.create(new_key).expect("tenant key creates");
-        let (status, _) = send_get(state, "/api/v1/tenants/acme/limits", &tenant_key).await;
+        let (status, _) = send_get(state.clone(), "/api/v1/tenants/acme/limits", &tenant_key).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let mut admin_key_req = NewApiKey::new("global-admin-key");
+        admin_key_req.role = KeyRole::Administrator;
+        let (_rec, admin_key) = state
+            .api_keys
+            .create(admin_key_req)
+            .expect("admin key creates");
+        let (status, _) = send_get(state, "/api/v1/tenants/acme/limits", &admin_key).await;
+        assert_eq!(status, StatusCode::OK);
     }
 }

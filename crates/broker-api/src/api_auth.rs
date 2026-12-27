@@ -283,6 +283,8 @@ fn login_scope_for_path(segments: &[&str]) -> Option<&'static str> {
         ["users", _, "change_pwd"] => Some("user_management"),
         ["users", _, "mfa"] => Some("mfa_management"),
         ["sso"] | ["sso", _] => Some("sso_management"),
+        ["tenants"] | ["tenants", ..] => Some("system"),
+        ["mt"] | ["mt", ..] => Some("system"),
         _ => None,
     }
 }
@@ -354,6 +356,10 @@ fn user_may_call(info: &TokenInfo, path: &str) -> bool {
         .collect();
     if login_public_path(&segments, &info.username) {
         return true;
+    }
+    if matches!(segments.as_slice(), ["tenants"] | ["tenants", ..]) && !info.role.is_administrator()
+    {
+        return false;
     }
     let effective = effective_user_scopes(info.role.clone(), &info.scopes);
     let has_scope = |name: &str| effective.iter().any(|scope| scope == name);
@@ -887,6 +893,66 @@ mod tests {
         ));
         assert!(user_may_call(&scoped_monitoring, "/api/v1/logout"));
         assert!(user_may_call(&scoped_monitoring, "/api/v1/current_user"));
+
+        let scoped_system = TokenInfo {
+            username: "sys".to_string(),
+            role: AdminRole::Administrator,
+            expires_at,
+            must_change_password: false,
+            scopes: Some(vec!["system".to_string()]),
+        };
+        let viewer = TokenInfo {
+            username: "viewer".to_string(),
+            role: AdminRole::Viewer,
+            expires_at,
+            must_change_password: false,
+            scopes: None,
+        };
+        for path in [
+            "/api/v1/tenants",
+            "/api/v1/tenants/acme/limits",
+            "/api/v1/mt",
+            "/api/v1/mt/ns/acme/client_count",
+        ] {
+            assert!(user_may_call(&admin, path), "admin must call {path}");
+            assert!(
+                user_may_call(&scoped_system, path),
+                "scoped system admin must call {path}"
+            );
+            assert!(
+                !user_may_call(&scoped_monitoring, path),
+                "scoped monitoring admin must not call {path}"
+            );
+        }
+        assert!(!user_may_call(&viewer, "/api/v1/tenants"));
+        assert!(!user_may_call(&viewer, "/api/v1/tenants/acme/limits"));
+        assert!(!user_may_call(
+            &scoped_system,
+            &format!("{legacy_prefix}/tenants/acme/limits")
+        ));
+        assert!(!user_may_call(
+            &scoped_system,
+            &format!("{legacy_prefix}/mt/ns/acme/client_count")
+        ));
+
+        let admin_key = KeyGrant {
+            role: KeyRole::Administrator,
+            scopes: None,
+        };
+        let tenant_key = KeyGrant {
+            role: KeyRole::Administrator,
+            scopes: Some(vec!["system".to_string()]),
+        };
+        for grant in [&admin_key, &tenant_key] {
+            assert_eq!(
+                crate::v5::api_keys::key_decision(grant, "/api/v1/api_key"),
+                KeyDecision::LoginOnly
+            );
+        }
+        assert_eq!(
+            login_only("/api/v1/api_key").status(),
+            StatusCode::FORBIDDEN
+        );
 
         let reserved_tenant = TokenInfo {
             username: "bad".to_string(),
