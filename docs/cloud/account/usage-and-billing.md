@@ -1,26 +1,23 @@
 ---
 title: "Usage and billing"
-description: "Developer (Free) plan limits, usage charts, and upcoming paid plans."
+description: "Dynamic plan limits, usage charts, and billing details."
 ---
 
 # Usage and billing
 
-Use this guide to review Developer (Free) plan limits and monitor metered broker usage.
+Use this guide to review your active plan limits and monitor metered broker usage.
 
-Paid plans: coming soon.
+## Plans and limits
 
-## Developer (Free) plan limits
+Plans, pricing, and active resource limits are dynamic and managed in Clerk.
 
-Every new organization starts on the Developer (Free) plan with no card required.
+See the IndraMQTT landing page for current plans and pricing.
 
-| Limit | Value |
-| --- | --- |
-| Price | $0/month |
-| Max connections | 100 |
-| Throughput | 100 messages/second |
-| Deployments | 1 Mode A deployment |
+Open **Billing** in the Console to view your active plan limits.
 
-Paid plans: coming soon. Contact sales if your organization needs custom limits today.
+Check the **Plans & subscription** panel and the **Plan limit** line on the **Peak connections** chart.
+
+Contact sales if your organization needs custom limits.
 
 Usage metering counts peak simultaneous MQTT connections, message volume, and total bytes transferred across your deployments.
 
@@ -33,7 +30,7 @@ Usage metering counts peak simultaneous MQTT connections, message volume, and to
 3. Click **30 days** in the **Usage & quotas** header to inspect monthly telemetry.
 4. Read the **Peak connections** chart and check the **Plan limit** line against current usage.
 5. Read the **Messages in/out** and **Data transfer** charts for recent traffic volume.
-6. Review your active **Developer (Free)** limits on the **Plans & subscription** panel.
+6. Review your active plan limits on the **Plans & subscription** panel.
 
 ![Billing page highlighting Account and Billing in the left navigation sidebar](../assets/screenshots/s09/usage-and-billing-step-01.png)
 
@@ -49,9 +46,11 @@ The **Usage & quotas** section displays the **30 days** window with **Peak conne
 
 When peak connections exceed `85%` of your plan limit, a red **Quota warning** banner appears above the charts.
 
-![Billing page showing Free plan details and invoice history](../assets/screenshots/s09/usage-and-billing-step-03.png)
+The `85%` value is a warning threshold, not a plan limit.
 
-_Step 3: Verify your active Free plan summary and billing records._
+![Billing page showing active plan details and invoice history](../assets/screenshots/s09/usage-and-billing-step-03.png)
+
+_Step 3: Verify your active plan summary and billing records._
 
 ## Every option on this screen
 
@@ -63,9 +62,9 @@ _Step 3: Verify your active Free plan summary and billing records._
 - **Example and error behavior:** Example: `30 days`. A failed telemetry fetch shows `Failed to load usage telemetry.`
 
 - **Option label and key:** **Plan tier** (`plan_tier`).
-- **What it does:** Displays your active plan and Free plan limits.
-- **Default and allowed values:** Default is `developer` (Developer Free). Paid plans: coming soon.
-- **Example and error behavior:** Example: `developer`. Paid tier cards are not active for self-serve checkout.
+- **What it does:** Displays your active plan and limits managed in Clerk.
+- **Default and allowed values:** Dynamic values from your active Clerk plan. See the IndraMQTT landing page for available plans.
+- **Example and error behavior:** Example: Active plan identifier from Clerk. Plan options and limits update dynamically when your subscription changes.
 
 - **Option label and key:** **Contact sales** (`contact_sales`).
 - **What it does:** Opens an email draft to the sales team for custom limits.

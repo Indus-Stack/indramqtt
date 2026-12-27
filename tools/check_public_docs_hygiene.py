@@ -189,7 +189,7 @@ EXCLUDED_DOC_IPS = frozenset((
 SVG_REF_RE = re.compile(r"\.svg\b|<svg\b", re.IGNORECASE)
 BYOC_REQUIRED_LABEL = "Experimental"
 BILLING_PAGE_REL = "cloud/account/usage-and-billing.md"
-BILLING_REQUIRED_TEXT = "Paid plans: coming soon"
+BILLING_REQUIRED_TEXT = "clerk"
 
 # Prose stripping regexes for ASD-STE100 sentence length checks.
 FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
@@ -559,7 +559,7 @@ def check(
                 ):
                     break
 
-            if cloud_rel == BILLING_PAGE_REL and BILLING_REQUIRED_TEXT not in text:
+            if cloud_rel == BILLING_PAGE_REL and BILLING_REQUIRED_TEXT not in text.lower():
                 if not add_violation(
                     display_path,
                     0,

@@ -1,6 +1,6 @@
 ---
 title: "IndraMQTT Cloud"
-description: "Managed MQTT service overview, architecture, and Developer (Free) plan limits."
+description: "Managed MQTT service overview, architecture, and dynamic plan limits."
 ---
 
 # IndraMQTT Cloud
@@ -20,18 +20,15 @@ Clients connect to IndraMQTT Cloud over MQTT with TLS. The managed control plane
 
 You use the same MQTT topics, rules, and connectors as the self-hosted broker.
 
-## Developer (Free) plan
+## Plans and limits
 
-The Developer (Free) plan lets you test IndraMQTT Cloud with no card required.
+Plans, pricing, and active resource limits are dynamic and managed in Clerk.
 
-| Limit | Value |
-| --- | --- |
-| Price | $0/month |
-| Max connections | 100 |
-| Throughput | 100 messages/second |
-| Deployments | 1 Mode A deployment |
+See the IndraMQTT landing page for available plans and current pricing.
 
-Paid plans: coming soon.
+Open **Account**, then **Billing** in the Console to view your active plan and limits.
+
+Check the **Plans & subscription** panel and the **Plan limit** line on the usage chart.
 
 ## Next steps
 

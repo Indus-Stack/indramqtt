@@ -55,7 +55,7 @@ class CheckPublicDocsHygiene(unittest.TestCase):
         write(
             target,
             "cloud/account/usage-and-billing.md",
-            "# Usage and Billing\n\nPaid plans: coming soon.\n\n"
+            "# Usage and Billing\n\nPlans are managed in Clerk.\n\n"
             "Track your message volume in the dashboard. Bind locally to 0.0.0.0 if needed.\n",
         )
 
