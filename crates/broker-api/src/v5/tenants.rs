@@ -1324,4 +1324,57 @@ mod tests {
         let (status, _) = send_get(state, "/api/v1/tenants/acme/limits", &admin_key).await;
         assert_eq!(status, StatusCode::OK);
     }
+
+    #[tokio::test]
+    async fn put_tenant_limits_null_stores_none_and_explicit_above_default_stores_value() {
+        let state = standalone_state();
+        state.namespaces.create("acme").expect("namespace creates");
+        let admin_tok = state.tokens.issue("op-admin", AdminRole::Administrator);
+
+        let (status, body) = send_put(
+            state.clone(),
+            "/api/v1/tenants/acme/limits",
+            &admin_tok,
+            r#"{"max_connections": null, "max_msg_rate": null}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "namespace": "acme",
+                "max_connections": null,
+                "max_msg_rate": null,
+            })
+        );
+        let (stored_null, _) = state
+            .tenant_quotas
+            .get_entry_snapshot("acme")
+            .expect("quota entry stored for null payload");
+        assert_eq!(stored_null.max_connections, None);
+        assert_eq!(stored_null.max_msg_rate, None);
+
+        let (status, body) = send_put(
+            state.clone(),
+            "/api/v1/tenants/acme/limits",
+            &admin_tok,
+            r#"{"max_connections": 20000, "max_msg_rate": null}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "namespace": "acme",
+                "max_connections": 20000,
+                "max_msg_rate": null,
+            })
+        );
+        let (stored_explicit, _) = state
+            .tenant_quotas
+            .get_entry_snapshot("acme")
+            .expect("quota entry stored for explicit payload");
+        assert_eq!(stored_explicit.max_connections, Some(20_000));
+        assert_eq!(stored_explicit.max_msg_rate, None);
+    }
 }

@@ -9317,12 +9317,11 @@ Request body:
 
 Media type `application/json`:
 
-Required: `max_connections`, `max_msg_rate`.
-
 | Field | Type | Description |
 |---|---|---|
-| `max_connections` | integer |  |
-| `max_msg_rate` | integer |  |
+| `max_connections` | integer \| null | Maximum concurrent connections; null uses the broker default (10,000 by default; 0 in config enables unlimited). Raising a tenant above 10,000 requires an explicit integer value (for example 20000). 0 blocks new connections. |
+| `max_msg_rate` | integer \| null | Maximum publish messages per second; null is unlimited and 0 blocks all publishes. |
+| `version` | integer \| null | Optional monotonic quota version; a value lower than the current version fails with 409. |
 
 
 Responses:
@@ -9334,6 +9333,7 @@ Responses:
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
 | 404 | Requested resource was not found |
+| 409 | Resource conflict or duplicate entry |
 
 Response `200` body:
 
@@ -9343,13 +9343,33 @@ Media type `application/json`:
 {
   "properties": {
     "max_connections": {
-      "type": "integer"
+      "description": "Maximum concurrent connections; null uses the broker default (10,000 by default; 0 in config enables unlimited). Raising a tenant above 10,000 requires an explicit integer value (for example 20000). 0 blocks new connections.",
+      "maximum": 1000000,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "max_msg_rate": {
-      "type": "integer"
+      "description": "Maximum publish messages per second; null is unlimited and 0 blocks all publishes.",
+      "maximum": 10000000,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "namespace": {
       "type": "string"
+    },
+    "version": {
+      "description": "Optional monotonic quota version.",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     }
   },
   "required": [
@@ -9401,12 +9421,26 @@ Media type `application/json`:
 }
 ```
 
+Response `409` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
 
 Notes:
 
-- Send `max_connections`, `max_msg_rate`. An empty required string fails with 400.
+- `max_connections`, `max_msg_rate`, and `version` are optional and nullable.
 
-- An unknown id fails with 404.
+- `max_connections: null` uses the broker default (10,000 by default; 0 in config enables unlimited). Raising a tenant above 10,000 requires an explicit integer value (for example `20000`). `0` blocks new connections.
+
+- `max_msg_rate: null` is unlimited. `0` blocks all publishes.
+
+- `403` rejects non-admin or tenant-scoped keys. `404` reports an unknown namespace. `409` reports a quota version conflict.
 
 - Related calls sit on the same tag page.
 
@@ -9420,7 +9454,8 @@ curl -s -X PUT 'http://127.0.0.1:18083/api/v1/tenants/1/limits' \
   -H "Content-Type: application/json" \
   -d '{
   "max_connections": 1,
-  "max_msg_rate": 1
+  "max_msg_rate": 1,
+  "version": 1
 }'
 ```
 
