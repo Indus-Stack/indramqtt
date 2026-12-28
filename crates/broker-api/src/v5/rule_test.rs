@@ -381,10 +381,10 @@ pub async fn test_stored_rule(
         query.get("ns").map(String::as_str),
     ) {
         return (
-            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
             Json(serde_json::json!({
-                "code": "FORBIDDEN",
-                "message": "Forbidden"
+                "code": "RULE_NOT_FOUND",
+                "message": "rule not found"
             })),
         )
             .into_response();

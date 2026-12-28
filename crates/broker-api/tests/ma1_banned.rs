@@ -1,7 +1,7 @@
 mod ma1_support;
 
 use axum::http::StatusCode;
-use broker_api::v5::banned::BanEntry;
+use broker_api::v5::banned::{BanEntry, MAX_BANS_PER_TENANT};
 use ma1_support::Ma1Harness;
 use serde_json::{json, Value};
 
@@ -209,4 +209,120 @@ async fn tenant_mismatched_query_and_global_clear_return_403() {
     let (status, body) = harness.get("/api/v1/banned", &harness.admin_token).await;
     assert_eq!(status, StatusCode::OK);
     assert!(data_rows(&body).is_empty());
+}
+
+#[tokio::test]
+async fn tenant_ban_cap_and_tenant_bucket_isolation() {
+    let harness = Ma1Harness::new();
+    for i in 0..MAX_BANS_PER_TENANT {
+        let (status, body) = harness
+            .post(
+                "/api/v1/banned",
+                &harness.tenant_a_token,
+                json!({ "as": "clientid", "who": format!("cap-{i}") }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "ban {i} in tenant a: {body}");
+    }
+
+    let (status, body) = harness
+        .post(
+            "/api/v1/banned",
+            &harness.tenant_a_token,
+            json!({ "as": "clientid", "who": "cap-overflow" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "ban #101: {body}");
+    assert_eq!(body["code"], "BAD_REQUEST");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("tenant ban limit reached"),
+        "unexpected error message: {body}"
+    );
+
+    // Tenant b can still create a ban after tenant a reaches its cap.
+    let (status, body) = harness
+        .post(
+            "/api/v1/banned",
+            &harness.tenant_b_token,
+            json!({ "as": "clientid", "who": "b-allowed" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "tenant b ban: {body}");
+    assert_eq!(data_rows(&body)[0]["tenant"], "b");
+
+    // 100 bans in tenant a do not affect lookups in tenant b.
+    assert!(harness
+        .state
+        .bans
+        .is_banned_in_tenant("a", "cap-0", None, None));
+    assert!(!harness
+        .state
+        .bans
+        .is_banned_in_tenant("b", "cap-0", None, None));
+    assert!(!harness
+        .state
+        .bans
+        .is_banned_in_tenant("a", "b-allowed", None, None));
+    assert!(harness
+        .state
+        .bans
+        .is_banned_in_tenant("b", "b-allowed", None, None));
+    assert!(!harness
+        .state
+        .bans
+        .is_banned_in_tenant("c", "cap-0", None, None));
+}
+
+#[tokio::test]
+async fn invalid_and_oversized_ban_regex_rejected_and_not_stored() {
+    let harness = Ma1Harness::new();
+
+    for kind in ["clientid_re", "username_re"] {
+        let (status, body) = harness
+            .post(
+                "/api/v1/banned",
+                &harness.tenant_a_token,
+                json!({ "as": kind, "who": "[unclosed" }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "invalid {kind}: {body}");
+        assert_eq!(body["code"], "BAD_REQUEST");
+
+        let (status, body) = harness
+            .post(
+                "/api/v1/banned",
+                &harness.tenant_a_token,
+                json!({ "as": kind, "who": "(?:a{100}){100}" }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "oversized {kind}: {body}");
+        assert_eq!(body["code"], "BAD_REQUEST");
+    }
+
+    let (status, body) = harness.get("/api/v1/banned", &harness.tenant_a_token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        data_rows(&body).is_empty(),
+        "bad patterns were stored: {body}"
+    );
+
+    let (status, body) = harness
+        .post(
+            "/api/v1/banned",
+            &harness.tenant_a_token,
+            json!({ "as": "clientid_re", "who": "^spam-" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "valid regex: {body}");
+    assert!(harness
+        .state
+        .bans
+        .is_banned_in_tenant("a", "spam-1", None, None));
+    assert!(!harness
+        .state
+        .bans
+        .is_banned_in_tenant("a", "ham-1", None, None));
 }

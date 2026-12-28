@@ -11,11 +11,15 @@
 //! so the common case costs almost nothing on the publish path (see
 //! [`BanStore::is_banned_in_tenant`]).
 //!
-//! Store bounds (both stated here and enforced below):
-//! - at most [`MAX_BANS`] entries in the matcher map; creates past the
-//!   cap are rejected instead of growing without limit;
+//! Store bounds (stated here and enforced below):
+//! - at most [`MAX_BANS`] entries across all tenants and at most
+//!   [`MAX_BANS_PER_TENANT`] entries in each tenant; creates past either
+//!   cap fail with `BAD_REQUEST`;
 //! - `who` is capped at 512 chars and `by`/`reason` at 1024 chars, so one
 //!   entry cannot balloon memory;
+//! - `clientid_re` and `username_re` patterns compile with
+//!   [`BAN_REGEX_SIZE_LIMIT`] for both NFA and DFA size; invalid or
+//!   oversized patterns fail with `BAD_REQUEST` and are not stored;
 //! - expiry is lazy: entries whose `until` has passed are dropped on the
 //!   next list or create (no background task), and live-match checks
 //!   skip them without taking a write lock.
@@ -35,9 +39,15 @@ use crate::errors::ApiError;
 use crate::pagination::{meta_page, paginate, PageParams};
 use crate::ApiState;
 
-/// Upper bound for stored bans. Creates past this size are rejected with
-/// `BAD_REQUEST` instead of growing the map without limit.
+/// Upper bound for stored bans across all tenants. Creates past this size
+/// are rejected with `BAD_REQUEST` instead of growing the map without limit.
 pub const MAX_BANS: usize = 10_000;
+/// Upper bound for live bans in one tenant. Creates past this size are
+/// rejected with `BAD_REQUEST`.
+pub const MAX_BANS_PER_TENANT: usize = 100;
+/// Compile limit (bytes) for each `clientid_re` / `username_re` pattern.
+/// Applied to both `size_limit` and `dfa_size_limit`.
+const BAN_REGEX_SIZE_LIMIT: usize = 64 * 1024;
 /// Longest accepted `who` value (client id, user name, address or pattern).
 pub(crate) const MAX_WHO_LEN: usize = 512;
 /// Longest accepted `by`/`reason` detail strings.
@@ -84,23 +94,33 @@ impl BanEntry {
     }
 }
 
-/// In-memory ban directory keyed by (`tenant`, `as`, `who`).
+type TenantBanMap = HashMap<(String, String), StoredBan>;
+
+/// In-memory ban directory keyed by `tenant`, then by (`as`, `who`).
 ///
 /// Single-node map behind one lock; every method finishes quickly.
 /// Management writes take the write lock; the broker's connect and
-/// publish checks take a short read lock and never mutate, so delivery
-/// never blocks on a management write beyond one lock hold.
+/// publish checks take a short read lock, look up only the caller's
+/// tenant bucket, and never mutate.
 pub struct BanStore {
-    inner: RwLock<HashMap<(String, String, String), StoredBan>>,
+    inner: RwLock<HashMap<String, TenantBanMap>>,
+}
+
+/// Compile a `clientid_re` / `username_re` pattern with bounded NFA and DFA size.
+fn compile_ban_regex(pattern: &str) -> Result<regex::Regex, String> {
+    regex::RegexBuilder::new(pattern)
+        .size_limit(BAN_REGEX_SIZE_LIMIT)
+        .dfa_size_limit(BAN_REGEX_SIZE_LIMIT)
+        .build()
+        .map_err(|e| format!("invalid or too complex ban regex pattern: {e}"))
 }
 
 /// One stored ban plus its precompiled matcher.
 ///
 /// The broker compiles `clientid_re` / `username_re` patterns once at
-/// insert on the management plane. Connect and publish checks reuse the
-/// compiled value under the same read lock. No compile runs on the hot
-/// path. The cache holds at most [`MAX_BANS`] compiled values, one per
-/// stored pattern ban, so memory stays bounded.
+/// insert on the management plane with [`BAN_REGEX_SIZE_LIMIT`]. Connect
+/// and publish checks reuse the compiled value under the same read lock.
+/// No compile runs on the hot path.
 struct StoredBan {
     entry: BanEntry,
     compiled: Option<regex::Regex>,
@@ -109,7 +129,7 @@ struct StoredBan {
 impl StoredBan {
     fn store(entry: BanEntry) -> Self {
         let compiled = if entry.as_type == "clientid_re" || entry.as_type == "username_re" {
-            regex::Regex::new(&entry.who).ok()
+            compile_ban_regex(&entry.who).ok()
         } else {
             None
         };
@@ -134,22 +154,34 @@ impl BanStore {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         sweep_expired_locked(&mut map, now);
-        let mut out: Vec<BanEntry> = map.values().map(|s| s.entry.clone()).collect();
+        let mut out: Vec<BanEntry> = map
+            .values()
+            .flat_map(|bucket| bucket.values().map(|s| s.entry.clone()))
+            .collect();
         out.sort_by(|a, b| (&a.tenant, &a.as_type, &a.who).cmp(&(&b.tenant, &b.as_type, &b.who)));
         out
     }
 
     /// Snapshot of live entries in one tenant, sorted by (`as`, `who`).
     pub fn list_live_in_tenant(&self, tenant: &str) -> Vec<BanEntry> {
-        self.list_live()
-            .into_iter()
-            .filter(|e| e.tenant == tenant)
-            .collect()
+        let now = now_epoch_secs();
+        let mut map = self
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        sweep_expired_locked(&mut map, now);
+        let mut out: Vec<BanEntry> = map
+            .get(tenant)
+            .map(|bucket| bucket.values().map(|s| s.entry.clone()).collect())
+            .unwrap_or_default();
+        out.sort_by(|a, b| (&a.as_type, &a.who).cmp(&(&b.as_type, &b.who)));
+        out
     }
 
     /// Insert one entry. Fails cleanly when the (`tenant`, `as`, `who`)
-    /// triple already exists (caller maps to `ALREADY_EXISTS`) or the
-    /// store is at [`MAX_BANS`] (caller maps to `BAD_REQUEST`).
+    /// triple already exists (caller maps to `ALREADY_EXISTS`), when the
+    /// tenant is at [`MAX_BANS_PER_TENANT`], or when the store is at
+    /// [`MAX_BANS`] (caller maps both to `BAD_REQUEST`).
     /// Compiles a pattern kind once here, never on the hot path.
     pub fn insert(&self, entry: BanEntry) -> Result<BanEntry, BanInsertError> {
         let now = now_epoch_secs();
@@ -158,18 +190,22 @@ impl BanStore {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         sweep_expired_locked(&mut map, now);
-        let key = (
-            entry.tenant.clone(),
-            entry.as_type.clone(),
-            entry.who.clone(),
-        );
-        if map.contains_key(&key) {
-            return Err(BanInsertError::Duplicate);
+        let total: usize = map.values().map(HashMap::len).sum();
+        let key = (entry.as_type.clone(), entry.who.clone());
+        if let Some(bucket) = map.get(&entry.tenant) {
+            if bucket.contains_key(&key) {
+                return Err(BanInsertError::Duplicate);
+            }
+            if bucket.len() >= MAX_BANS_PER_TENANT {
+                return Err(BanInsertError::TenantFull);
+            }
         }
-        if map.len() >= MAX_BANS {
+        if total >= MAX_BANS {
             return Err(BanInsertError::Full);
         }
-        map.insert(key, StoredBan::store(entry.clone()));
+        map.entry(entry.tenant.clone())
+            .or_default()
+            .insert(key, StoredBan::store(entry.clone()));
         Ok(entry)
     }
 
@@ -192,18 +228,13 @@ impl BanStore {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         sweep_expired_locked(&mut map, now);
-        let keys: Vec<(String, String, String)> = map
-            .keys()
-            .filter(|(_, a, w)| a == as_type && w == who)
-            .cloned()
-            .collect();
-        if keys.is_empty() {
-            return false;
+        let key = (as_type.to_string(), who.to_string());
+        let mut removed = false;
+        for bucket in map.values_mut() {
+            removed |= bucket.remove(&key).is_some();
         }
-        for key in keys {
-            map.remove(&key);
-        }
-        true
+        map.retain(|_, bucket| !bucket.is_empty());
+        removed
     }
 
     /// Drop the (`tenant`, `as`, `who`) entry. Returns true when a live
@@ -215,8 +246,16 @@ impl BanStore {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         sweep_expired_locked(&mut map, now);
-        map.remove(&(tenant.to_string(), as_type.to_string(), who.to_string()))
-            .is_some()
+        let Some(bucket) = map.get_mut(tenant) else {
+            return false;
+        };
+        let removed = bucket
+            .remove(&(as_type.to_string(), who.to_string()))
+            .is_some();
+        if bucket.is_empty() {
+            map.remove(tenant);
+        }
+        removed
     }
 
     /// Whether the given identity is currently banned (B1-03 enforcement).
@@ -226,8 +265,8 @@ impl BanStore {
     /// being served). Expired entries never match; they are skipped here
     /// without mutating, and the next list/create sweeps them.
     ///
-    /// Cost: one read lock plus a scan of at most the stored entries. An
-    /// empty store returns after one length check. Exact kinds
+    /// Cost: one read lock plus a scan of only the caller's tenant bucket.
+    /// When the tenant has no live bans, it returns immediately. Exact kinds
     /// (`clientid`, `username`, `peerhost`) compare by value; pattern
     /// kinds reuse the value compiled at insert (`clientid_re` /
     /// `username_re` as regex search, `peerhost_net` as CIDR containment).
@@ -248,9 +287,9 @@ impl BanStore {
         )
     }
 
-    /// Whether the given identity is banned in `tenant`. Only bans of
-    /// that tenant match, so one tenant never blocks another tenant's
-    /// namesake. Same cost as [`Self::is_banned`].
+    /// Whether the given identity is banned in `tenant`. Only reads that
+    /// tenant's bucket, so bans in other tenants do not affect the result
+    /// or scan cost. Returns `false` immediately when `tenant` has no bans.
     pub fn is_banned_in_tenant(
         &self,
         tenant: &str,
@@ -263,16 +302,16 @@ impl BanStore {
             .inner
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if map.is_empty() {
+        let Some(bucket) = map.get(tenant) else {
+            return false;
+        };
+        if bucket.is_empty() {
             return false;
         }
         // Parse the peer address once: the edge always sends an IP
         // literal, so an unparseable value simply matches no address ban.
         let peer_ip: Option<std::net::IpAddr> = peerhost.and_then(|s| s.trim().parse().ok());
-        for stored in map.values() {
-            if stored.entry.tenant != tenant {
-                continue;
-            }
+        for stored in bucket.values() {
             if until_is_expired(&stored.entry.until, now) {
                 continue;
             }
@@ -302,6 +341,8 @@ impl Default for BanStore {
 pub enum BanInsertError {
     /// The (`tenant`, `as`, `who`) triple is already stored.
     Duplicate,
+    /// The tenant holds [`MAX_BANS_PER_TENANT`] live entries.
+    TenantFull,
     /// The store holds [`MAX_BANS`] live entries.
     Full,
 }
@@ -464,6 +505,10 @@ pub async fn create_banned(
         Err(BanInsertError::Duplicate) => {
             ApiError::AlreadyExists("ban already exists".to_string()).into_response()
         }
+        Err(BanInsertError::TenantFull) => ApiError::BadRequest(format!(
+            "tenant ban limit reached (max {MAX_BANS_PER_TENANT})"
+        ))
+        .into_response(),
         Err(BanInsertError::Full) => {
             ApiError::BadRequest("ban store is full".to_string()).into_response()
         }
@@ -582,9 +627,8 @@ fn parse_ban_request(
     })
 }
 
-/// Shape-check `who` for the address kinds. Identifier and pattern kinds
-/// accept any non-empty value (patterns are stored verbatim and compiled
-/// once at insert; an invalid pattern matches nothing).
+/// Check `who` for address and regex kinds. Invalid or oversized regex
+/// patterns fail here so they are never stored.
 fn validate_who_shape(as_type: &str, who: &str) -> Result<(), String> {
     match as_type {
         "peerhost" => {
@@ -597,6 +641,10 @@ fn validate_who_shape(as_type: &str, who: &str) -> Result<(), String> {
             if parse_cidr(who).is_err() {
                 return Err("field `who` must be CIDR for `peerhost_net`".to_string());
             }
+            Ok(())
+        }
+        "clientid_re" | "username_re" => {
+            compile_ban_regex(who)?;
             Ok(())
         }
         _ => Ok(()),
@@ -655,8 +703,11 @@ fn parse_until_value(v: &serde_json::Value) -> Option<String> {
     }
 }
 
-fn sweep_expired_locked(map: &mut HashMap<(String, String, String), StoredBan>, now: u64) {
-    map.retain(|_, s| !until_is_expired(&s.entry.until, now));
+fn sweep_expired_locked(map: &mut HashMap<String, TenantBanMap>, now: u64) {
+    map.retain(|_, bucket| {
+        bucket.retain(|_, s| !until_is_expired(&s.entry.until, now));
+        !bucket.is_empty()
+    });
 }
 
 /// Whether one stored ban matches the connecting/publishing identity.

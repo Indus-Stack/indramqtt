@@ -132,7 +132,7 @@ async fn role_only_access_stays_intact_on_api_key_item_routes() {
 }
 
 #[tokio::test]
-async fn tenant_dashboard_user_cannot_escalate_role_without_matching_namespace() {
+async fn tenant_dashboard_user_can_update_own_role_without_resending_namespace() {
     let harness = Ma1Harness::new();
     let _target = create_key(
         &harness,
@@ -144,8 +144,6 @@ async fn tenant_dashboard_user_cannot_escalate_role_without_matching_namespace()
     let uri = "/api/v1/api_key/ma1_escalate_target_a";
 
     for body in [
-        json!({ "role": "administrator" }),
-        json!({ "role": "publisher" }),
         json!({ "role": "administrator", "namespace": "" }),
         json!({ "role": "administrator", "namespace": "b" }),
         json!({ "role": "ns:b::administrator" }),
@@ -176,8 +174,10 @@ async fn tenant_dashboard_user_cannot_escalate_role_without_matching_namespace()
     assert_eq!(payload["role"], "ns:a::viewer");
     assert_eq!(payload["namespace"], "a");
 
-    // Explicit matching namespace or ns:<caller>:: prefix succeeds.
+    // Role updates keep the key's bound namespace whether omitted or explicit.
     for (body, expected_role) in [
+        (json!({ "role": "administrator" }), "ns:a::administrator"),
+        (json!({ "role": "publisher" }), "ns:a::publisher"),
         (
             json!({ "role": "administrator", "namespace": "a" }),
             "ns:a::administrator",

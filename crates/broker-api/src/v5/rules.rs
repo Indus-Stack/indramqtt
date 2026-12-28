@@ -1062,8 +1062,8 @@ fn check_rule_tenant(
     let ct = super::connectors::caller_tenant(caller);
     let ns = query.get("ns").map(String::as_str);
     (!super::connectors::tenant_visible(&r.tenant, ct, ns)).then(|| {
-        let body = serde_json::json!({ "code": "FORBIDDEN", "message": "Forbidden" });
-        (StatusCode::FORBIDDEN, Json(body)).into_response()
+        let body = serde_json::json!({ "code": "NOT_FOUND", "message": "Rule not found" });
+        (StatusCode::NOT_FOUND, Json(body)).into_response()
     })
 }
 
