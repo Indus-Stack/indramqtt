@@ -88,8 +88,8 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 path: "listeners.tcp.bind",
                 setting_type: "socket address string",
                 default: "\"0.0.0.0:1883\"",
-                range: "valid host:port, port 1..=65535",
-                doc: "Bind address for the plaintext MQTT listener.",
+                range: "valid host:port, port 0..=65535",
+                doc: "Bind address for the plaintext MQTT listener. Port 0 lets the operating system select a free port, logged at startup.",
             requires_restart: None,
             },
             FieldDoc {
@@ -128,8 +128,8 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 path: "listeners.tls.bind",
                 setting_type: "socket address string",
                 default: "\"0.0.0.0:8883\"",
-                range: "valid host:port, port 1..=65535",
-                doc: "Bind address for the secure TLS MQTT listener.",
+                range: "valid host:port, port 0..=65535",
+                doc: "Bind address for the secure TLS MQTT listener. Port 0 lets the operating system select a free port, logged at startup.",
             requires_restart: None,
             },
             FieldDoc {
@@ -240,8 +240,8 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 path: "listeners.ws.bind",
                 setting_type: "socket address string",
                 default: "\"0.0.0.0:8083\"",
-                range: "valid host:port, port 1..=65535",
-                doc: "Bind address for the MQTT-over-WebSocket listener.",
+                range: "valid host:port, port 0..=65535",
+                doc: "Bind address for the MQTT-over-WebSocket listener. Port 0 lets the operating system select a free port, logged at startup.",
             requires_restart: None,
             },
             FieldDoc {
@@ -320,8 +320,8 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 path: "listeners.wss.bind",
                 setting_type: "socket address string",
                 default: "\"0.0.0.0:8084\"",
-                range: "valid host:port, port 1..=65535",
-                doc: "Bind address for the secure WebSocket listener.",
+                range: "valid host:port, port 0..=65535",
+                doc: "Bind address for the secure WebSocket listener. Port 0 lets the operating system select a free port, logged at startup.",
             requires_restart: None,
             },
             FieldDoc {
@@ -472,8 +472,8 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 path: "listeners.api.bind",
                 setting_type: "socket address string",
                 default: "\"0.0.0.0:18083\"",
-                range: "valid host:port, port 1..=65535; empty disables the API",
-                doc: "Bind address for the management REST API. Empty disables the API.",
+                range: "valid host:port, port 0..=65535; empty disables the API",
+                doc: "Bind address for the management REST API. Empty disables the API. Port 0 lets the operating system select a free port, logged at startup.",
             requires_restart: None,
             },
             FieldDoc {
@@ -752,8 +752,8 @@ pub fn field_docs() -> Vec<FieldDoc> {
                 path: "gateway.coap_bind",
                 setting_type: "socket address string",
                 default: "\"\"",
-                range: "empty disables the gateway, else valid host:port",
-                doc: "CoAP gateway UDP listen address. Empty disables the gateway.",
+                range: "empty disables the gateway, else valid host:port, port 0..=65535",
+                doc: "CoAP gateway UDP listen address. Empty disables the gateway. Port 0 lets the operating system select a free port, logged at startup.",
             requires_restart: None,
             },
             FieldDoc {
@@ -1084,7 +1084,12 @@ fn invalid(setting: &str, value: &str, why: &str) -> ConfigError {
 }
 
 /// Validate a `host:port` bind string, naming the setting and value.
-fn check_bind(setting: &str, value: &str, allow_empty: bool) -> Result<(), ConfigError> {
+fn check_bind(
+    setting: &str,
+    value: &str,
+    allow_empty: bool,
+    allow_port_zero: bool,
+) -> Result<(), ConfigError> {
     if value.is_empty() {
         if allow_empty {
             return Ok(());
@@ -1097,8 +1102,9 @@ fn check_bind(setting: &str, value: &str, allow_empty: bool) -> Result<(), Confi
         return Err(invalid(setting, value, "must be host:port"));
     }
     match port_part.parse::<u16>() {
-        Ok(_) => Ok(()),
-        Err(_) => Err(invalid(setting, value, "port must be 0..=65535")),
+        Ok(port) if allow_port_zero || port >= 1 => Ok(()),
+        _ if allow_port_zero => Err(invalid(setting, value, "port must be 0..=65535")),
+        _ => Err(invalid(setting, value, "port must be 1..=65535")),
     }
 }
 
@@ -1333,7 +1339,7 @@ impl Default for TcpListenerConf {
 impl TcpListenerConf {
     /// Validates the plaintext listener.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        check_bind("listeners.tcp.bind", &self.bind, false)?;
+        check_bind("listeners.tcp.bind", &self.bind, false, true)?;
         check_range_u64(
             "listeners.tcp.max_connections",
             u64::from(self.max_connections),
@@ -1499,7 +1505,7 @@ impl Default for TlsListenerConf {
 impl TlsListenerConf {
     /// Validates the TLS listener.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        check_bind("listeners.tls.bind", &self.bind, false)?;
+        check_bind("listeners.tls.bind", &self.bind, false, true)?;
         // A PSK-only listener carries no certificate. The pure PSK form
         // needs no certificate files. Other forms still do.
         let needs_cert = self.enabled && !self.psk_enabled;
@@ -1748,7 +1754,7 @@ impl Default for WsListenerConf {
 impl WsListenerConf {
     /// Validates the WebSocket listener.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        check_bind("listeners.ws.bind", &self.bind, false)?;
+        check_bind("listeners.ws.bind", &self.bind, false, true)?;
         if !self.path.starts_with('/') {
             return Err(invalid(
                 "listeners.ws.path",
@@ -1869,7 +1875,7 @@ impl Default for WssListenerConf {
 impl WssListenerConf {
     /// Validates the secure WebSocket listener.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        check_bind("listeners.wss.bind", &self.bind, false)?;
+        check_bind("listeners.wss.bind", &self.bind, false, true)?;
         if !self.path.starts_with('/') {
             return Err(invalid(
                 "listeners.wss.path",
@@ -1952,7 +1958,7 @@ impl Default for ApiListenerConf {
 impl ApiListenerConf {
     /// Validates the API listener.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        check_bind("listeners.api.bind", &self.bind, true)?;
+        check_bind("listeners.api.bind", &self.bind, true, true)?;
         Ok(())
     }
 }
@@ -2642,9 +2648,9 @@ impl ClusterConf {
                 "clustering is not in the MVP: remove cluster.quic_bind and run single-node",
             ));
         }
-        check_bind("cluster.bind", &self.bind, false)?;
-        check_bind("cluster.gossip_bind", &self.gossip_bind, false)?;
-        check_bind("cluster.quic_bind", &self.quic_bind, false)?;
+        check_bind("cluster.bind", &self.bind, false, false)?;
+        check_bind("cluster.gossip_bind", &self.gossip_bind, false, false)?;
+        check_bind("cluster.quic_bind", &self.quic_bind, false, false)?;
         Ok(())
     }
 }
@@ -2719,7 +2725,7 @@ pub struct GatewayConf {
 impl GatewayConf {
     /// Validates gateway settings.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        check_bind("gateway.coap_bind", &self.coap_bind, true)?;
+        check_bind("gateway.coap_bind", &self.coap_bind, true, true)?;
         Ok(())
     }
 }
@@ -3694,7 +3700,7 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                 str_field(
                     "tcp.bind",
                     "0.0.0.0:1883",
-                    "Bind address for the plaintext MQTT listener.",
+                    "Bind address for the plaintext MQTT listener. Port 0 lets the operating system select a free port, logged at startup.",
                 ),
                 int_field(
                     "tcp.max_connections",
@@ -3719,7 +3725,7 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                 str_field(
                     "tls.bind",
                     "0.0.0.0:8883",
-                    "Bind address for the secure TLS MQTT listener.",
+                    "Bind address for the secure TLS MQTT listener. Port 0 lets the operating system select a free port, logged at startup.",
                 ),
                 str_field(
                     "tls.cert_file",
@@ -3789,7 +3795,7 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                 str_field(
                     "ws.bind",
                     "0.0.0.0:8083",
-                    "Bind address for the MQTT-over-WebSocket listener.",
+                    "Bind address for the MQTT-over-WebSocket listener. Port 0 lets the operating system select a free port, logged at startup.",
                 ),
                 str_field(
                     "ws.path",
@@ -3837,7 +3843,7 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                 str_field(
                     "wss.bind",
                     "0.0.0.0:8084",
-                    "Bind address for the secure WebSocket listener.",
+                    "Bind address for the secure WebSocket listener. Port 0 lets the operating system select a free port, logged at startup.",
                 ),
                 str_field(
                     "wss.path",
@@ -3934,7 +3940,7 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                 str_field(
                     "api.bind",
                     "0.0.0.0:18083",
-                    "Bind address for the management REST API. Empty disables the API.",
+                    "Bind address for the management REST API. Empty disables the API. Port 0 lets the operating system select a free port, logged at startup.",
                 ),
                 enum_field(
                     "api.post_quantum",
@@ -4213,7 +4219,7 @@ fn schema_sections() -> Vec<(&'static str, Vec<SchemaField>)> {
                 str_field(
                     "coap_bind",
                     "",
-                    "CoAP gateway UDP listen address. Empty disables the gateway.",
+                    "CoAP gateway UDP listen address. Empty disables the gateway. Port 0 lets the operating system select a free port, logged at startup.",
                 ),
                 bool_field(
                     "coap_allow_insecure_network",
@@ -4789,23 +4795,29 @@ pub fn validate_json_sample(sample: &serde_json::Value) -> Result<(), String> {
         }
         Ok(())
     };
-    let check_bind_field = |section: &str, field: &str, allow_empty: bool| {
-        let value = get(section, field)?;
-        let text = value
-            .as_str()
-            .ok_or_else(|| format!("{section}.{field} must be a string"))?;
-        if text.is_empty() {
-            if allow_empty {
-                return Ok(());
+    let check_bind_field =
+        |section: &str, field: &str, allow_empty: bool, allow_port_zero: bool| {
+            let value = get(section, field)?;
+            let text = value
+                .as_str()
+                .ok_or_else(|| format!("{section}.{field} must be a string"))?;
+            if text.is_empty() {
+                if allow_empty {
+                    return Ok(());
+                }
+                return Err(format!("{section}.{field} must not be empty"));
             }
-            return Err(format!("{section}.{field} must not be empty"));
-        }
-        check_bind(&format!("{section}.{field}"), text, allow_empty)
+            check_bind(
+                &format!("{section}.{field}"),
+                text,
+                allow_empty,
+                allow_port_zero,
+            )
             .map_err(|err| err.to_string())?;
-        Ok(())
-    };
+            Ok(())
+        };
     // `node.brokerlink_bind` is deprecated and ignored: no check.
-    check_bind_field("listeners", "tcp.bind", false)?;
+    check_bind_field("listeners", "tcp.bind", false, true)?;
     check_enum("logging", "level", KNOWN_LOG_LEVELS)?;
     check_enum(
         "rules_engine",
@@ -5286,6 +5298,32 @@ mod tests {
                     .any(|line| line.trim_start().starts_with(&want)),
                 "fenced file sets {}",
                 row.path
+            );
+        }
+    }
+
+    #[test]
+    fn port_zero_allowed_only_for_listeners_and_coap() {
+        for setting in [
+            "listeners.tcp.bind",
+            "listeners.tls.bind",
+            "listeners.ws.bind",
+            "listeners.wss.bind",
+            "listeners.api.bind",
+            "gateway.coap_bind",
+        ] {
+            let allow_empty = setting == "listeners.api.bind" || setting == "gateway.coap_bind";
+            assert!(
+                check_bind(setting, "127.0.0.1:0", allow_empty, true).is_ok(),
+                "{setting} should accept port 0"
+            );
+        }
+        for setting in ["cluster.bind", "cluster.gossip_bind", "cluster.quic_bind"] {
+            let err = check_bind(setting, "0.0.0.0:0", false, false)
+                .expect_err("cluster bind must reject port 0");
+            assert!(
+                err.to_string().contains("1..=65535"),
+                "unexpected error for {setting}: {err}"
             );
         }
     }

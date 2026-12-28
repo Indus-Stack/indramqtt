@@ -609,8 +609,12 @@ impl TestBroker {
         }
     }
 
-    /// Restarts the broker using the exact same `TempDir` directories and the
-    /// bound port(s) from the first start.
+    /// Restarts the broker using the exact same `TempDir` directories.
+    ///
+    /// Without `config_toml` (CLI defaults mode), reuses the listener and API
+    /// bound addresses from the first start; CoAP always reuses its first-start
+    /// address when enabled. With `config_toml`, the broker re-reads the TOML
+    /// file, so any `port 0` listener receives a new ephemeral port.
     ///
     /// Retries up to 3 times ONLY when output contains `"Address already in use"`.
     pub fn restart(&mut self) {

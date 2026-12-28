@@ -235,8 +235,8 @@ async fn tc_028_listener_bind_failure_exits_and_reports_running_bind() {
         "kernel must exit non-zero when an enabled listener cannot bind: {stderr}"
     );
     assert!(
-        stderr.contains("listeners tcp:default") || stderr.contains("Address already in use"),
-        "expected bind failure detail in output: {stderr}"
+        stderr.contains("listeners tcp:default"),
+        "stderr names the failed listener: {stderr}"
     );
 
     let kernel = boot_kernel("listener-bind", None, "").await;
@@ -274,6 +274,71 @@ async fn tc_028_listener_bind_failure_exits_and_reports_running_bind() {
         }),
         "expected running tcp:default bound to {expected_bind} in {body}"
     );
+
+    let invalid_bind = "256.256.256.256:1883";
+    let base = format!("http://127.0.0.1:{}", kernel.api_port);
+    let put_resp = timeout(
+        STEP,
+        client
+            .put(format!("{base}/api/v1/listeners/tcp:default"))
+            .bearer_auth(API_KEY)
+            .json(&json!({
+                "type": "tcp",
+                "bind": invalid_bind,
+            }))
+            .send(),
+    )
+    .await
+    .expect("put invalid listener bind in time")
+    .expect("put invalid listener bind");
+    assert_eq!(put_resp.status(), StatusCode::BAD_REQUEST);
+    let put_err: serde_json::Value = timeout(STEP, put_resp.json())
+        .await
+        .expect("parse invalid bind error json in time")
+        .expect("parse invalid bind error json");
+    assert_eq!(
+        put_err.get("code").and_then(serde_json::Value::as_str),
+        Some("BAD_REQUEST")
+    );
+    let message = put_err
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .expect("invalid bind error includes message");
+    assert!(
+        message.contains("bind") && message.contains(invalid_bind),
+        "invalid bind error reports the failed bind address: {message}"
+    );
+
+    let after_resp = timeout(
+        STEP,
+        client
+            .get(format!("{base}/api/v1/listeners"))
+            .bearer_auth(API_KEY)
+            .send(),
+    )
+    .await
+    .expect("get listeners after failed rebind in time")
+    .expect("get listeners after failed rebind");
+    assert_eq!(after_resp.status(), StatusCode::OK);
+    let after_rows: Vec<serde_json::Value> = timeout(STEP, after_resp.json())
+        .await
+        .expect("parse listeners after failed rebind in time")
+        .expect("parse listeners after failed rebind");
+    let after_tcp = after_rows
+        .iter()
+        .find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some("tcp:default"))
+        .expect("tcp:default listener row remains present");
+    assert_eq!(
+        after_tcp
+            .get("running")
+            .and_then(serde_json::Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        after_tcp.get("bind").and_then(serde_json::Value::as_str),
+        Some(expected_bind.as_str())
+    );
+
     kernel.finish().await;
 }
 
