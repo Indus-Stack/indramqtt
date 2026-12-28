@@ -32,6 +32,8 @@ flowchart LR
 7. Click **Advanced parameters** under **Create ban** to enter an optional **Reason**, **Tenant**, or **Banned until (RFC3339)**.
 8. Click **Ban client** to block matching connections immediately.
 9. Click **Remove** on a row to unban one entry, or click **Clear all bans** to remove all bans.
+
+> **Note:** The broker saves bans to disk in the data directory and reloads active bans automatically when the broker restarts. Expired bans are removed on reload.
 10. In the left navigation sidebar, click **Broker**, then click **Slow subscriptions**.
 11. Review slow delivery records in the table, or click **Clear records** to reset the list.
 12. Adjust fields under **Slow subscription settings**, then click **Save settings**.

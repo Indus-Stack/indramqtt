@@ -942,18 +942,10 @@ pub async fn update_rule(
                 return ApiError::BadRequest("field `tenant` must be a string".to_string())
                     .into_response();
             };
-            let tenant = broker_config::canonical_rule_tenant(raw);
-            if !broker_config::is_valid_rule_tenant(&tenant) {
-                return ApiError::BadRequest(format!(
-                    "tenant {tenant:?} is not valid (field `tenant`)"
-                ))
-                .into_response();
+            match super::connectors::resolve_write_tenant(&state, caller_tenant, None, Some(raw)) {
+                Ok(tenant) => tenant,
+                Err(response) => return *response,
             }
-            if !state.namespaces.contains(&tenant) {
-                return ApiError::BadRequest(format!("unknown tenant {tenant:?} (field `tenant`)"))
-                    .into_response();
-            }
-            tenant
         }
     };
     if let Some(response) = super::connectors::check_rule_action_tenants(&state, &tenant, &actions)
@@ -1062,10 +1054,24 @@ fn rule_metrics_value(r: &broker_rules::Rule) -> serde_json::Value {
     })
 }
 
+fn check_rule_tenant(
+    r: &broker_rules::Rule,
+    caller: Option<&Extension<crate::v5::auth::TokenInfo>>,
+    query: &HashMap<String, String>,
+) -> Option<Response> {
+    let ct = super::connectors::caller_tenant(caller);
+    let ns = query.get("ns").map(String::as_str);
+    (!super::connectors::tenant_visible(&r.tenant, ct, ns)).then(|| {
+        let body = serde_json::json!({ "code": "NOT_FOUND", "message": "Rule not found" });
+        (StatusCode::NOT_FOUND, Json(body)).into_response()
+    })
+}
+
 pub async fn get_rule_metrics(
     State(state): State<ApiState>,
     Path(id): Path<String>,
-    Query(_ignored): Query<HashMap<String, String>>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     let rules = state.engine.list_rules();
     let Some(r) = rules.iter().find(|r| r.id == id) else {
@@ -1078,6 +1084,9 @@ pub async fn get_rule_metrics(
         )
             .into_response();
     };
+    if let Some(resp) = check_rule_tenant(r, caller.as_ref(), &query) {
+        return resp;
+    }
     let metrics = rule_metrics_value(r);
     let node_metrics = serde_json::json!([{
         "node": local_node_name(),
@@ -1111,7 +1120,8 @@ pub async fn get_rule_metrics(
 pub async fn reset_rule_metrics(
     State(state): State<ApiState>,
     Path(id): Path<String>,
-    Query(_ignored): Query<HashMap<String, String>>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     let rules = state.engine.list_rules();
     let Some(r) = rules.iter().find(|r| r.id == id) else {
@@ -1124,6 +1134,9 @@ pub async fn reset_rule_metrics(
         )
             .into_response();
     };
+    if let Some(resp) = check_rule_tenant(r, caller.as_ref(), &query) {
+        return resp;
+    }
     r.matched_cnt.store(0, std::sync::atomic::Ordering::Relaxed);
     r.passed_cnt.store(0, std::sync::atomic::Ordering::Relaxed);
     r.failed_cnt.store(0, std::sync::atomic::Ordering::Relaxed);

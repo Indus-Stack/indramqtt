@@ -1,7 +1,7 @@
 //! Client sessions, subscription trie inspection, and test publishing for the v5 REST API.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -1332,6 +1332,7 @@ pub async fn list_subscriptions(
     State(state): State<ApiState>,
     params: PageParams,
     Query(query): Query<SubscriptionsQuery>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     let qos_filter: Option<u8> = match query.qos.as_deref() {
         None => None,
@@ -1343,9 +1344,12 @@ pub async fn list_subscriptions(
             }
         },
     };
-    let rows = match subscription_list_tenant(&query) {
-        None => state.sessions.global_subscriptions(),
+    let rows = match crate::v5::connectors::caller_tenant(caller.as_ref()) {
         Some(tenant) => state.sessions.global_subscriptions_in_tenant(tenant),
+        None => match subscription_list_tenant(&query) {
+            None => state.sessions.global_subscriptions(),
+            Some(tenant) => state.sessions.global_subscriptions_in_tenant(tenant),
+        },
     };
     let rows: Vec<_> = match qos_filter {
         None => rows,

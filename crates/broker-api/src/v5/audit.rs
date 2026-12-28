@@ -38,7 +38,7 @@
 // reads as an empty page, never an error.
 
 use axum::{
-    extract::{Query, State},
+    extract::{Extension, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -663,6 +663,7 @@ pub async fn list_audit(
     State(state): State<ApiState>,
     params: PageParams,
     Query(query): Query<AuditFilterQuery>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     if let Some(raw) = query.operation_result.as_deref() {
         let value = raw.trim();
@@ -673,7 +674,10 @@ pub async fn list_audit(
             .into_response();
         }
     }
-    let filter = AuditFilter::from_query(&query);
+    let mut filter = AuditFilter::from_query(&query);
+    if let Some(tenant) = super::connectors::caller_tenant(caller.as_ref()) {
+        filter.tenant = Some(tenant.to_string());
+    }
     let all = state.audit.query(&filter);
     let total = all.len();
     let page_items = paginate(&all, params.page, params.limit);

@@ -1838,7 +1838,7 @@ class InventoryEntry(unittest.TestCase):
                     peer.close()
 
     # // AZ-01 inventory: current behaviour; owner new (ban state)
-    def test_future_ban_applies_now_and_is_lost_at_restart(self):
+    def test_future_ban_applies_now_and_persists_at_restart(self):
         b = self.boot()
         config = {"as": "clientid", "who": "future-banned", "at": int(time.time()) + 86400,
                   "until": "infinity", "by": "inventory", "reason": "audit"}
@@ -1857,8 +1857,11 @@ class InventoryEntry(unittest.TestCase):
         b.start()
         status, current = b.http("GET", "/api/v1/banned")
         self.assertEqual(status, 200)
-        self.assertEqual(current["data"], [])
+        self.assertEqual(len(current["data"]), 1)
+        self.assertEqual(current["data"][0]["who"], config["who"])
         _, ack = b.connect("future-banned")
+        self.assertEqual(ack, "0005")
+        _, ack = b.connect("other-client")
         self.assertEqual(ack, "0000")
 
     def test_auto_subscribe_respects_the_same_topic_acl(self):

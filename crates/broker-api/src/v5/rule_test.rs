@@ -56,7 +56,7 @@
 // pinned reference documents no response schema for a match.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -360,9 +360,11 @@ pub async fn test_rule_offline(body: Bytes) -> Response {
 pub async fn test_stored_rule(
     State(state): State<ApiState>,
     Path(id): Path<String>,
-    Query(_ignored): Query<HashMap<String, String>>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
     body: Bytes,
 ) -> Response {
+    let caller_tenant = super::connectors::caller_tenant(caller.as_ref());
     let Some(rule) = state.engine.get_rule(&id) else {
         return (
             StatusCode::NOT_FOUND,
@@ -373,6 +375,20 @@ pub async fn test_stored_rule(
         )
             .into_response();
     };
+    if !super::connectors::tenant_visible(
+        &rule.tenant,
+        caller_tenant,
+        query.get("ns").map(String::as_str),
+    ) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "code": "RULE_NOT_FOUND",
+                "message": "rule not found"
+            })),
+        )
+            .into_response();
+    }
     if body.len() > MAX_RULE_TEST_BODY_BYTES {
         return bad_request(format!(
             "rule test body is too large: {} bytes exceeds {} bytes",
@@ -699,6 +715,7 @@ mod tests {
                     State(state.clone()),
                     Path("w316-rule".to_string()),
                     Query(HashMap::new()),
+                    None,
                     body_of(body),
                 )
                 .await,
@@ -718,6 +735,7 @@ mod tests {
                 State(state.clone()),
                 Path("w316-rule".to_string()),
                 Query(HashMap::new()),
+                None,
                 body_of(serde_json::json!({
                     "topic": "sensors/kitchen",
                     "payload": {"temperature": 150.0, "secret": "x"},
@@ -736,6 +754,7 @@ mod tests {
                 State(state.clone()),
                 Path("w316-rule".to_string()),
                 Query(HashMap::new()),
+                None,
                 body_of(serde_json::json!({
                     "topic": "sensors/kitchen",
                     "payload": {"temperature": 72.5},
@@ -767,6 +786,7 @@ mod tests {
                     State(state.clone()),
                     Path("no-such-rule".to_string()),
                     Query(HashMap::new()),
+                    None,
                     raw,
                 )
                 .await,
@@ -790,6 +810,7 @@ mod tests {
                     State(state.clone()),
                     Path("w316-rule".to_string()),
                     Query(HashMap::new()),
+                    None,
                     body_of(bad),
                 )
                 .await,
@@ -803,6 +824,7 @@ mod tests {
                 State(state.clone()),
                 Path("w316-rule".to_string()),
                 Query(HashMap::new()),
+                None,
                 body_of(serde_json::json!({"topic": "sensors/kitchen"})),
             )
             .await,
@@ -815,6 +837,7 @@ mod tests {
                 State(state.clone()),
                 Path("w316-rule".to_string()),
                 Query(HashMap::new()),
+                None,
                 body_of(serde_json::json!({"payload": {"temperature": 150.0}})),
             )
             .await,

@@ -12129,6 +12129,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // at boot.
     shared.api_keys.seed_from_registry(&shared.config);
     shared.license.load_from_dir(shared.config.dir());
+    shared.bans.load_from_dir(shared.config.dir());
     // SSO backends (W2-32): seed the shared registry in place (the same
     // instance `serve_api` shares with `ApiState`), so management reads
     // observe the persisted backends from the first connection. An empty
