@@ -41,7 +41,10 @@ async fn port0_listener_reports_real_bound_port_in_api() {
         .expect("GET /api/v1/listeners");
     let status = resp.status();
     let text = resp.text().await.expect("listeners body");
-    assert!(status.is_success(), "unexpected status: {status}, body: {text}");
+    assert!(
+        status.is_success(),
+        "unexpected status: {status}, body: {text}"
+    );
 
     let body: serde_json::Value = serde_json::from_str(&text).expect("listeners json");
     let expected_bind = mqtt_addr.to_string();

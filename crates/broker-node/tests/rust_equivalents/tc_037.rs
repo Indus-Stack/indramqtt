@@ -10,8 +10,7 @@ const STEP: Duration = Duration::from_secs(10);
 const BOOT: Duration = Duration::from_secs(60);
 const API_KEY: &str = "tc-037-test-key-0001";
 
-#[path = "../common/mod.rs"]
-mod common;
+use crate::support::common;
 
 struct Kernel {
     broker: common::TestBroker,

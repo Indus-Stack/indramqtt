@@ -11,8 +11,7 @@ use tokio::time::timeout;
 
 use crate::support::{
     boot_kernel, connect311, connect311_will, connect_client, dial, parse_connack311,
-    parse_publish, publish311, recv, run_boot_expect_failure, send, subscribe,
-    API_KEY, STEP,
+    parse_publish, publish311, recv, run_boot_expect_failure, send, subscribe, API_KEY, STEP,
 };
 
 /// Standard MQTT 3.1.1 keepalive interval for test connections.
@@ -245,14 +244,21 @@ async fn tc_028_listener_bind_failure_exits_and_reports_running_bind() {
     let resp = timeout(
         STEP,
         client
-            .get(format!("http://127.0.0.1:{}/api/v1/listeners", kernel.api_port))
+            .get(format!(
+                "http://127.0.0.1:{}/api/v1/listeners",
+                kernel.api_port
+            ))
             .bearer_auth(API_KEY)
             .send(),
     )
     .await
     .expect("listeners API responds")
     .expect("listeners API succeeds");
-    assert!(resp.status().is_success(), "listeners API status: {}", resp.status());
+    assert!(
+        resp.status().is_success(),
+        "listeners API status: {}",
+        resp.status()
+    );
     let body: serde_json::Value = resp.json().await.expect("listeners json");
     let expected_bind = format!("127.0.0.1:{}", kernel.mqtt_port);
     let rows = body
@@ -263,7 +269,8 @@ async fn tc_028_listener_bind_failure_exits_and_reports_running_bind() {
         rows.iter().any(|row| {
             row.get("id").and_then(serde_json::Value::as_str) == Some("tcp:default")
                 && row.get("running").and_then(serde_json::Value::as_bool) == Some(true)
-                && row.get("bind").and_then(serde_json::Value::as_str) == Some(expected_bind.as_str())
+                && row.get("bind").and_then(serde_json::Value::as_str)
+                    == Some(expected_bind.as_str())
         }),
         "expected running tcp:default bound to {expected_bind} in {body}"
     );

@@ -9,8 +9,11 @@ use common::{kernel_binary, BrokerBuilder};
 #[test]
 fn test_broker_startup_with_conflicting_path_parents_exits_one() {
     let temp_dir = tempfile::TempDir::new().expect("create temp dir");
-    std::fs::write(temp_dir.path().join("indra.toml"), "listeners = \"invalid\"\n")
-        .expect("write indra.toml");
+    std::fs::write(
+        temp_dir.path().join("indra.toml"),
+        "listeners = \"invalid\"\n",
+    )
+    .expect("write indra.toml");
 
     let output = Command::new(kernel_binary())
         .arg("--config-dir")

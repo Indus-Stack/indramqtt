@@ -75,7 +75,10 @@ async fn boot_with_extra(extra_toml: &str) -> Kernel {
 async fn assert_user_created(resp: reqwest::Response, label: &str) {
     let status = resp.status().as_u16();
     if status != 201 {
-        let body = resp.text().await.unwrap_or_else(|e| format!("<body read error: {e}>"));
+        let body = resp
+            .text()
+            .await
+            .unwrap_or_else(|e| format!("<body read error: {e}>"));
         panic!("POST /api/v1/auth/users ({label}) expected 201, got {status}: {body}");
     }
 }

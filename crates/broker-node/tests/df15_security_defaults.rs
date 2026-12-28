@@ -35,7 +35,8 @@ impl Kernel {
     }
 
     fn restart_with_extra(&mut self, name: &str, extra_toml: &str) {
-        self.broker.restart_with_toml(&render_toml(name, extra_toml));
+        self.broker
+            .restart_with_toml(&render_toml(name, extra_toml));
         self.mqtt_port = self.broker.mqtt_port();
         self.api_port = self.broker.api_port();
     }
@@ -692,8 +693,7 @@ async fn df15_password_hash_defaults_bcrypt_verifies_legacy_scram_and_dbauth() {
 
     // Phase 1: Seed a legacy SHA-256 user on disk by running a broker configured
     // with auth.password_hash = "sha256", then shut it down.
-    let mut default_k =
-        boot_kernel("pwhash-legacy", "[auth]\npassword_hash = \"sha256\"\n").await;
+    let mut default_k = boot_kernel("pwhash-legacy", "[auth]\npassword_hash = \"sha256\"\n").await;
     let shared_data_dir = default_k.broker.data_dir().to_path_buf();
     let legacy_base = format!("http://127.0.0.1:{}", default_k.api_port);
     let r = http

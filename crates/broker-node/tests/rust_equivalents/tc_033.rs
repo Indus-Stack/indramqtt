@@ -128,8 +128,7 @@ struct TlsMaterials {
     rogue_client: ClientIdentity,
 }
 
-#[path = "../common/mod.rs"]
-mod common;
+use crate::support::common;
 
 struct Kernel {
     broker: common::TestBroker,
@@ -280,7 +279,8 @@ async fn boot_kernel(name: &str, tls_opts: Option<TlsOptions<'_>>, client_cn: &s
     );
 
     let (tls_materials, expect_listeners) = if let Some(opts) = tls_opts {
-        let (materials, cert_file, key_file) = generate_tls_materials(builder.config_dir(), client_cn);
+        let (materials, cert_file, key_file) =
+            generate_tls_materials(builder.config_dir(), client_cn);
         let verify_mode = if opts.require_client_cert {
             "verify_peer"
         } else {

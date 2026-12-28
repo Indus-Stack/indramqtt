@@ -25,11 +25,7 @@ fn ctl_binary() -> PathBuf {
     if let Some(built) = option_env!("CARGO_BIN_EXE_indra") {
         return PathBuf::from(built);
     }
-    let exe = if cfg!(windows) {
-        "indra.exe"
-    } else {
-        "indra"
-    };
+    let exe = if cfg!(windows) { "indra.exe" } else { "indra" };
     if let Ok(target) = std::env::var("CARGO_TARGET_DIR") {
         let candidate = PathBuf::from(target).join("debug").join(exe);
         if candidate.is_file() {

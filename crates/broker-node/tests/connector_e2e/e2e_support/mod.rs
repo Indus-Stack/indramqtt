@@ -874,7 +874,10 @@ impl TestBroker {
                 serde_json::json!({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}),
             )
             .await;
-        assert_eq!(status, 200, "PUT /api/v1/rule_engine failed ({status}): {body}");
+        assert_eq!(
+            status, 200,
+            "PUT /api/v1/rule_engine failed ({status}): {body}"
+        );
         this
     }
 

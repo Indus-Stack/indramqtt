@@ -13,8 +13,7 @@ const BOOT: Duration = Duration::from_secs(60);
 /// Management API key. Matches the `INDRA_API_KEYS` of the booted kernel.
 const API_KEY: &str = "tc-031-test-key-0001";
 
-#[path = "../common/mod.rs"]
-mod common;
+use crate::support::common;
 
 struct Kernel {
     broker: common::TestBroker,

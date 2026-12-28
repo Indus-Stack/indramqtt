@@ -19,8 +19,8 @@ use tokio::net::{TcpListener as TokioTcpListener, TcpSocket, TcpStream};
 use tokio::time::timeout;
 
 use crate::support::{
-    boot_kernel, common, connect311, connect5, mqtt_str, run_boot_expect_failure,
-    parse_connack5, publish5, rl, API_KEY, BOOT, STEP,
+    boot_kernel, common, connect311, connect5, mqtt_str, parse_connack5, publish5, rl,
+    run_boot_expect_failure, API_KEY, BOOT, STEP,
 };
 
 /// Delay between rule metric polls before orderly shutdown.
@@ -420,7 +420,8 @@ fn write_ca_and_server_cert(
 /// Boots a kernel with a CA-verified mTLS listener and `peer_cert_as_username`.
 async fn boot_tls_kernel(name: &str, peer_cert_as_username: &str) -> TlsKernel {
     let builder = common::BrokerBuilder::new();
-    let (ca_key, ca_cert, ca_path, cert_path, key_path) = write_ca_and_server_cert(builder.config_dir());
+    let (ca_key, ca_cert, ca_path, cert_path, key_path) =
+        write_ca_and_server_cert(builder.config_dir());
     let ca_pem = ca_cert.pem();
     let config = format!(
         "[node]\n\

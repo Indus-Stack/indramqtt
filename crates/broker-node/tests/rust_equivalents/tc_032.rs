@@ -22,8 +22,7 @@ const BOOT: std::time::Duration = std::time::Duration::from_secs(60);
 const API_KEY: &str = "tc-032-test-key-0001";
 const EXIT_VALIDATION: i32 = 4;
 
-#[path = "../common/mod.rs"]
-mod common;
+use crate::support::common;
 
 struct Kernel {
     broker: common::TestBroker,

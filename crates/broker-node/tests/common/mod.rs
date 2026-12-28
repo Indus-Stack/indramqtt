@@ -79,7 +79,7 @@ pub fn parse_bound_addr(line: &str, prefix: &str) -> Option<SocketAddr> {
     let token = rest
         .split_whitespace()
         .next()?
-        .trim_end_matches(|c: char| matches!(c, ',' | ';' | ')' | ']'));
+        .trim_end_matches([',', ';', ')', ']']);
     token.parse::<SocketAddr>().ok()
 }
 
@@ -280,8 +280,16 @@ impl BrokerBuilder {
             cli_defaults,
         };
 
-        let (child, stdout_buf, stderr_buf, stdout_thread, stderr_thread, api_addr, coap_addr, listener_addrs) =
-            spawn_and_wait(&spec, 0).unwrap_or_else(|err| panic!("{err}"));
+        let (
+            child,
+            stdout_buf,
+            stderr_buf,
+            stdout_thread,
+            stderr_thread,
+            api_addr,
+            coap_addr,
+            listener_addrs,
+        ) = spawn_and_wait(&spec, 0).unwrap_or_else(|err| panic!("{err}"));
 
         TestBroker {
             child: Some(child),

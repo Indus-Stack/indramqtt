@@ -169,10 +169,7 @@ fn start_broker(toml: &str) -> Broker {
                     [listeners.wss]\nbind = \"127.0.0.1:0\"\n\
                     [listeners.api]\nbind = \"127.0.0.1:0\"\n";
     let builder = common::BrokerBuilder::new();
-    let rendered_fragment = fragment.replace(
-        "{DATA_DIR}",
-        &builder.data_dir().to_string_lossy(),
-    );
+    let rendered_fragment = fragment.replace("{DATA_DIR}", &builder.data_dir().to_string_lossy());
     let inner = builder
         .config_toml(rewrite_binds(toml))
         .write_config_file("conf.d/99-docs-test.toml", rendered_fragment)

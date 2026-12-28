@@ -139,7 +139,8 @@ async fn boot_kernel_inner(
     };
     let has_tls = extra_toml.contains("[listeners.tls]") && extra_toml.contains("enabled = true");
     let has_wss = extra_toml.contains("[listeners.wss]") && extra_toml.contains("enabled = true");
-    let has_ws_disabled = extra_toml.contains("[listeners.ws]") && extra_toml.contains("enabled = false");
+    let has_ws_disabled =
+        extra_toml.contains("[listeners.ws]") && extra_toml.contains("enabled = false");
     let tls_block = if extra_toml.contains("[listeners.tls]") {
         ""
     } else {
