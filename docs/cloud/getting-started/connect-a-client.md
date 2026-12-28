@@ -26,10 +26,16 @@ flowchart LR
 
 ## Connection parameters
 
+| Transport | URL / Endpoint | Notes |
+|---|---|---|
+| MQTT over TLS | `mqtts://mqtt.indramqtt.com:8883` | TLS 1.3 required. |
+| MQTT over secure WebSocket (WSS) | `wss://mqtt.indramqtt.com:443/mqtt` | Same certificate, `<namespace>/<username>` login, ACLs, and limits. |
+| Plain MQTT (`1883`) and plain WS (`8083`) | Not offered | Credentials and message data are not encrypted. |
+
 | Parameter | Value | Notes |
 |---|---|---|
 | Host | `mqtt.indramqtt.com` | Managed Cloud TLS endpoint. |
-| Port | `8883` | TLS 1.3 required. |
+| Port | `8883` (TLS) or `443` (WSS) | Use `/mqtt` as the WebSocket path. |
 | Protocol | MQTT `5.0` | MQTT `3.1.1` is also supported. |
 | Username | `<namespace>/<username>` | Prefix your username with the deployment namespace and `/`. |
 | Password | Your credential password | Stored in `MQTT_PASSWORD` in the examples below. |
@@ -104,6 +110,43 @@ client.on('message', (topic, payload) => {
 
 client.on('error', (err) => {
   console.error('Connection error:', err.message);
+  client.end();
+});
+```
+
+
+## Connect with WebSocket
+
+Use MQTT over secure WebSocket (WSS) for browser apps or networks that block port `8883`. Port `443` passes most company firewalls.
+
+![Connection panel showing MQTT over TLS on port 8883 and WebSocket over TLS on port 443 with the /mqtt path](../assets/svg/wss-connection-panel.svg)
+
+- **URL:** `wss://mqtt.indramqtt.com:443/mqtt`
+- **Path:** `/mqtt`
+- **Username:** `<namespace>/<username>`
+- **Password:** Your credential password (never commit it to code).
+
+Connect from a browser or Node.js with `mqtt.js`:
+
+```js
+import mqtt from 'mqtt';
+
+const client = mqtt.connect('wss://mqtt.indramqtt.com:443/mqtt', {
+  protocolVersion: 5,
+  username: '<namespace>/<username>',
+  password: '<YOUR_PASSWORD>',
+});
+
+client.on('connect', () => {
+  client.subscribe('sensors/demo', { qos: 1 }, (err) => {
+    if (!err) {
+      client.publish('sensors/demo', 'hello-wss', { qos: 1 });
+    }
+  });
+});
+
+client.on('message', (topic, payload) => {
+  console.log(`${topic}: ${payload.toString()}`);
   client.end();
 });
 ```
