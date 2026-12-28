@@ -61,6 +61,28 @@ async fn boot_kernel(name: &str) -> Kernel {
     let mqtt_port = broker.mqtt_port();
     let api_port = broker.api_port();
     let coap_port = broker.coap_port().expect("coap port captured");
+    let http = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{api_port}");
+    let _ = http
+        .post(format!("{base}/api/v1/authentication"))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({
+            "mechanism": "password_based",
+            "backend": "built_in_database"
+        }))
+        .send()
+        .await;
+    let _ = http
+        .post(format!(
+            "{base}/api/v1/authentication/password_based:built_in_database/users"
+        ))
+        .bearer_auth(API_KEY)
+        .json(&serde_json::json!({
+            "user_id": "admin",
+            "password": "public"
+        }))
+        .send()
+        .await;
     Kernel {
         _broker: broker,
         mqtt_port,

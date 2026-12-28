@@ -37,6 +37,7 @@ enum BlockKind {
 /// A running broker plus its scratch directory.
 struct Broker {
     _inner: common::TestBroker,
+    _layout: tempfile::TempDir,
     cfg: PathBuf,
     mqtt: u16,
     api: u16,
@@ -167,7 +168,7 @@ fn start_broker(toml: &str) -> Broker {
                     [listeners.tls]\nbind = \"127.0.0.1:0\"\n\
                     [listeners.ws]\nbind = \"127.0.0.1:0\"\n\
                     [listeners.wss]\nbind = \"127.0.0.1:0\"\n\
-                    [listeners.api]\nbind = \"127.0.0.1:0\"\n";
+                    [listeners.api]\nbind = \"127.0.0.1:0\"\n                    [logging]\nlevel = \"info\"\n";
     let builder = common::BrokerBuilder::new();
     let rendered_fragment = fragment.replace("{DATA_DIR}", &builder.data_dir().to_string_lossy());
     let inner = builder
@@ -176,11 +177,18 @@ fn start_broker(toml: &str) -> Broker {
         .api_key(DOCS_API_KEY)
         .env("INDRA_API_KEY", DOCS_API_KEY)
         .start();
-    let cfg = inner.config_dir().to_path_buf();
+    // Some docs snippets resolve `data_dir` as `$DOCS_CFG_DIR/../data`.
+    let layout = tempfile::TempDir::new().expect("docs layout tempdir");
+    let cfg = layout.path().join("cfg");
+    let data = layout.path().join("data");
+    // Real `cfg` dir so POSIX `cfg/../data` stays in `layout` instead of following a symlink's parent.
+    std::fs::create_dir_all(&cfg).expect("create docs cfg");
+    std::os::unix::fs::symlink(inner.data_dir(), &data).expect("symlink docs data");
     let mqtt = inner.mqtt_port();
     let api = inner.api_port();
     Broker {
         _inner: inner,
+        _layout: layout,
         cfg,
         mqtt,
         api,

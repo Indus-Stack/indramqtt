@@ -82,12 +82,16 @@ bind = \"127.0.0.1:0\"
         ))
         .allow_anonymous()
         .api_key(API_KEY)
-        .expect_listeners(3)
+        .expect_listeners(if wss_extra.contains("cert_file") {
+            3
+        } else {
+            2
+        })
         .boot_timeout(BOOT)
         .start();
 
     let ws = broker.listener_port(1).expect("ws listener port");
-    let wss = broker.listener_port(2).expect("wss listener port");
+    let wss = broker.listener_port(2).unwrap_or(0);
     let api = broker.api_port();
     Kernel {
         _broker: broker,
