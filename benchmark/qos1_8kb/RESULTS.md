@@ -60,11 +60,15 @@ In `netem_20ms_0loss_lim1000`, `1` out of `448,477` `dequeue_to_write` samples r
 
 ## 3. Conclusion
 
-Adding a symmetric 20 ms RTT with packet loss or shallow-queue tail-drop reproduces the 100–600 ms client-side tail while `dequeue_to_write` stays flat at **`64–127 µs` p99** (`256–1,023 µs` p99.9):
+The measured broker-internal stages remained below 1 ms at p99 across all runs (`dequeue_to_write` p99 was `64–127 µs`, p99.9 was `256–1,023 µs`), while adding delay, packet loss, or a short queue increased client-side p99.9 and maximum latency:
 
-- On the local bridge (`0 ms` RTT, no drops): `p99.9 = 5.699 ms`, `max = 16.223 ms`.
-- At `20 ms` RTT, `0%` loss, `limit 20000` (`0` drops, `0` retransmits): `p99.9 = 47.711 ms`, `max = 59.583 ms`.
-- At `20 ms` RTT, `~0.1%` loss, `limit 20000` (`3,437` drops, TCP retransmits): `p99.9 = 90.239 ms`, `max = 119.423 ms`.
-- At `20 ms` RTT, default `limit 1000` (tail-drop queue bursts, up to `147` retransmits/socket, `Send-Q` max `68,233 B`): `p99.9 = 119.423 ms`, `max = 606.719 ms`.
+- On the local bridge (`0 ms` RTT, no drops): `p99 = 3.133 ms`, `p99.9 = 5.699 ms`, `max = 16.223 ms`.
+- At `20 ms` RTT, `0%` loss, `limit 20000` (`0` drops, `0` retransmits): `p99 = 29.087 ms`, `p99.9 = 47.711 ms`, `max = 59.583 ms`.
+- At `20 ms` RTT, `~0.1%` loss, `limit 20000` (`3,437` drops, TCP retransmits): `p99 = 40.607 ms`, `p99.9 = 90.239 ms`, `max = 119.423 ms`.
+- At `20 ms` RTT, default `limit 1000` (tail-drop queue bursts, up to `147` retransmits/socket, `Send-Q` max `68,233 B`): `p99 = 36.479 ms`, `p99.9 = 119.423 ms`, `max = 606.719 ms`.
 
-**The network path (RTT, packet loss, and queue-induced TCP retransmissions) is the cause of the observed 100–600 ms tail.** No broker data-path change is warranted for this item.
+The `606.719 ms` maximum occurred only with the short queue of 1,000 packets. None of the three network runs reproduced the original **p99** of 100–500 ms at 10,000 msg/s with 8 KB messages (client p99 was `29.087`, `40.607`, and `36.479 ms`). In addition, the second load tool has no recorded latency data from the bridge comparison and is not ruled out.
+
+**Limits of the method:** the broker-internal histograms (`read_to_route`, `route_to_dequeue`, `dequeue_to_write`, `read_to_puback_write`) do not include time that data stays in the kernel socket buffers.
+
+The network path is the **probable cause** of the increased tail latency, but the original 100–500 ms p99 is **not reproduced**. Keep the 8 KB QoS 1 p99 latency item open. No broker data-path change is included in this PR.
