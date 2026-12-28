@@ -242,6 +242,31 @@ async fn tenant_ban_cap_and_tenant_bucket_isolation() {
         "unexpected error message: {body}"
     );
 
+    // Global administrator can store past MAX_BANS_PER_TENANT in the same tenant.
+    for i in MAX_BANS_PER_TENANT..(MAX_BANS_PER_TENANT + 5) {
+        let (status, body) = harness
+            .post(
+                "/api/v1/banned",
+                &harness.admin_token,
+                json!({ "as": "clientid", "who": format!("cap-{i}"), "tenant": "a" }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "admin ban {i} in tenant a: {body}");
+    }
+    assert_eq!(
+        harness.state.bans.list_live_in_tenant("a").len(),
+        MAX_BANS_PER_TENANT + 5
+    );
+
+    // Direct BanStore::insert (used by backup restore) also bypasses the per-tenant cap.
+    for i in 0..(MAX_BANS_PER_TENANT + 5) {
+        seed_ban(&harness, "d", &format!("restore-{i}"));
+    }
+    assert_eq!(
+        harness.state.bans.list_live_in_tenant("d").len(),
+        MAX_BANS_PER_TENANT + 5
+    );
+
     // Tenant b can still create a ban after tenant a reaches its cap.
     let (status, body) = harness
         .post(
@@ -253,11 +278,15 @@ async fn tenant_ban_cap_and_tenant_bucket_isolation() {
     assert_eq!(status, StatusCode::OK, "tenant b ban: {body}");
     assert_eq!(data_rows(&body)[0]["tenant"], "b");
 
-    // 100 bans in tenant a do not affect lookups in tenant b.
+    // 105 bans in tenant a do not affect lookups in tenant b.
     assert!(harness
         .state
         .bans
         .is_banned_in_tenant("a", "cap-0", None, None));
+    assert!(harness
+        .state
+        .bans
+        .is_banned_in_tenant("a", "cap-104", None, None));
     assert!(!harness
         .state
         .bans
@@ -277,7 +306,7 @@ async fn tenant_ban_cap_and_tenant_bucket_isolation() {
 }
 
 #[tokio::test]
-async fn invalid_and_oversized_ban_regex_rejected_and_not_stored() {
+async fn pattern_bans_require_global_admin_and_validate_regex() {
     let harness = Ma1Harness::new();
 
     for kind in ["clientid_re", "username_re"] {
@@ -285,7 +314,34 @@ async fn invalid_and_oversized_ban_regex_rejected_and_not_stored() {
             .post(
                 "/api/v1/banned",
                 &harness.tenant_a_token,
-                json!({ "as": kind, "who": "[unclosed" }),
+                json!({ "as": kind, "who": "^spam-" }),
+            )
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "tenant {kind} must return 403: {body}"
+        );
+        assert_eq!(body["code"], "FORBIDDEN");
+        assert_eq!(
+            body["message"],
+            "pattern bans require global administrator role"
+        );
+    }
+
+    let (status, body) = harness.get("/api/v1/banned", &harness.tenant_a_token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        data_rows(&body).is_empty(),
+        "tenant pattern bans were stored: {body}"
+    );
+
+    for kind in ["clientid_re", "username_re"] {
+        let (status, body) = harness
+            .post(
+                "/api/v1/banned",
+                &harness.admin_token,
+                json!({ "as": kind, "who": "[unclosed", "tenant": "a" }),
             )
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "invalid {kind}: {body}");
@@ -294,15 +350,15 @@ async fn invalid_and_oversized_ban_regex_rejected_and_not_stored() {
         let (status, body) = harness
             .post(
                 "/api/v1/banned",
-                &harness.tenant_a_token,
-                json!({ "as": kind, "who": "(?:a{100}){100}" }),
+                &harness.admin_token,
+                json!({ "as": kind, "who": "(?:a{100}){100}", "tenant": "a" }),
             )
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "oversized {kind}: {body}");
         assert_eq!(body["code"], "BAD_REQUEST");
     }
 
-    let (status, body) = harness.get("/api/v1/banned", &harness.tenant_a_token).await;
+    let (status, body) = harness.get("/api/v1/banned", &harness.admin_token).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
         data_rows(&body).is_empty(),
@@ -312,8 +368,8 @@ async fn invalid_and_oversized_ban_regex_rejected_and_not_stored() {
     let (status, body) = harness
         .post(
             "/api/v1/banned",
-            &harness.tenant_a_token,
-            json!({ "as": "clientid_re", "who": "^spam-" }),
+            &harness.admin_token,
+            json!({ "as": "clientid_re", "who": "^spam-", "tenant": "a" }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "valid regex: {body}");

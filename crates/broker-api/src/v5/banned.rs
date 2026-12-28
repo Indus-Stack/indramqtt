@@ -12,12 +12,14 @@
 //! [`BanStore::is_banned_in_tenant`]).
 //!
 //! Store bounds (stated here and enforced below):
-//! - at most [`MAX_BANS`] entries across all tenants and at most
-//!   [`MAX_BANS_PER_TENANT`] entries in each tenant; creates past either
-//!   cap fail with `BAD_REQUEST`;
+//! - at most [`MAX_BANS`] entries across all tenants; tenant-scoped creates
+//!   are also capped at [`MAX_BANS_PER_TENANT`] entries per tenant, while
+//!   global administrator creates and backup restore are subject only to
+//!   [`MAX_BANS`]; creates past either cap fail with `BAD_REQUEST`;
 //! - `who` is capped at 512 chars and `by`/`reason` at 1024 chars, so one
 //!   entry cannot balloon memory;
-//! - `clientid_re` and `username_re` patterns compile with
+//! - `clientid_re` and `username_re` patterns require the global
+//!   administrator role (`FORBIDDEN` otherwise) and compile with
 //!   [`BAN_REGEX_SIZE_LIMIT`] for both NFA and DFA size; invalid or
 //!   oversized patterns fail with `BAD_REQUEST` and are not stored;
 //! - expiry is lazy: entries whose `until` has passed are dropped on the
@@ -98,10 +100,9 @@ type TenantBanMap = HashMap<(String, String), StoredBan>;
 
 /// In-memory ban directory keyed by `tenant`, then by (`as`, `who`).
 ///
-/// Single-node map behind one lock; every method finishes quickly.
-/// Management writes take the write lock; the broker's connect and
-/// publish checks take a short read lock, look up only the caller's
-/// tenant bucket, and never mutate.
+/// Bans are held in memory only and are cleared when the broker restarts.
+/// Management writes take the write lock. Connect and publish checks take a
+/// short read lock, look up only the caller's tenant bucket, and do not mutate.
 pub struct BanStore {
     inner: RwLock<HashMap<String, TenantBanMap>>,
 }
@@ -178,12 +179,24 @@ impl BanStore {
         out
     }
 
-    /// Insert one entry. Fails cleanly when the (`tenant`, `as`, `who`)
-    /// triple already exists (caller maps to `ALREADY_EXISTS`), when the
-    /// tenant is at [`MAX_BANS_PER_TENANT`], or when the store is at
-    /// [`MAX_BANS`] (caller maps both to `BAD_REQUEST`).
+    /// Insert one entry with no per-tenant cap (subject only to [`MAX_BANS`]).
+    /// Fails cleanly when the (`tenant`, `as`, `who`) triple already exists
+    /// (caller maps to `ALREADY_EXISTS`) or when the store is at [`MAX_BANS`]
+    /// (caller maps to `BAD_REQUEST`).
     /// Compiles a pattern kind once here, never on the hot path.
     pub fn insert(&self, entry: BanEntry) -> Result<BanEntry, BanInsertError> {
+        self.insert_with_tenant_cap(entry, None)
+    }
+
+    /// Insert one entry with an optional per-tenant limit (`per_tenant_cap`).
+    /// When `per_tenant_cap` is `Some(cap)`, refuses inserts into a tenant
+    /// that already has `cap` live entries with [`BanInsertError::TenantFull`].
+    /// Global [`MAX_BANS`] always applies.
+    pub fn insert_with_tenant_cap(
+        &self,
+        entry: BanEntry,
+        per_tenant_cap: Option<usize>,
+    ) -> Result<BanEntry, BanInsertError> {
         let now = now_epoch_secs();
         let mut map = self
             .inner
@@ -196,8 +209,10 @@ impl BanStore {
             if bucket.contains_key(&key) {
                 return Err(BanInsertError::Duplicate);
             }
-            if bucket.len() >= MAX_BANS_PER_TENANT {
-                return Err(BanInsertError::TenantFull);
+            if let Some(cap) = per_tenant_cap {
+                if bucket.len() >= cap {
+                    return Err(BanInsertError::TenantFull);
+                }
             }
         }
         if total >= MAX_BANS {
@@ -485,6 +500,10 @@ pub async fn create_banned(
         }
     };
     let caller_tenant = super::connectors::caller_tenant(caller.as_ref());
+    let is_global_admin = matches!(
+        caller.as_ref().map(|Extension(info)| &info.role),
+        Some(crate::admin_users::AdminRole::Administrator)
+    );
     if let (Some(tenant), Some(obj)) = (caller_tenant, value.as_object()) {
         if let Some(requested) = obj.get("tenant") {
             if requested.as_str().map(str::trim) != Some(tenant) {
@@ -492,11 +511,26 @@ pub async fn create_banned(
             }
         }
     }
+    if !is_global_admin {
+        if let Some(as_kind) = value.get("as").and_then(|v| v.as_str()).map(str::trim) {
+            if matches!(as_kind, "clientid_re" | "username_re") {
+                return ApiError::Forbidden(
+                    "pattern bans require global administrator role".to_string(),
+                )
+                .into_response();
+            }
+        }
+    }
     let entry = match parse_ban_request(&value, caller_tenant) {
         Ok(e) => e,
         Err(msg) => return ApiError::BadRequest(msg).into_response(),
     };
-    match state.bans.insert(entry) {
+    let per_tenant_cap = if is_global_admin {
+        None
+    } else {
+        Some(MAX_BANS_PER_TENANT)
+    };
+    match state.bans.insert_with_tenant_cap(entry, per_tenant_cap) {
         Ok(stored) => (
             StatusCode::OK,
             Json(serde_json::json!({ "data": [stored.to_json()] })),
