@@ -271,7 +271,9 @@ pub const MAX_TENANT_QUOTA_MSG_RATE: u64 = 10_000_000;
 /// Per-tenant connection and publish-rate quota (`0` means block all / fail closed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TenantQuota {
-    /// Maximum concurrent connections allowed for this tenant (`None` = unlimited, `Some(0)` blocks all).
+    /// Maximum concurrent connections allowed for this tenant (`None` falls back to
+    /// `QuotaStore::default_max_connections()`, default `10,000`; `0` in config enables
+    /// unlimited; `Some(0)` blocks new connections).
     pub max_connections: Option<u64>,
     /// Maximum publish messages per second allowed for this tenant (`None` = unlimited, `Some(0)` blocks all).
     pub max_msg_rate: Option<u64>,

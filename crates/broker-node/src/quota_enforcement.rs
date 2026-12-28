@@ -511,4 +511,20 @@ mod tests {
             "tenant Some(0) refusal must happen before QuotaStore::acquire_connection"
         );
     }
+
+    #[test]
+    fn resolve_connection_limit_uses_default_for_none_and_explicit_above_default() {
+        let shared = crate::Shared::new();
+        assert_eq!(shared.quota.default_max_connections(), Some(10_000));
+        assert_eq!(
+            resolve_connection_limit(&shared, "acme", Some("alice"), false, None),
+            Some(10_000),
+            "tenant_max: None must fall back to QuotaStore default 10_000"
+        );
+        assert_eq!(
+            resolve_connection_limit(&shared, "acme", Some("alice"), false, Some(20_000)),
+            Some(20_000),
+            "tenant_max: Some(20_000) must raise the resolved limit above 10_000"
+        );
+    }
 }

@@ -247,6 +247,8 @@ def example_scalar(name: str, spec: dict):
     if isinstance(enum, list) and enum:
         return enum[0]
     kind = spec.get("type", "")
+    if isinstance(kind, list):
+        kind = next((item for item in kind if item != "null"), kind[0] if kind else "")
     if kind == "boolean":
         return True
     if kind == "integer":
@@ -367,6 +369,14 @@ def render_response_body(status: str, resp: dict) -> str:
     return "\n".join(parts)
 
 
+def format_schema_type(spec: dict) -> str:
+    """Format an OpenAPI schema type for display in a Markdown table."""
+    kind = spec.get("type", "")
+    if isinstance(kind, list):
+        return r" \| ".join(str(item) for item in kind if item)
+    return str(kind)
+
+
 def render_request_body(op: dict) -> str:
     """Render the request body schema of an operation."""
     body = op.get("requestBody", {})
@@ -393,7 +403,7 @@ def render_request_body(op: dict) -> str:
             for name, spec in props.items():
                 if not isinstance(spec, dict):
                     continue
-                parts.append(f"| `{name}` | {spec.get('type', '')} | {spec.get('description', '')} |")
+                parts.append(f"| `{name}` | {format_schema_type(spec)} | {spec.get('description', '')} |")
             parts.append("")
         else:
             parts.append("```json")
@@ -510,6 +520,13 @@ OPERATION_NOTES = {
         "Related calls sit on the same tag page.",
         "SSRF guard: `webhook`, `http`, `rest`, and `mqtt_bridge` targets are checked against the active `rule_engine.ssrf` policy at creation; denied targets fail with `400`, and HTTP sinks do not follow `3xx` redirects.",
         "Probe SSRF guard: `POST /api/v1/connectors_probe`, `POST /api/v1/actions_probe`, and `POST /api/v1/sources_probe` validate targets against `rule_engine.ssrf` before dialing, always block link-local metadata addresses (`169.254.0.0/16`, `fe80::/10`, `::ffff:169.254.0.0/112`) unless listed in `allow_cidrs`, and do not follow HTTP `3xx` redirects.",
+    ],
+    "putTenantLimits": [
+        "`max_connections`, `max_msg_rate`, and `version` are optional and nullable.",
+        "`max_connections: null` uses the broker default (10,000 by default; 0 in config enables unlimited). Raising a tenant above 10,000 requires an explicit integer value (for example `20000`). `0` blocks new connections.",
+        "`max_msg_rate: null` is unlimited. `0` blocks all publishes.",
+        "`403` rejects non-admin or tenant-scoped keys. `404` reports an unknown namespace. `409` reports a quota version conflict.",
+        "Related calls sit on the same tag page.",
     ],
 }
 

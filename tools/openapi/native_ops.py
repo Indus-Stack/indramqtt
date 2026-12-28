@@ -92,10 +92,29 @@ def register_paths(paths: dict[str, Any]) -> None:
                 body=json_body(
                     {
                         "type": "object",
-                        "required": ["max_connections", "max_msg_rate"],
                         "properties": {
-                            "max_connections": {"type": "integer", "minimum": 0, "maximum": 1000000},
-                            "max_msg_rate": {"type": "integer", "minimum": 0, "maximum": 10000000},
+                            "max_connections": {
+                                "type": ["integer", "null"],
+                                "minimum": 0,
+                                "maximum": 1000000,
+                                "description": (
+                                    "Maximum concurrent connections; null uses the broker default "
+                                    "(10,000 by default; 0 in config enables unlimited). "
+                                    "Raising a tenant above 10,000 requires an explicit integer "
+                                    "value (for example 20000). 0 blocks new connections."
+                                ),
+                            },
+                            "max_msg_rate": {
+                                "type": ["integer", "null"],
+                                "minimum": 0,
+                                "maximum": 10000000,
+                                "description": "Maximum publish messages per second; null is unlimited and 0 blocks all publishes.",
+                            },
+                            "version": {
+                                "type": ["integer", "null"],
+                                "minimum": 0,
+                                "description": "Optional monotonic quota version; a value lower than the current version fails with 409.",
+                            },
                         },
                     }
                 ),
@@ -107,12 +126,32 @@ def register_paths(paths: dict[str, Any]) -> None:
                             "required": ["namespace", "max_connections", "max_msg_rate"],
                             "properties": {
                                 "namespace": _STR,
-                                "max_connections": _INT,
-                                "max_msg_rate": _INT,
+                                "max_connections": {
+                                    "type": ["integer", "null"],
+                                    "minimum": 0,
+                                    "maximum": 1000000,
+                                    "description": (
+                                        "Maximum concurrent connections; null uses the broker default "
+                                        "(10,000 by default; 0 in config enables unlimited). "
+                                        "Raising a tenant above 10,000 requires an explicit integer "
+                                        "value (for example 20000). 0 blocks new connections."
+                                    ),
+                                },
+                                "max_msg_rate": {
+                                    "type": ["integer", "null"],
+                                    "minimum": 0,
+                                    "maximum": 10000000,
+                                    "description": "Maximum publish messages per second; null is unlimited and 0 blocks all publishes.",
+                                },
+                                "version": {
+                                    "type": ["integer", "null"],
+                                    "minimum": 0,
+                                    "description": "Optional monotonic quota version.",
+                                },
                             },
                         },
                     ),
-                    **error_responses("400", "404"),
+                    **error_responses("400", "403", "404", "409"),
                 },
             ),
         ),
