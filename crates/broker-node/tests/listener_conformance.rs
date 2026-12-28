@@ -51,7 +51,7 @@ async fn lookup_listener_port(api_port: u16, id: &str) -> u16 {
     let http = reqwest::Client::new();
     let body: serde_json::Value = http
         .get(format!("http://127.0.0.1:{api_port}/api/v1/listeners"))
-        .header("X-API-Key", API_KEY)
+        .bearer_auth(API_KEY)
         .send()
         .await
         .expect("GET /api/v1/listeners")
