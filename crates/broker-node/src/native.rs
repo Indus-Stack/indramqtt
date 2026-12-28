@@ -51,15 +51,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const EGRESS_BATCH_FRAMES: usize = 64;
 /// Largest number of frame bytes in one write to the socket.
 const EGRESS_BATCH_BYTES: usize = 256 * 1024;
-/// Largest active capacity retained by either swapped egress buffer while
-/// non-keepalive egress has occurred within `EGRESS_BUF_IDLE_RESET`.
-const EGRESS_ACTIVE_CAP: usize = EGRESS_BATCH_BYTES;
-/// Idle interval without non-keepalive egress after which both swapped egress
-/// buffers shrink to zero capacity.
-const EGRESS_BUF_IDLE_RESET: Duration = Duration::from_secs(30);
 /// Largest idle capacity retained by either swapped egress buffer after a
 /// non-empty flush.
-#[cfg(test)]
 const EGRESS_BUF_IDLE_CAP: usize = 64 * 1024;
 /// Largest CONNECT packet. A client that is not authenticated yet must
 /// not make the broker keep more than this.
@@ -3279,16 +3272,6 @@ fn update_read_target(
     }
 }
 
-/// Returns whether an inbound packet kind should update the adaptive read
-/// target. Ack and keepalive frames are skipped so they do not decay an active
-/// payload read target.
-fn should_update_read_target(kind: u8) -> bool {
-    !matches!(
-        kind,
-        kind::PUBACK | kind::PUBREC | kind::PUBREL | kind::PUBCOMP | kind::PINGREQ
-    )
-}
-
 /// Resets the adaptive read target to baseline when the read buffer is empty
 /// and the connection has been idle for at least `READ_TARGET_IDLE_RESET`.
 fn reset_read_target_if_idle(
@@ -3328,7 +3311,6 @@ where
     };
     let sink = NativeSink::new();
     let mut flush_buf = Vec::new();
-    let mut last_egress: Option<Instant> = None;
     let mut inbuf = BytesMut::with_capacity(READ_BUFFER_BYTES);
     let mut conn = Conn {
         conn_id,
@@ -3410,7 +3392,7 @@ where
                 match drained {
                     Ok(None) => {}
                     Ok(Some(stop)) => {
-                        let _ = flush(&sink, &mut flush_buf, &mut last_egress, &mut io).await;
+                        let _ = flush(&sink, &mut flush_buf, &mut io).await;
                         break stop;
                     }
                     Err(reason) => {
@@ -3427,7 +3409,7 @@ where
                                 WireError::Protocol(_) | WireError::Unsupported(_) => 0x82,
                             };
                             wire::encode_disconnect_v5(rc, &mut sink.out.lock());
-                            let _ = flush(&sink, &mut flush_buf, &mut last_egress, &mut io).await;
+                            let _ = flush(&sink, &mut flush_buf, &mut io).await;
                         }
                         break Stop::Abnormal;
                     }
@@ -3438,14 +3420,9 @@ where
             }
             routed = rx.recv() => {
                 let Some(frame) = routed else { break Stop::Abnormal };
-                collect_egress_with_first(
-                    Some(frame),
-                    &mut rx,
-                    &shared,
-                    conn.conn_id,
-                    &sink,
-                    &waker,
-                );
+                sink.encode(&frame);
+                shared.metrics.inc_transport_sent_by(1);
+                collect_egress(&mut rx, &shared, conn.conn_id, &sink, &waker);
             }
             () = waker.notified() => {
                 collect_egress(&mut rx, &shared, conn.conn_id, &sink, &waker);
@@ -3465,15 +3442,12 @@ where
                             false, reauth::RC_NOT_AUTHORIZED, &ConnackProperties::default(), &mut sink.out.lock(),
                         );
                     }
-                    let _ = flush(&sink, &mut flush_buf, &mut last_egress, &mut io).await;
+                    let _ = flush(&sink, &mut flush_buf, &mut io).await;
                 }
                 break Stop::Abnormal;
             }
         }
-        if flush(&sink, &mut flush_buf, &mut last_egress, &mut io)
-            .await
-            .is_err()
-        {
+        if flush(&sink, &mut flush_buf, &mut io).await.is_err() {
             break Stop::Abnormal;
         }
         if sink.close.load(Ordering::Relaxed) {
@@ -3504,7 +3478,6 @@ where
 
 /// Writes the collected bytes to the socket by swapping `sink.out` with
 /// the reusable `flush_buf`, shrinking idle capacity on both buffers.
-#[cfg(test)]
 async fn flush_with_buf<W>(
     sink: &NativeSink,
     flush_buf: &mut Vec<u8>,
@@ -3549,88 +3522,19 @@ where
     result
 }
 
-/// Writes the collected bytes to the socket by swapping `sink.out` with
-/// the reusable `flush_buf`. Keeps both buffers warm up to
-/// `EGRESS_ACTIVE_CAP` while non-keepalive egress occurred within
-/// `EGRESS_BUF_IDLE_RESET`, and shrinks both to `0` on empty turns once
-/// idle for at least `EGRESS_BUF_IDLE_RESET`.
-async fn flush_with_idle_gate<W>(
-    sink: &NativeSink,
-    flush_buf: &mut Vec<u8>,
-    last_egress: &mut Option<Instant>,
-    writer: &mut W,
-) -> std::io::Result<()>
-where
-    W: AsyncWrite + Unpin + Send,
-{
-    let is_idle = last_egress.is_none_or(|t| t.elapsed() >= EGRESS_BUF_IDLE_RESET);
-    {
-        let mut out = sink.out.lock();
-        if out.is_empty() {
-            if is_idle {
-                if out.capacity() > 0 {
-                    out.shrink_to(0);
-                }
-                drop(out);
-                if flush_buf.capacity() > 0 {
-                    flush_buf.shrink_to(0);
-                }
-            } else {
-                if out.capacity() > EGRESS_ACTIVE_CAP {
-                    out.shrink_to(EGRESS_ACTIVE_CAP);
-                }
-                drop(out);
-                if flush_buf.capacity() > EGRESS_ACTIVE_CAP {
-                    flush_buf.shrink_to(EGRESS_ACTIVE_CAP);
-                }
-            }
-            return Ok(());
-        }
-        std::mem::swap(&mut *out, flush_buf);
-        if flush_buf.len() > 2 {
-            *last_egress = Some(Instant::now());
-        }
-        if out.is_empty() && out.capacity() > EGRESS_ACTIVE_CAP {
-            out.shrink_to(EGRESS_ACTIVE_CAP);
-        }
-    }
-    let write = async {
-        writer.write_all(flush_buf).await?;
-        // A TLS stream keeps the record until the flush.
-        writer.flush().await
-    };
-    let result = match tokio::time::timeout(WRITE_TIMEOUT, write).await {
-        Ok(result) => result,
-        Err(_) => Err(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            "the client does not read",
-        )),
-    };
-    flush_buf.clear();
-    if flush_buf.capacity() > EGRESS_ACTIVE_CAP {
-        flush_buf.shrink_to(EGRESS_ACTIVE_CAP);
-    }
-    result
-}
-
 /// Writes the collected bytes to the socket in one write.
-async fn flush<W>(
-    sink: &NativeSink,
-    flush_buf: &mut Vec<u8>,
-    last_egress: &mut Option<Instant>,
-    writer: &mut W,
-) -> std::io::Result<()>
+async fn flush<W>(sink: &NativeSink, flush_buf: &mut Vec<u8>, writer: &mut W) -> std::io::Result<()>
 where
     W: AsyncWrite + Unpin + Send,
 {
-    flush_with_idle_gate(sink, flush_buf, last_egress, writer).await
+    flush_with_buf(sink, flush_buf, writer).await
 }
 
-/// Encodes `first` together with queued guaranteed frames and QoS 0 frames
-/// under one `sink.out` lock. When one pass uses its full budget, the task
-/// wakes itself again so the remaining frames do not wait for a new event.
-fn collect_egress_with_first(
-    first: Option<BrokerFrame>,
+/// Encodes the frames that wait for this connection: the guaranteed
+/// frames of the mailbox and the QoS 0 frames of the bounded queue, in
+/// their order. When one pass uses its full budget, the task wakes
+/// itself again, thus the remaining frames do not wait for a new event.
+fn collect_egress(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<BrokerFrame>,
     shared: &Shared,
     conn_id: u64,
@@ -3639,10 +3543,6 @@ fn collect_egress_with_first(
 ) {
     let mut guaranteed = Vec::new();
     let mut bytes = 0usize;
-    if let Some(frame) = first {
-        bytes += frame.total_frame_len();
-        guaranteed.push(frame);
-    }
     while guaranteed.len() < EGRESS_BATCH_FRAMES && bytes < EGRESS_BATCH_BYTES {
         match rx.try_recv() {
             Ok(frame) => {
@@ -3672,20 +3572,6 @@ fn collect_egress_with_first(
     if batch.len() >= EGRESS_BATCH_FRAMES || batch_bytes >= EGRESS_BATCH_BYTES {
         waker.notify_one();
     }
-}
-
-/// Encodes the frames that wait for this connection: the guaranteed
-/// frames of the mailbox and the QoS 0 frames of the bounded queue, in
-/// their order. When one pass uses its full budget, the task wakes
-/// itself again, thus the remaining frames do not wait for a new event.
-fn collect_egress(
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<BrokerFrame>,
-    shared: &Shared,
-    conn_id: u64,
-    sink: &NativeSink,
-    waker: &tokio::sync::Notify,
-) {
-    collect_egress_with_first(None, rx, shared, conn_id, sink, waker);
 }
 
 /// Handles each complete packet in the read buffer.
@@ -3758,14 +3644,12 @@ async fn drain_inbound(
             }
             return Ok(Some(Stop::Abnormal));
         }
-        if should_update_read_target(header.kind) {
-            update_read_target(
-                &mut conn.read_target,
-                &mut conn.small_pkt_streak,
-                header.packet_len(),
-                conn.connected,
-            );
-        }
+        update_read_target(
+            &mut conn.read_target,
+            &mut conn.small_pkt_streak,
+            header.packet_len(),
+            conn.connected,
+        );
         if inbuf.len() < header.packet_len() {
             inbuf.reserve(header.packet_len() - inbuf.len());
             return Ok(None);
@@ -8334,108 +8218,6 @@ mod tests {
         reset_read_target_if_idle(&mut read_target, &mut streak, READ_TARGET_IDLE_RESET, true);
         assert_eq!(read_target, READ_BUFFER_BYTES);
         assert_eq!(streak, 0);
-    }
-
-    /// `flush_with_idle_gate` keeps active egress buffers warm up to
-    /// `EGRESS_ACTIVE_CAP` until `EGRESS_BUF_IDLE_RESET` elapses with no
-    /// non-keepalive egress, ignores 2-byte keepalive frames for the idle
-    /// timer, and shrinks both buffers to `0` on an idle empty turn.
-    #[tokio::test]
-    async fn flush_with_idle_gate_retains_during_activity_and_shrinks_after_idle() {
-        let sink = NativeSink::new();
-        let mut flush_buf = Vec::new();
-        let mut last_egress: Option<Instant> = None;
-        let mut writer = tokio::io::sink();
-        let frame = vec![b'a'; LARGE_PACKET_BYTES];
-
-        // A 2-byte PINGRESP when idle must not start the active timer.
-        sink.out.lock().extend_from_slice(&[0xD0, 0x00]);
-        flush_with_idle_gate(&sink, &mut flush_buf, &mut last_egress, &mut writer)
-            .await
-            .expect("keepalive flush succeeds");
-        assert!(
-            last_egress.is_none(),
-            "2-byte keepalive must not set last_egress"
-        );
-        flush_with_idle_gate(&sink, &mut flush_buf, &mut last_egress, &mut writer)
-            .await
-            .expect("idle empty flush succeeds");
-        assert_eq!(sink.out.lock().capacity(), 0);
-        assert_eq!(flush_buf.capacity(), 0);
-
-        // Non-keepalive payload (> 2 bytes) warms and retains the buffer.
-        {
-            let mut out = sink.out.lock();
-            for _ in 0..FLUSH_TEST_FRAME_COUNT {
-                out.extend_from_slice(&frame);
-            }
-        }
-        flush_with_idle_gate(&sink, &mut flush_buf, &mut last_egress, &mut writer)
-            .await
-            .expect("active flush succeeds");
-        assert!(last_egress.is_some());
-        let active_cap = flush_buf.capacity();
-        assert!(active_cap >= FLUSH_TEST_FRAME_COUNT * LARGE_PACKET_BYTES);
-
-        // Empty turn within EGRESS_BUF_IDLE_RESET retains active capacity.
-        flush_with_idle_gate(&sink, &mut flush_buf, &mut last_egress, &mut writer)
-            .await
-            .expect("active empty flush succeeds");
-        assert_eq!(flush_buf.capacity(), active_cap);
-
-        // Oversize burst caps both swapped buffers at EGRESS_ACTIVE_CAP.
-        let oversize = EGRESS_ACTIVE_CAP * 2;
-        sink.out.lock().resize(oversize, b'b');
-        flush_with_idle_gate(&sink, &mut flush_buf, &mut last_egress, &mut writer)
-            .await
-            .expect("burst flush succeeds");
-        assert_eq!(flush_buf.capacity(), EGRESS_ACTIVE_CAP);
-
-        flush_buf.reserve(oversize);
-        sink.out.lock().resize(FLUSH_SMALL_BYTES, b'c');
-        flush_with_idle_gate(&sink, &mut flush_buf, &mut last_egress, &mut writer)
-            .await
-            .expect("small active flush succeeds");
-        assert_eq!(sink.out.lock().capacity(), EGRESS_ACTIVE_CAP);
-
-        // A 2-byte keepalive after EGRESS_BUF_IDLE_RESET does not reset idle.
-        let stale = Instant::now()
-            .checked_sub(EGRESS_BUF_IDLE_RESET + Duration::from_secs(1))
-            .expect("stale instant");
-        last_egress = Some(stale);
-        sink.out.lock().extend_from_slice(&[0xD0, 0x00]);
-        flush_with_idle_gate(&sink, &mut flush_buf, &mut last_egress, &mut writer)
-            .await
-            .expect("stale keepalive flush succeeds");
-        assert_eq!(
-            last_egress,
-            Some(stale),
-            "2-byte keepalive must not reset stale idle timer"
-        );
-
-        // Empty turn once idle >= EGRESS_BUF_IDLE_RESET shrinks both to 0.
-        flush_with_idle_gate(&sink, &mut flush_buf, &mut last_egress, &mut writer)
-            .await
-            .expect("post-idle empty flush succeeds");
-        assert_eq!(sink.out.lock().capacity(), 0);
-        assert_eq!(flush_buf.capacity(), 0);
-    }
-
-    /// `should_update_read_target` skips ack and keepalive packet kinds so
-    /// small control frames do not decay an active payload read target.
-    #[test]
-    fn should_update_read_target_skips_acks_and_keepalive() {
-        assert!(!should_update_read_target(kind::PUBACK));
-        assert!(!should_update_read_target(kind::PUBREC));
-        assert!(!should_update_read_target(kind::PUBREL));
-        assert!(!should_update_read_target(kind::PUBCOMP));
-        assert!(!should_update_read_target(kind::PINGREQ));
-
-        assert!(should_update_read_target(kind::PUBLISH));
-        assert!(should_update_read_target(kind::CONNECT));
-        assert!(should_update_read_target(kind::SUBSCRIBE));
-        assert!(should_update_read_target(kind::UNSUBSCRIBE));
-        assert!(should_update_read_target(kind::DISCONNECT));
     }
 
     /// MV-09a: built-in credential CONNECTs through a real TCP socket
