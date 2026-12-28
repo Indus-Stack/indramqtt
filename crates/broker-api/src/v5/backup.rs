@@ -777,6 +777,11 @@ fn parse_bans(value: &Value) -> Result<Vec<BanEntry>, ApiError> {
                 "banned[{index}].who is empty or too long (field `who`)"
             )));
         }
+        if let Err(msg) = super::banned::validate_who_shape(&as_type, &who) {
+            return Err(ApiError::ValidationFailed(format!(
+                "banned[{index}].who is invalid: {msg} (field `who`)"
+            )));
+        }
         let tenant_key = obj
             .get("tenant")
             .and_then(Value::as_str)
@@ -1369,10 +1374,7 @@ fn rollback_registry(
         let _ = state.config.commit(prev_root);
     }
     let _ = state.config.save();
-    state.bans.clear();
-    for entry in previous_bans {
-        let _ = state.bans.insert(entry.clone());
-    }
+    let _ = state.bans.replace_all(previous_bans.to_vec());
 }
 
 // Roll every applied part back to the previous snapshot. Best effort:
@@ -1457,17 +1459,10 @@ async fn apply_materialized(
     };
     // Bans first: live-only, so a refusal leaves the registry untouched.
     if let Some(rows) = &pending.bans {
-        state.bans.clear();
-        for row in rows {
-            if let Err(error) = state.bans.insert(row.clone()) {
-                state.bans.clear();
-                for old in &previous_bans {
-                    let _ = state.bans.insert(old.clone());
-                }
-                return Err(ApiError::InternalError(format!(
-                    "ban table refused: {error:?}"
-                )));
-            }
+        if let Err(error) = state.bans.replace_all(rows.clone()) {
+            return Err(ApiError::InternalError(format!(
+                "ban table refused: {error:?}"
+            )));
         }
     }
     let _sink_guard = state.action_sink_lock.lock().await;
@@ -1476,10 +1471,7 @@ async fn apply_materialized(
     let current_snapshot = state.config.snapshot();
     if let Some(expected) = authorized_admin_users {
         if &current_snapshot.admin_users != expected {
-            state.bans.clear();
-            for old in &previous_bans {
-                let _ = state.bans.insert(old.clone());
-            }
+            let _ = state.bans.replace_all(previous_bans.clone());
             return Err(ApiError::BadRequest(
                 "dashboard users changed concurrently during import".to_string(),
             ));
@@ -1553,10 +1545,7 @@ async fn apply_materialized(
         match crate::snapshot_reconcile::stage_pre_commit(state, &previous, &candidate).await {
             Ok(guard) => guard,
             Err(error) => {
-                state.bans.clear();
-                for old in &previous_bans {
-                    let _ = state.bans.insert(old.clone());
-                }
+                let _ = state.bans.replace_all(previous_bans.clone());
                 return Err(ApiError::InternalError(error));
             }
         };
@@ -1588,10 +1577,7 @@ async fn apply_materialized(
             }
             Err(crate::snapshot_reconcile::CommitWithQuotasError::Quota(err)) => {
                 guard.rollback_pre_commit(state);
-                state.bans.clear();
-                for old in &previous_bans {
-                    let _ = state.bans.insert(old.clone());
-                }
+                let _ = state.bans.replace_all(previous_bans.clone());
                 return Err(crate::v5::tenants::snapshot_quota_error_to_api_error(err));
             }
             Err(crate::snapshot_reconcile::CommitWithQuotasError::Commit(error)) => {
@@ -1870,6 +1856,20 @@ mod tests {
         .expect("good row parses");
         assert_eq!(good.len(), 1);
         assert_eq!(good[0].who, "x");
+    }
+
+    #[test]
+    fn ban_rows_validate_regex_patterns() {
+        let invalid = parse_bans(&json!([{"as": "clientid_re", "who": "([unclosed"}]));
+        assert!(matches!(invalid, Err(ApiError::ValidationFailed(_))));
+        let oversized = parse_bans(&json!([
+            {"as": "username_re", "who": "[a-z]{1,1000}[0-9]{1,1000}"}
+        ]));
+        assert!(matches!(oversized, Err(ApiError::ValidationFailed(_))));
+        let valid = parse_bans(&json!([{"as": "clientid_re", "who": "^spam-"}]))
+            .expect("valid regex parses");
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].who, "^spam-");
     }
 
     #[test]

@@ -20,7 +20,7 @@
 //!   never block the publish or deliver path.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -190,10 +190,22 @@ fn message_json(
 /// `limit` with `meta { page, limit, count, hasnext }`). Unknown query
 /// keys fall back to defaults via [`PageParams`]; an empty wheel reads
 /// as an empty page, never an error.
-pub async fn list_delayed_messages(State(state): State<ApiState>, params: PageParams) -> Response {
+pub async fn list_delayed_messages(
+    State(state): State<ApiState>,
+    params: PageParams,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
+) -> Response {
     let node = local_node_name().to_string();
     let now = crate::v5::retainer::now_ms();
-    let entries = state.delayed.snapshot();
+    let entries: Vec<_> = match super::connectors::caller_tenant(caller.as_ref()) {
+        Some(tenant) => state
+            .delayed
+            .snapshot()
+            .into_iter()
+            .filter(|entry| entry.publisher_tenant == tenant)
+            .collect(),
+        None => state.delayed.snapshot(),
+    };
     let total = entries.len();
     let page_items = paginate(&entries, params.page, params.limit);
     let data: Vec<serde_json::Value> = page_items
@@ -259,6 +271,7 @@ fn message_id_miss(id: u64) -> Response {
 pub async fn get_delayed_message(
     State(state): State<ApiState>,
     Path((node_raw, msgid_raw)): Path<(String, String)>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     if !is_local_node(&node_raw) {
         return invalid_node(&node_raw);
@@ -267,7 +280,12 @@ pub async fn get_delayed_message(
         Ok(id) => id,
         Err(_) => return message_id_error(),
     };
-    match state.delayed.get(id) {
+    let caller_tenant = super::connectors::caller_tenant(caller.as_ref());
+    match state
+        .delayed
+        .get(id)
+        .filter(|entry| caller_tenant.is_none_or(|tenant| entry.publisher_tenant == tenant))
+    {
         Some(entry) => {
             let node = local_node_name().to_string();
             let now = crate::v5::retainer::now_ms();
@@ -289,6 +307,7 @@ pub async fn get_delayed_message(
 pub async fn delete_delayed_message(
     State(state): State<ApiState>,
     Path((node_raw, msgid_raw)): Path<(String, String)>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     if !is_local_node(&node_raw) {
         return invalid_node(&node_raw);
@@ -297,7 +316,11 @@ pub async fn delete_delayed_message(
         Ok(id) => id,
         Err(_) => return message_id_error(),
     };
-    if state.delayed.remove_one(id) {
+    let removed = match super::connectors::caller_tenant(caller.as_ref()) {
+        Some(tenant) => state.delayed.remove_one_in_tenant(id, tenant),
+        None => state.delayed.remove_one(id),
+    };
+    if removed {
         StatusCode::NO_CONTENT.into_response()
     } else {
         message_id_miss(id)
@@ -314,6 +337,7 @@ pub async fn delete_delayed_message(
 pub async fn delete_delayed_by_topic(
     State(state): State<ApiState>,
     Path(topic_raw): Path<String>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     if broker_protocol::Topic::new(topic_raw.clone()).is_err() {
         return (
@@ -325,7 +349,11 @@ pub async fn delete_delayed_by_topic(
         )
             .into_response();
     }
-    if state.delayed.remove_by_topic(&topic_raw) > 0 {
+    let removed = match super::connectors::caller_tenant(caller.as_ref()) {
+        Some(tenant) => state.delayed.remove_by_topic_in_tenant(&topic_raw, tenant),
+        None => state.delayed.remove_by_topic(&topic_raw),
+    };
+    if removed > 0 {
         StatusCode::NO_CONTENT.into_response()
     } else {
         (
@@ -444,14 +472,16 @@ mod tests {
         let node = local_node_name().to_string();
 
         let (status, empty) =
-            read(list_delayed_messages(State(state.clone()), PageParams::default()).await).await;
+            read(list_delayed_messages(State(state.clone()), PageParams::default(), None).await)
+                .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(empty["data"], serde_json::json!([]));
         assert_eq!(empty["meta"]["count"], serde_json::json!(0));
 
         let entry = schedule(&state, "conf/delayed/w1-a", 600);
         let (status, listed) =
-            read(list_delayed_messages(State(state.clone()), PageParams::default()).await).await;
+            read(list_delayed_messages(State(state.clone()), PageParams::default(), None).await)
+                .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(listed["meta"]["count"], serde_json::json!(1));
         let row = &listed["data"][0];
@@ -473,6 +503,7 @@ mod tests {
             get_delayed_message(
                 State(state.clone()),
                 Path((node.clone(), entry.id.to_string())),
+                None,
             )
             .await,
         )
@@ -487,6 +518,7 @@ mod tests {
             get_delayed_message(
                 State(state.clone()),
                 Path(("no-such-node".to_string(), entry.id.to_string())),
+                None,
             )
             .await,
         )
@@ -497,6 +529,7 @@ mod tests {
             get_delayed_message(
                 State(state.clone()),
                 Path((node.clone(), "abc".to_string())),
+                None,
             )
             .await,
         )
@@ -507,6 +540,7 @@ mod tests {
             get_delayed_message(
                 State(state.clone()),
                 Path((node.clone(), "424242".to_string())),
+                None,
             )
             .await,
         )
@@ -518,6 +552,7 @@ mod tests {
         let response = delete_delayed_message(
             State(state.clone()),
             Path((node.clone(), entry.id.to_string())),
+            None,
         )
         .await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -526,14 +561,19 @@ mod tests {
             get_delayed_message(
                 State(state.clone()),
                 Path((node.clone(), entry.id.to_string())),
+                None,
             )
             .await,
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(err["code"], serde_json::json!("MESSAGE_ID_NOT_FOUND"));
-        let response =
-            delete_delayed_message(State(state.clone()), Path((node, entry.id.to_string()))).await;
+        let response = delete_delayed_message(
+            State(state.clone()),
+            Path((node, entry.id.to_string())),
+            None,
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
@@ -543,12 +583,16 @@ mod tests {
         schedule(&state, "conf/delayed/w2-a", 600);
         schedule(&state, "conf/delayed/w2-b", 600);
 
-        let response =
-            delete_delayed_by_topic(State(state.clone()), Path("conf/delayed/w2-a".to_string()))
-                .await;
+        let response = delete_delayed_by_topic(
+            State(state.clone()),
+            Path("conf/delayed/w2-a".to_string()),
+            None,
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         let (status, listed) =
-            read(list_delayed_messages(State(state.clone()), PageParams::default()).await).await;
+            read(list_delayed_messages(State(state.clone()), PageParams::default(), None).await)
+                .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(listed["meta"]["count"], serde_json::json!(1));
         assert_eq!(
@@ -557,14 +601,19 @@ mod tests {
         );
 
         let (status, err) = read(
-            delete_delayed_by_topic(State(state.clone()), Path("conf/delayed/w2-a".to_string()))
-                .await,
+            delete_delayed_by_topic(
+                State(state.clone()),
+                Path("conf/delayed/w2-a".to_string()),
+                None,
+            )
+            .await,
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(err["code"], serde_json::json!("MESSAGE_NOT_FOUND"));
         let (status, err) =
-            read(delete_delayed_by_topic(State(state.clone()), Path("#".to_string())).await).await;
+            read(delete_delayed_by_topic(State(state.clone()), Path("#".to_string()), None).await)
+                .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(err["code"], serde_json::json!("INVALID_TOPIC_NAME"));
     }
@@ -593,7 +642,8 @@ mod tests {
             .persist_and_schedule(entry, 600)
             .expect("fits the test scheduler");
         let (status, listed) =
-            read(list_delayed_messages(State(state.clone()), PageParams::default()).await).await;
+            read(list_delayed_messages(State(state.clone()), PageParams::default(), None).await)
+                .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             listed["data"][0]["payload"],

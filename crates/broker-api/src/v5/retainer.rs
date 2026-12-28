@@ -25,7 +25,7 @@
 //!   the node.
 
 use axum::{
-    extract::{FromRequestParts, Path, State},
+    extract::{Extension, FromRequestParts, Path, State},
     http::{request::Parts, StatusCode},
     response::{IntoResponse, Json, Response},
 };
@@ -930,6 +930,7 @@ fn validate_rate(field: &str, text: &str) -> Result<(), String> {
 pub async fn get_retainer_message(
     State(state): State<ApiState>,
     Path(topic_raw): Path<String>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     let topic = match broker_protocol::Topic::new(topic_raw.clone()) {
         Ok(valid) => valid,
@@ -938,7 +939,11 @@ pub async fn get_retainer_message(
                 .into_response();
         }
     };
-    match state.retained.get_retained(&topic).await {
+    let result = match crate::v5::connectors::caller_tenant(caller.as_ref()) {
+        Some(tenant) => state.retained.get_retained_in_tenant(&topic, tenant).await,
+        None => state.retained.get_retained(&topic).await,
+    };
+    match result {
         Ok(Some(stored)) => {
             let body = retained_detail_json(&stored);
             (StatusCode::OK, Json(body)).into_response()
@@ -972,6 +977,7 @@ pub async fn list_retainer_messages(
     State(state): State<ApiState>,
     params: PageParams,
     query: RetainerMessagesQuery,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     let filter = match query.topic.as_deref() {
         None | Some("") => match broker_protocol::TopicFilter::new("#") {
@@ -994,7 +1000,16 @@ pub async fn list_retainer_messages(
             }
         },
     };
-    let matched = match state.retained.find_matching(&filter).await {
+    let find_result = match crate::v5::connectors::caller_tenant(caller.as_ref()) {
+        Some(tenant) => {
+            state
+                .retained
+                .find_matching_in_tenant(&filter, tenant)
+                .await
+        }
+        None => state.retained.find_matching(&filter).await,
+    };
+    let matched = match find_result {
         Ok(rows) => rows,
         Err(error) => {
             return (
@@ -1032,6 +1047,7 @@ pub async fn list_retainer_messages(
 pub async fn delete_retainer_message(
     State(state): State<ApiState>,
     Path(topic_raw): Path<String>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     let topic = match broker_protocol::Topic::new(topic_raw) {
         Ok(valid) => valid,
@@ -1040,7 +1056,12 @@ pub async fn delete_retainer_message(
                 .into_response();
         }
     };
-    let stored = match state.retained.get_retained(&topic).await {
+    let tenant = crate::v5::connectors::caller_tenant(caller.as_ref());
+    let lookup_result = match tenant {
+        Some(tenant) => state.retained.get_retained_in_tenant(&topic, tenant).await,
+        None => state.retained.get_retained(&topic).await,
+    };
+    let stored = match lookup_result {
         Ok(value) => value,
         Err(error) => {
             return (
@@ -1056,7 +1077,16 @@ pub async fn delete_retainer_message(
     if stored.is_none() {
         return crate::errors::ApiError::NotFound("message not found".to_string()).into_response();
     }
-    if let Err(error) = state.retained.clear_retained(&topic).await {
+    let clear_result = match tenant {
+        Some(tenant) => {
+            state
+                .retained
+                .clear_retained_in_tenant(&topic, tenant)
+                .await
+        }
+        None => state.retained.clear_retained(&topic).await,
+    };
+    if let Err(error) = clear_result {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({
@@ -1094,16 +1124,11 @@ pub async fn clear_retainer_messages(State(state): State<ApiState>) -> Response 
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// Recount retained topics into the stats gauge after a management delete,
-/// mirroring the kernel lifecycle helper. One bounded scan per delete
-/// (rare path); delivery never waits on it.
+/// Recount retained topics across all tenants into the stats gauge after
+/// a management delete. Delivery never waits on it.
 async fn sync_retained_count(state: &ApiState) {
-    let filter = match broker_protocol::TopicFilter::new("#") {
-        Ok(valid) => valid,
-        Err(_) => return,
-    };
-    if let Ok(matched) = state.retained.find_matching(&filter).await {
-        state.stats.set_retained(matched.len() as u64);
+    if let Ok(count) = state.retained.count_retained().await {
+        state.stats.set_retained(count as u64);
     }
 }
 
@@ -1272,6 +1297,7 @@ mod tests {
             get_retainer_message(
                 State(state.clone()),
                 Path("conf/retainer/w128-1".to_string()),
+                None,
             )
             .await,
         )
@@ -1289,7 +1315,12 @@ mod tests {
         assert_eq!(decoded, b"hello-w128");
 
         let (status, err) = response_parts(
-            get_retainer_message(State(state), Path("conf/retainer/unknown".to_string())).await,
+            get_retainer_message(
+                State(state),
+                Path("conf/retainer/unknown".to_string()),
+                None,
+            )
+            .await,
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
@@ -1326,6 +1357,7 @@ mod tests {
                     limit: 100,
                 },
                 RetainerMessagesQuery::default(),
+                None,
             )
             .await,
         )
@@ -1353,6 +1385,7 @@ mod tests {
                 State(state.clone()),
                 PageParams { page: 1, limit: 1 },
                 RetainerMessagesQuery::default(),
+                None,
             )
             .await,
         )
@@ -1366,6 +1399,7 @@ mod tests {
                 State(state.clone()),
                 PageParams { page: 2, limit: 1 },
                 RetainerMessagesQuery::default(),
+                None,
             )
             .await,
         )
@@ -1379,6 +1413,7 @@ mod tests {
         let response = delete_retainer_message(
             State(state.clone()),
             Path("conf/retainer/w129-a".to_string()),
+            None,
         )
         .await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -1386,6 +1421,7 @@ mod tests {
             get_retainer_message(
                 State(state.clone()),
                 Path("conf/retainer/w129-a".to_string()),
+                None,
             )
             .await,
         )
@@ -1397,10 +1433,12 @@ mod tests {
         let response = delete_retainer_message(
             State(state.clone()),
             Path("conf/retainer/w129-a".to_string()),
+            None,
         )
         .await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        let response = delete_retainer_message(State(state.clone()), Path("#".to_string())).await;
+        let response =
+            delete_retainer_message(State(state.clone()), Path("#".to_string()), None).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
         // One topic remains listed and the gauge recounts to one.
@@ -1412,6 +1450,7 @@ mod tests {
                     limit: 100,
                 },
                 RetainerMessagesQuery::default(),
+                None,
             )
             .await,
         )
@@ -1435,6 +1474,7 @@ mod tests {
                     limit: 100,
                 },
                 RetainerMessagesQuery::default(),
+                None,
             )
             .await,
         )
@@ -1501,6 +1541,7 @@ mod tests {
             get_retainer_message(
                 State(state.clone()),
                 Path("conf/retainer/b110-time".to_string()),
+                None,
             )
             .await,
         )
@@ -1527,6 +1568,7 @@ mod tests {
                     limit: 100,
                 },
                 RetainerMessagesQuery::default(),
+                None,
             )
             .await,
         )

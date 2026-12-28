@@ -1180,7 +1180,7 @@ pub async fn update_api_key(
         Err(message) => return ApiError::BadRequest(message).into_response(),
     };
     if let Some(t) = caller_tenant {
-        if let Some(ref ns_opt) = patch.namespace {
+        if let Some(ns_opt) = patch.namespace.as_ref() {
             if ns_opt.as_deref() != Some(t) {
                 return forbidden();
             }
