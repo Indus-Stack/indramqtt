@@ -616,7 +616,7 @@ impl ApiKeyStore {
             .commit_api_keys(conf)
             .map_err(|err| format!("cannot persist api keys: {err}"))?;
         registry
-            .save()
+            .save_state_only()
             .map_err(|err| format!("cannot persist api keys: {err}"))?;
         Ok(())
     }

@@ -1364,9 +1364,17 @@ pub async fn update_action(
 pub async fn set_action_enabled(
     State(state): State<ApiState>,
     Path((id, enable_raw)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
+    let ct = super::connectors::caller_tenant(caller.as_ref());
+    let ns_param = query.get("ns").map(String::as_str);
     let _sink_guard = state.action_sink_lock.lock().await;
-    let Some(stored) = state.actions.get_any(&id) else {
+    let Some(stored) = state
+        .actions
+        .get_any(&id)
+        .filter(|r| super::connectors::tenant_visible(&r.tenant, ct, ns_param))
+    else {
         return ApiError::NotFound(format!("action {id:?} not found")).into_response();
     };
     let bare = stored.id.clone();
@@ -1432,9 +1440,16 @@ pub async fn set_action_enabled(
 pub async fn get_action_metrics(
     State(state): State<ApiState>,
     Path(id): Path<String>,
-    Query(_ignored): Query<HashMap<String, String>>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
-    let Some(stored) = state.actions.get_any(&id) else {
+    let ct = super::connectors::caller_tenant(caller.as_ref());
+    let ns_param = query.get("ns").map(String::as_str);
+    let Some(stored) = state
+        .actions
+        .get_any(&id)
+        .filter(|r| super::connectors::tenant_visible(&r.tenant, ct, ns_param))
+    else {
         return ApiError::NotFound(format!("action {id:?} not found")).into_response();
     };
     let bare = stored.id.clone();
@@ -1485,9 +1500,16 @@ pub async fn get_action_metrics(
 pub async fn reset_action_metrics(
     State(state): State<ApiState>,
     Path(id): Path<String>,
-    Query(_ignored): Query<HashMap<String, String>>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
-    let Some(stored) = state.actions.get_any(&id) else {
+    let ct = super::connectors::caller_tenant(caller.as_ref());
+    let ns_param = query.get("ns").map(String::as_str);
+    let Some(stored) = state
+        .actions
+        .get_any(&id)
+        .filter(|r| super::connectors::tenant_visible(&r.tenant, ct, ns_param))
+    else {
         return ApiError::NotFound(format!("action {id:?} not found")).into_response();
     };
     let bare = stored.id.clone();
@@ -1550,8 +1572,12 @@ pub async fn reset_action_metrics(
 pub async fn run_action_operation(
     State(state): State<ApiState>,
     Path((id, operation)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
-    apply_action_operation(&state, &id, &operation).await
+    let ct = super::connectors::caller_tenant(caller.as_ref());
+    let ns_param = query.get("ns").map(String::as_str);
+    apply_action_operation(&state, &id, &operation, ct, ns_param).await
 }
 
 /// `POST /api/v1/nodes/:node/actions/:id/:operation`: run one named
@@ -1595,6 +1621,8 @@ pub async fn run_action_operation(
 pub async fn run_node_action_operation(
     State(state): State<ApiState>,
     Path((node, id, operation)): Path<(String, String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     if let Err(err) = resolve_node(&state.node_id, &node) {
         if resolve_node(local_node_name(), &node).is_err() {
@@ -1603,7 +1631,9 @@ pub async fn run_node_action_operation(
             return err.into_response();
         }
     }
-    apply_action_operation(&state, &id, &operation).await
+    let ct = super::connectors::caller_tenant(caller.as_ref());
+    let ns_param = query.get("ns").map(String::as_str);
+    apply_action_operation(&state, &id, &operation, ct, ns_param).await
 }
 
 /// Shared dispatch behind both the global and the node-scoped operation
@@ -1612,9 +1642,19 @@ pub async fn run_node_action_operation(
 /// the enable flip with the engine snapshot mirror, persistence and the
 /// 204 answer with no body. Management-plane only; see the callers for the
 /// locking and fire-path notes.
-async fn apply_action_operation(state: &ApiState, id: &str, operation: &str) -> Response {
+async fn apply_action_operation(
+    state: &ApiState,
+    id: &str,
+    operation: &str,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+) -> Response {
     let _sink_guard = state.action_sink_lock.lock().await;
-    let Some(stored) = state.actions.get_any(id) else {
+    let Some(stored) = state
+        .actions
+        .get_any(id)
+        .filter(|r| super::connectors::tenant_visible(&r.tenant, caller_tenant, ns_param))
+    else {
         return ApiError::NotFound(format!("action {id:?} not found")).into_response();
     };
     let bare = stored.id.clone();

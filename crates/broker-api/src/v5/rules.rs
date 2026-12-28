@@ -709,6 +709,26 @@ pub async fn create_rule(
             ))
             .into_response();
         }
+        if !is_duplicate {
+            if let Some(max_rules) = state
+                .tenant_quotas
+                .get_quota(&tenant)
+                .and_then(|q| q.max_rules)
+            {
+                let tenant_live = state
+                    .engine
+                    .list_rules()
+                    .iter()
+                    .filter(|r| r.tenant == tenant)
+                    .count();
+                if tenant_live >= max_rules as usize {
+                    return ApiError::BadRequest(format!(
+                        "tenant '{tenant}' rule quota exceeded: {tenant_live}/{max_rules}"
+                    ))
+                    .into_response();
+                }
+            }
+        }
     }
 
     let rule = state.engine.create_rule_with_id_in_tenant(

@@ -261,6 +261,104 @@ impl AclRule {
             self.filter_overlaps(filter)
         }
     }
+
+    /// Expand `%u` and `%c` placeholders in `self.topic_pattern` for one request.
+    ///
+    /// - Skips allocation when the pattern contains no `%`.
+    /// - `%%` expands to a literal `%`.
+    /// - Unknown `%x` sequences and a trailing lone `%` stay literal.
+    /// - When `%u` or `%c` is missing, empty, or contains `+`, `#`, `/`, or `\0`:
+    ///   - allow rules return `None` (fail closed, rule skipped);
+    ///   - deny rules substitute `+` so a later `allow #` cannot let it through.
+    pub fn expand_topic_pattern<'a>(
+        &'a self,
+        local_username: Option<&str>,
+        client_id: &str,
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        if !self.topic_pattern.contains('%') {
+            return Some(std::borrow::Cow::Borrowed(self.topic_pattern.as_str()));
+        }
+        let mut out = String::with_capacity(self.topic_pattern.len() + 16);
+        let mut chars = self.topic_pattern.chars();
+        while let Some(ch) = chars.next() {
+            if ch != '%' {
+                out.push(ch);
+                continue;
+            }
+            match chars.next() {
+                Some('%') => out.push('%'),
+                Some('u') => match local_username {
+                    Some(u) if is_safe_placeholder_value(u) => out.push_str(u),
+                    _ if self.allow => return None,
+                    _ => out.push('+'),
+                },
+                Some('c') => {
+                    if is_safe_placeholder_value(client_id) {
+                        out.push_str(client_id);
+                    } else if self.allow {
+                        return None;
+                    } else {
+                        out.push('+');
+                    }
+                }
+                Some(other) => {
+                    out.push('%');
+                    out.push(other);
+                }
+                None => out.push('%'),
+            }
+        }
+        Some(std::borrow::Cow::Owned(out))
+    }
+
+    /// Match a published topic with `%u`/`%c` placeholders expanded.
+    pub fn topic_matches_for(
+        &self,
+        topic: &Topic,
+        local_username: Option<&str>,
+        client_id: &str,
+    ) -> bool {
+        let Some(expanded) = self.expand_topic_pattern(local_username, client_id) else {
+            return false;
+        };
+        TopicFilter::new(expanded.as_ref())
+            .map(|filter| filter.matches(topic))
+            .unwrap_or(false)
+    }
+
+    /// Match a subscription filter with `%u`/`%c` placeholders expanded.
+    pub fn matches_subscribe_for(
+        &self,
+        filter: &TopicFilter,
+        local_username: Option<&str>,
+        client_id: &str,
+    ) -> bool {
+        let Some(expanded) = self.expand_topic_pattern(local_username, client_id) else {
+            return false;
+        };
+        if self.allow {
+            filter_covered_by(expanded.as_ref(), filter.as_str())
+        } else {
+            filters_overlap(expanded.as_ref(), filter.as_str())
+        }
+    }
+}
+
+fn is_safe_placeholder_value(value: &str) -> bool {
+    !value.is_empty() && !value.contains(['+', '#', '/', '\0'])
+}
+
+fn local_username_for_tenant<'a>(
+    tenant: &str,
+    authenticated_username: Option<&'a str>,
+) -> Option<&'a str> {
+    let raw = authenticated_username?;
+    if !is_default_tenant(tenant) {
+        if let Some(rest) = raw.strip_prefix(tenant).and_then(|s| s.strip_prefix('/')) {
+            return Some(rest);
+        }
+    }
+    Some(raw)
 }
 
 /// First level of a `/`-separated filter (empty string for an empty one).
@@ -3649,14 +3747,15 @@ impl MemoryAuth {
         // does not evaluate denies the decision that reaches it; the
         // built-in database's first matching rule decides; an all-abstain
         // chain falls to the stored `no_match` setting.
+        let local_user = local_username_for_tenant(key, authenticated_username);
         let allowed =
             match self.source_chain_verdict(&tenants, key, client_id, AclAction::Publish, |rule| {
-                rule.topic_matches(topic)
+                rule.topic_matches_for(topic, local_user, client_id)
             }) {
                 Some(decision) => decision,
                 None => {
                     self.check_in_tenant(&tenants, key, client_id, AclAction::Publish, |rule| {
-                        rule.topic_matches(topic)
+                        rule.topic_matches_for(topic, local_user, client_id)
                     })
                 }
             };
@@ -3829,16 +3928,17 @@ impl MemoryAuth {
         // does not evaluate denies the decision that reaches it; the
         // built-in database's first matching rule decides; an all-abstain
         // chain falls to the stored `no_match` setting.
+        let local_user = local_username_for_tenant(key, authenticated_username);
         let allowed = match self.source_chain_verdict(
             &tenants,
             key,
             client_id,
             AclAction::Subscribe,
-            |rule| rule.matches_subscribe(&filter),
+            |rule| rule.matches_subscribe_for(&filter, local_user, client_id),
         ) {
             Some(decision) => decision,
             None => self.check_in_tenant(&tenants, key, client_id, AclAction::Subscribe, |rule| {
-                rule.matches_subscribe(&filter)
+                rule.matches_subscribe_for(&filter, local_user, client_id)
             }),
         };
         drop(tenants);
@@ -5707,5 +5807,105 @@ mod tests {
             auth.verifier_string("legacy").expect("verifier stored"),
             expected_new_hex
         );
+    }
+
+    #[tokio::test]
+    async fn brk1_acl_placeholders_substitute_safely_and_fail_closed() {
+        let auth = MemoryAuth::with_policy(PasswordHashPolicy::for_tests());
+        auth.add_rule_in_tenant(
+            "t1",
+            AclRule::new("*", AclAction::All, "devices/%u/%c/data", true),
+        )
+        .expect("allow rule");
+        auth.add_rule_in_tenant(
+            "t1",
+            AclRule::new("*", AclAction::All, "secrets/%u/cmd", false),
+        )
+        .expect("deny rule");
+        auth.add_rule_in_tenant(
+            "t1",
+            AclRule::new("*", AclAction::All, "literal/%%/%x/#", true),
+        )
+        .expect("literal rule");
+        auth.add_rule_in_tenant("t1", AclRule::new("*", AclAction::All, "open/#", true))
+            .expect("fallback allow");
+
+        let ok_topic = Topic::new("devices/alice/dev1/data").unwrap();
+        let other_topic = Topic::new("devices/bob/dev1/data").unwrap();
+        // `<tenant>/` prefix is stripped for `%u`.
+        assert!(auth
+            .authorize_publish_in_tenant_as("t1", "dev1", Some("t1/alice"), &ok_topic)
+            .await
+            .is_ok());
+        assert!(auth
+            .authorize_publish_in_tenant_as("t1", "dev1", Some("t1/alice"), &other_topic)
+            .await
+            .is_err());
+
+        // `%%` -> `%` and unknown `%x` stays literal.
+        let lit_topic = Topic::new("literal/%/%x/a").unwrap();
+        assert!(auth
+            .authorize_publish_in_tenant_as("t1", "dev1", Some("t1/alice"), &lit_topic)
+            .await
+            .is_ok());
+
+        // Unsafe `%u` / `%c` (empty, +, #, /,  ):
+        // - allow rule is skipped (fail closed)
+        // - deny rule expands placeholder to `+` so later `allow #` cannot bypass it.
+        auth.add_rule_in_tenant("t1", AclRule::new("*", AclAction::All, "secrets/#", true))
+            .expect("later allow secrets");
+        let secret_topic = Topic::new("secrets/victim/cmd").unwrap();
+        for bad_user in [
+            None,
+            Some(""),
+            Some("t1/"),
+            Some("t1/a+b"),
+            Some("t1/a#b"),
+            Some("t1/a/b"),
+            Some("t1/a b"),
+        ] {
+            let allow_rule = AclRule::new("*", AclAction::All, "devices/%u/data", true);
+            let local = local_username_for_tenant("t1", bad_user);
+            assert!(
+                allow_rule.expand_topic_pattern(local, "dev1").is_none(),
+                "allow rule must fail closed for user={bad_user:?}"
+            );
+            let deny_rule = AclRule::new("*", AclAction::All, "secrets/%u/cmd", false);
+            assert_eq!(
+                deny_rule.expand_topic_pattern(local, "dev1").as_deref(),
+                Some("secrets/+/cmd"),
+                "deny rule must expand unsafe user={bad_user:?} to +"
+            );
+            assert!(
+                auth.authorize_publish_in_tenant_as("t1", "dev1", bad_user, &secret_topic)
+                    .await
+                    .is_err(),
+                "deny rule must block secrets/victim/cmd for unsafe user={bad_user:?}"
+            );
+        }
+        for bad_cid in ["", "a+b", "a#b", "a/b", "a b"] {
+            let allow_rule = AclRule::new("*", AclAction::All, "devices/%c/data", true);
+            assert!(allow_rule
+                .expand_topic_pattern(Some("alice"), bad_cid)
+                .is_none());
+            let deny_rule = AclRule::new("*", AclAction::All, "devices/%c/cmd", false);
+            assert_eq!(
+                deny_rule
+                    .expand_topic_pattern(Some("alice"), bad_cid)
+                    .as_deref(),
+                Some("devices/+/cmd")
+            );
+        }
+
+        // Subscribe expansion works identically (sync + async).
+        let ok_filter = TopicFilter::new("devices/alice/dev1/data").unwrap();
+        let bad_filter = TopicFilter::new("devices/bob/dev1/data").unwrap();
+        assert!(auth
+            .authorize_subscribe_in_tenant_as("t1", "dev1", Some("t1/alice"), &ok_filter)
+            .await
+            .is_ok());
+        assert!(auth
+            .authorize_subscribe_in_tenant_as_sync("t1", "dev1", Some("t1/alice"), &bad_filter)
+            .is_err());
     }
 }

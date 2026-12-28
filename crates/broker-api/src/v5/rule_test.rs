@@ -79,6 +79,116 @@ pub const MAX_RULE_TEST_BODY_BYTES: usize = 256 * 1024;
 /// management-plane HTTP timeouts.
 pub const RULE_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Maximum concurrent rule-test evaluations allowed per tenant.
+pub const MAX_CONCURRENT_RULE_TESTS_PER_TENANT: usize = 2;
+
+/// Maximum concurrent rule-test evaluations allowed server-wide.
+pub const MAX_CONCURRENT_RULE_TESTS_GLOBAL: usize = 4;
+
+struct RuleTestLimiter {
+    global: std::sync::Arc<tokio::sync::Semaphore>,
+    per_tenant: std::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Semaphore>>>,
+}
+
+impl RuleTestLimiter {
+    fn new() -> Self {
+        Self {
+            global: std::sync::Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_RULE_TESTS_GLOBAL,
+            )),
+            per_tenant: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn try_acquire(
+        &self,
+        tenant: Option<&str>,
+    ) -> Option<(
+        tokio::sync::OwnedSemaphorePermit,
+        tokio::sync::OwnedSemaphorePermit,
+    )> {
+        let key = tenant.unwrap_or(broker_session::tenant::DEFAULT_TENANT_ID);
+        let tenant_sem = {
+            let mut map = self
+                .per_tenant
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.entry(key.to_string())
+                .or_insert_with(|| {
+                    std::sync::Arc::new(tokio::sync::Semaphore::new(
+                        MAX_CONCURRENT_RULE_TESTS_PER_TENANT,
+                    ))
+                })
+                .clone()
+        };
+        let tenant_permit = tenant_sem.try_acquire_owned().ok()?;
+        let global_permit = self.global.clone().try_acquire_owned().ok()?;
+        Some((tenant_permit, global_permit))
+    }
+}
+
+fn rule_test_limiter() -> &'static RuleTestLimiter {
+    static LIMITER: std::sync::OnceLock<RuleTestLimiter> = std::sync::OnceLock::new();
+    LIMITER.get_or_init(RuleTestLimiter::new)
+}
+
+fn too_many_rule_tests() -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(serde_json::json!({
+            "code": "TOO_MANY_REQUESTS",
+            "message": "too many concurrent rule tests",
+        })),
+    )
+        .into_response()
+}
+
+/// Run synchronous `broker_rules::try_evaluate` on the blocking pool while
+/// holding both the tenant and global permits until the blocking task ends.
+/// A request that exceeds `timeout` returns `408 REQUEST_TIMEOUT`, and its
+/// permits remain held until the background evaluation actually finishes.
+pub(crate) async fn run_bounded_rule_eval<F>(
+    tenant: Option<&str>,
+    timeout: std::time::Duration,
+    eval: F,
+) -> Result<(bool, Option<serde_json::Value>), Box<Response>>
+where
+    F: FnOnce() -> Result<(bool, Option<serde_json::Value>), String> + Send + 'static,
+{
+    let Some((tenant_permit, global_permit)) = rule_test_limiter().try_acquire(tenant) else {
+        return Err(Box::new(too_many_rule_tests()));
+    };
+    let handle = tokio::task::spawn_blocking(move || {
+        let _tenant_permit = tenant_permit;
+        let _global_permit = global_permit;
+        eval()
+    });
+    match tokio::time::timeout(timeout, handle).await {
+        Ok(Ok(Ok(output))) => Ok(output),
+        Ok(Ok(Err(error))) => Err(Box::new(bad_request(error))),
+        Ok(Err(join_err)) => Err(Box::new(
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "code": "INTERNAL_ERROR",
+                    "message": format!("rule test task failed: {join_err}"),
+                })),
+            )
+                .into_response(),
+        )),
+        Err(_) => Err(Box::new(
+            (
+                StatusCode::REQUEST_TIMEOUT,
+                Json(serde_json::json!({
+                    "code": "TIMEOUT",
+                    "message": format!("rule test timed out after {}s", timeout.as_secs()),
+                })),
+            )
+                .into_response(),
+        )),
+    }
+}
+
 fn bad_request(message: String) -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -241,7 +351,11 @@ fn extract_payload(body: &serde_json::Value) -> Option<serde_json::Value> {
 /// `{code, message}` shape. Nothing is stored, published or fired, and
 /// nothing is cached: every request re-parses and re-evaluates.
 /// Management-plane only; publish and deliver never touch this path.
-pub async fn test_rule_offline(body: Bytes) -> Response {
+pub async fn test_rule_offline(
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
+    body: Bytes,
+) -> Response {
+    let caller_tenant = super::connectors::caller_tenant(caller.as_ref());
     if body.len() > MAX_RULE_TEST_BODY_BYTES {
         return bad_request(format!(
             "rule test body is too large: {} bytes exceeds {} bytes",
@@ -277,32 +391,20 @@ pub async fn test_rule_offline(body: Bytes) -> Response {
     let filter_owned = topic_filter.clone();
     let topic_owned = topic.clone();
     let payload_owned = payload.clone();
-    let evaluated = tokio::time::timeout(RULE_TEST_TIMEOUT, async move {
-        broker_rules::try_evaluate(
-            Some(sql_owned.as_str()),
-            filter_owned.as_deref(),
-            topic_owned.as_str(),
-            &payload_owned,
-        )
-    })
-    .await;
-    let (matched, projected) = match evaluated {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => return bad_request(error),
-        Err(_) => {
-            return (
-                StatusCode::REQUEST_TIMEOUT,
-                Json(serde_json::json!({
-                    "code": "TIMEOUT",
-                    "message": format!(
-                        "rule test timed out after {}s",
-                        RULE_TEST_TIMEOUT.as_secs()
-                    ),
-                })),
+    let (matched, projected) =
+        match run_bounded_rule_eval(caller_tenant, RULE_TEST_TIMEOUT, move || {
+            broker_rules::try_evaluate(
+                Some(sql_owned.as_str()),
+                filter_owned.as_deref(),
+                topic_owned.as_str(),
+                &payload_owned,
             )
-                .into_response();
-        }
-    };
+        })
+        .await
+        {
+            Ok(output) => output,
+            Err(response) => return *response,
+        };
     if !matched {
         return no_match();
     }
@@ -437,32 +539,20 @@ pub async fn test_stored_rule(
     // The stated [`RULE_TEST_TIMEOUT`] bounds one synchronous in-memory
     // evaluation per request via `tokio::time::timeout`, the same bound
     // as the stateless probe.
-    let evaluated = tokio::time::timeout(RULE_TEST_TIMEOUT, async move {
-        broker_rules::try_evaluate(
-            stored_sql.as_deref(),
-            Some(stored_filter.as_str()),
-            topic.as_str(),
-            &payload,
-        )
-    })
-    .await;
-    let (matched, projected) = match evaluated {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => return bad_request(error),
-        Err(_) => {
-            return (
-                StatusCode::REQUEST_TIMEOUT,
-                Json(serde_json::json!({
-                    "code": "TIMEOUT",
-                    "message": format!(
-                        "rule test timed out after {}s",
-                        RULE_TEST_TIMEOUT.as_secs()
-                    ),
-                })),
+    let (matched, projected) =
+        match run_bounded_rule_eval(caller_tenant, RULE_TEST_TIMEOUT, move || {
+            broker_rules::try_evaluate(
+                stored_sql.as_deref(),
+                Some(stored_filter.as_str()),
+                topic.as_str(),
+                &payload,
             )
-                .into_response();
-        }
-    };
+        })
+        .await
+        {
+            Ok(output) => output,
+            Err(response) => return *response,
+        };
     if !matched {
         return no_match();
     }
@@ -513,11 +603,14 @@ mod tests {
     #[tokio::test]
     async fn matching_sample_reports_projected_output() {
         let (status, body) = response_parts(
-            test_rule_offline(body_of(serde_json::json!({
-                "sql": "SELECT temperature FROM \"sensors/+\" WHERE temperature > 0",
-                "topic": "sensors/kitchen",
-                "payload": {"temperature": 72.5, "secret": "x"},
-            })))
+            test_rule_offline(
+                None,
+                body_of(serde_json::json!({
+                    "sql": "SELECT temperature FROM \"sensors/+\" WHERE temperature > 0",
+                    "topic": "sensors/kitchen",
+                    "payload": {"temperature": 72.5, "secret": "x"},
+                })),
+            )
             .await,
         )
         .await;
@@ -530,11 +623,14 @@ mod tests {
     #[tokio::test]
     async fn non_matching_sample_answers_not_match() {
         let (status, body) = response_parts(
-            test_rule_offline(body_of(serde_json::json!({
-                "sql": "SELECT * FROM \"sensors/+\" WHERE temperature > 100.0",
-                "topic": "sensors/kitchen",
-                "payload": {"temperature": 72.5},
-            })))
+            test_rule_offline(
+                None,
+                body_of(serde_json::json!({
+                    "sql": "SELECT * FROM \"sensors/+\" WHERE temperature > 100.0",
+                    "topic": "sensors/kitchen",
+                    "payload": {"temperature": 72.5},
+                })),
+            )
             .await,
         )
         .await;
@@ -548,11 +644,14 @@ mod tests {
         let state = standalone_state();
         let before = state.engine.list_rules().len();
         let (status, body) = response_parts(
-            test_rule_offline(body_of(serde_json::json!({
-                "sql": "SELECT WHERE WHERE",
-                "topic": "a/b",
-                "payload": {},
-            })))
+            test_rule_offline(
+                None,
+                body_of(serde_json::json!({
+                    "sql": "SELECT WHERE WHERE",
+                    "topic": "a/b",
+                    "payload": {},
+                })),
+            )
             .await,
         )
         .await;
@@ -572,7 +671,7 @@ mod tests {
         let raw = Bytes::from(format!(
             "{{\"sql\":\"SELECT 1\",\"topic\":\"t\",\"payload\":\"{big}\"}}"
         ));
-        let (status, body) = response_parts(test_rule_offline(raw).await).await;
+        let (status, body) = response_parts(test_rule_offline(None, raw).await).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["code"], serde_json::json!("BAD_REQUEST"));
     }
@@ -584,16 +683,19 @@ mod tests {
             serde_json::json!({"sql": "SELECT * FROM \"a/b\"", "topic": "a/b"}),
             serde_json::json!([]),
         ] {
-            let (status, body) = response_parts(test_rule_offline(body_of(bad)).await).await;
+            let (status, body) = response_parts(test_rule_offline(None, body_of(bad)).await).await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
             assert_eq!(body["code"], serde_json::json!("BAD_REQUEST"));
         }
         // No topic means no match, as the reference tester reports it.
         let (status, body) = response_parts(
-            test_rule_offline(body_of(serde_json::json!({
-                "sql": "SELECT * FROM \"a/b\"",
-                "payload": {},
-            })))
+            test_rule_offline(
+                None,
+                body_of(serde_json::json!({
+                    "sql": "SELECT * FROM \"a/b\"",
+                    "payload": {},
+                })),
+            )
             .await,
         )
         .await;
@@ -604,10 +706,13 @@ mod tests {
     #[tokio::test]
     async fn non_empty_context_requires_event_type() {
         let (status, body) = response_parts(
-            test_rule_offline(body_of(serde_json::json!({
-                "sql": "SELECT * FROM \"a/b\"",
-                "context": {"topic": "a/b", "payload": {}},
-            })))
+            test_rule_offline(
+                None,
+                body_of(serde_json::json!({
+                    "sql": "SELECT * FROM \"a/b\"",
+                    "context": {"topic": "a/b", "payload": {}},
+                })),
+            )
             .await,
         )
         .await;
@@ -637,11 +742,14 @@ mod tests {
     async fn offline_probe_shares_compiler_with_live_dispatch() {
         let state = standalone_state();
         let (status, body) = response_parts(
-            test_rule_offline(body_of(serde_json::json!({
-                "sql": "SELECT * FROM \"w312/#\"",
-                "topic": "w312/probe",
-                "payload": {"v": 1},
-            })))
+            test_rule_offline(
+                None,
+                body_of(serde_json::json!({
+                    "sql": "SELECT * FROM \"w312/#\"",
+                    "topic": "w312/probe",
+                    "payload": {"v": 1},
+                })),
+            )
             .await,
         )
         .await;
@@ -846,5 +954,49 @@ mod tests {
         assert_eq!(status, StatusCode::PRECONDITION_FAILED);
         assert_eq!(body["code"], serde_json::json!("NOT_MATCH"));
         assert_eq!(state.engine.list_rules().len(), before);
+    }
+
+    #[tokio::test]
+    async fn brk1_rule_test_limiter_enforces_per_tenant_and_global_bounds() {
+        let limiter = RuleTestLimiter::new();
+        let a1 = limiter.try_acquire(Some("t1")).expect("t1 slot 1");
+        let a2 = limiter.try_acquire(Some("t1")).expect("t1 slot 2");
+        assert!(
+            limiter.try_acquire(Some("t1")).is_none(),
+            "t1 slot 3 must be rejected"
+        );
+        let b1 = limiter.try_acquire(Some("t2")).expect("t2 slot 1");
+        let b2 = limiter.try_acquire(Some("t2")).expect("t2 slot 2");
+        assert!(
+            limiter.try_acquire(Some("t3")).is_none(),
+            "global slot 5 must be rejected"
+        );
+        drop(a1);
+        let c1 = limiter
+            .try_acquire(Some("t3"))
+            .expect("t3 slot 1 after release");
+        drop((a2, b1, b2, c1));
+    }
+
+    #[tokio::test]
+    async fn brk1_timed_out_eval_keeps_permit_until_blocking_task_finishes() {
+        let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate_bg = std::sync::Arc::clone(&gate);
+        let err = run_bounded_rule_eval(
+            Some("timeout-tenant"),
+            std::time::Duration::from_millis(30),
+            move || {
+                while !gate_bg.load(std::sync::atomic::Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Ok((true, Some(serde_json::json!({}))))
+            },
+        )
+        .await
+        .expect_err("must time out");
+        assert_eq!(err.status(), StatusCode::REQUEST_TIMEOUT);
+        // Release the background task so it frees its permits cleanly.
+        gate.store(true, std::sync::atomic::Ordering::Release);
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 }

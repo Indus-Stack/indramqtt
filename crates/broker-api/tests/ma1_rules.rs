@@ -114,14 +114,14 @@ async fn update_rule_rejects_cross_tenant_default_and_empty_moves_for_tenants() 
 }
 
 #[tokio::test]
-async fn cross_tenant_rule_metrics_and_stored_test_return_uniform_403() {
+async fn cross_tenant_rule_metrics_and_stored_test_return_uniform_404() {
     let harness = Ma1Harness::new();
     create_rule(&harness, &harness.tenant_a_token, "ma1_met_a", "a/m").await;
     create_rule(&harness, &harness.tenant_b_token, "ma1_met_b", "b/m").await;
     create_rule(&harness, &harness.admin_token, "ma1_met_def", "def/m").await;
 
-    // Middleware denies these 3-segment routes uniformly (no rule-ID oracle).
-    // Handler-level checks in rules.rs / rule_test.rs also return 404.
+    // Handler-level checks in rules.rs / rule_test.rs return uniform 404
+    // for rules owned by another tenant, the default tenant, or missing IDs.
     for target_id in ["ma1_met_b", "ma1_met_def", "ma1_missing"] {
         let (status, _body) = harness
             .get(
@@ -129,7 +129,7 @@ async fn cross_tenant_rule_metrics_and_stored_test_return_uniform_403() {
                 &harness.tenant_a_token,
             )
             .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "GET metrics for {target_id}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "GET metrics for {target_id}");
 
         let (status, _body) = harness
             .put(
@@ -140,7 +140,7 @@ async fn cross_tenant_rule_metrics_and_stored_test_return_uniform_403() {
             .await;
         assert_eq!(
             status,
-            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
             "PUT metrics/reset for {target_id}"
         );
 
@@ -154,7 +154,7 @@ async fn cross_tenant_rule_metrics_and_stored_test_return_uniform_403() {
                 }),
             )
             .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "POST test for {target_id}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "POST test for {target_id}");
     }
 
     let (status, _) = harness
@@ -193,20 +193,7 @@ async fn rule_helper_routes_return_403_for_tenant_callers() {
             "/api/v1/rules/test",
             Some(json!({"sql": "SELECT * FROM \"a/#\""})),
         ),
-        (Method::GET, "/api/v1/rules/functions", None),
-        (Method::GET, "/api/v1/rules/sources", None),
-        (Method::GET, "/api/v1/rule_engine", None),
         (Method::PUT, "/api/v1/rule_engine", Some(json!({}))),
-        (Method::GET, "/api/v1/rule_events", None),
-        (
-            Method::POST,
-            "/api/v1/rule_test",
-            Some(json!({
-                "sql": "SELECT * FROM \"a/#\"",
-                "topic": "a/1",
-                "payload": {"ok": true},
-            })),
-        ),
     ] {
         let (status, resp) = harness
             .request(method.clone(), path, Some(&harness.tenant_a_token), body)
