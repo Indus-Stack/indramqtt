@@ -438,12 +438,13 @@ async fn tenant_rules_and_connectors_isolation_and_native_helpers_denied() {
         .tokens
         .issue("tenant-b", AdminRole::TenantAdministrator("t2".to_string()));
 
+    // Read-only rule engine catalogue routes are open to tenants.
+    for path in ["/api/v1/rules/functions", "/api/v1/rules/sources"] {
+        let (status, _body) = server.get_auth(path, &token_a).await;
+        assert_eq!(status, 200, "tenant must reach GET {path}");
+    }
     // Native global rule helpers and direct-sink routes stay denied to tenants.
-    for path in [
-        "/api/v1/rules/functions",
-        "/api/v1/rules/sources",
-        "/api/v1/direct/connectors",
-    ] {
+    for path in ["/api/v1/direct/connectors"] {
         let (status, _body) = server.get_auth(path, &token_a).await;
         assert_eq!(status, 403, "tenant must be denied GET {path}");
     }

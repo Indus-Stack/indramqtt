@@ -1261,6 +1261,7 @@ mod tests {
                 "namespace": "acme",
                 "max_connections": 12,
                 "max_msg_rate": 34,
+                "max_rules": null,
                 "version": 7,
             })
         );
@@ -1368,6 +1369,7 @@ mod tests {
                 "namespace": "acme",
                 "max_connections": null,
                 "max_msg_rate": null,
+                "max_rules": null,
             })
         );
         let (stored_null, _) = state
@@ -1391,6 +1393,7 @@ mod tests {
                 "namespace": "acme",
                 "max_connections": 20000,
                 "max_msg_rate": null,
+                "max_rules": null,
             })
         );
         let (stored_explicit, _) = state
