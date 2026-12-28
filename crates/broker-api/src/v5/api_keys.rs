@@ -669,6 +669,9 @@ pub enum PathAccess {
     AnyKey,
     /// The key must have this scope (from its list or from its role).
     Scope(&'static str),
+    /// Only a global administrator key with no explicit scope list or with
+    /// this scope can call the path.
+    AdminScope(&'static str),
     /// The scope catalogue has no scope for the path (users, single
     /// sign-on, one API key). Only an `administrator` key with no
     /// explicit scope list can call it.
@@ -761,10 +764,11 @@ pub fn access_for_path(path: &str) -> PathAccess {
             PathAccess::Scope("cluster_operations")
         }
         "listeners" | "listeners_status" | "mqtt" | "data" | "configs" | "configs_reset"
-        | "config" | "certs" | "mt" => PathAccess::Scope("system"),
+        | "config" | "certs" => PathAccess::Scope("system"),
+        "mt" | "tenants" => PathAccess::AdminScope("system"),
         "audit" => PathAccess::Scope("audit"),
         "license" => PathAccess::Scope("license"),
-        "direct" | "tenants" => PathAccess::RoleOnly,
+        "direct" => PathAccess::RoleOnly,
         "licence" => PathAccess::Closed,
         _ => PathAccess::Closed,
     }
@@ -799,6 +803,15 @@ pub fn key_decision(grant: &KeyGrant, path: &str) -> KeyDecision {
             if grant.role == KeyRole::Publisher && needed != "publish" {
                 KeyDecision::Forbidden
             } else if grant.has_scope(needed) {
+                KeyDecision::Allowed
+            } else {
+                KeyDecision::Forbidden
+            }
+        }
+        PathAccess::AdminScope(needed) => {
+            if grant.role == KeyRole::Administrator
+                && (grant.scopes.is_none() || grant.has_scope(needed))
+            {
                 KeyDecision::Allowed
             } else {
                 KeyDecision::Forbidden

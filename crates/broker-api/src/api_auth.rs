@@ -197,6 +197,35 @@ fn password_change_required() -> Response {
 #[derive(Debug, Clone, Copy)]
 pub struct FullAdministrator(pub bool);
 
+/// Set by the middleware on each request: true when the caller is a global
+/// administrator with no explicit scope list or with the `system` scope.
+#[derive(Clone, Copy, Debug)]
+pub struct TenantManager(pub bool);
+
+/// Fallible extractor that allows only requests carrying [`TenantManager(true)`].
+pub struct RequireTenantManager;
+
+#[async_trait::async_trait]
+impl<S> axum::extract::FromRequestParts<S> for RequireTenantManager
+where
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        match parts.extensions.get::<TenantManager>() {
+            Some(TenantManager(true)) => Ok(Self),
+            _ => Err(crate::errors::ApiError::Forbidden(
+                "tenant manager role or system scope required".to_string(),
+            )
+            .into_response()),
+        }
+    }
+}
+
 fn scope_forbidden() -> Response {
     (
         StatusCode::FORBIDDEN,
@@ -283,8 +312,6 @@ fn login_scope_for_path(segments: &[&str]) -> Option<&'static str> {
         ["users", _, "change_pwd"] => Some("user_management"),
         ["users", _, "mfa"] => Some("mfa_management"),
         ["sso"] | ["sso", _] => Some("sso_management"),
-        ["tenants"] | ["tenants", ..] => Some("system"),
-        ["mt"] | ["mt", ..] => Some("system"),
         _ => None,
     }
 }
@@ -340,6 +367,17 @@ fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> boo
     }
 }
 
+/// True when a tenant-scoped caller accesses one of its own namespace routes
+/// mapped to `PathAccess::AdminScope(_)`.
+fn tenant_own_mt_ns(role: &AdminRole, method: &axum::http::Method, path: &str) -> bool {
+    matches!(
+        crate::v5::api_keys::access_for_path(path),
+        PathAccess::AdminScope(_)
+    ) && role
+        .tenant()
+        .is_some_and(|tenant| tenant_may_call(tenant, method, path))
+}
+
 /// True when the effective scopes of a dashboard user allow the path.
 /// The function mirrors the API key access table. The login-only scopes
 /// replace the role-only rule of that table.
@@ -357,10 +395,6 @@ fn user_may_call(info: &TokenInfo, path: &str) -> bool {
     if login_public_path(&segments, &info.username) {
         return true;
     }
-    if matches!(segments.as_slice(), ["tenants"] | ["tenants", ..]) && !info.role.is_administrator()
-    {
-        return false;
-    }
     let effective = effective_user_scopes(info.role.clone(), &info.scopes);
     let has_scope = |name: &str| effective.iter().any(|scope| scope == name);
     if let Some(needed) = login_scope_for_path(&segments) {
@@ -376,6 +410,9 @@ fn user_may_call(info: &TokenInfo, path: &str) -> bool {
             None => true,
         },
         PathAccess::Scope(needed) => has_scope(needed),
+        PathAccess::AdminScope(needed) => {
+            info.role == AdminRole::Administrator && has_scope(needed)
+        }
         PathAccess::RoleOnly => match &info.scopes {
             Some(_) => false,
             None => info.role.is_administrator(),
@@ -521,10 +558,18 @@ pub async fn require_api_auth(
         return forbidden();
     };
     if let Some(grant) = &identity.key_grant {
-        match crate::v5::api_keys::key_decision(grant, &path) {
-            KeyDecision::Allowed => {}
-            KeyDecision::LoginOnly => return login_only(&path),
-            KeyDecision::Forbidden => return scope_forbidden(),
+        let tenant_mt_allowed = tenant_own_mt_ns(&identity.info.role, &method, &path)
+            && grant.role != KeyRole::Publisher
+            && grant
+                .scopes
+                .as_ref()
+                .is_none_or(|list| list.iter().any(|scope| scope == "system"));
+        if !tenant_mt_allowed {
+            match crate::v5::api_keys::key_decision(grant, &path) {
+                KeyDecision::Allowed => {}
+                KeyDecision::LoginOnly => return login_only(&path),
+                KeyDecision::Forbidden => return scope_forbidden(),
+            }
         }
     }
     // The full administrator may read raw secrets: the administrator role
@@ -537,9 +582,28 @@ pub async fn require_api_auth(
                 .as_ref()
                 .is_none_or(|grant| grant.scopes.is_none() && grant.role == KeyRole::Administrator),
     );
+    let has_system_scope = |scopes: &Option<Vec<String>>| {
+        scopes
+            .as_ref()
+            .is_none_or(|list| list.iter().any(|scope| scope == "system"))
+    };
+    let tenant_manager = TenantManager(
+        identity.info.role == AdminRole::Administrator
+            && has_system_scope(&identity.info.scopes)
+            && identity.key_grant.as_ref().is_none_or(|grant| {
+                grant.role == KeyRole::Administrator && has_system_scope(&grant.scopes)
+            }),
+    );
     let info = identity.info;
     if identity.is_login_user && !user_may_call(&info, &path) {
-        return login_scope_forbidden();
+        let tenant_mt_allowed = tenant_own_mt_ns(&info.role, &method, &path)
+            && info
+                .scopes
+                .as_ref()
+                .is_none_or(|list| list.iter().any(|scope| scope == "system"));
+        if !tenant_mt_allowed {
+            return login_scope_forbidden();
+        }
     }
     // `resolve_credentials` already loaded the user fresh from the store
     // (revoking tokens of deleted users), so `info` carries the current
@@ -588,6 +652,7 @@ pub async fn require_api_auth(
     let mut req = req;
     req.extensions_mut().insert(info.clone());
     req.extensions_mut().insert(full_admin);
+    req.extensions_mut().insert(tenant_manager);
     let started = std::time::Instant::now();
     let response = next.run(req).await;
     // Management audit (W2-28): one fire-and-forget entry per

@@ -4117,8 +4117,9 @@ mod tests {
         ))
         .await
         .expect("admin creates the tenant");
-        // The viewer reads through the CLI.
-        let list = run_ctl(&api.ctl_with_key(
+        // The viewer cannot read `/api/v1/mt/*` (global administrator role
+        // with no explicit scope list or with the `system` scope is required).
+        let error = run_ctl(&api.ctl_with_key(
             &viewer,
             true,
             CtlCommand::Tenants {
@@ -4126,9 +4127,13 @@ mod tests {
             },
         ))
         .await
-        .expect("viewer lists tenants");
-        assert!(list.contains(&ns), "viewer reads the tenant: {list}");
-        run_ctl(&api.ctl_with_key(
+        .expect_err("viewer cannot list tenants");
+        assert_eq!(
+            error.code, EXIT_AUTH,
+            "viewer tenant list exits auth: {}",
+            error.message
+        );
+        let error = run_ctl(&api.ctl_with_key(
             &viewer,
             false,
             CtlCommand::Tenants {
@@ -4136,7 +4141,12 @@ mod tests {
             },
         ))
         .await
-        .expect("viewer shows the tenant");
+        .expect_err("viewer cannot show tenant");
+        assert_eq!(
+            error.code, EXIT_AUTH,
+            "viewer tenant show exits auth: {}",
+            error.message
+        );
         run_ctl(&api.ctl_with_key(
             &viewer,
             true,

@@ -7,7 +7,7 @@ use crate::v5::api_keys::{
 #[test]
 fn access_for_path_has_v1_and_v5_parity() {
     let cases = [
-        ("mt/ns/t1", PathAccess::Scope("system")),
+        ("mt/ns/t1", PathAccess::AdminScope("system")),
         ("certs/ns/t1/list", PathAccess::Scope("system")),
         ("publish", PathAccess::Scope("publish")),
         ("logout", PathAccess::BearerOnly),
