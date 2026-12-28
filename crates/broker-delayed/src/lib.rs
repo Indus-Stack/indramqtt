@@ -265,6 +265,20 @@ impl WheelInner {
         found
     }
 
+    /// Drop one entry by id only when its publisher tenant matches.
+    /// True when found and removed.
+    fn remove_id_in_tenant(&mut self, id: u64, tenant: &str) -> bool {
+        let mut found = false;
+        self.each_slot_mut(|slot| {
+            let before = slot.len();
+            slot.retain(|entry| !(entry.id == id && entry.publisher_tenant == tenant));
+            if slot.len() != before {
+                found = true;
+            }
+        });
+        found
+    }
+
     /// Drop every entry for one inner topic. Returns the fired ids so
     /// the caller can rewrite the file without them.
     fn remove_topic(&mut self, topic: &str) -> Vec<u64> {
@@ -272,6 +286,24 @@ impl WheelInner {
         self.each_slot_mut(|slot| {
             slot.retain(|entry| {
                 if entry.topic == topic {
+                    ids.push(entry.id);
+                    false
+                } else {
+                    true
+                }
+            });
+        });
+        ids
+    }
+
+    /// Drop every entry for one inner topic whose publisher tenant matches.
+    /// Returns the removed ids so the caller can rewrite the file without
+    /// them while keeping other tenants intact.
+    fn remove_topic_in_tenant(&mut self, topic: &str, tenant: &str) -> Vec<u64> {
+        let mut ids = Vec::new();
+        self.each_slot_mut(|slot| {
+            slot.retain(|entry| {
+                if entry.topic == topic && entry.publisher_tenant == tenant {
                     ids.push(entry.id);
                     false
                 } else {
@@ -698,10 +730,31 @@ impl DelayedScheduler {
         removed
     }
 
+    /// Drop one waiting entry by id only when its publisher tenant matches.
+    /// Other tenants stay in both memory and the persistence file.
+    /// Management plane only.
+    pub fn remove_one_in_tenant(&self, id: u64, tenant: &str) -> bool {
+        let removed = self.wheel.lock().remove_id_in_tenant(id, tenant);
+        if removed {
+            self.remove_ids(&[id]);
+        }
+        removed
+    }
+
     /// Drop every waiting entry for one inner topic from the wheel and
     /// the file. Returns the count dropped. Management plane only.
     pub fn remove_by_topic(&self, topic: &str) -> usize {
         let ids = self.wheel.lock().remove_topic(topic);
+        let count = ids.len();
+        self.remove_ids(&ids);
+        count
+    }
+
+    /// Drop every waiting entry for one inner topic owned by `tenant` from
+    /// the wheel and the file, preserving entries owned by other tenants.
+    /// Returns the count dropped. Management plane only.
+    pub fn remove_by_topic_in_tenant(&self, topic: &str, tenant: &str) -> usize {
+        let ids = self.wheel.lock().remove_topic_in_tenant(topic, tenant);
         let count = ids.len();
         self.remove_ids(&ids);
         count
@@ -1200,6 +1253,94 @@ mod tests {
         assert_eq!(wheel.remove_by_topic("a/one"), 0);
         assert_eq!(wheel.len(), 1);
         assert!(wheel.get(12).is_some());
+    }
+
+    #[test]
+    fn remove_one_in_tenant_preserves_other_tenants_on_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "indramqtt-delayed-tenant-one-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let wheel = Arc::new(DelayedScheduler::new());
+        wheel.set_persist_dir(&dir);
+        let now = now_ms();
+        let mut a = entry_with(101, now + 60_000);
+        a.publisher_tenant = "a".to_string();
+        let mut b = entry_with(102, now + 60_000);
+        b.publisher_tenant = "b".to_string();
+        let d = entry_with(103, now + 60_000);
+        for entry in [a, b, d] {
+            wheel.persist_and_schedule(entry, 60).expect("schedule");
+        }
+
+        assert!(!wheel.remove_one_in_tenant(102, "a"));
+        assert!(!wheel.remove_one_in_tenant(103, "a"));
+        assert!(wheel.remove_one_in_tenant(101, "a"));
+        assert!(!wheel.remove_one_in_tenant(101, "a"));
+        assert_eq!(wheel.len(), 2);
+        assert!(wheel.get(101).is_none());
+        assert!(wheel.get(102).is_some());
+        assert!(wheel.get(103).is_some());
+
+        let fresh = DelayedScheduler::new();
+        fresh.set_persist_dir(&dir);
+        let (loaded, _, _) = fresh.load();
+        assert_eq!(loaded, 2);
+        assert!(fresh.get(101).is_none());
+        assert_eq!(fresh.get(102).expect("tenant b").publisher_tenant, "b");
+        assert_eq!(
+            fresh.get(103).expect("default").publisher_tenant,
+            broker_session::tenant::DEFAULT_TENANT_ID
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn remove_by_topic_in_tenant_preserves_other_tenants_on_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "indramqtt-delayed-tenant-topic-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let wheel = Arc::new(DelayedScheduler::new());
+        wheel.set_persist_dir(&dir);
+        let now = now_ms();
+        let mut a1 = entry_with(201, now + 60_000);
+        a1.topic = "sensors/temp".to_string();
+        a1.publisher_tenant = "a".to_string();
+        let mut a2 = entry_with(202, now + 60_000);
+        a2.topic = "sensors/temp".to_string();
+        a2.publisher_tenant = "a".to_string();
+        let mut b1 = entry_with(203, now + 60_000);
+        b1.topic = "sensors/temp".to_string();
+        b1.publisher_tenant = "b".to_string();
+        let mut d1 = entry_with(204, now + 60_000);
+        d1.topic = "sensors/temp".to_string();
+        for entry in [a1, a2, b1, d1] {
+            wheel.persist_and_schedule(entry, 60).expect("schedule");
+        }
+
+        assert_eq!(wheel.remove_by_topic_in_tenant("sensors/temp", "a"), 2);
+        assert_eq!(wheel.remove_by_topic_in_tenant("sensors/temp", "a"), 0);
+        assert_eq!(wheel.len(), 2);
+        assert!(wheel.get(203).is_some());
+        assert!(wheel.get(204).is_some());
+
+        let fresh = DelayedScheduler::new();
+        fresh.set_persist_dir(&dir);
+        let (loaded, _, _) = fresh.load();
+        assert_eq!(loaded, 2);
+        assert!(fresh.get(201).is_none());
+        assert!(fresh.get(202).is_none());
+        assert_eq!(fresh.get(203).expect("tenant b").publisher_tenant, "b");
+        assert_eq!(
+            fresh.get(204).expect("default").publisher_tenant,
+            broker_session::tenant::DEFAULT_TENANT_ID
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

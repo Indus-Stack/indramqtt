@@ -331,12 +331,15 @@ fn strip_api_prefix(path: &str) -> Option<&str> {
 /// All other management routes operate on global broker state. Keep this
 /// allowlist aligned with the handlers when adding a tenant-facing route.
 fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> bool {
-    let relative = strip_api_prefix(path).unwrap_or(path);
+    let Some(relative) = strip_api_prefix(path) else {
+        return false;
+    };
     let segments: Vec<&str> = relative
         .split('/')
         .filter(|part| !part.is_empty())
         .collect();
     let get = *method == axum::http::Method::GET;
+    let delete = *method == axum::http::Method::DELETE;
     match segments.as_slice() {
         ["mt", "ns", ns, "client_count" | "client_list" | "metrics" | "config"] => {
             *ns == tenant && get
@@ -359,6 +362,15 @@ fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> boo
         | ["connectors", _, _] => true,
         ["nodes", _, "connectors", _, _] => true,
         ["actions"] | ["actions", _] | ["actions_summary"] => true,
+        ["audit"] => get,
+        ["banned"] => get || *method == axum::http::Method::POST,
+        ["banned", _, _] => delete,
+        ["subscriptions"] => get,
+        ["mqtt", "retainer", "messages"] => get,
+        ["mqtt", "retainer", "message", _] => get || delete,
+        ["mqtt", "delayed", "messages"] => get,
+        ["mqtt", "delayed", "messages", _, _] => get || delete,
+        ["mqtt", "delayed", "messages", _] => delete,
         ["certs", "ns", ns, "list"] => *ns == tenant && get,
         ["certs", "ns", ns, "name", _] => *ns == tenant,
         ["prometheus", "namespaced_stats" | "data_integration"] => get,
@@ -444,6 +456,41 @@ fn login_only(path: &str) -> Response {
         })),
     )
         .into_response()
+}
+
+/// Return `true` when every `tenant` or `ns` query parameter is absent,
+/// empty after decoding, or equals the caller's tenant namespace.
+/// Keys and values decode `+` as space and `%XX` escapes; malformed
+/// percent-encoding returns `false` so the caller fails closed with 403.
+fn query_tenant_matches(query: Option<&str>, tenant: &str) -> bool {
+    let Some(query) = query else {
+        return true;
+    };
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let Some((raw_key, raw_value)) = pair.split_once('=') else {
+            continue;
+        };
+        let Some(key) = query_decode(raw_key) else {
+            return false;
+        };
+        if key != "tenant" && key != "ns" {
+            continue;
+        }
+        let Some(value) = query_decode(raw_value) else {
+            return false;
+        };
+        if !value.is_empty() && value != tenant {
+            return false;
+        }
+    }
+    true
+}
+
+fn query_decode(part: &str) -> Option<String> {
+    percent_decode(&part.replace('+', " "))
 }
 
 fn forbidden() -> Response {
@@ -634,6 +681,9 @@ pub async fn require_api_auth(
     }
     if let Some(tenant) = info.role.tenant() {
         if !tenant_may_call(tenant, &method, &path) {
+            return forbidden();
+        }
+        if !query_tenant_matches(req.uri().query(), tenant) {
             return forbidden();
         }
     }
@@ -1088,5 +1138,78 @@ mod tests {
             assert!(!is_mfa_self_service(&post, suffix));
             assert!(!is_mfa_self_service(&post, &format!("/api/v10{suffix}")));
         }
+    }
+
+    #[test]
+    fn tenant_may_call_denies_unprefixed_paths() {
+        let get = axum::http::Method::GET;
+        let post = axum::http::Method::POST;
+        for path in [
+            "/rules",
+            "/rules/r1",
+            "/connectors",
+            "/connectors/c1",
+            "/actions",
+            "/actions/a1",
+            "/api/v10/rules",
+        ] {
+            assert!(
+                !tenant_may_call("t1", &get, path),
+                "tenant must be denied GET {path}"
+            );
+            assert!(
+                !tenant_may_call("t1", &post, path),
+                "tenant must be denied POST {path}"
+            );
+        }
+        for path in ["/api/v1/rules", "/api/v1/connectors", "/api/v1/actions"] {
+            assert!(
+                tenant_may_call("t1", &get, path),
+                "tenant must be allowed GET {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn query_tenant_matches_checks_encoding_and_repeated_keys() {
+        for query in [
+            None,
+            Some(""),
+            Some("tenant="),
+            Some("ns="),
+            Some("tenant=a"),
+            Some("ns=a"),
+            Some("tenant=a&ns=a"),
+            Some("tenant=a&other=ignored"),
+            Some("other=x%zz"),
+        ] {
+            assert!(
+                query_tenant_matches(query, "a"),
+                "expected query {query:?} to match tenant a"
+            );
+        }
+        for query in [
+            Some("tenant=b"),
+            Some("ns=b"),
+            Some("tenant=a&tenant=b"),
+            Some("ns=a&ns=b"),
+            Some("tenant=a&ns=b"),
+            Some("tenant=%zz"),
+            Some("ns=%2"),
+            Some("%74enant=b"),
+            Some("%6es=b"),
+            Some("%zz=b"),
+            Some("tenant=a+"),
+            Some("tenant=a%20b"),
+        ] {
+            assert!(
+                !query_tenant_matches(query, "a"),
+                "expected query {query:?} to be rejected for tenant a"
+            );
+        }
+        assert!(query_tenant_matches(Some("tenant=a+b"), "a b"));
+        assert!(query_tenant_matches(Some("tenant=a%20b"), "a b"));
+        assert!(query_tenant_matches(Some("tenant=a%2Bb"), "a+b"));
+        assert!(!query_tenant_matches(Some("tenant=a+b"), "a"));
     }
 }
