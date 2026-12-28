@@ -54,6 +54,8 @@ mod inflight_ctl;
 #[cfg(test)]
 #[path = "../../broker-auth/src/jwks_test_support.rs"]
 mod jwks_test_support;
+#[cfg(feature = "latency-hist")]
+mod latency_hist;
 #[cfg(test)]
 mod link_harness;
 mod native;
@@ -4298,6 +4300,8 @@ fn route_publish_out_deliveries(
             } else {
                 None
             };
+            #[cfg(feature = "latency-hist")]
+            let routed = latency_hist::stamp_enqueue(routed);
             if shared.conns.route(conn_id, routed) {
                 enqueued += 1;
                 enqueued_bytes += len;
@@ -4353,6 +4357,8 @@ fn route_publish_out_deliveries(
         } else {
             None
         };
+        #[cfg(feature = "latency-hist")]
+        let routed = latency_hist::stamp_enqueue(routed);
         if shared.conns.route(conn_id, routed) {
             enqueued += 1;
             enqueued_bytes += len;
@@ -11333,6 +11339,8 @@ const V5_DISCONNECT_WITH_WILL: u8 = 0x04;
 /// Waits for the stop signal. Returns on SIGTERM or SIGINT.
 #[cfg(unix)]
 async fn wait_for_shutdown() {
+    #[cfg(all(unix, feature = "latency-hist"))]
+    latency_hist::spawn_reset_on_usr1();
     let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
     let interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
     match (terminate, interrupt) {
@@ -11352,6 +11360,8 @@ async fn wait_for_shutdown() {
             std::future::pending::<()>().await;
         }
     }
+    #[cfg(all(unix, feature = "latency-hist"))]
+    eprintln!("{}", latency_hist::dump_json());
 }
 
 /// Waits for the stop signal. Returns on Ctrl-C.

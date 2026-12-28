@@ -45,16 +45,16 @@ fn parse() -> Cfg {
         match a[i].as_str() {
             "--host" => c.host = v,
             "--port" => c.port = v.parse().unwrap(),
-            "--pairs" => c.pairs = v.parse().unwrap(),
+            "--pairs" | "--clients" => c.pairs = v.parse().unwrap(),
             "--rate" => c.rate = v.parse().unwrap(),
             "--qos" => c.qos = v.parse().unwrap(),
-            "--size" => c.size = v.parse().unwrap(),
+            "--size" | "--payload-bytes" => c.size = v.parse().unwrap(),
             "--duration" => c.duration = v.parse().unwrap(),
-            "--warmup" => c.warmup = v.parse().unwrap(),
+            "--warmup" | "--ramp" => c.warmup = v.parse().unwrap(),
             "--interval" => c.interval = v.parse().unwrap(),
             "--run" => c.run = v,
             "-h" | "--help" => {
-                eprintln!("latency-probe --host H --port P --pairs 20 --rate 50 --qos 0|1|2 --size 64 --duration 60 --warmup 10 --interval 10 --run ID");
+                eprintln!("latency-probe --host H --port P --pairs|--clients 20 --rate 50 --qos 0|1|2 --size|--payload-bytes 64 --duration 60 --warmup|--ramp 10 --interval 10 --run ID");
                 std::process::exit(0);
             }
             x => {
@@ -151,6 +151,7 @@ async fn main() {
                                 let n = st.subscribed.fetch_add(1, Ordering::Relaxed) + 1;
                                 if n == pairs {
                                     ready_ns.store(base.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                                    eprintln!("PROBE_READY");
                                 }
                             }
                         }
@@ -220,7 +221,7 @@ async fn main() {
         }
     }
 
-    // Reporter. The run lasts `duration` seconds after the start of publishing.
+    // Reporter. The run lasts `warmup` + `duration` seconds after all subscribers are ready.
     let start = Instant::now();
     let mut next = cfg.interval;
     loop {
@@ -242,7 +243,7 @@ async fn main() {
             );
         }
         let r = ready_ns.load(Ordering::Relaxed);
-        if r != u64::MAX && base.elapsed().as_nanos() as u64 >= r + cfg.duration * 1_000_000_000 {
+        if r != u64::MAX && base.elapsed().as_nanos() as u64 >= r + warm_ns + cfg.duration * 1_000_000_000 {
             break;
         }
     }
@@ -263,6 +264,18 @@ async fn main() {
         sent as i64 - recv as i64,
         st.connect_errors.load(Ordering::Relaxed),
         pct(&h)
+    );
+    let delivered_msg_s = if cfg.duration > 0 {
+        h.len() as f64 / cfg.duration as f64
+    } else {
+        0.0
+    };
+    let p50_ms = h.value_at_quantile(0.5) as f64 / 1000.0;
+    let p99_ms = h.value_at_quantile(0.99) as f64 / 1000.0;
+    let p999_ms = h.value_at_quantile(0.999) as f64 / 1000.0;
+    println!(
+        "BENCH: case=qos{}_{}b_{}pairs delivered_msg_s={:.1} p50_ms={:.3} p99_ms={:.3} p999_ms={:.3}",
+        cfg.qos, cfg.size, cfg.pairs, delivered_msg_s, p50_ms, p99_ms, p999_ms
     );
     std::process::exit(0);
 }

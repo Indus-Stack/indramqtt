@@ -146,6 +146,7 @@ http = { version = "1" }
 futures = { workspace = true }
 
 [features]
+latency-hist = ["brokerlink/latency-hist"]
 # Each feature adds one connector kind to the build. With a feature off,
 # the registration of that kind fails with an error that names the
 # feature. `full` is the set for release builds and for the image.
