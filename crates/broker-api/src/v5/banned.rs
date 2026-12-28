@@ -21,7 +21,7 @@
 //!   skip them without taking a write lock.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Extension, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -338,6 +338,7 @@ pub async fn list_banned(
     State(state): State<ApiState>,
     params: PageParams,
     Query(filters): Query<BannedFilters>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     let set = [
         filters.clientid.as_deref(),
@@ -357,7 +358,10 @@ pub async fn list_banned(
         )
         .into_response();
     }
-    let live = state.bans.list_live();
+    let live = match super::connectors::caller_tenant(caller.as_ref()) {
+        Some(tenant) => state.bans.list_live_in_tenant(tenant),
+        None => state.bans.list_live(),
+    };
     let matching: Vec<BanEntry> = live
         .into_iter()
         .filter(|e| entry_matches(e, &filters))
@@ -428,14 +432,26 @@ fn entry_matches(entry: &BanEntry, filters: &BannedFilters) -> bool {
 /// stored entry in a `data` list with 200. Malformed bodies fail with
 /// `BAD_REQUEST`; an existing (`tenant`, `as`, `who`) triple fails with
 /// `ALREADY_EXISTS` instead of being overwritten.
-pub async fn create_banned(State(state): State<ApiState>, body: Bytes) -> Response {
+pub async fn create_banned(
+    State(state): State<ApiState>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
+    body: Bytes,
+) -> Response {
     let value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => {
             return ApiError::BadRequest(format!("invalid ban body: {e}")).into_response();
         }
     };
-    let entry = match parse_ban_request(&value) {
+    let caller_tenant = super::connectors::caller_tenant(caller.as_ref());
+    if let (Some(tenant), Some(obj)) = (caller_tenant, value.as_object()) {
+        if let Some(requested) = obj.get("tenant") {
+            if requested.as_str().map(str::trim) != Some(tenant) {
+                return ApiError::Forbidden("insufficient permissions".to_string()).into_response();
+            }
+        }
+    }
+    let entry = match parse_ban_request(&value, caller_tenant) {
         Ok(e) => e,
         Err(msg) => return ApiError::BadRequest(msg).into_response(),
     };
@@ -468,11 +484,16 @@ pub async fn clear_banned(State(state): State<ApiState>) -> Response {
 pub async fn delete_banned_one(
     State(state): State<ApiState>,
     Path((as_type, who)): Path<(String, String)>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     if !VALID_AS.contains(&as_type.as_str()) {
         return ApiError::BadRequest(format!("unknown ban kind `as`: {as_type}")).into_response();
     }
-    if !state.bans.remove(&as_type, &who) {
+    let removed = match super::connectors::caller_tenant(caller.as_ref()) {
+        Some(tenant) => state.bans.remove_in_tenant(tenant, &as_type, &who),
+        None => state.bans.remove(&as_type, &who),
+    };
+    if !removed {
         return ApiError::NotFound("ban not found".to_string()).into_response();
     }
     StatusCode::NO_CONTENT.into_response()
@@ -485,7 +506,10 @@ pub async fn delete_banned_one(
 /// `reason` (defaulted when absent), `tenant` (defaults to the default
 /// tenant) and `at`/`until` (RFC 3339 or epoch seconds; `until` also
 /// accepts `"infinity"` and defaults to it).
-fn parse_ban_request(value: &serde_json::Value) -> Result<BanEntry, String> {
+fn parse_ban_request(
+    value: &serde_json::Value,
+    default_tenant: Option<&str>,
+) -> Result<BanEntry, String> {
     let obj = value
         .as_object()
         .ok_or_else(|| "ban must be a JSON object".to_string())?;
@@ -533,17 +557,14 @@ fn parse_ban_request(value: &serde_json::Value) -> Result<BanEntry, String> {
         Some(v) => parse_until_value(v)
             .ok_or_else(|| "field `until` must be RFC 3339, epoch or infinity".to_string())?,
     };
+    let fallback_tenant = default_tenant.unwrap_or(broker_session::tenant::DEFAULT_TENANT_ID);
     let tenant = obj
         .get("tenant")
         .and_then(|v| v.as_str())
-        .unwrap_or(broker_session::tenant::DEFAULT_TENANT_ID)
-        .trim()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_tenant)
         .to_string();
-    let tenant = if tenant.is_empty() {
-        broker_session::tenant::DEFAULT_TENANT_ID.to_string()
-    } else {
-        tenant
-    };
     if tenant.len() > 128 {
         return Err("field `tenant` is too long".to_string());
     }

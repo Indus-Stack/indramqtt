@@ -1180,10 +1180,14 @@ pub async fn update_api_key(
         Err(message) => return ApiError::BadRequest(message).into_response(),
     };
     if let Some(t) = caller_tenant {
-        if let Some(ref ns_opt) = patch.namespace {
-            if ns_opt.as_deref() != Some(t) {
-                return forbidden();
-            }
+        let needs_matching_ns = matches!(
+            patch.role,
+            Some(KeyRole::Administrator | KeyRole::Publisher)
+        );
+        match patch.namespace.as_ref() {
+            Some(ns_opt) if ns_opt.as_deref() != Some(t) => return forbidden(),
+            None if needs_matching_ns => return forbidden(),
+            _ => {}
         }
     }
     if let Some(Some(ref ns)) = patch.namespace {
