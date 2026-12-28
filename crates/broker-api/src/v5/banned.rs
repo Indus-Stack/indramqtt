@@ -41,6 +41,9 @@ use crate::errors::ApiError;
 use crate::pagination::{meta_page, paginate, PageParams};
 use crate::ApiState;
 
+/// Persisted ban state file stored in the broker data directory.
+const STATE_FILE: &str = "banned.json";
+
 /// Upper bound for stored bans across all tenants. Creates past this size
 /// are rejected with `BAD_REQUEST` instead of growing the map without limit.
 pub const MAX_BANS: usize = 10_000;
@@ -71,14 +74,20 @@ pub(crate) const VALID_AS: &[&str] = &[
 /// starts (`at`, RFC 3339) and when it ends (`until`, RFC 3339 or the
 /// literal `"infinity"` for no expiry). A ban applies only in its own
 /// tenant, so one tenant never blocks another tenant's namesake.
-#[derive(Debug, Clone, PartialEq, Eq)]
+fn default_tenant_id() -> String {
+    broker_session::tenant::DEFAULT_TENANT_ID.to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BanEntry {
+    #[serde(rename = "as")]
     pub as_type: String,
     pub who: String,
     pub by: String,
     pub reason: String,
     pub at: String,
     pub until: String,
+    #[serde(default = "default_tenant_id")]
     pub tenant: String,
 }
 
@@ -98,13 +107,20 @@ impl BanEntry {
 
 type TenantBanMap = HashMap<(String, String), StoredBan>;
 
-/// In-memory ban directory keyed by `tenant`, then by (`as`, `who`).
+struct BanStoreInner {
+    map: HashMap<String, TenantBanMap>,
+    file: Option<std::path::PathBuf>,
+}
+
+/// Ban directory keyed by `tenant`, then by (`as`, `who`).
 ///
-/// Bans are held in memory only and are cleared when the broker restarts.
+/// When bound to the broker data directory with [`BanStore::load_from_dir`],
+/// bans are saved atomically to `banned.json` on every write and reloaded
+/// when the broker restarts. Expired entries are dropped on reload.
 /// Management writes take the write lock. Connect and publish checks take a
 /// short read lock, look up only the caller's tenant bucket, and do not mutate.
 pub struct BanStore {
-    inner: RwLock<HashMap<String, TenantBanMap>>,
+    inner: RwLock<BanStoreInner>,
 }
 
 /// Compile a `clientid_re` / `username_re` pattern with bounded NFA and DFA size.
@@ -128,34 +144,139 @@ struct StoredBan {
 }
 
 impl StoredBan {
-    fn store(entry: BanEntry) -> Self {
+    fn try_store(entry: BanEntry) -> Result<Self, BanInsertError> {
         let compiled = if entry.as_type == "clientid_re" || entry.as_type == "username_re" {
-            compile_ban_regex(&entry.who).ok()
+            Some(compile_ban_regex(&entry.who).map_err(|_| BanInsertError::InvalidPattern)?)
         } else {
             None
         };
-        Self { entry, compiled }
+        Ok(Self { entry, compiled })
     }
 }
 
+/// Atomically write all live (non-expired) ban entries to `inner.file`.
+/// When no file is bound, this is a no-op.
+fn persist_locked(inner: &BanStoreInner) -> std::io::Result<()> {
+    let Some(path) = &inner.file else {
+        return Ok(());
+    };
+    let now = now_epoch_secs();
+    let mut entries: Vec<&BanEntry> = inner
+        .map
+        .values()
+        .flat_map(|bucket| bucket.values().map(|s| &s.entry))
+        .filter(|e| !until_is_expired(&e.until, now))
+        .collect();
+    entries.sort_by(|a, b| (&a.tenant, &a.as_type, &a.who).cmp(&(&b.tenant, &b.as_type, &b.who)));
+    let bytes = serde_json::to_vec(&entries).map_err(std::io::Error::other)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp = path.with_extension("json.part");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
 impl BanStore {
-    /// Empty directory.
+    /// Empty directory that is not bound to a file.
     pub fn new() -> Self {
         Self {
-            inner: RwLock::new(HashMap::new()),
+            inner: RwLock::new(BanStoreInner {
+                map: HashMap::new(),
+                file: None,
+            }),
         }
+    }
+
+    /// Load `banned.json` from `dir` and persist every subsequent mutation
+    /// to it. Missing files start empty; unreadable or invalid files are
+    /// logged and skipped so broker startup continues safely.
+    pub fn load_from_dir(&self, dir: &std::path::Path) {
+        let path = dir.join(STATE_FILE);
+        let now = now_epoch_secs();
+        let mut inner = self
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Vec<BanEntry>>(&bytes) {
+                Ok(entries) => {
+                    inner.map.clear();
+                    let mut count = 0usize;
+                    for entry in entries {
+                        if count >= MAX_BANS {
+                            tracing::warn!("ban state file exceeds MAX_BANS ({MAX_BANS}); extra entries skipped");
+                            break;
+                        }
+                        if until_is_expired(&entry.until, now) {
+                            continue;
+                        }
+                        if !VALID_AS.contains(&entry.as_type.as_str())
+                            || entry.who.trim().is_empty()
+                            || entry.who.len() > MAX_WHO_LEN
+                        {
+                            tracing::warn!(
+                                as_type = %entry.as_type,
+                                who = %entry.who,
+                                "skipping invalid ban entry from state file"
+                            );
+                            continue;
+                        }
+                        if let Err(err) = validate_who_shape(&entry.as_type, &entry.who) {
+                            tracing::warn!(
+                                as_type = %entry.as_type,
+                                who = %entry.who,
+                                error = %err,
+                                "skipping invalid ban pattern from state file"
+                            );
+                            continue;
+                        }
+                        let key = (entry.as_type.clone(), entry.who.clone());
+                        let tenant = if entry.tenant.trim().is_empty() {
+                            default_tenant_id()
+                        } else {
+                            entry.tenant.trim().to_string()
+                        };
+                        let mut normalized = entry;
+                        normalized.tenant = tenant.clone();
+                        match StoredBan::try_store(normalized) {
+                            Ok(stored) => {
+                                let bucket = inner.map.entry(tenant).or_default();
+                                if bucket.insert(key, stored).is_none() {
+                                    count += 1;
+                                }
+                            }
+                            Err(_) => {
+                                tracing::warn!("skipping uncompilable ban entry from state file");
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the ban state file is not valid; starting empty");
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(%error, "cannot read the ban state file; starting empty");
+            }
+        }
+        inner.file = Some(path);
     }
 
     /// Snapshot of live entries sorted by (`tenant`, `as`, `who`) for
     /// stable pages. Drops expired entries first (lazy expiry sweep).
     pub fn list_live(&self) -> Vec<BanEntry> {
         let now = now_epoch_secs();
-        let mut map = self
+        let mut inner = self
             .inner
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        sweep_expired_locked(&mut map, now);
-        let mut out: Vec<BanEntry> = map
+        sweep_expired_locked(&mut inner.map, now);
+        let mut out: Vec<BanEntry> = inner
+            .map
             .values()
             .flat_map(|bucket| bucket.values().map(|s| s.entry.clone()))
             .collect();
@@ -166,12 +287,13 @@ impl BanStore {
     /// Snapshot of live entries in one tenant, sorted by (`as`, `who`).
     pub fn list_live_in_tenant(&self, tenant: &str) -> Vec<BanEntry> {
         let now = now_epoch_secs();
-        let mut map = self
+        let mut inner = self
             .inner
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        sweep_expired_locked(&mut map, now);
-        let mut out: Vec<BanEntry> = map
+        sweep_expired_locked(&mut inner.map, now);
+        let mut out: Vec<BanEntry> = inner
+            .map
             .get(tenant)
             .map(|bucket| bucket.values().map(|s| s.entry.clone()).collect())
             .unwrap_or_default();
@@ -198,14 +320,14 @@ impl BanStore {
         per_tenant_cap: Option<usize>,
     ) -> Result<BanEntry, BanInsertError> {
         let now = now_epoch_secs();
-        let mut map = self
+        let mut inner = self
             .inner
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        sweep_expired_locked(&mut map, now);
-        let total: usize = map.values().map(HashMap::len).sum();
+        sweep_expired_locked(&mut inner.map, now);
+        let total: usize = inner.map.values().map(HashMap::len).sum();
         let key = (entry.as_type.clone(), entry.who.clone());
-        if let Some(bucket) = map.get(&entry.tenant) {
+        if let Some(bucket) = inner.map.get(&entry.tenant) {
             if bucket.contains_key(&key) {
                 return Err(BanInsertError::Duplicate);
             }
@@ -218,18 +340,70 @@ impl BanStore {
         if total >= MAX_BANS {
             return Err(BanInsertError::Full);
         }
-        map.entry(entry.tenant.clone())
+        let stored = StoredBan::try_store(entry.clone())?;
+        inner
+            .map
+            .entry(entry.tenant.clone())
             .or_default()
-            .insert(key, StoredBan::store(entry.clone()));
+            .insert(key.clone(), stored);
+        if persist_locked(&inner).is_err() {
+            if let Some(bucket) = inner.map.get_mut(&entry.tenant) {
+                bucket.remove(&key);
+                if bucket.is_empty() {
+                    inner.map.remove(&entry.tenant);
+                }
+            }
+            return Err(BanInsertError::Persist);
+        }
         Ok(entry)
     }
 
     /// Remove every entry.
     pub fn clear(&self) {
-        self.inner
+        let mut inner = self
+            .inner
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.map.clear();
+        if let Err(error) = persist_locked(&inner) {
+            tracing::warn!(%error, "cannot persist cleared ban store");
+        }
+    }
+
+    /// Atomically replace all stored entries with `entries` and persist once.
+    /// If validation or persistence fails, the previous table stays intact.
+    pub fn replace_all(&self, entries: Vec<BanEntry>) -> Result<(), BanInsertError> {
+        let now = now_epoch_secs();
+        let mut next: HashMap<String, TenantBanMap> = HashMap::new();
+        let mut count = 0usize;
+        for entry in entries {
+            if until_is_expired(&entry.until, now) {
+                continue;
+            }
+            let key = (entry.as_type.clone(), entry.who.clone());
+            if next
+                .get(&entry.tenant)
+                .is_some_and(|bucket| bucket.contains_key(&key))
+            {
+                return Err(BanInsertError::Duplicate);
+            }
+            if count >= MAX_BANS {
+                return Err(BanInsertError::Full);
+            }
+            let stored = StoredBan::try_store(entry.clone())?;
+            next.entry(entry.tenant).or_default().insert(key, stored);
+            count += 1;
+        }
+        let mut inner = self
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::mem::replace(&mut inner.map, next);
+        if persist_locked(&inner).is_err() {
+            inner.map = previous;
+            return Err(BanInsertError::Persist);
+        }
+        Ok(())
     }
 
     /// Drop the (`as`, `who`) entries in every tenant. Sweeps expired
@@ -238,17 +412,22 @@ impl BanStore {
     /// stored under the pair.
     pub fn remove(&self, as_type: &str, who: &str) -> bool {
         let now = now_epoch_secs();
-        let mut map = self
+        let mut inner = self
             .inner
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        sweep_expired_locked(&mut map, now);
+        sweep_expired_locked(&mut inner.map, now);
         let key = (as_type.to_string(), who.to_string());
         let mut removed = false;
-        for bucket in map.values_mut() {
+        for bucket in inner.map.values_mut() {
             removed |= bucket.remove(&key).is_some();
         }
-        map.retain(|_, bucket| !bucket.is_empty());
+        inner.map.retain(|_, bucket| !bucket.is_empty());
+        if removed {
+            if let Err(error) = persist_locked(&inner) {
+                tracing::warn!(%error, "cannot persist ban removal");
+            }
+        }
         removed
     }
 
@@ -256,19 +435,24 @@ impl BanStore {
     /// entry was removed, false when nothing was stored under the key.
     pub fn remove_in_tenant(&self, tenant: &str, as_type: &str, who: &str) -> bool {
         let now = now_epoch_secs();
-        let mut map = self
+        let mut inner = self
             .inner
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        sweep_expired_locked(&mut map, now);
-        let Some(bucket) = map.get_mut(tenant) else {
+        sweep_expired_locked(&mut inner.map, now);
+        let Some(bucket) = inner.map.get_mut(tenant) else {
             return false;
         };
         let removed = bucket
             .remove(&(as_type.to_string(), who.to_string()))
             .is_some();
         if bucket.is_empty() {
-            map.remove(tenant);
+            inner.map.remove(tenant);
+        }
+        if removed {
+            if let Err(error) = persist_locked(&inner) {
+                tracing::warn!(%error, "cannot persist ban removal");
+            }
         }
         removed
     }
@@ -313,11 +497,11 @@ impl BanStore {
         peerhost: Option<&str>,
     ) -> bool {
         let now = now_epoch_secs();
-        let map = self
+        let inner = self
             .inner
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(bucket) = map.get(tenant) else {
+        let Some(bucket) = inner.map.get(tenant) else {
             return false;
         };
         if bucket.is_empty() {
@@ -360,6 +544,10 @@ pub enum BanInsertError {
     TenantFull,
     /// The store holds [`MAX_BANS`] live entries.
     Full,
+    /// The regex pattern in `who` failed to compile or exceeded the size limit.
+    InvalidPattern,
+    /// Writing the persisted ban file failed.
+    Persist,
 }
 
 /// Documented list filters. Every field is optional; unknown query keys
@@ -546,6 +734,13 @@ pub async fn create_banned(
         Err(BanInsertError::Full) => {
             ApiError::BadRequest("ban store is full".to_string()).into_response()
         }
+        Err(BanInsertError::InvalidPattern) => {
+            ApiError::BadRequest("invalid or too complex ban regex pattern".to_string())
+                .into_response()
+        }
+        Err(BanInsertError::Persist) => {
+            ApiError::InternalError("cannot persist ban store".to_string()).into_response()
+        }
     }
 }
 
@@ -663,7 +858,7 @@ fn parse_ban_request(
 
 /// Check `who` for address and regex kinds. Invalid or oversized regex
 /// patterns fail here so they are never stored.
-fn validate_who_shape(as_type: &str, who: &str) -> Result<(), String> {
+pub(crate) fn validate_who_shape(as_type: &str, who: &str) -> Result<(), String> {
     match as_type {
         "peerhost" => {
             if who.parse::<std::net::IpAddr>().is_err() {
@@ -1042,10 +1237,14 @@ mod ban_match_tests {
 
     #[test]
     fn invalid_patterns_and_bad_cidr_match_nobody() {
-        let store = store_with(vec![
-            entry("clientid_re", "([unclosed", "infinity"),
-            entry("peerhost_net", "10.9.0.0/33", "infinity"),
-        ]);
+        let store = BanStore::new();
+        assert_eq!(
+            store.insert(entry("clientid_re", "([unclosed", "infinity")),
+            Err(BanInsertError::InvalidPattern)
+        );
+        store
+            .insert(entry("peerhost_net", "10.9.0.0/33", "infinity"))
+            .expect("bad cidr insert");
         assert!(!store.is_banned("anything", Some("anyone"), Some("10.9.0.9")));
     }
 
@@ -1073,5 +1272,53 @@ mod ban_match_tests {
         });
         assert!(store.is_banned("kept-id", None, None));
         assert!(!store.is_banned("other-id", None, None));
+    }
+
+    #[test]
+    fn bans_persist_and_reload_across_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "indramqtt-ban-persist-{}-{}",
+            std::process::id(),
+            now_epoch_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let past = epoch_to_rfc3339(now_epoch_secs().saturating_sub(60));
+        let store1 = BanStore::new();
+        store1.load_from_dir(&dir);
+        store1
+            .insert(entry("clientid", "keep-default", "infinity"))
+            .expect("insert default ban");
+        store1
+            .insert(entry("clientid", "remove-me", "infinity"))
+            .expect("insert removable ban");
+        let mut tenant_entry = entry("username", "tenant-user", "infinity");
+        tenant_entry.tenant = "tenant-a".to_string();
+        store1.insert(tenant_entry).expect("insert tenant ban");
+        store1
+            .insert(entry("clientid_re", "^spam-", "infinity"))
+            .expect("insert regex ban");
+        store1
+            .insert(entry("clientid", "expired-id", &past))
+            .expect("insert expired ban");
+        assert!(store1.remove("clientid", "remove-me"));
+
+        let store2 = BanStore::new();
+        store2.load_from_dir(&dir);
+        assert!(store2.is_banned("keep-default", None, None));
+        assert!(!store2.is_banned("remove-me", None, None));
+        assert!(!store2.is_banned("expired-id", None, None));
+        assert!(store2.is_banned("spam-99", None, None));
+        assert!(!store2.is_banned("ham-1", None, None));
+        assert!(store2.is_banned_in_tenant("tenant-a", "any", Some("tenant-user"), None));
+        assert!(!store2.is_banned_in_tenant("tenant-b", "any", Some("tenant-user"), None));
+
+        store2.clear();
+        let store3 = BanStore::new();
+        store3.load_from_dir(&dir);
+        assert!(store3.list_live().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
