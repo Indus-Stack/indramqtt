@@ -236,54 +236,33 @@ async fn ta_096_ill_formed_utf8_rejected() {
 
 #[tokio::test]
 async fn ta_096_invalid_keystore_refuses_boot() {
-    let run_tag = tag("bad-keystore");
-    let scratch = std::env::temp_dir().join(format!("indramqtt-{run_tag}-data"));
-    let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
-    std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-    let (bl_port, mqtt_port, tls_port, api_port) = distinct_ports();
-    std::fs::write(
-        config_dir.join("indra.toml"),
-        format!(
-            "[node]\n\
-             id = \"lc-{run_tag}\"\n\
-             data_dir = \"{}\"\n\
-             brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-             \n\
-             [listeners.tcp]\n\
-             bind = \"127.0.0.1:{mqtt_port}\"\n\
-             native = true\n\
-             \n\
-             [listeners.tls]\n\
-             enabled = true\n\
-             bind = \"127.0.0.1:{tls_port}\"\n\
-             cert_file = \"/nonexistent/ta096-cert.pem\"\n\
-             key_file = \"/nonexistent/ta096-key.pem\"\n\
-             \n\
-             [listeners.api]\n\
-             bind = \"127.0.0.1:{api_port}\"\n",
-            scratch.display(),
-        ),
-    )
-    .expect("write indra.toml");
-
-    let mut child = tokio::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&config_dir)
-        .arg("--allow-anonymous")
-        .env("INDRA_API_KEYS", API_KEY)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn kernel");
-
-    let status = tokio::time::timeout(BOOT, child.wait())
-        .await
-        .expect("kernel exits in time")
-        .expect("wait succeeds");
-    let _ = std::fs::remove_dir_all(&scratch);
-    let _ = std::fs::remove_dir_all(&config_dir);
-    assert!(!status.success(), "missing TLS cert refuses kernel boot");
+    let toml = "[node]\n\
+         id = \"lc-bad-keystore\"\n\
+         data_dir = \"{DATA_DIR}\"\n\
+         \n\
+         [listeners.tcp]\n\
+         bind = \"127.0.0.1:0\"\n\
+         native = true\n\
+         \n\
+         [listeners.tls]\n\
+         enabled = true\n\
+         bind = \"127.0.0.1:0\"\n\
+         cert_file = \"/nonexistent/ta096-cert.pem\"\n\
+         key_file = \"/nonexistent/ta096-key.pem\"\n\
+         \n\
+         [listeners.ws]\n\
+         enabled = false\n\
+         \n\
+         [listeners.wss]\n\
+         enabled = false\n\
+         \n\
+         [listeners.api]\n\
+         bind = \"127.0.0.1:0\"\n";
+    let (status, output) = run_boot_expect_failure(toml, true).await;
+    assert!(
+        !status.success(),
+        "missing TLS cert refuses kernel boot: {output}"
+    );
 }
 
 /// MQTT UTF-8 strings containing C0 (`U+0001..=U+001F`) or C1 (`U+007F..=U+009F`)

@@ -6,10 +6,11 @@
 //! the management router in-process, and the CONNECT refusals run a live
 //! kernel over real MQTT sockets.
 
-use std::path::PathBuf;
+mod common;
+
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use broker_rules::{BackpressurePolicy, RuleEngine};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,44 +30,6 @@ const RESERVED: [&str; 8] = [
     "NULL",
     "NONE",
 ];
-
-fn kernel_binary() -> PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return PathBuf::from(built);
-    }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Ok(target) = std::env::var("CARGO_TARGET_DIR") {
-        let candidate = PathBuf::from(target).join("debug/indramqtt");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-        manifest.join("../target/debug/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("probe binds")
-        .local_addr()
-        .expect("probe addr")
-        .port()
-}
-
-fn unique_tag(name: &str) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    format!("df41-{name}-{}-{nanos}", std::process::id())
-}
 
 fn encode_rl(mut len: usize) -> Vec<u8> {
     let mut out = Vec::new();
@@ -170,110 +133,56 @@ async fn connack_code(port: u16, client_id: &str, username: Option<&str>, level:
 }
 
 struct Kernel {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
     mqtt_port: u16,
     api_port: u16,
-    scratch: PathBuf,
-    config_dir: PathBuf,
 }
 
 impl Kernel {
     async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        let _ = self.child.wait().await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
 }
 
 async fn boot(name: &str, extra_toml: &str) -> Kernel {
-    for attempt in 1..=3 {
-        let run_tag = format!("{}-{attempt}", unique_tag(name));
-        let scratch = std::env::temp_dir().join(format!("{run_tag}-data"));
-        let config_dir = std::env::temp_dir().join(format!("{run_tag}-cfg"));
-        std::fs::create_dir_all(&scratch).expect("create scratch");
-        std::fs::create_dir_all(&config_dir).expect("create config dir");
-
-        let mqtt_port = free_port();
-        let api_port = free_port();
-        let bl_port = free_port();
-
-        std::fs::write(
-            config_dir.join("indra.toml"),
-            format!(
-                "[node]\n\
-                 id = \"{run_tag}\"\n\
-                 data_dir = \"{}\"\n\
-                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-                 \n\
-                 [listeners.tcp]\n\
-                 bind = \"127.0.0.1:{mqtt_port}\"\n\
-                 native = true\n\
-                 \n\
-                 [listeners.tls]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.ws]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.wss]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.api]\n\
-                 bind = \"127.0.0.1:{api_port}\"\n\
-                 \n\
-                 [logging]\n\
-                 level = \"warn\"\n\
-                 \n\
-                 [auth]\n\
-                 allow_anonymous = true\n\
-                 {extra_toml}\n",
-                scratch.display()
-            ),
-        )
-        .expect("write indra.toml");
-
-        let mut child = tokio::process::Command::new(kernel_binary())
-            .arg("--config-dir")
-            .arg(&config_dir)
-            .env("INDRA_API_KEYS", API_KEY)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("spawn kernel");
-
-        let http = reqwest::Client::new();
-        let base = format!("http://127.0.0.1:{api_port}");
-        let deadline = Instant::now() + BOOT;
-        while Instant::now() < deadline {
-            if child.try_wait().expect("poll child").is_some() {
-                break;
-            }
-            let probe = tokio::time::timeout(
-                Duration::from_secs(2),
-                http.get(format!("{base}/healthz")).send(),
-            )
-            .await;
-            if let Ok(Ok(response)) = probe {
-                if response.status().is_success() {
-                    return Kernel {
-                        child,
-                        mqtt_port,
-                        api_port,
-                        scratch,
-                        config_dir,
-                    };
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        let _ = std::fs::remove_dir_all(&scratch);
-        let _ = std::fs::remove_dir_all(&config_dir);
+    let toml = format!(
+        "[node]\n\
+         id = \"df41-{name}\"\n\
+         data_dir = \"{{DATA_DIR}}\"\n\
+         brokerlink_bind = \"127.0.0.1:0\"\n\
+         \n\
+         [listeners.tcp]\n\
+         bind = \"127.0.0.1:0\"\n\
+         native = true\n\
+         \n\
+         [listeners.tls]\n\
+         enabled = false\n\
+         \n\
+         [listeners.ws]\n\
+         enabled = false\n\
+         \n\
+         [listeners.wss]\n\
+         enabled = false\n\
+         \n\
+         [listeners.api]\n\
+         bind = \"127.0.0.1:0\"\n\
+         \n\
+         \n\
+         [auth]\n\
+         allow_anonymous = true\n\
+         {extra_toml}\n"
+    );
+    let broker = common::BrokerBuilder::new()
+        .config_toml(toml)
+        .api_key(API_KEY)
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
+    Kernel {
+        broker,
+        mqtt_port,
+        api_port,
     }
-    panic!("kernel failed to boot");
 }
 
 /// One flat metrics read behind the API key.
@@ -324,24 +233,25 @@ fn df41_zero_listeners_refuses_boot_before_the_control_planes() {
             .expect("a partial listener file must still parse");
     assert!(!parsed.listeners.tcp.enabled);
 
-    let run_tag = unique_tag("zero-listeners");
-    let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
-    let scratch = std::env::temp_dir().join(format!("indramqtt-{run_tag}-data"));
-    std::fs::create_dir_all(&config_dir).expect("create config dir");
-    std::fs::create_dir_all(&scratch).expect("create data dir");
+    let config_dir = tempfile::TempDir::new().expect("create config tempdir");
+    let scratch = tempfile::TempDir::new().expect("create data tempdir");
 
-    let mqtt_port = free_port();
-    let api_port = free_port();
-    let coap_port = free_port();
-    let bl_port = free_port();
+    // Keep MQTT and API (and CoAP) sockets open while the broker runs.
+    // If the broker attempts to bind any of them, it fails with "Address already in use".
+    let mqtt_guard = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mqtt guard");
+    let api_guard = std::net::TcpListener::bind("127.0.0.1:0").expect("bind api guard");
+    let coap_guard = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind coap guard");
+    let mqtt_port = mqtt_guard.local_addr().expect("mqtt guard addr").port();
+    let api_port = api_guard.local_addr().expect("api guard addr").port();
+    let coap_port = coap_guard.local_addr().expect("coap guard addr").port();
 
     std::fs::write(
-        config_dir.join("indra.toml"),
+        config_dir.path().join("indra.toml"),
         format!(
             "[node]\n\
-             id = \"{run_tag}\"\n\
+             id = \"df41-zero-listeners\"\n\
              data_dir = \"{}\"\n\
-             brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
+             brokerlink_bind = \"127.0.0.1:0\"\n\
              \n\
              [listeners.tcp]\n\
              bind = \"127.0.0.1:{mqtt_port}\"\n\
@@ -360,17 +270,17 @@ fn df41_zero_listeners_refuses_boot_before_the_control_planes() {
              bind = \"127.0.0.1:{api_port}\"\n\
              \n\
              [logging]\n\
-             level = \"warn\"\n",
-            scratch.display()
+             level = \"info\"\n",
+            scratch.path().display()
         ),
     )
     .expect("write indra.toml");
 
-    let output = Command::new(kernel_binary())
+    let output = Command::new(common::kernel_binary())
         .arg("--config-dir")
-        .arg(&config_dir)
+        .arg(config_dir.path())
         .arg("--data-dir")
-        .arg(&scratch)
+        .arg(scratch.path())
         .arg("--api-bind")
         .arg(format!("127.0.0.1:{api_port}"))
         .arg("--coap-bind")
@@ -379,8 +289,9 @@ fn df41_zero_listeners_refuses_boot_before_the_control_planes() {
         .output()
         .expect("execute broker binary");
 
-    let _ = std::fs::remove_dir_all(&config_dir);
-    let _ = std::fs::remove_dir_all(&scratch);
+    drop(mqtt_guard);
+    drop(api_guard);
+    drop(coap_guard);
 
     assert_eq!(
         output.status.code(),
@@ -393,6 +304,10 @@ fn df41_zero_listeners_refuses_boot_before_the_control_planes() {
     assert!(
         stderr.contains("no MQTT listener is enabled"),
         "stderr must name the refusal, got: {stderr}"
+    );
+    assert!(
+        !combined.contains("Address already in use"),
+        "broker must refuse before binding held ports, got: {combined}"
     );
     assert!(
         stderr.contains("listeners.tcp.enabled"),
@@ -409,14 +324,6 @@ fn df41_zero_listeners_refuses_boot_before_the_control_planes() {
     assert!(
         !combined.contains("CoAP gateway listening on"),
         "the CoAP gateway must not bind, got: {combined}"
-    );
-    assert!(
-        std::net::TcpStream::connect(("127.0.0.1", api_port)).is_err(),
-        "the API port must refuse connections"
-    );
-    assert!(
-        std::net::TcpStream::connect(("127.0.0.1", mqtt_port)).is_err(),
-        "the MQTT port must refuse connections"
     );
 }
 

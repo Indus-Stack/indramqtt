@@ -7,10 +7,11 @@
 //! `toml no-test` states its reason in a comment. The test prints the
 //! count of tested and untested blocks.
 
-use std::io::{Read, Write};
+mod common;
+
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 /// Credential seed for brokers that this test starts.
 const DOCS_API_KEY: &str = "docs-example-key-0001";
@@ -35,18 +36,10 @@ enum BlockKind {
 
 /// A running broker plus its scratch directory.
 struct Broker {
-    child: Child,
-    _work: tempfile::TempDir,
+    _inner: common::TestBroker,
     cfg: PathBuf,
     mqtt: u16,
     api: u16,
-}
-
-impl Drop for Broker {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 /// Read each Markdown page under `docs/` in file-name order.
@@ -151,165 +144,50 @@ fn check_markers(blocks: &[Block], tested: &mut usize, untested: &mut usize) {
     }
 }
 
-/// Take a free loopback port. The caller binds it right away.
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("free port");
-    listener.local_addr().expect("port").port()
-}
-
-/// Count of loopback ports for one started broker.
-/// Reason: one port per bind (mqtt, tls, ws, wss, api).
-const BROKER_TEST_PORTS: usize = 5;
-
-/// Take distinct free loopback ports for one started broker.
-/// Parallel brokers share the host. A repeated value collides inside
-/// one broker, so repeats are redrawn. No sleep is added.
-fn fresh_ports() -> [u16; BROKER_TEST_PORTS] {
-    let mut ports = [0u16; BROKER_TEST_PORTS];
-    let mut count = 0;
-    while count < BROKER_TEST_PORTS {
-        let port = free_port();
-        if !ports[..count].contains(&port) {
-            ports[count] = port;
-            count += 1;
-        }
-    }
-    ports
-}
-
-/// Free loopback ports for one started broker.
-struct Binds {
-    mqtt: u16,
-    tls: u16,
-    ws: u16,
-    wss: u16,
-    api: u16,
-}
-
-/// Move the default binds in a page config to free test ports.
-/// Parallel brokers share the host. Fixed ports collide.
+/// Move the default binds in a page config to port `0` so the OS picks free ports.
 /// Cluster binds stay at their defaults because clustering is not in the MVP.
-fn rewrite_binds(text: &str, binds: Binds) -> String {
+fn rewrite_binds(text: &str) -> String {
     let mut out = text.to_string();
-    for (from, to) in [
-        ("0.0.0.0:1883", binds.mqtt),
-        ("0.0.0.0:8883", binds.tls),
-        ("0.0.0.0:8083", binds.ws),
-        ("0.0.0.0:8084", binds.wss),
-        ("0.0.0.0:18083", binds.api),
+    for from in [
+        "0.0.0.0:1883",
+        "0.0.0.0:8883",
+        "0.0.0.0:8083",
+        "0.0.0.0:8084",
+        "0.0.0.0:18083",
     ] {
-        out = out.replace(from, &format!("127.0.0.1:{to}"));
+        out = out.replace(from, "127.0.0.1:0");
     }
     out
 }
 
-/// Wait until the health endpoint answers `OK`.
-/// Wait 30 seconds for boot. Parallel gates load the host.
-/// Slow boot still passes. Return true on success.
-fn wait_for_boot(api_port: u16) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", api_port)) {
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .expect("timeout");
-            let _ = stream.write_all(b"GET /healthz HTTP/1.0\r\nHost: docs\r\n\r\n");
-            let mut body = String::new();
-            if stream.read_to_string(&mut body).is_ok() && body.lines().last().unwrap_or("") == "OK"
-            {
-                return true;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    false
-}
-
-/// Start one broker attempt with fresh ports. Return the broker on success.
-/// Return none when the broker never answers or exits at once.
-fn try_start_broker(toml: &str) -> Option<Broker> {
-    let work = tempfile::TempDir::new().expect("temp dir");
-    let cfg = work.path().join("cfg");
-    std::fs::create_dir_all(cfg.join("conf.d")).expect("config dir");
-    let ports = fresh_ports();
-    std::fs::write(
-        cfg.join("indra.toml"),
-        rewrite_binds(
-            toml,
-            Binds {
-                mqtt: ports[0],
-                tls: ports[1],
-                ws: ports[2],
-                wss: ports[3],
-                api: ports[4],
-            },
-        ),
-    )
-    .expect("write config");
-    // Page configs omit idle listeners, so fixed default ports collide.
-    // Pin idle and cluster binds to free ports here.
-    std::fs::write(
-        cfg.join("conf.d").join("99-docs-test.toml"),
-        format!(
-            "[node]\ndata_dir = \"{}\"\n\
-             [listeners.tcp]\nbind = \"127.0.0.1:{}\"\n\
-             [listeners.tls]\nbind = \"127.0.0.1:{}\"\n\
-             [listeners.ws]\nbind = \"127.0.0.1:{}\"\n\
-             [listeners.wss]\nbind = \"127.0.0.1:{}\"\n\
-             [listeners.api]\nbind = \"127.0.0.1:{}\"\n",
-            work.path().join("data").display(),
-            ports[0],
-            ports[1],
-            ports[2],
-            ports[3],
-            ports[4],
-        ),
-    )
-    .expect("write test fragment");
-    let log = std::fs::File::create(work.path().join("broker.log")).expect("log file");
-    let errors = log.try_clone().expect("log clone");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_indramqtt"))
-        .arg("--config-dir")
-        .arg(&cfg)
-        .env("INDRA_API_KEYS", DOCS_API_KEY)
+/// Start the broker with one page configuration on OS-assigned ports.
+fn start_broker(toml: &str) -> Broker {
+    let fragment = "[node]\ndata_dir = \"{DATA_DIR}\"\n\
+                    [listeners.tcp]\nbind = \"127.0.0.1:0\"\n\
+                    [listeners.tls]\nbind = \"127.0.0.1:0\"\n\
+                    [listeners.ws]\nbind = \"127.0.0.1:0\"\n\
+                    [listeners.wss]\nbind = \"127.0.0.1:0\"\n\
+                    [listeners.api]\nbind = \"127.0.0.1:0\"\n";
+    let builder = common::BrokerBuilder::new();
+    let rendered_fragment = fragment.replace(
+        "{DATA_DIR}",
+        &builder.data_dir().to_string_lossy(),
+    );
+    let inner = builder
+        .config_toml(rewrite_binds(toml))
+        .write_config_file("conf.d/99-docs-test.toml", rendered_fragment)
+        .api_key(DOCS_API_KEY)
         .env("INDRA_API_KEY", DOCS_API_KEY)
-        .stdout(Stdio::from(log))
-        .stderr(Stdio::from(errors))
-        .spawn()
-        .expect("start broker");
-    let api = ports[4];
-    let mqtt = ports[0];
-    if !wait_for_boot(api) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    }
-    if child.try_wait().expect("poll broker").is_some() {
-        let _ = child.wait();
-        return None;
-    }
-    Some(Broker {
-        child,
-        _work: work,
+        .start();
+    let cfg = inner.config_dir().to_path_buf();
+    let mqtt = inner.mqtt_port();
+    let api = inner.api_port();
+    Broker {
+        _inner: inner,
         cfg,
         mqtt,
         api,
-    })
-}
-
-/// Start the broker with one page configuration.
-/// Take fresh ports on each retry. Parallel tests steal ports.
-/// Retry three times, then fail.
-fn start_broker(toml: &str) -> Broker {
-    for attempt in 1..=3 {
-        if let Some(broker) = try_start_broker(toml) {
-            return broker;
-        }
-        if attempt < 3 {
-            std::thread::sleep(Duration::from_millis(200));
-        }
     }
-    panic!("broker never answered on API port after 3 attempts");
 }
 
 /// Run one `sh test` block. Compare with the `output` block after it.

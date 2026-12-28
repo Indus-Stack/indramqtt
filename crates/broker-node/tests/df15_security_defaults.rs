@@ -7,189 +7,80 @@
 //!   with legacy SHA-256 verification, full MQTT 5.0 SCRAM-SHA-256 handshake,
 //!   72-byte bcrypt enforcement, and real Redis `dbauth` CONNECT verification.
 
+mod common;
+
 use base64::Engine as _;
 use ring::{digest, hmac, pbkdf2};
 use serde_json::json;
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 const STEP: Duration = Duration::from_secs(10);
-const BOOT: Duration = Duration::from_secs(60);
-const API_KEY: &str = "df15-e2e-security-defaults-key-01";
+const API_KEY: &str = "df15-security-defaults-key";
 
 struct Kernel {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
     mqtt_port: u16,
     api_port: u16,
-    data_dir: PathBuf,
-    cfg_dir: PathBuf,
-    cleanup_data: bool,
 }
 
 impl Kernel {
     async fn stop(mut self) {
-        let _ = self.child.kill().await;
-        let _ = self.child.wait().await;
-        let _ = std::fs::remove_dir_all(&self.cfg_dir);
-        if self.cleanup_data {
-            let _ = std::fs::remove_dir_all(&self.data_dir);
-        }
+        self.broker.stop();
+    }
+
+    fn restart_with_extra(&mut self, name: &str, extra_toml: &str) {
+        self.broker.restart_with_toml(&render_toml(name, extra_toml));
+        self.mqtt_port = self.broker.mqtt_port();
+        self.api_port = self.broker.api_port();
     }
 }
 
-impl Drop for Kernel {
-    fn drop(&mut self) {
-        let _ = self.child.start_kill();
-        let _ = std::fs::remove_dir_all(&self.cfg_dir);
-        if self.cleanup_data {
-            let _ = std::fs::remove_dir_all(&self.data_dir);
-        }
-    }
-}
-
-fn kernel_binary() -> PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return PathBuf::from(built);
-    }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Ok(target) = std::env::var("CARGO_TARGET_DIR") {
-        let p = PathBuf::from(target).join("debug/indramqtt");
-        if p.is_file() {
-            return p;
-        }
-    }
-    for rel in [
-        "../../target/debug/indramqtt",
-        "../../target/ci-check/debug/indramqtt",
-    ] {
-        let p = manifest.join(rel);
-        if p.is_file() {
-            return p;
-        }
-    }
-    panic!("indramqtt binary not found");
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind ephemeral port")
-        .local_addr()
-        .expect("local addr")
-        .port()
-}
-
-fn unique_tag(name: &str) -> String {
-    let ns = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    format!("df15-{name}-{}-{ns}", std::process::id())
-}
-
-async fn boot_kernel_with_data_dir(
-    name: &str,
-    data_dir: PathBuf,
-    extra_toml: &str,
-    cleanup_data: bool,
-) -> Kernel {
-    let http = reqwest::Client::new();
-    for attempt in 0..3 {
-        let tag = format!("{}-{attempt}", unique_tag(name));
-        let cfg_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
-        std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
-        std::fs::create_dir_all(&data_dir).expect("create data dir");
-
-        let bl_port = free_port();
-        let mqtt_port = free_port();
-        let api_port = free_port();
-
-        std::fs::write(
-            cfg_dir.join("indra.toml"),
-            format!(
-                "[node]\n\
-                 id = \"{tag}\"\n\
-                 data_dir = \"{}\"\n\
-                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-                 \n\
-                 [listeners.tcp]\n\
-                 bind = \"127.0.0.1:{mqtt_port}\"\n\
-                 native = true\n\
-                 max_connections = 100\n\
-                 \n\
-                 [listeners.tls]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.ws]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.wss]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.api]\n\
-                 bind = \"127.0.0.1:{api_port}\"\n\
-                 \n\
-                 [logging]\n\
-                 level = \"warn\"\n\
-                 {extra_toml}\n",
-                data_dir.display()
-            ),
-        )
-        .expect("write indra.toml");
-
-        let child = tokio::process::Command::new(kernel_binary())
-            .arg("--config-dir")
-            .arg(&cfg_dir)
-            .env("INDRA_API_KEYS", API_KEY)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn indramqtt");
-
-        let mut kernel = Kernel {
-            child,
-            mqtt_port,
-            api_port,
-            data_dir: data_dir.clone(),
-            cfg_dir,
-            cleanup_data,
-        };
-
-        let deadline = Instant::now() + BOOT;
-        let base = format!("http://127.0.0.1:{api_port}");
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = kernel.child.try_wait() {
-                break;
-            }
-            let up = tokio::time::timeout(
-                Duration::from_millis(500),
-                http.get(format!("{base}/healthz")).send(),
-            )
-            .await;
-            if let Ok(Ok(res)) = up {
-                if res.status().is_success()
-                    && TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mqtt_port)))
-                        .await
-                        .is_ok()
-                {
-                    return kernel;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        kernel.cleanup_data = false;
-        drop(kernel);
-    }
-    panic!("indramqtt failed to boot for {name}");
+fn render_toml(name: &str, extra_toml: &str) -> String {
+    format!(
+        "[node]\n\
+         id = \"df15-{name}\"\n\
+         data_dir = \"{{DATA_DIR}}\"\n\
+         brokerlink_bind = \"127.0.0.1:0\"\n\
+         \n\
+         [listeners.tcp]\n\
+         bind = \"127.0.0.1:0\"\n\
+         native = true\n\
+         max_connections = 100\n\
+         \n\
+         [listeners.tls]\n\
+         enabled = false\n\
+         \n\
+         [listeners.ws]\n\
+         enabled = false\n\
+         \n\
+         [listeners.wss]\n\
+         enabled = false\n\
+         \n\
+         [listeners.api]\n\
+         bind = \"127.0.0.1:0\"\n\
+         \n\
+         {extra_toml}\n"
+    )
 }
 
 async fn boot_kernel(name: &str, extra_toml: &str) -> Kernel {
-    let data_dir = std::env::temp_dir().join(format!("indramqtt-{}-data", unique_tag(name)));
-    boot_kernel_with_data_dir(name, data_dir, extra_toml, true).await
+    let broker = common::BrokerBuilder::new()
+        .config_toml(render_toml(name, extra_toml))
+        .api_key(API_KEY)
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
+    Kernel {
+        broker,
+        mqtt_port,
+        api_port,
+    }
 }
 
 fn encode_varint(mut n: usize) -> Vec<u8> {
@@ -798,19 +689,13 @@ async fn df15_zero_rule_acl_enforces_no_match_deny_over_socket() {
 #[tokio::test]
 async fn df15_password_hash_defaults_bcrypt_verifies_legacy_scram_and_dbauth() {
     let http = reqwest::Client::new();
-    let shared_data_dir =
-        std::env::temp_dir().join(format!("indramqtt-{}-shared-data", unique_tag("pwhash")));
 
     // Phase 1: Seed a legacy SHA-256 user on disk by running a broker configured
     // with auth.password_hash = "sha256", then shut it down.
-    let legacy_k = boot_kernel_with_data_dir(
-        "pwhash-legacy",
-        shared_data_dir.clone(),
-        "[auth]\npassword_hash = \"sha256\"\n",
-        false,
-    )
-    .await;
-    let legacy_base = format!("http://127.0.0.1:{}", legacy_k.api_port);
+    let mut default_k =
+        boot_kernel("pwhash-legacy", "[auth]\npassword_hash = \"sha256\"\n").await;
+    let shared_data_dir = default_k.broker.data_dir().to_path_buf();
+    let legacy_base = format!("http://127.0.0.1:{}", default_k.api_port);
     let r = http
         .post(format!("{legacy_base}/api/v1/auth/users"))
         .bearer_auth(API_KEY)
@@ -825,13 +710,11 @@ async fn df15_password_hash_defaults_bcrypt_verifies_legacy_scram_and_dbauth() {
         64,
         "legacy user must be stored as 64-char hex sha256: {legacy_hash}"
     );
-    legacy_k.stop().await;
 
     // Phase 2: Boot a DEFAULT broker (no auth.password_hash in indra.toml) on
     // the same data_dir. Verify new users hash with bcrypt, legacy SHA-256 still
     // authenticates over MQTT CONNECT, and full SCRAM-SHA-256 completes end-to-end.
-    let default_k =
-        boot_kernel_with_data_dir("pwhash-default", shared_data_dir.clone(), "", true).await;
+    default_k.restart_with_extra("pwhash-default", "");
     let base = format!("http://127.0.0.1:{}", default_k.api_port);
 
     let r = http

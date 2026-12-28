@@ -3,74 +3,39 @@
 //! Boots a real `indramqtt` subprocess and speaks raw MQTT 5.0 over TCP sockets to
 //! verify DF-31 acceptance criteria end to end.
 
+mod common;
+
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+use common::{BrokerBuilder, TestBroker};
 
 const STEP: Duration = Duration::from_secs(3);
 const QUIET: Duration = Duration::from_millis(350);
 const MAX_CONNECT_PACKET_BYTES: usize = 64 * 1024;
 const KEEP_ALIVE_SECS: u16 = 60;
 
-fn kernel_binary() -> std::path::PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return std::path::PathBuf::from(built);
-    }
-    panic!("CARGO_BIN_EXE_indramqtt not set");
-}
-
-fn ephemeral_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("probe binds")
-        .local_addr()
-        .expect("probe addr")
-        .port()
-}
-
-fn tag(name: &str) -> String {
-    format!(
-        "df31-{name}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    )
-}
-
 struct Kernel {
-    child: tokio::process::Child,
+    broker: TestBroker,
     mqtt_port: u16,
-    scratch: std::path::PathBuf,
-    config_dir: std::path::PathBuf,
 }
 
 impl Kernel {
     async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        let _ = self.child.wait().await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
 }
 
 async fn boot_broker(name: &str) -> Kernel {
-    let scratch = std::env::temp_dir().join(tag(&format!("{name}-data")));
-    let config_dir = std::env::temp_dir().join(tag(&format!("{name}-cfg")));
-    std::fs::create_dir_all(&scratch).expect("create scratch");
-    std::fs::create_dir_all(&config_dir).expect("create config dir");
-
-    let mqtt_port = ephemeral_port();
-    let api_port = ephemeral_port();
-    std::fs::write(
-        config_dir.join("indra.toml"),
-        format!(
+    let broker = BrokerBuilder::new()
+        .config_toml(format!(
             "[node]\n\
              id = \"df31-{name}\"\n\
-             data_dir = \"{}\"\n\
+             data_dir = \"{{DATA_DIR}}\"\n\
              \n\
              [listeners.tcp]\n\
-             bind = \"127.0.0.1:{mqtt_port}\"\n\
+             bind = \"127.0.0.1:0\"\n\
              \n\
              [listeners.tls]\n\
              enabled = false\n\
@@ -82,42 +47,15 @@ async fn boot_broker(name: &str) -> Kernel {
              enabled = false\n\
              \n\
              [listeners.api]\n\
-             bind = \"127.0.0.1:{api_port}\"\n\
+             bind = \"127.0.0.1:0\"\n\
              \n\
              [auth]\n\
-             allow_anonymous = true\n",
-            scratch.display()
-        ),
-    )
-    .expect("write indra.toml");
-
-    let child = tokio::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&config_dir)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn indramqtt");
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        if TcpStream::connect(("127.0.0.1", mqtt_port)).await.is_ok() {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "indramqtt did not open MQTT port {mqtt_port} in time"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    Kernel {
-        child,
-        mqtt_port,
-        scratch,
-        config_dir,
-    }
+             allow_anonymous = true\n"
+        ))
+        .boot_timeout(Duration::from_secs(15))
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    Kernel { broker, mqtt_port }
 }
 
 fn encode_varint(mut n: usize) -> Vec<u8> {

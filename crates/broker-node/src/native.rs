@@ -195,19 +195,17 @@ impl NativeListenerController {
             counts: std::sync::Mutex::new(HashMap::new()),
         }
     }
-}
 
-impl broker_api::v5::listeners::ListenerController for NativeListenerController {
-    fn start_listener(
+    pub(crate) fn start_listener_bound(
         &self,
         record: &broker_api::v5::listeners::ListenerRecord,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let mut handles = self
             .handles
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if handles.contains_key(&record.id) {
-            return Ok(());
+            return Ok(record.bind.clone());
         }
         let backlog = if record.backlog == 0 {
             DEFAULT_BIND_BACKLOG
@@ -256,6 +254,9 @@ impl broker_api::v5::listeners::ListenerController for NativeListenerController 
         };
         let listener =
             bind_listener(&record.bind, backlog).map_err(|e| format!("{}: {e}", record.bind))?;
+        let bound_addr = listener
+            .local_addr()
+            .map_err(|e| format!("{}: {e}", record.bind))?;
         let count = Arc::new(AtomicU64::new(0));
         let shared = self.shared.clone();
         let task = match (kind, tls) {
@@ -299,7 +300,16 @@ impl broker_api::v5::listeners::ListenerController for NativeListenerController 
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(record.id.clone(), count);
         handles.insert(record.id.clone(), task);
-        Ok(())
+        Ok(bound_addr.to_string())
+    }
+}
+
+impl broker_api::v5::listeners::ListenerController for NativeListenerController {
+    fn start_listener(
+        &self,
+        record: &broker_api::v5::listeners::ListenerRecord,
+    ) -> Result<(), String> {
+        self.start_listener_bound(record).map(|_| ())
     }
 
     fn stop_listener(&self, id: &str) -> Option<tokio::task::JoinHandle<()>> {

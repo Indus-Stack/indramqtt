@@ -1,7 +1,9 @@
 //! Real-socket integration tests for hybrid post-quantum TLS key exchange (`X25519MLKEM768`).
 
+mod common;
+
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use broker_config::{build_crypto_provider, BrokerConfig, PqcMode};
 use rustls::pki_types::pem::PemObject as _;
@@ -12,53 +14,17 @@ const BOOT: Duration = Duration::from_secs(60);
 const API_KEY: &str = "pqc-tls-test-key-01";
 
 struct Kernel {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
+    _cert_dir: tempfile::TempDir,
     tls: u16,
     wss: u16,
     api: u16,
-    dirs: [std::path::PathBuf; 3],
 }
 
 impl Kernel {
     async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        for d in &self.dirs {
-            let _ = std::fs::remove_dir_all(d);
-        }
+        self.broker.stop();
     }
-}
-
-fn kernel_binary() -> std::path::PathBuf {
-    if let Some(b) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return b.into();
-    }
-    let m = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    [
-        "../../target/debug/indramqtt",
-        "../../target/ci-check/debug/indramqtt",
-    ]
-    .into_iter()
-    .map(|r| m.join(r))
-    .find(|p| p.is_file())
-    .expect("kernel binary not found")
-}
-
-fn free_port() -> u16 {
-    static RESERVED_PORTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u16>>> =
-        std::sync::OnceLock::new();
-    let reserved =
-        RESERVED_PORTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
-    for _ in 0..100 {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        if reserved.lock().unwrap().insert(port) {
-            return port;
-        }
-    }
-    panic!("failed to reserve an ephemeral port after 100 attempts");
 }
 
 fn generate_test_pki(dir: &std::path::Path) -> (String, std::path::PathBuf, std::path::PathBuf) {
@@ -82,101 +48,96 @@ fn generate_test_pki(dir: &std::path::Path) -> (String, std::path::PathBuf, std:
     (ca.pem(), cert_p, key_p)
 }
 
+async fn lookup_listener_port(api_port: u16, id: &str) -> u16 {
+    let http = reqwest::Client::new();
+    let body: serde_json::Value = http
+        .get(format!("http://127.0.0.1:{api_port}/api/v1/listeners"))
+        .header("X-API-Key", API_KEY)
+        .send()
+        .await
+        .expect("GET /api/v1/listeners")
+        .json()
+        .await
+        .expect("listeners JSON");
+    let rows = body
+        .as_array()
+        .or_else(|| body.get("data").and_then(|v| v.as_array()))
+        .expect("listeners array");
+    let bind = rows
+        .iter()
+        .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(id))
+        .and_then(|r| r.get("bind").and_then(|v| v.as_str()))
+        .unwrap_or_else(|| panic!("listener {id} missing from {body}"));
+    bind.parse::<std::net::SocketAddr>()
+        .unwrap_or_else(|e| panic!("bad bind {bind} for {id}: {e}"))
+        .port()
+}
+
 async fn boot_kernel(name: &str, tls_extra: &str, wss_extra: &str) -> (Kernel, String) {
-    let ns = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let tag = format!("pqc-{name}-{}-{ns}", std::process::id());
-    let dirs = [
-        std::env::temp_dir().join(format!("indramqtt-{tag}-data")),
-        std::env::temp_dir().join(format!("indramqtt-{tag}-cfg")),
-        std::env::temp_dir().join(format!("indramqtt-{tag}-certs")),
-    ];
-    std::fs::create_dir_all(&dirs[0]).unwrap();
-    std::fs::create_dir_all(&dirs[1]).unwrap();
-    std::fs::create_dir_all(&dirs[2]).unwrap();
-    let (ca_pem, cert_p, key_p) = generate_test_pki(&dirs[2]);
+    let cert_dir = tempfile::TempDir::new().expect("create cert tempdir");
+    let (ca_pem, cert_p, key_p) = generate_test_pki(cert_dir.path());
 
-    let bl = free_port();
-    let mqtt = free_port();
-    let tls = free_port();
-    let ws = free_port();
-    let wss = free_port();
-    let api_port = free_port();
+    let tls_enabled = !tls_extra.is_empty();
+    let wss_enabled = !wss_extra.is_empty();
+    let expected_listeners = 1 + usize::from(tls_enabled) + usize::from(wss_enabled);
 
-    let tls_block = if tls_extra.is_empty() {
-        format!("bind = \"127.0.0.1:{tls}\"")
+    let tls_block = if !tls_enabled {
+        "enabled = false".to_string()
     } else {
         format!(
-            "enabled = true\nbind = \"127.0.0.1:{tls}\"\ncert_file = \"{}\"\nkey_file = \"{}\"\n{tls_extra}",
+            "enabled = true\nbind = \"127.0.0.1:0\"\ncert_file = \"{}\"\nkey_file = \"{}\"\n{tls_extra}",
             cert_p.display(),
             key_p.display(),
         )
     };
-    let wss_block = if wss_extra.is_empty() {
-        format!("bind = \"127.0.0.1:{wss}\"")
+    let wss_block = if !wss_enabled {
+        "enabled = false".to_string()
     } else {
         format!(
-            "enabled = true\nbind = \"127.0.0.1:{wss}\"\ncert_file = \"{}\"\nkey_file = \"{}\"\n{wss_extra}",
+            "enabled = true\nbind = \"127.0.0.1:0\"\ncert_file = \"{}\"\nkey_file = \"{}\"\n{wss_extra}",
             cert_p.display(),
             key_p.display(),
         )
     };
 
     let cfg = format!(
-        "[node]\nid = \"{tag}\"\ndata_dir = \"{}\"\nbrokerlink_bind = \"127.0.0.1:{bl}\"\n\
-         [listeners.tcp]\nbind = \"127.0.0.1:{mqtt}\"\n\
+        "[node]\nid = \"pqc-{name}\"\ndata_dir = \"{{DATA_DIR}}\"\n\
+         [listeners.tcp]\nbind = \"127.0.0.1:0\"\n\
          [listeners.tls]\n{tls_block}\n\
-         [listeners.ws]\nbind = \"127.0.0.1:{ws}\"\n\
+         [listeners.ws]\nenabled = false\n\
          [listeners.wss]\n{wss_block}\n\
-         [listeners.api]\nbind = \"127.0.0.1:{api_port}\"\n\
-         [logging]\nlevel = \"warn\"\n",
-        dirs[0].display(),
+         [listeners.api]\nbind = \"127.0.0.1:0\"\n"
     );
-    std::fs::write(dirs[1].join("indra.toml"), cfg).unwrap();
 
-    let stderr_path = dirs[0].join("stderr.log");
-    let stderr_file = std::fs::File::create(&stderr_path).unwrap();
-    let mut child = tokio::process::Command::new(kernel_binary())
-        .args([
-            "--config-dir",
-            &dirs[1].to_string_lossy(),
-            "--allow-anonymous",
-        ])
-        .env("INDRA_API_KEYS", API_KEY)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::from(stderr_file))
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let broker = common::BrokerBuilder::new()
+        .config_toml(cfg)
+        .allow_anonymous()
+        .api_key(API_KEY)
+        .expect_listeners(expected_listeners)
+        .boot_timeout(BOOT)
+        .start();
+    let api = broker.api_port();
+    let tls = if tls_enabled {
+        lookup_listener_port(api, "tls:default").await
+    } else {
+        0
+    };
+    let wss = if wss_enabled {
+        lookup_listener_port(api, "wss:default").await
+    } else {
+        0
+    };
 
-    let http = reqwest::Client::new();
-    let deadline = Instant::now() + BOOT;
-    loop {
-        if let Ok(Some(st)) = child.try_wait() {
-            let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
-            panic!("kernel exited early: {st}\nstderr:\n{stderr}");
-        }
-        if http
-            .get(format!("http://127.0.0.1:{api_port}/healthz"))
-            .send()
-            .await
-            .is_ok_and(|r| r.status().is_success())
-        {
-            return (
-                Kernel {
-                    child,
-                    tls,
-                    wss,
-                    api: api_port,
-                    dirs,
-                },
-                ca_pem,
-            );
-        }
-        assert!(Instant::now() < deadline, "kernel boot timeout");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    (
+        Kernel {
+            broker,
+            _cert_dir: cert_dir,
+            tls,
+            wss,
+            api,
+        },
+        ca_pem,
+    )
 }
 
 fn client_connector(ca_pem: &str, mode: PqcMode) -> tokio_rustls::TlsConnector {

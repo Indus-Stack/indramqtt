@@ -764,56 +764,10 @@ async fn boot_ws_kernel_explicit(
     max_packet_size: u32,
     ws_max_frame_size: usize,
 ) -> Kernel {
-    let run_tag = format!("ta027-{name}-{}", std::process::id());
-    let scratch = std::env::temp_dir().join(format!("indramqtt-{run_tag}-data"));
-    let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
-    std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-    let (bl_port, mqtt_port, ws_port, api_port) = distinct_ports();
-    std::fs::write(
-        config_dir.join("indra.toml"),
-        format!(
-            "[node]\n             id = \"{run_tag}\"\n             data_dir = \"{}\"\n             brokerlink_bind = \"127.0.0.1:{bl_port}\"\n             [session]\n             max_packet_size = {max_packet_size}\n             [listeners.tcp]\n             bind = \"127.0.0.1:{mqtt_port}\"\n             [listeners.ws]\n             bind = \"127.0.0.1:{ws_port}\"\n             max_frame_size = {ws_max_frame_size}\n             [listeners.api]\n             bind = \"127.0.0.1:{api_port}\"\n             [logging]\n             level = \"warn\"\n",
-            scratch.display(),
-        ),
-    )
-    .expect("write indra.toml");
-    let child = tokio::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&config_dir)
-        .arg("--allow-anonymous")
-        .env("INDRA_API_KEYS", API_KEY)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn kernel");
-    let http = reqwest::Client::new();
-    let base = format!("http://127.0.0.1:{api_port}");
-    let deadline = std::time::Instant::now() + BOOT;
-    loop {
-        if let Ok(Ok(res)) = tokio::time::timeout(
-            Duration::from_secs(2),
-            http.get(format!("{base}/healthz")).send(),
-        )
-        .await
-        {
-            if let Ok(text) = res.text().await {
-                if text.trim() == "OK" {
-                    break;
-                }
-            }
-        }
-        assert!(std::time::Instant::now() < deadline, "kernel boot timeout");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    Kernel {
-        child,
-        mqtt_port,
-        ws_port,
-        api_port,
-        scratch,
-        config_dir,
-    }
+    let extra = format!(
+        "\n[session]\nmax_packet_size = {max_packet_size}\n[listeners.ws]\nbind = \"127.0.0.1:0\"\nnative = true\nmax_frame_size = {ws_max_frame_size}\n"
+    );
+    boot_kernel(name, None, &extra).await
 }
 
 /// A WebSocket frame exceeding `session.max_packet_size` (within the derived `2 * (max_packet_size + 5)` bound)

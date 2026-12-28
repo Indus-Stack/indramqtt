@@ -1,6 +1,5 @@
 use super::support::*;
 use std::collections::HashSet;
-use std::time::Duration;
 
 async fn connect_v5_ok(port: u16, client_id: &str, clean: bool) -> (tokio::net::TcpStream, bool) {
     let mut sock = dial(port).await;
@@ -142,45 +141,7 @@ async fn assert_no_packet(sock: &mut tokio::net::TcpStream, msg: &str) {
 }
 
 async fn restart_kernel(kernel: &mut Kernel) {
-    let _ = kernel.child.kill().await;
-    let _ = kernel.child.wait().await;
-    let child = tokio::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&kernel.config_dir)
-        .arg("--allow-anonymous")
-        .env("INDRA_API_KEYS", API_KEY)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("respawn real kernel");
-    kernel.child = child;
-    let http = reqwest::Client::new();
-    let base = format!("http://127.0.0.1:{}", kernel.api_port);
-    let deadline = std::time::Instant::now() + BOOT;
-    loop {
-        let up = tokio::time::timeout(
-            Duration::from_secs(2),
-            http.get(format!("{base}/healthz")).send(),
-        )
-        .await;
-        if let Ok(Ok(res)) = up {
-            if let Ok(text) = res.text().await {
-                if text == "OK"
-                    && tokio::net::TcpStream::connect(("127.0.0.1", kernel.mqtt_port))
-                        .await
-                        .is_ok()
-                {
-                    return;
-                }
-            }
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "restarted kernel never became ready"
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    kernel.restart().await;
 }
 
 /// Multiple subscribers mixing middle single-level wildcard (`a/+/test`) and exact (`a/b/test`)
@@ -603,90 +564,17 @@ fn connect5_user(client_id: &str, username: &str, clean: bool, expiry: u32) -> V
 }
 
 async fn boot_with_data_dir(name: &str, data_dir: &Path, extra_toml: &str) -> Kernel {
-    for attempt in 1..=3 {
-        let run_tag = format!("{}-{attempt}", tag(name));
-        let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
-        std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-        std::fs::create_dir_all(data_dir).expect("create data dir");
-        let (bl_port, mqtt_port, ws_port, api_port) = distinct_ports();
-        std::fs::write(
-            config_dir.join("indra.toml"),
-            format!(
-                "[node]\n\
-                 id = \"lc-{run_tag}\"\n\
-                 data_dir = \"{}\"\n\
-                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-                 \n\
-                 [listeners.tcp]\n\
-                 bind = \"127.0.0.1:{mqtt_port}\"\n\
-                 native = true\n\
-                 [listeners.ws]\n\
-                 bind = \"127.0.0.1:{ws_port}\"\n\
-                 native = true\n\
-                 [listeners.api]\n\
-                 bind = \"127.0.0.1:{api_port}\"\n\
-                 [logging]\n\
-                 level = \"warn\"\n\
-                 {extra_toml}",
-                data_dir.display(),
-            ),
-        )
-        .expect("write indra.toml");
-        let mut child = tokio::process::Command::new(kernel_binary())
-            .arg("--config-dir")
-            .arg(&config_dir)
-            .arg("--allow-anonymous")
-            .env("INDRA_API_KEYS", API_KEY)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("spawn real kernel");
-        let http = reqwest::Client::new();
-        let base = format!("http://127.0.0.1:{api_port}");
-        let deadline = std::time::Instant::now() + BOOT;
-        loop {
-            let up = tokio::time::timeout(
-                Duration::from_secs(2),
-                http.get(format!("{base}/healthz")).send(),
-            )
-            .await;
-            if let Ok(Ok(res)) = up {
-                if let Ok(text) = res.text().await {
-                    if text == "OK"
-                        && tokio::net::TcpStream::connect(("127.0.0.1", mqtt_port))
-                            .await
-                            .is_ok()
-                    {
-                        return Kernel {
-                            child,
-                            mqtt_port,
-                            ws_port,
-                            api_port,
-                            scratch: data_dir.to_path_buf(),
-                            config_dir,
-                        };
-                    }
-                }
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill().await;
-                let _ = std::fs::remove_dir_all(&config_dir);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-    panic!("kernel failed to boot");
+    boot_kernel_with_data_dir(name, data_dir, extra_toml).await
 }
 
 #[tokio::test]
 async fn test_populate_topic_tree() {
-    let data_dir = std::env::temp_dir().join(format!("indramqtt-ta87-{}", tag("restore")));
+    let data_tmp = tempfile::TempDir::new().expect("create restore data dir");
+    let data_dir = data_tmp.path().to_path_buf();
     let _ = std::fs::remove_dir_all(&data_dir);
     let extra = "\n[[tenants.rules]]\nlistener = \"*\"\nattribute = \"tenant\"\nexpression = \"${username}\"\n";
 
-    let mut k1 = boot_with_data_dir("ta-087-1", &data_dir, extra).await;
+    let k1 = boot_with_data_dir("ta-087-1", &data_dir, extra).await;
 
     // Tenant A durable subscriber.
     let mut sub_a = dial(k1.mqtt_port).await;
@@ -732,9 +620,7 @@ async fn test_populate_topic_tree() {
     let _ = tokio::time::timeout(STEP, read_mqtt_packet(&mut sub_clean)).await;
 
     // Stop kernel 1, keeping data_dir intact.
-    let _ = k1.child.kill().await;
-    let _ = k1.child.wait().await;
-    let _ = std::fs::remove_dir_all(&k1.config_dir);
+    k1.finish().await;
 
     // Boot kernel 2 from the same data_dir.
     let k2 = boot_with_data_dir("ta-087-2", &data_dir, extra).await;

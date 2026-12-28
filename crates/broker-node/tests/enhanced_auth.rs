@@ -4,6 +4,8 @@
 #[path = "../../broker-auth/src/jwks_test_support.rs"]
 mod jwks_test_support;
 
+mod common;
+
 use base64::Engine as _;
 use jwks_test_support::{TestJwksServer, TestSigningKey};
 use ring::{digest, hmac, pbkdf2};
@@ -14,229 +16,56 @@ use tokio::net::TcpStream;
 
 const API_KEY: &str = "pv13-enhanced-auth-key-0001";
 const STEP: Duration = Duration::from_secs(10);
-const BOOT: Duration = Duration::from_secs(60);
-const MAX_BOOT_ATTEMPTS: usize = 3; // bounded retry on transient ephemeral-port bind collisions
-const STDERR_TAIL_BYTES: usize = 8192; // cap stderr excerpt read into failure diagnostics
 
 struct Kernel {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
     mqtt_port: u16,
     api_port: u16,
-    scratch: std::path::PathBuf,
-    config_dir: std::path::PathBuf,
 }
 
 impl Kernel {
     async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
-}
-
-impl Drop for Kernel {
-    fn drop(&mut self) {
-        let _ = self.child.start_kill();
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
-    }
-}
-
-struct AttemptDirs {
-    scratch: std::path::PathBuf,
-    config_dir: std::path::PathBuf,
-    armed: bool,
-}
-
-impl AttemptDirs {
-    fn disarm(mut self) -> (std::path::PathBuf, std::path::PathBuf) {
-        self.armed = false;
-        (
-            std::mem::take(&mut self.scratch),
-            std::mem::take(&mut self.config_dir),
-        )
-    }
-}
-
-impl Drop for AttemptDirs {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_dir_all(&self.scratch);
-            let _ = std::fs::remove_dir_all(&self.config_dir);
-        }
-    }
-}
-
-fn kernel_binary() -> std::path::PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return std::path::PathBuf::from(built);
-    }
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
-}
-
-fn reserve_distinct_ports<const N: usize>() -> [u16; N] {
-    let mut listeners = Vec::with_capacity(N);
-    let mut ports = [0u16; N];
-    for port in &mut ports {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("probe binds");
-        *port = listener.local_addr().expect("probe addr").port();
-        listeners.push(listener);
-    }
-    drop(listeners);
-    ports
-}
-
-fn read_stderr_tail(path: &std::path::Path) -> String {
-    use std::io::{Read, Seek, SeekFrom};
-
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return String::new();
-    };
-    let Ok(len) = file.metadata().map(|m| m.len()) else {
-        return String::new();
-    };
-    let cap = STDERR_TAIL_BYTES as u64;
-    let start = len.saturating_sub(cap);
-    if file.seek(SeekFrom::Start(start)).is_err() {
-        return String::new();
-    }
-    let mut buf = Vec::with_capacity(STDERR_TAIL_BYTES);
-    if file.take(cap).read_to_end(&mut buf).is_err() {
-        return String::new();
-    }
-    String::from_utf8_lossy(&buf).into_owned()
-}
-
-fn is_addr_in_use(stderr: &str) -> bool {
-    let lower = stderr.to_ascii_lowercase();
-    [
-        "address already in use",
-        "eaddrinuse",
-        "addrinuse",
-        "os error 98",
-        "os error 48",
-        "os error 10048",
-        "only one usage of each socket address",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
 }
 
 async fn boot_kernel(name: &str, extra_toml: &str) -> Kernel {
-    let http = reqwest::Client::new();
-    for attempt in 1..=MAX_BOOT_ATTEMPTS {
-        let tag = format!(
-            "pv13-{name}-{}-{attempt}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        );
-        let scratch = std::env::temp_dir().join(format!("indramqtt-{tag}-data"));
-        let config_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
-        let dirs = AttemptDirs {
-            scratch,
-            config_dir,
-            armed: true,
-        };
-        std::fs::create_dir_all(&dirs.scratch).expect("create scratch dir");
-        std::fs::create_dir_all(&dirs.config_dir).expect("create config dir");
-        let [bl_port, mqtt_port, api_port] = reserve_distinct_ports::<3>();
-        std::fs::write(
-            dirs.config_dir.join("indra.toml"),
-            format!(
-                "[node]\n\
-                 id = \"{tag}\"\n\
-                 data_dir = \"{}\"\n\
-                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-                 \n\
-                 [listeners.tcp]\n\
-                 bind = \"127.0.0.1:{mqtt_port}\"\n\
-                 native = true\n\
-                 \n\
-                 [listeners.tls]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.ws]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.wss]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.api]\n\
-                 bind = \"127.0.0.1:{api_port}\"\n\
-                 \n\
-                 [logging]\n\
-                 level = \"warn\"\n\
-                 {extra_toml}",
-                dirs.scratch.display()
-            ),
-        )
-        .expect("write indra.toml");
-
-        let stderr_path = dirs.scratch.join(format!("stderr-{attempt}.log"));
-        let stderr_file = std::fs::File::create(&stderr_path).expect("create stderr log");
-
-        let mut child = tokio::process::Command::new(kernel_binary())
-            .arg("--config-dir")
-            .arg(&dirs.config_dir)
-            .env("INDRA_API_KEYS", API_KEY)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::from(stderr_file))
-            .kill_on_drop(true)
-            .spawn()
-            .expect("spawn kernel");
-
-        let deadline = tokio::time::Instant::now() + BOOT;
-        loop {
-            if let Some(status) = child.try_wait().expect("poll child") {
-                let tail = read_stderr_tail(&stderr_path);
-                drop(dirs);
-                if is_addr_in_use(&tail) && attempt < MAX_BOOT_ATTEMPTS {
-                    eprintln!(
-                        "boot_kernel retry {attempt}/{MAX_BOOT_ATTEMPTS} on bind collision: {tail}"
-                    );
-                    break;
-                }
-                panic!("kernel exited early: {status}\nstderr tail:\n{tail}");
-            }
-            if let Ok(resp) = http
-                .get(format!("http://127.0.0.1:{api_port}/healthz"))
-                .timeout(Duration::from_secs(2))
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    let (scratch, config_dir) = dirs.disarm();
-                    return Kernel {
-                        child,
-                        mqtt_port,
-                        api_port,
-                        scratch,
-                        config_dir,
-                    };
-                }
-            }
-            if tokio::time::Instant::now() >= deadline {
-                let _ = child.kill().await;
-                let tail = read_stderr_tail(&stderr_path);
-                drop(dirs);
-                panic!("boot timeout\nstderr tail:\n{tail}");
-            }
-            tokio::time::sleep(Duration::from_millis(150)).await;
-        }
+    let toml = format!(
+        "[node]\n\
+         id = \"pv13-{name}\"\n\
+         data_dir = \"{{DATA_DIR}}\"\n\
+         brokerlink_bind = \"127.0.0.1:0\"\n\
+         \n\
+         [listeners.tcp]\n\
+         bind = \"127.0.0.1:0\"\n\
+         native = true\n\
+         \n\
+         [listeners.tls]\n\
+         enabled = false\n\
+         \n\
+         [listeners.ws]\n\
+         enabled = false\n\
+         \n\
+         [listeners.wss]\n\
+         enabled = false\n\
+         \n\
+         [listeners.api]\n\
+         bind = \"127.0.0.1:0\"\n\
+         \n\
+         {extra_toml}"
+    );
+    let broker = common::BrokerBuilder::new()
+        .config_toml(toml)
+        .api_key(API_KEY)
+        .boot_timeout(Duration::from_secs(60))
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
+    Kernel {
+        broker,
+        mqtt_port,
+        api_port,
     }
-    unreachable!("boot_kernel either returns Kernel or panics on final attempt");
 }
 
 async fn dial(port: u16) -> TcpStream {
@@ -898,7 +727,8 @@ async fn connect_protocol_errors_and_pre_connack_packets() {
 async fn jwt_enhanced_auth_connect_and_reject() {
     let signing = TestSigningKey::generate("pv13-key");
     let jwks = TestJwksServer::start(vec![signing.jwk_json()]).await;
-    let cert_path = std::env::temp_dir().join(format!("pv13-jwks-{}.pem", std::process::id()));
+    let cert_dir = tempfile::TempDir::new().expect("cert tempdir");
+    let cert_path = cert_dir.path().join("pv13-jwks.pem");
     std::fs::write(&cert_path, jwks_test_support::TEST_CERT_PEM).expect("write cert");
     let extra = format!(
         "\n[jwks]\n\

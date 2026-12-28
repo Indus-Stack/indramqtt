@@ -15,38 +15,18 @@ const STEP: Duration = Duration::from_secs(10);
 /// Reason: covers cold starts under concurrent CI load.
 const BOOT: Duration = Duration::from_secs(60);
 
-/// Maximum attempts to boot the kernel with fresh ephemeral ports.
-/// Reason: guards against rare ephemeral port races with sibling test processes.
-const BOOT_RETRIES: u32 = 3;
-
 /// Delay between readiness or cleanup polls.
 /// Reason: keeps polling responsive without busy-spinning a CPU core.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
-
-/// Delay between boot readiness checks.
-/// Reason: matches standard kernel startup poll cadence.
-const BOOT_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Timeout wait for observing server-side TLS handshake expiration.
 /// Reason: exceeds `TLS_HANDSHAKE_TIMEOUT` (10s in `native.rs`) by 5s so a
 /// stalled peer reliably sees server close rather than racing the boundary.
 const TLS_HANDSHAKE_WAIT: Duration = Duration::from_secs(15);
 
-/// Per-request timeout for health probe during boot.
-/// Reason: prevents one stalled probe from consuming the entire boot budget.
-const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
-
 /// Static bearer token for management API calls in this test module.
 /// Reason: isolates test authentication with an explicit key passed via `INDRA_API_KEYS`.
 const API_KEY: &str = "tc-033-test-key-0001";
-
-/// Number of ports needed for a plain kernel (brokerlink, mqtt, ws, api).
-/// Reason: each listener binds a distinct loopback port.
-const PLAIN_PORT_COUNT: usize = 4;
-
-/// Number of ports needed for a TLS-enabled kernel (brokerlink, mqtt, ws, api, tls).
-/// Reason: adds one dedicated loopback port for `[listeners.tls]`.
-const TLS_PORT_COUNT: usize = 5;
 
 /// Default MQTT keepalive in seconds for test connections.
 /// Reason: stays well above `STEP` so keepalive never fires during normal assertions.
@@ -148,39 +128,21 @@ struct TlsMaterials {
     rogue_client: ClientIdentity,
 }
 
+#[path = "../common/mod.rs"]
+mod common;
+
 struct Kernel {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
     mqtt_port: u16,
     tls_port: Option<u16>,
     api_port: u16,
-    scratch: std::path::PathBuf,
-    config_dir: std::path::PathBuf,
     tls: Option<TlsMaterials>,
 }
 
 impl Kernel {
     async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        let _ = self.child.wait().await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
-}
-
-fn kernel_binary() -> std::path::PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return std::path::PathBuf::from(built);
-    }
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
 }
 
 fn indra_binary() -> std::path::PathBuf {
@@ -197,31 +159,6 @@ fn indra_binary() -> std::path::PathBuf {
         }
     }
     panic!("indra binary not found: build the workspace first");
-}
-
-fn ephemeral_port() -> u16 {
-    let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
-        panic!("bind ephemeral probe port");
-    };
-    let Ok(addr) = listener.local_addr() else {
-        panic!("read ephemeral probe address");
-    };
-    addr.port()
-}
-
-fn distinct_ports(n: usize) -> Vec<u16> {
-    loop {
-        let mut ports = Vec::with_capacity(n);
-        for _ in 0..n {
-            ports.push(ephemeral_port());
-        }
-        let mut unique = ports.clone();
-        unique.sort();
-        unique.dedup();
-        if unique.len() == n {
-            return ports;
-        }
-    }
 }
 
 fn make_ca(common_name: &str) -> (rcgen::KeyPair, rcgen::Certificate) {
@@ -321,163 +258,79 @@ fn generate_tls_materials(
 }
 
 async fn boot_kernel(name: &str, tls_opts: Option<TlsOptions<'_>>, client_cn: &str) -> Kernel {
-    for attempt in 1..=BOOT_RETRIES {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let run_tag = format!("tc-033-{name}-{}-{nanos}-{attempt}", std::process::id());
-        let scratch = std::env::temp_dir().join(format!("indramqtt-{run_tag}-data"));
-        let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
-        if let Err(err) = std::fs::create_dir_all(&config_dir) {
-            panic!("create temp config dir: {err}");
-        }
+    let builder = common::BrokerBuilder::new();
+    let mut config = format!(
+        "[node]\n\
+         id = \"tc-033-{name}\"\n\
+         data_dir = \"{{DATA_DIR}}\"\n\
+         \n\
+         [listeners.tcp]\n\
+         bind = \"127.0.0.1:0\"\n\
+         native = true\n\
+         \n\
+         [listeners.ws]\n\
+         bind = \"127.0.0.1:0\"\n\
+         native = true\n\
+         \n\
+         [listeners.wss]\n\
+         enabled = false\n\
+         \n\
+         [listeners.api]\n\
+         bind = \"127.0.0.1:0\"\n"
+    );
 
-        let num_ports = if tls_opts.is_some() {
-            TLS_PORT_COUNT
+    let (tls_materials, expect_listeners) = if let Some(opts) = tls_opts {
+        let (materials, cert_file, key_file) = generate_tls_materials(builder.config_dir(), client_cn);
+        let verify_mode = if opts.require_client_cert {
+            "verify_peer"
         } else {
-            PLAIN_PORT_COUNT
+            "verify_none"
         };
-        let ports = distinct_ports(num_ports);
-        let (bl_port, mqtt_port, ws_port, api_port) = (ports[0], ports[1], ports[2], ports[3]);
-        let tls_port = tls_opts.map(|_| ports[4]);
-
-        let mut config = format!(
-            "[node]\n\
-             id = \"{run_tag}\"\n\
-             data_dir = \"{}\"\n\
-             brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-             \n\
-             [listeners.tcp]\n\
-             bind = \"127.0.0.1:{mqtt_port}\"\n\
-             native = true\n\
-             \n\
-             [listeners.ws]\n\
-             bind = \"127.0.0.1:{ws_port}\"\n\
-             native = true\n\
-             \n\
-             [listeners.api]\n\
-             bind = \"127.0.0.1:{api_port}\"\n\
-             \n\
-             [logging]\n\
-             level = \"warn\"\n",
-            scratch.display(),
-        );
-
-        let tls_materials = if let Some(opts) = tls_opts {
-            let (materials, cert_file, key_file) = generate_tls_materials(&config_dir, client_cn);
-            let Some(tls_port_val) = tls_port else {
-                panic!("TLS port missing when TLS is enabled");
-            };
-            let verify_mode = if opts.require_client_cert {
-                "verify_peer"
-            } else {
-                "verify_none"
-            };
-            let fail_no_cert = if opts.require_client_cert {
-                "true"
-            } else {
-                "false"
-            };
-            let cert_as_user = opts.peer_cert_as_username.unwrap_or("disabled");
-            config.push_str(&format!(
-                "\n[listeners.tls]\n\
-                 enabled = true\n\
-                 bind = \"127.0.0.1:{tls_port_val}\"\n\
-                 native = true\n\
-                 cert_file = \"{}\"\n\
-                 key_file = \"{}\"\n\
-                 cacertfile = \"{}\"\n\
-                 verify = \"{verify_mode}\"\n\
-                 fail_if_no_peer_cert = {fail_no_cert}\n\
-                 peer_cert_as_username = \"{cert_as_user}\"\n",
-                cert_file.display(),
-                key_file.display(),
-                materials.ca_path.display(),
-            ));
-            Some(materials)
+        let fail_no_cert = if opts.require_client_cert {
+            "true"
         } else {
-            None
+            "false"
         };
+        let cert_as_user = opts.peer_cert_as_username.unwrap_or("disabled");
+        config.push_str(&format!(
+            "\n[listeners.tls]\n\
+             enabled = true\n\
+             bind = \"127.0.0.1:0\"\n\
+             native = true\n\
+             cert_file = \"{}\"\n\
+             key_file = \"{}\"\n\
+             cacertfile = \"{}\"\n\
+             verify = \"{verify_mode}\"\n\
+             fail_if_no_peer_cert = {fail_no_cert}\n\
+             peer_cert_as_username = \"{cert_as_user}\"\n",
+            cert_file.display(),
+            key_file.display(),
+            materials.ca_path.display(),
+        ));
+        (Some(materials), 3)
+    } else {
+        config.push_str("\n[listeners.tls]\nenabled = false\n");
+        (None, 2)
+    };
 
-        if let Err(err) = std::fs::write(config_dir.join("indra.toml"), config) {
-            panic!("write indra.toml: {err}");
-        }
+    let broker = builder
+        .config_toml(config)
+        .allow_anonymous()
+        .api_key(API_KEY)
+        .expect_listeners(expect_listeners)
+        .boot_timeout(BOOT)
+        .start();
 
-        let Ok(mut child) = tokio::process::Command::new(kernel_binary())
-            .arg("--config-dir")
-            .arg(&config_dir)
-            .arg("--allow-anonymous")
-            .env("INDRA_API_KEYS", API_KEY)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-        else {
-            panic!("spawn indramqtt");
-        };
-
-        let Ok(http) = reqwest::Client::builder()
-            .timeout(HEALTH_PROBE_TIMEOUT)
-            .build()
-        else {
-            panic!("build bounded health probe HTTP client");
-        };
-        let base = format!("http://127.0.0.1:{api_port}");
-        let deadline = std::time::Instant::now() + BOOT;
-        loop {
-            let up = tokio::time::timeout(
-                HEALTH_PROBE_TIMEOUT,
-                http.get(format!("{base}/healthz")).send(),
-            )
-            .await;
-            if let Ok(Ok(res)) = up {
-                if let Ok(Ok(text)) = tokio::time::timeout(HEALTH_PROBE_TIMEOUT, res.text()).await {
-                    let tcp_ready = tokio::time::timeout(
-                        HEALTH_PROBE_TIMEOUT,
-                        tokio::net::TcpStream::connect(("127.0.0.1", mqtt_port)),
-                    )
-                    .await
-                    .is_ok_and(|res| res.is_ok());
-                    let tls_ready = match tls_port {
-                        Some(port) => tokio::time::timeout(
-                            HEALTH_PROBE_TIMEOUT,
-                            tokio::net::TcpStream::connect(("127.0.0.1", port)),
-                        )
-                        .await
-                        .is_ok_and(|res| res.is_ok()),
-                        None => true,
-                    };
-                    if text == "OK" && tcp_ready && tls_ready {
-                        return Kernel {
-                            child,
-                            mqtt_port,
-                            tls_port,
-                            api_port,
-                            scratch,
-                            config_dir,
-                            tls: tls_materials,
-                        };
-                    }
-                }
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill().await;
-                panic!("kernel never opened API {api_port} and MQTT {mqtt_port}");
-            }
-            if let Ok(Some(status)) = child.try_wait() {
-                let _ = child.kill().await;
-                let _ = std::fs::remove_dir_all(&scratch);
-                let _ = std::fs::remove_dir_all(&config_dir);
-                if attempt >= BOOT_RETRIES {
-                    panic!("kernel exited during boot: {status}");
-                }
-                break;
-            }
-            tokio::time::sleep(BOOT_POLL_INTERVAL).await;
-        }
+    let mqtt_port = broker.mqtt_port();
+    let tls_port = tls_opts.map(|_| broker.listener_port(1).expect("tls listener port"));
+    let api_port = broker.api_port();
+    Kernel {
+        broker,
+        mqtt_port,
+        tls_port,
+        api_port,
+        tls: tls_materials,
     }
-    panic!("kernel never started after retries");
 }
 
 fn build_tls_connector(

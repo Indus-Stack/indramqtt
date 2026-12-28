@@ -1097,8 +1097,8 @@ fn check_bind(setting: &str, value: &str, allow_empty: bool) -> Result<(), Confi
         return Err(invalid(setting, value, "must be host:port"));
     }
     match port_part.parse::<u16>() {
-        Ok(port) if port >= 1 => Ok(()),
-        _ => Err(invalid(setting, value, "port must be 1..=65535")),
+        Ok(_) => Ok(()),
+        Err(_) => Err(invalid(setting, value, "port must be 0..=65535")),
     }
 }
 

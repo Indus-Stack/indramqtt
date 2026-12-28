@@ -1,8 +1,9 @@
 //! Entry proof for the temporary accepted-settings inventory.
 
-use std::path::Path;
+mod common;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -136,7 +137,7 @@ FAILED (failures=1, errors=1)
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = std::process::Command::new("python3")
         .arg(root.join("tests/settings_inventory/entry.py"))
-        .arg(stable_kernel_binary())
+        .arg(common::kernel_binary())
         .env(
             "AZ01_RABBITMQ_COMPILED",
             if cfg!(feature = "rabbitmq") { "1" } else { "0" },
@@ -261,29 +262,14 @@ async fn ldap_file_pool_and_timeouts_reach_live_authenticator() {
     });
 
     // Boot the kernel from indra.toml with pool_size=4 and 3000 ms timeouts.
-    let tag = format!(
-        "ldap-pool-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
-    let scratch = std::env::temp_dir().join(format!("indramqtt-{tag}-data"));
-    let config_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
-    std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-    std::fs::create_dir_all(&scratch).expect("create temp data dir");
-    let mqtt_port = ephemeral_port();
-    let api_port = ephemeral_port();
-    std::fs::write(
-        config_dir.join("indra.toml"),
-        format!(
+    let mut broker = common::BrokerBuilder::new()
+        .config_toml(format!(
             "[node]\n\
              id = \"ldap-pool-test\"\n\
-             data_dir = \"{}\"\n\
+             data_dir = \"{{DATA_DIR}}\"\n\
              \n\
              [listeners.tcp]\n\
-             bind = \"127.0.0.1:{mqtt_port}\"\n\
+             bind = \"127.0.0.1:0\"\n\
              \n\
              [listeners.tls]\n\
              enabled = false\n\
@@ -295,10 +281,7 @@ async fn ldap_file_pool_and_timeouts_reach_live_authenticator() {
              enabled = false\n\
              \n\
              [listeners.api]\n\
-             bind = \"127.0.0.1:{api_port}\"\n\
-             \n\
-             [logging]\n\
-             level = \"error\"\n\
+             bind = \"127.0.0.1:0\"\n\
              \n\
              [auth]\n\
              enabled = true\n\
@@ -313,53 +296,15 @@ async fn ldap_file_pool_and_timeouts_reach_live_authenticator() {
              user_filter = \"(uid={{username}})\"\n\
               pool_size = {POOL_SIZE}\n\
               connect_timeout_ms = {CONNECT_TIMEOUT_MS}\n\
-              read_timeout_ms = {READ_TIMEOUT_MS}\n",
-            scratch.display(),
-        ),
-    )
-    .expect("write indra.toml");
-    let log_path = std::env::temp_dir().join(format!("indramqtt-{tag}-kernel.log"));
-    let log_file = std::fs::File::create(&log_path).expect("create kernel log");
-    let mut child = tokio::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&config_dir)
-        .env("INDRA_API_KEYS", API_KEY)
-        .stdout(std::process::Stdio::null())
-        .stderr(log_file)
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn real kernel");
-
-    // Wait for the API and MQTT port to open.
+              read_timeout_ms = {READ_TIMEOUT_MS}\n"
+        ))
+        .api_key(API_KEY)
+        .boot_timeout(Duration::from_secs(60))
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{api_port}");
-    let boot_deadline = std::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        let up = tokio::time::timeout(
-            Duration::from_secs(2),
-            http.get(format!("{base}/healthz")).send(),
-        )
-        .await;
-        if let Ok(Ok(res)) = up {
-            if let Ok(text) = res.text().await {
-                if text == "OK"
-                    && tokio::net::TcpStream::connect(("127.0.0.1", mqtt_port))
-                        .await
-                        .is_ok()
-                {
-                    break;
-                }
-            }
-        }
-        if std::time::Instant::now() >= boot_deadline {
-            let _ = child.kill().await;
-            panic!("kernel never opened API {api_port} and MQTT {mqtt_port}");
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            panic!("kernel exited during boot: {status}");
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
 
     // Drive CLIENT_COUNT concurrent credentialed CONNECTs. Each triggers
     // LDAP auth, which acquires the pool semaphore before the TCP connect
@@ -436,74 +381,7 @@ async fn ldap_file_pool_and_timeouts_reach_live_authenticator() {
         assert_eq!(body["value"], expected, "explain {key} value is {expected}");
     }
 
-    let _ = child.kill().await;
-    let _ = std::fs::remove_dir_all(&scratch);
-    let _ = std::fs::remove_dir_all(&config_dir);
-    let _ = std::fs::remove_file(&log_path);
-}
-
-// Returns a stable copy of the kernel binary under test.
-// Reason: copying the built binary to a per-process temp directory prevents
-// concurrent rebuilds or target-directory cleanups from removing or overwriting
-// the executable while the test spawns and runs it.
-fn stable_kernel_binary() -> &'static Path {
-    static STABLE: OnceLock<std::path::PathBuf> = OnceLock::new();
-    STABLE.get_or_init(|| {
-        let source = built_kernel_binary();
-        let tag = format!(
-            "indramqtt-settings-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|value| value.as_nanos())
-                .unwrap_or(0)
-        );
-        let dir = std::env::temp_dir().join(tag);
-        std::fs::create_dir_all(&dir).expect("stable binary temp dir");
-        let dest = dir.join("indramqtt");
-        std::fs::copy(&source, &dest).expect("copy kernel binary to temp dir");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = std::fs::metadata(&dest)
-                .expect("copied kernel metadata")
-                .permissions();
-            permissions.set_mode(0o755);
-            std::fs::set_permissions(&dest, permissions).expect("set copied kernel permissions");
-        }
-        dest
-    })
-}
-
-// Locates the kernel binary that cargo built for this test.
-fn built_kernel_binary() -> std::path::PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return std::path::PathBuf::from(built);
-    }
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
-}
-
-// Locates the kernel binary under test.
-fn kernel_binary() -> std::path::PathBuf {
-    stable_kernel_binary().to_path_buf()
-}
-
-// Takes one free loopback port.
-fn ephemeral_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("probe binds")
-        .local_addr()
-        .expect("probe addr")
-        .port()
+    broker.stop();
 }
 
 // Encodes a remaining length.

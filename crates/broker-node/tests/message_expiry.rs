@@ -5,83 +5,39 @@
 //! windows, and retained stores, and that `delivery.dropped.expired` is
 //! incremented for each drop.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+mod common;
+
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use common::{BrokerBuilder, TestBroker};
 
 const STEP: Duration = Duration::from_secs(10);
 const QUIET: Duration = Duration::from_millis(500);
 
 const API_KEY: &str = "expiry-test-key-0001";
 
-fn kernel_binary() -> std::path::PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return std::path::PathBuf::from(built);
-    }
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
-}
-
-fn ephemeral_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("probe binds")
-        .local_addr()
-        .expect("probe addr")
-        .port()
-}
-
-fn tag(name: &str) -> String {
-    format!(
-        "expiry-{name}-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    )
-}
-
 struct Kernel {
-    child: tokio::process::Child,
+    broker: TestBroker,
     mqtt_port: u16,
     api_port: u16,
-    scratch: std::path::PathBuf,
-    config_dir: std::path::PathBuf,
 }
 
 impl Kernel {
     async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
 }
 
 async fn boot() -> Kernel {
-    let scratch = std::env::temp_dir().join(tag("scratch"));
-    let config_dir = std::env::temp_dir().join(tag("config"));
-    std::fs::create_dir_all(&scratch).expect("create scratch");
-    std::fs::create_dir_all(&config_dir).expect("create config dir");
-
-    let mqtt_port = ephemeral_port();
-    let api_port = ephemeral_port();
-
-    std::fs::write(
-        config_dir.join("indra.toml"),
-        format!(
+    let broker = BrokerBuilder::new()
+        .config_toml(
             "[node]\n\
-             id = \"message-expiry\"\n\
-             data_dir = \"{}\"\n\
+             id = \"expiry-test\"\n\
+             data_dir = \"{DATA_DIR}\"\n\
              \n\
              [listeners.tcp]\n\
-             bind = \"127.0.0.1:{mqtt_port}\"\n\
+             bind = \"127.0.0.1:0\"\n\
              \n\
              [listeners.tls]\n\
              enabled = false\n\
@@ -93,53 +49,19 @@ async fn boot() -> Kernel {
              enabled = false\n\
              \n\
              [listeners.api]\n\
-              bind = \"127.0.0.1:{api_port}\"\n\
-              \n\
-              [auth]\n\
-              allow_anonymous = true\n",
-            scratch.display()
-        ),
-    )
-    .expect("write indra.toml");
-
-    let mut child = tokio::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&config_dir)
-        .env("INDRA_API_KEYS", API_KEY)
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn kernel");
-
-    // Wait for the kernel to open its MQTT port. A fixed sleep is not
-    // enough: the listener can open after the sleep ends.
-    let boot_deadline = std::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        if tokio::net::TcpStream::connect(format!("127.0.0.1:{mqtt_port}"))
-            .await
-            .is_ok()
-            && tokio::net::TcpStream::connect(format!("127.0.0.1:{api_port}"))
-                .await
-                .is_ok()
-        {
-            break;
-        }
-        if std::time::Instant::now() >= boot_deadline {
-            let _ = child.kill().await;
-            panic!("kernel never opened MQTT port {mqtt_port} and API port {api_port}");
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            let _ = child.kill().await;
-            panic!("kernel exited during boot: {status}");
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-
+             bind = \"127.0.0.1:0\"\n\
+             \n\
+             [auth]\n\
+             allow_anonymous = true\n",
+        )
+        .api_key(API_KEY)
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
     Kernel {
-        child,
+        broker,
         mqtt_port,
         api_port,
-        scratch,
-        config_dir,
     }
 }
 

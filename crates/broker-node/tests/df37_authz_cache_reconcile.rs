@@ -1,170 +1,59 @@
-//! Real-broker MQTT 5 socket + HTTP API regression tests for authz cache
-//! reconcile (Behaviour 3, DF-37).
-//!
-//! Proves that flipping authorization policy from allow to deny via
-//! POST /api/v1/config/reload, POST /api/v1/config/history/{id}/restore, or
-//! POST /api/v1/data/import clears cached grants and makes the next QoS 1
-//! publish on the same live connection receive PUBACK 0x87, while failed or
-//! non-authorization reloads, restores, and imports preserve the cache.
+//! Real-broker MQTT 5 TCP socket regression tests for authorization cache reconciliation (DF-37).
 
-use std::net::SocketAddr;
-use std::path::PathBuf;
+mod common;
+
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const STEP_TIMEOUT: Duration = Duration::from_secs(5);
-const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
+const STEP_TIMEOUT: Duration = Duration::from_secs(15);
 const API_KEY: &str = "df37-authz-cache-socket-key-0001";
 
 struct Kernel {
-    child: tokio::process::Child,
+    _broker: common::TestBroker,
     mqtt_port: u16,
     api_port: u16,
-    scratch: PathBuf,
-    config_dir: PathBuf,
-}
-
-impl Drop for Kernel {
-    fn drop(&mut self) {
-        let _ = self.child.start_kill();
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
-    }
-}
-
-fn kernel_binary() -> PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return PathBuf::from(built);
-    }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Ok(target) = std::env::var("CARGO_TARGET_DIR") {
-        let p = PathBuf::from(target).join("debug/indramqtt");
-        if p.is_file() {
-            return p;
-        }
-    }
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-        manifest.join("../../../target/debug/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
-}
-
-fn ephemeral_tcp_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("tcp probe binds")
-        .local_addr()
-        .expect("tcp addr")
-        .port()
 }
 
 async fn boot_kernel(name: &str) -> Kernel {
-    for attempt in 1..=3 {
-        let tag = format!("{name}-{attempt}");
-        let scratch = std::env::temp_dir().join(format!("indramqtt-{tag}-data"));
-        let config_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
-        std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-
-        let bl_port = ephemeral_tcp_port();
-        let mqtt_port = ephemeral_tcp_port();
-        let api_port = ephemeral_tcp_port();
-
-        std::fs::write(
-            config_dir.join("indra.toml"),
-            format!(
-                "[node]\n\
-                 id = \"df37-acz-{tag}\"\n\
-                 data_dir = \"{}\"\n\
-                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-                 \n\
-                 [listeners.tcp]\n\
-                 bind = \"127.0.0.1:{mqtt_port}\"\n\
-                 native = true\n\
-                 max_connections = 100\n\
-                 \n\
-                 [listeners.tls]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.ws]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.wss]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.api]\n\
-                 bind = \"127.0.0.1:{api_port}\"\n\
-                 \n\
-                 [logging]\n\
-                 level = \"warn\"\n\
-                 \n\
-                 [auth]\n\
-                 allow_anonymous = true\n",
-                scratch.display()
-            ),
-        )
-        .expect("write indra.toml");
-
-        let mut cmd = tokio::process::Command::new(kernel_binary());
-        cmd.arg("--config-dir")
-            .arg(&config_dir)
-            .arg("--allow-anonymous")
-            .env("INDRA_API_KEYS", API_KEY)
-            .kill_on_drop(true)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-
-        let child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&config_dir);
-                let _ = std::fs::remove_dir_all(&scratch);
-                panic!("failed to spawn kernel: {e}");
-            }
-        };
-
-        let mut kernel = Kernel {
-            child,
-            mqtt_port,
-            api_port,
-            scratch,
-            config_dir,
-        };
-
-        let http = reqwest::Client::new();
-        let base = format!("http://127.0.0.1:{api_port}");
-        let deadline = tokio::time::Instant::now() + BOOT_TIMEOUT;
-        while tokio::time::Instant::now() < deadline {
-            if let Ok(Some(_status)) = kernel.child.try_wait() {
-                break;
-            }
-            let up = tokio::time::timeout(
-                Duration::from_millis(500),
-                http.get(format!("{base}/healthz")).send(),
-            )
-            .await;
-            if let Ok(Ok(res)) = up {
-                if let Ok(text) = res.text().await {
-                    if text.trim() == "OK"
-                        && tokio::net::TcpStream::connect(SocketAddr::from((
-                            [127, 0, 0, 1],
-                            mqtt_port,
-                        )))
-                        .await
-                        .is_ok()
-                    {
-                        return kernel;
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+    let toml = format!(
+        "[node]\n\
+         id = \"df37-acz-{name}\"\n\
+         data_dir = \"{{DATA_DIR}}\"\n\
+         brokerlink_bind = \"127.0.0.1:0\"\n\
+         \n\
+         [listeners.tcp]\n\
+         bind = \"127.0.0.1:0\"\n\
+         native = true\n\
+         max_connections = 100\n\
+         \n\
+         [listeners.tls]\n\
+         enabled = false\n\
+         \n\
+         [listeners.ws]\n\
+         enabled = false\n\
+         \n\
+         [listeners.wss]\n\
+         enabled = false\n\
+         \n\
+         [listeners.api]\n\
+         bind = \"127.0.0.1:0\"\n\
+         \n\
+         \n\
+         [auth]\n\
+         allow_anonymous = true\n"
+    );
+    let broker = common::BrokerBuilder::new()
+        .config_toml(toml)
+        .allow_anonymous()
+        .api_key(API_KEY)
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
+    Kernel {
+        _broker: broker,
+        mqtt_port,
+        api_port,
     }
-    panic!("kernel failed to boot within timeout after 3 attempts");
 }
 
 fn encode_remaining_len(mut len: usize) -> Vec<u8> {

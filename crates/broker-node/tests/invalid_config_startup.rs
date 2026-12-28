@@ -1,51 +1,23 @@
 //! Tests for broker startup failure on invalid configuration path parents.
 
-use std::path::PathBuf;
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+mod common;
 
-fn kernel_binary() -> PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return PathBuf::from(built);
-    }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-        manifest.join("../../target/release/indramqtt"),
-        manifest.join("../target/debug/indramqtt"),
-        manifest.join("../target/release/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
-}
+use std::process::Command;
+
+use common::{kernel_binary, BrokerBuilder};
 
 #[test]
 fn test_broker_startup_with_conflicting_path_parents_exits_one() {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let temp_dir = std::env::temp_dir().join(format!(
-        "indra_test_startup_invalid_{}_{}",
-        std::process::id(),
-        nanos
-    ));
-    std::fs::create_dir_all(&temp_dir).expect("create temp dir");
-    std::fs::write(temp_dir.join("indra.toml"), "listeners = \"invalid\"\n")
+    let temp_dir = tempfile::TempDir::new().expect("create temp dir");
+    std::fs::write(temp_dir.path().join("indra.toml"), "listeners = \"invalid\"\n")
         .expect("write indra.toml");
 
     let output = Command::new(kernel_binary())
         .arg("--config-dir")
-        .arg(&temp_dir)
+        .arg(temp_dir.path())
         .env("INDRA_LISTENERS__TCP__BIND", "127.0.0.1:1883")
         .output()
         .expect("execute broker binary");
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 
     assert_eq!(
         output.status.code(),
@@ -68,25 +40,7 @@ fn test_broker_startup_with_conflicting_path_parents_exits_one() {
     );
 }
 
-fn unique_test_dir(tag: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "indra_test_df18_{}_{}_{}",
-        tag,
-        std::process::id(),
-        nanos
-    ));
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    dir
-}
-
-fn free_loopback_port() -> u16 {
-    let sock = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    sock.local_addr().expect("local addr").port()
-}
+// Uses tempfile::TempDir and common::BrokerBuilder.
 
 #[test]
 fn df18_broker_refuses_unapplied_config_knobs_and_invalid_observability_on_boot() {
@@ -120,16 +74,14 @@ fn df18_broker_refuses_unapplied_config_knobs_and_invalid_observability_on_boot(
     ];
 
     for (tag, toml_body, expected_field) in cases {
-        let dir = unique_test_dir(tag);
-        std::fs::write(dir.join("indra.toml"), toml_body).expect("write indra.toml");
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        std::fs::write(dir.path().join("indra.toml"), toml_body).expect("write indra.toml");
 
         let output = Command::new(kernel_binary())
             .arg("--config-dir")
-            .arg(&dir)
+            .arg(dir.path())
             .output()
             .expect("execute broker binary");
-
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert!(
             !output.status.success(),
@@ -155,8 +107,7 @@ fn df18_broker_refuses_unapplied_config_knobs_and_invalid_observability_on_boot(
 #[test]
 fn df18_args_defaults_match_broker_config_and_boot_logs_actual_bound_addresses() {
     use std::io::{Read, Write};
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     // 1. CLI --help defaults align with BrokerConfig defaults (0.0.0.0:1883 / 0.0.0.0:18083).
     let cfg_defaults = broker_config::schema::BrokerConfig::default();
@@ -178,68 +129,21 @@ fn df18_args_defaults_match_broker_config_and_boot_logs_actual_bound_addresses()
         "--help must advertise default --api-bind 0.0.0.0:18083, got:\n{help_text}"
     );
 
-    // 2. Boot with explicit CLI --bind and --api-bind, check startup logs and explain parity.
-    let dir = unique_test_dir("bind_parity");
-    let data_dir = dir.join("data");
-    std::fs::create_dir_all(&data_dir).expect("create data dir");
-    let mqtt_port = free_loopback_port();
-    let api_port = free_loopback_port();
-    let ws_port = free_loopback_port();
-    let mqtt_bind = format!("127.0.0.1:{mqtt_port}");
-    let api_bind = format!("127.0.0.1:{api_port}");
+    // 2. Boot with port 0 via BrokerBuilder, check startup logs and explain parity.
     let api_key = "df18-bind-parity-key";
-
-    std::fs::write(
-        dir.join("indra.toml"),
-        format!(
-            "[listeners.ws]\nenabled = false\nbind = \"127.0.0.1:{ws_port}\"\n\
+    let mut broker = BrokerBuilder::new()
+        .config_toml(
+            "[node]\ndata_dir = \"{DATA_DIR}\"\n\
+             [listeners.tcp]\nbind = \"127.0.0.1:0\"\n\
+             [listeners.api]\nbind = \"127.0.0.1:0\"\n\
+             [listeners.ws]\nenabled = false\n\
              [listeners.tls]\nenabled = false\n\
-             [listeners.wss]\nenabled = false\n"
-        ),
-    )
-    .expect("write indra.toml");
-
-    let log_path = dir.join("broker.log");
-    let log_file = std::fs::File::create(&log_path).expect("create log file");
-    let err_file = log_file.try_clone().expect("clone log file");
-
-    let mut child = Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&dir)
-        .arg("--data-dir")
-        .arg(&data_dir)
-        .arg("--bind")
-        .arg(&mqtt_bind)
-        .arg("--api-bind")
-        .arg(&api_bind)
-        .env("INDRA_API_KEYS", api_key)
-        .stdout(Stdio::from(log_file))
-        .stderr(Stdio::from(err_file))
-        .spawn()
-        .expect("spawn broker binary");
-
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut ready = false;
-    while Instant::now() < deadline {
-        if let Ok(mut stream) = std::net::TcpStream::connect(&api_bind) {
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-            let req =
-                format!("GET /healthz HTTP/1.1\r\nHost: {api_bind}\r\nConnection: close\r\n\r\n");
-            if stream.write_all(req.as_bytes()).is_ok() {
-                let mut resp = String::new();
-                if stream.read_to_string(&mut resp).is_ok() && resp.contains("200 OK") {
-                    ready = true;
-                    break;
-                }
-            }
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert!(
-        ready,
-        "broker did not become healthy on {api_bind}; log:\n{}",
-        std::fs::read_to_string(&log_path).unwrap_or_default()
-    );
+             [listeners.wss]\nenabled = false\n",
+        )
+        .api_key(api_key)
+        .start();
+    let mqtt_bind = broker.mqtt_addr().to_string();
+    let api_bind = broker.api_addr().to_string();
 
     // Verify MQTT TCP socket is actually listening on `mqtt_bind`.
     assert!(
@@ -281,10 +185,8 @@ fn df18_args_defaults_match_broker_config_and_boot_logs_actual_bound_addresses()
         );
     }
 
-    let _ = child.kill();
-    let _ = child.wait();
-
-    let logs = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let logs = broker.combined_output();
+    broker.stop();
     assert!(
         logs.contains(&format!("Management API listening on {api_bind}")),
         "startup log must report actual API bind {api_bind}, got:\n{logs}"
@@ -293,6 +195,4 @@ fn df18_args_defaults_match_broker_config_and_boot_logs_actual_bound_addresses()
         logs.contains(&format!("Kernel MQTT listener on {mqtt_bind}")),
         "startup log must report actual MQTT bind {mqtt_bind}, got:\n{logs}"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
