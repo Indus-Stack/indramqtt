@@ -1256,3 +1256,153 @@ async fn mqtt5_explicit_zero_pfi_vs_absent_properties_exact_ingress_bytes() {
         "absent properties must meter topic(1) + props(0) + payload(0) = 1: m_absent={m_absent}"
     );
 }
+
+async fn get_server_metrics(client: &reqwest::Client, api_port: u16) -> serde_json::Value {
+    let res = client
+        .get(format!("http://127.0.0.1:{api_port}/api/v1/metrics"))
+        .bearer_auth(API_KEY)
+        .send()
+        .await
+        .expect("get server metrics");
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    res.json().await.expect("server metrics json")
+}
+
+#[tokio::test]
+async fn qos1_retry_counts_tenant_without_inflating_server_totals() {
+    let broker = common::BrokerBuilder::new()
+        .config_toml(
+            "[node]\n\
+             id = \"wtb-qos1-retry\"\n\
+             data_dir = \"{DATA_DIR}\"\n\
+             \n\
+             [session]\n\
+             retry_interval_ms = 400\n\
+             \n\
+             [listeners.tcp]\n\
+             bind = \"127.0.0.1:0\"\n\
+             native = true\n\
+             max_connections = 100\n\
+             \n\
+             [listeners.tls]\n\
+             enabled = false\n\
+             \n\
+             [listeners.ws]\n\
+             enabled = false\n\
+             \n\
+             [listeners.wss]\n\
+             enabled = false\n\
+             \n\
+             [listeners.api]\n\
+             bind = \"127.0.0.1:0\"\n\
+             \n\
+             [auth]\n\
+             allow_anonymous = true\n\
+             \n\
+             [[tenants.rules]]\n\
+             attribute = \"tenant\"\n\
+             expression = \"${username}\"\n",
+        )
+        .allow_anonymous()
+        .api_key(API_KEY)
+        .boot_timeout(BOOT_TIMEOUT)
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
+    let _k = Kernel {
+        broker,
+        _cert_dir: None,
+        mqtt_port,
+        api_port,
+    };
+
+    let client = reqwest::Client::new();
+    create_namespace(&client, api_port, "retry-ns").await;
+
+    let mut sub = mqtt311_connect(mqtt_port, "sub-retry", Some("retry-ns")).await;
+    mqtt311_subscribe(&mut sub, 1, "retry/topic", 1).await;
+
+    let mut pubc = mqtt311_connect(mqtt_port, "pub-retry", Some("retry-ns")).await;
+    let topic = "retry/topic";
+    let payload = b"retry-body";
+    let expected_data_bytes = (topic.len() + payload.len()) as u64;
+    pubc.write_all(&build_publish_311(topic, payload, 1, false, 1))
+        .await
+        .expect("pub qos1");
+    let (ack_first, _) = read_mqtt_packet(&mut pubc).await;
+    assert_eq!(ack_first, 0x40, "expected PUBACK for publisher");
+
+    // Receive initial QoS 1 PUBLISH and intentionally withhold PUBACK.
+    let (first1, body1) = read_mqtt_packet(&mut sub).await;
+    assert_eq!(first1 & 0xF0, 0x30, "expected initial PUBLISH");
+    assert_eq!(first1 & 0x08, 0, "initial PUBLISH must not set DUP");
+
+    let server_before = get_server_metrics(&client, api_port).await;
+    assert_eq!(
+        server_before["messages.delivered"].as_u64(),
+        Some(1),
+        "server_before={server_before}"
+    );
+    assert_eq!(
+        server_before["packets.publish.sent"].as_u64(),
+        Some(1),
+        "server_before={server_before}"
+    );
+    let server_bytes_before = server_before["bytes.sent"]
+        .as_u64()
+        .expect("server bytes.sent");
+    assert!(server_bytes_before > 0);
+
+    // Wait for at least one QoS 1 retry (DUP=1) without sending PUBACK.
+    let (first2, body2) = read_mqtt_packet(&mut sub).await;
+    assert_eq!(first2 & 0xF0, 0x30, "expected retried PUBLISH");
+    assert_ne!(first2 & 0x08, 0, "retried PUBLISH must set DUP");
+    assert_eq!(body1, body2, "retried PUBLISH body should match initial");
+
+    // Acknowledge the retry so no further retries fire while we read metrics.
+    let topic_len = u16::from_be_bytes([body2[0], body2[1]]) as usize;
+    let pid_hi = body2[2 + topic_len];
+    let pid_lo = body2[3 + topic_len];
+    sub.write_all(&[0x40, 0x02, pid_hi, pid_lo])
+        .await
+        .expect("write PUBACK");
+
+    let tenant_after = get_ns_metrics(&client, api_port, "retry-ns").await;
+    let tenant_sent_msgs = tenant_after["messages.sent"]
+        .as_u64()
+        .expect("tenant messages.sent");
+    let tenant_sent_bytes = tenant_after["bytes.sent"]
+        .as_u64()
+        .expect("tenant bytes.sent");
+    assert!(
+        tenant_sent_msgs >= 2,
+        "tenant messages.sent must count initial delivery + retry: {tenant_after}"
+    );
+    assert_eq!(
+        tenant_sent_bytes,
+        tenant_sent_msgs * expected_data_bytes,
+        "tenant bytes.sent must match exact data bytes per delivery: {tenant_after}"
+    );
+
+    let server_after = get_server_metrics(&client, api_port).await;
+    assert_eq!(
+        server_after["messages.delivered"].as_u64(),
+        Some(1),
+        "QoS 1 retry must not inflate server messages.delivered: {server_after}"
+    );
+    assert_eq!(
+        server_after["packets.publish.sent"].as_u64(),
+        Some(1),
+        "QoS 1 retry must not inflate server packets.publish.sent: {server_after}"
+    );
+    assert_eq!(
+        server_after["messages.sent"].as_u64(),
+        Some(1),
+        "QoS 1 retry must not inflate server messages.sent: {server_after}"
+    );
+    assert_eq!(
+        server_after["bytes.sent"].as_u64(),
+        Some(server_bytes_before),
+        "QoS 1 retry must not inflate server bytes.sent: {server_after}"
+    );
+}

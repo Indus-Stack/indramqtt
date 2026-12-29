@@ -1014,6 +1014,20 @@ impl Metrics {
         }
     }
 
+    /// Record outbound QoS 1/2 retry deliveries in the receiving tenant's
+    /// data-use counters only, leaving server totals (`publish_sent`,
+    /// `delivered`, `bytes_sent`, `messages_forwarded`) unchanged.
+    pub fn record_publish_retry_sent(
+        &self,
+        tenant: Option<&TenantCounters>,
+        messages: u64,
+        tenant_bytes: u64,
+    ) {
+        if let Some(counters) = tenant {
+            counters.record_sent(messages, tenant_bytes);
+        }
+    }
+
     /// Record inbound PUBLISH data use for the publishing tenant (WT-04 / WT-05).
     pub fn record_publish_received(
         &self,
@@ -1983,6 +1997,21 @@ mod tests {
             .expect("recreate tenant");
         assert_eq!(c2.bytes_received(), 0);
         assert_eq!(c2.bytes_sent(), 0);
+    }
+
+    #[test]
+    fn record_publish_retry_sent_updates_tenant_only() {
+        let metrics = Metrics::new();
+        let c1 = metrics.tenant_counters("retry-ns").expect("create tenant");
+        metrics.record_publish_sent(Some(&c1), 1, 64, 21, true);
+        metrics.record_publish_retry_sent(Some(&c1), 2, 42);
+
+        assert_eq!(metrics.tenant_messages_sent("retry-ns"), 3);
+        assert_eq!(metrics.tenant_bytes_sent("retry-ns"), 63);
+        assert_eq!(metrics.messages_forwarded(), 1);
+        assert_eq!(metrics.publish_sent(), 1);
+        assert_eq!(metrics.delivered(), 1);
+        assert_eq!(metrics.bytes_sent(), 64);
     }
 
     #[test]
