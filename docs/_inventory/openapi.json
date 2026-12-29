@@ -20201,14 +20201,14 @@
             "description": "Insufficient permissions or password change required"
           },
           "429": {
-            "description": "Too many concurrent rule tests",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
                 }
               }
-            }
+            },
+            "description": "Too many concurrent rule tests"
           }
         },
         "summary": "Test rule SQL against sample payload",
@@ -21058,14 +21058,14 @@
             "description": "Requested resource was not found"
           },
           "429": {
-            "description": "Too many concurrent rule tests",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
                 }
               }
-            }
+            },
+            "description": "Too many concurrent rule tests"
           }
         },
         "summary": "Test stored rule by ID",
@@ -24999,19 +24999,19 @@
                         "null"
                       ]
                     },
-                    "namespace": {
-                      "type": "string"
-                    },
-                    "version": {
+                    "max_rules": {
+                      "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
+                      "maximum": 1024,
                       "minimum": 0,
                       "type": [
                         "integer",
                         "null"
                       ]
                     },
-                    "max_rules": {
-                      "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
-                      "maximum": 1024,
+                    "namespace": {
+                      "type": "string"
+                    },
+                    "version": {
                       "minimum": 0,
                       "type": [
                         "integer",
@@ -25104,17 +25104,17 @@
                       "null"
                     ]
                   },
-                  "version": {
-                    "description": "Optional monotonic quota version; a value lower than the current version fails with 409.",
+                  "max_rules": {
+                    "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
+                    "maximum": 1024,
                     "minimum": 0,
                     "type": [
                       "integer",
                       "null"
                     ]
                   },
-                  "max_rules": {
-                    "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
-                    "maximum": 1024,
+                  "version": {
+                    "description": "Optional monotonic quota version; a value lower than the current version fails with 409.",
                     "minimum": 0,
                     "type": [
                       "integer",
@@ -25153,20 +25153,20 @@
                         "null"
                       ]
                     },
-                    "namespace": {
-                      "type": "string"
-                    },
-                    "version": {
-                      "description": "Optional monotonic quota version.",
+                    "max_rules": {
+                      "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
+                      "maximum": 1024,
                       "minimum": 0,
                       "type": [
                         "integer",
                         "null"
                       ]
                     },
-                    "max_rules": {
-                      "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
-                      "maximum": 1024,
+                    "namespace": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "description": "Optional monotonic quota version.",
                       "minimum": 0,
                       "type": [
                         "integer",

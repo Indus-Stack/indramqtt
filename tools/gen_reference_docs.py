@@ -522,9 +522,10 @@ OPERATION_NOTES = {
         "Probe SSRF guard: `POST /api/v1/connectors_probe`, `POST /api/v1/actions_probe`, and `POST /api/v1/sources_probe` validate targets against `rule_engine.ssrf` before dialing, always block link-local metadata addresses (`169.254.0.0/16`, `fe80::/10`, `::ffff:169.254.0.0/112`) unless listed in `allow_cidrs`, and do not follow HTTP `3xx` redirects.",
     ],
     "putTenantLimits": [
-        "`max_connections`, `max_msg_rate`, and `version` are optional and nullable.",
+        "`max_connections`, `max_msg_rate`, `max_rules`, and `version` are optional and nullable.",
         "`max_connections: null` uses the broker default (10,000 by default; 0 in config enables unlimited). Raising a tenant above 10,000 requires an explicit integer value (for example `20000`). `0` blocks new connections.",
         "`max_msg_rate: null` is unlimited. `0` blocks all publishes.",
+        "`max_rules: null` uses the global broker limit (1024). `0` blocks new rules.",
         "`403` rejects non-admin or tenant-scoped keys. `404` reports an unknown namespace. `409` reports a quota version conflict.",
         "Related calls sit on the same tag page.",
     ],

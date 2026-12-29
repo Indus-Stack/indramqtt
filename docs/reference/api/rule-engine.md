@@ -712,6 +712,16 @@ Media type `application/json`:
 }
 ```
 
+Response `429` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
 
 Notes:
 
@@ -1682,6 +1692,16 @@ Media type `application/json`:
 ```
 
 Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `429` body:
 
 Media type `application/json`:
 

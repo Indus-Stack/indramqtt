@@ -9258,8 +9258,8 @@ Media type `application/json`:
     "namespace",
     "max_connections",
     "max_msg_rate",
-    "max_rules",
-    "version"
+    "version",
+    "max_rules"
   ],
   "type": "object"
 }
@@ -9331,7 +9331,7 @@ Media type `application/json`:
 |---|---|---|
 | `max_connections` | integer \| null | Maximum concurrent connections; null uses the broker default (10,000 by default; 0 in config enables unlimited). Raising a tenant above 10,000 requires an explicit integer value (for example 20000). 0 blocks new connections. |
 | `max_msg_rate` | integer \| null | Maximum publish messages per second; null is unlimited and 0 blocks all publishes. |
-| `max_rules` | integer \| null | Maximum rules allowed for the tenant; null uses the global broker limit (1024) and 0 blocks new rules. |
+| `max_rules` | integer \| null | Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules. |
 | `version` | integer \| null | Optional monotonic quota version; a value lower than the current version fails with 409. |
 
 
@@ -9477,6 +9477,7 @@ curl -s -X PUT 'http://127.0.0.1:18083/api/v1/tenants/1/limits' \
   -d '{
   "max_connections": 1,
   "max_msg_rate": 1,
+  "max_rules": 1,
   "version": 1
 }'
 ```
