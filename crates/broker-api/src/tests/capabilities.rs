@@ -32,11 +32,7 @@ async fn removed_s3_tables_kind_is_refused_everywhere_and_stores_nothing() {
             )
             .await;
         assert_eq!(status, 400, "{kind} action create");
-        assert_eq!(
-            body["code"],
-            json!("ALREADY_EXISTS"),
-            "{kind} action create"
-        );
+        assert_eq!(body["code"], json!("BAD_REQUEST"), "{kind} action create");
         assert_eq!(body["message"], json!(message), "{kind} action create");
 
         let (status, body) = server

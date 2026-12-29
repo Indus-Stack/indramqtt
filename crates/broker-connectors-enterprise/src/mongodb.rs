@@ -1696,18 +1696,17 @@ impl MongoDbSink {
                 filter_template,
                 upsert,
             } => {
-                // Filter templates render over the raw payload text.
-                let rendered = render_template(
+                let vars = [
+                    ("topic", topic.as_str().to_string()),
+                    ("client_id", client_id),
+                    ("qos", u8::from(qos).to_string()),
+                    ("timestamp", millis.to_string()),
+                ];
+                let rendered = broker_connectors::render_event_template(
                     filter_template,
-                    &[
-                        ("topic", topic.as_str().to_string()),
-                        ("client_id", client_id),
-                        ("qos", u8::from(qos).to_string()),
-                        ("timestamp", millis.to_string()),
-                    ]
-                    .iter()
-                    .map(|(k, v)| (*k, v.clone()))
-                    .collect::<Vec<_>>(),
+                    &vars,
+                    payload,
+                    None,
                 )?;
                 let filter_json: serde_json::Value =
                     serde_json::from_str(&rendered).map_err(|e| {

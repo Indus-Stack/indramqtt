@@ -171,15 +171,8 @@ pub struct MqttBridgeSinkConfig {
 /// Render one bridge body template: `${topic}` takes the event
 /// topic, `${payload}` takes the raw event bytes as text.
 pub fn render_bridge_body(template: &str, topic: &str, payload: &[u8]) -> Result<Vec<u8>> {
-    let borrowed = [
-        ("topic", topic.to_string()),
-        ("payload", String::from_utf8_lossy(payload).into_owned()),
-    ];
-    let refs: Vec<(&str, String)> = borrowed
-        .iter()
-        .map(|(key, value)| (*key, value.clone()))
-        .collect();
-    render_template(template, &refs).map(String::into_bytes)
+    let vars = [("topic", topic.to_string())];
+    super::render_event_template(template, &vars, payload, None).map(String::into_bytes)
 }
 
 impl MqttBridgeSinkConfig {

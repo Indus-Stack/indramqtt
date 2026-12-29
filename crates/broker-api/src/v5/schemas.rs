@@ -271,7 +271,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     schemas.insert(
         "connector_mqtt.post_connector".to_string(),
         obj_schema_with_type(
-            "mqtt",
+            "mqtt_bridge",
             json!({
                 "server": str_prop("127.0.0.1:1883"),
                 "clientid_prefix": str_prop("indramqtt_bridge_"),
@@ -397,7 +397,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     schemas.insert(
         "connector_azure_blob_storage.post_connector".to_string(),
         obj_schema_with_type(
-            "azure_blob_storage",
+            "azure_blob",
             json!({
                 "account_name": str_prop(""),
                 "account_key": pwd_prop(),
@@ -1190,7 +1190,7 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     schemas.insert(
         "bridge_opents.post_bridge_v2".to_string(),
         obj_schema_with_type(
-            "opents",
+            "opentsdb",
             json!({
                 "connector": str_prop(""),
                 "metric": str_prop(""),
@@ -1233,7 +1233,7 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     schemas.insert(
         "action_aws_timestream.post_bridge_v2".to_string(),
         obj_schema_with_type(
-            "aws_timestream",
+            "timestream",
             json!({
                 "connector": str_prop(""),
                 "table": str_prop(""),
@@ -1299,7 +1299,7 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     schemas.insert(
         "bridge_mqtt_publisher.post_bridge_v2".to_string(),
         obj_schema_with_type(
-            "mqtt",
+            "mqtt_bridge",
             json!({
                 "connector": str_prop(""),
                 "topic": str_prop("forward/${topic}"),
@@ -1452,6 +1452,158 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                 "event_hub": str_prop("")
             }),
             &["name", "connector", "event_hub"],
+        ),
+    );
+
+    // S3 action
+    schemas.insert(
+        "s3.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "s3",
+            json!({
+                "connector": str_prop(""),
+                "bucket": str_prop(""),
+                "key": str_prop("${topic}/${timestamp}.json"),
+                "format": enum_prop(&["ndjson", "raw", "csv"], "ndjson"),
+                "content": str_prop("${.}")
+            }),
+            &["name", "connector", "bucket", "key"],
+        ),
+    );
+
+    // TimescaleDB action
+    schemas.insert(
+        "timescaledb.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "timescaledb",
+            json!({
+                "connector": str_prop(""),
+                "sql": str_prop("INSERT INTO metrics(topic, payload) VALUES (${topic}, ${payload})")
+            }),
+            &["name", "connector", "sql"],
+        ),
+    );
+
+    // Webhook action
+    schemas.insert(
+        "webhook.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "webhook",
+            json!({
+                "connector": str_prop(""),
+                "method": enum_prop(&["post", "put", "get", "delete", "head"], "post"),
+                "path": str_prop(""),
+                "headers": json!({"type": "object", "default": {"content-type": "application/json"}}),
+                "body": str_prop("${payload}"),
+                "max_retries": int_prop(2)
+            }),
+            &["name", "connector"],
+        ),
+    );
+
+    // Console action
+    schemas.insert(
+        "console.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "console",
+            json!({
+                "connector": str_prop(""),
+                "level": enum_prop(&["info", "debug", "warning", "error"], "info")
+            }),
+            &["name"],
+        ),
+    );
+
+    // Disk Log action
+    schemas.insert(
+        "disk_log.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "disk_log",
+            json!({
+                "connector": str_prop(""),
+                "template": str_prop("${.}")
+            }),
+            &["name", "connector"],
+        ),
+    );
+
+    // Azure Blob action
+    schemas.insert(
+        "azure_blob.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "azure_blob",
+            json!({
+                "connector": str_prop(""),
+                "container": str_prop(""),
+                "blob": str_prop("${topic}/${timestamp}.json"),
+                "format": enum_prop(&["ndjson", "raw", "csv"], "ndjson"),
+                "content": str_prop("${.}")
+            }),
+            &["name", "connector", "container", "blob"],
+        ),
+    );
+
+    // BigQuery action
+    schemas.insert(
+        "bigquery.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "bigquery",
+            json!({
+                "connector": str_prop(""),
+                "dataset": str_prop(""),
+                "table": str_prop("")
+            }),
+            &["name", "connector", "dataset", "table"],
+        ),
+    );
+
+    // DynamoDB action
+    schemas.insert(
+        "dynamodb.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "dynamodb",
+            json!({
+                "connector": str_prop(""),
+                "table": str_prop(""),
+                "hash_key": str_prop("${clientid}"),
+                "hash_key_type": enum_prop(&["S", "N", "B"], "S"),
+                "range_key": str_prop(""),
+                "range_key_type": enum_prop(&["S", "N", "B"], "S"),
+                "template": str_prop("")
+            }),
+            &["name", "connector", "table", "hash_key"],
+        ),
+    );
+
+    // Snowflake action
+    schemas.insert(
+        "snowflake.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "snowflake",
+            json!({
+                "connector": str_prop(""),
+                "database": str_prop(""),
+                "schema": str_prop(""),
+                "pipe": str_prop("")
+            }),
+            &["name", "connector", "database", "schema", "pipe"],
+        ),
+    );
+
+    // Tablestore action
+    schemas.insert(
+        "tablestore.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "tablestore",
+            json!({
+                "connector": str_prop(""),
+                "table_name": str_prop(""),
+                "measurement": str_prop(""),
+                "data_source": str_prop(""),
+                "tags": json!({"type": "object", "default": {}}),
+                "fields": json!({"type": "object", "default": {}})
+            }),
+            &["name", "connector", "table_name"],
         ),
     );
 

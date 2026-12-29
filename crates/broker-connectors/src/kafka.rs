@@ -226,9 +226,16 @@ pub fn partition_for_key(key: Option<&[u8]>, partitions: u32) -> i32 {
 /// Render one header value template: `${topic}` takes the event
 /// topic, `${payload}` takes the raw event bytes as text.
 pub fn render_header_template(template: &str, topic: &str, payload: &[u8]) -> String {
-    template
-        .replace("${topic}", topic)
-        .replace("${payload}", &String::from_utf8_lossy(payload))
+    let raw = super::current_raw_payload();
+    let effective_raw = raw.as_deref().unwrap_or(payload);
+    let vars = [("topic", topic.to_string())];
+    super::render_event_template(template, &vars, payload, Some(effective_raw)).unwrap_or_else(
+        |_| {
+            template
+                .replace("${topic}", topic)
+                .replace("${payload}", &String::from_utf8_lossy(effective_raw))
+        },
+    )
 }
 
 /// Encode one rendered header value: `none` sends raw bytes, `json`
@@ -304,18 +311,26 @@ pub fn render_key_template(template: &str, topic: &str, payload: &[u8]) -> Resul
             )));
         };
         let name = &after[..end];
+        let raw = super::current_raw_payload();
+        let effective_raw = raw.as_deref().unwrap_or(payload);
         let value = if name == "topic" {
             topic.to_string()
         } else if name == "payload" {
-            String::from_utf8_lossy(payload).into_owned()
-        } else if name == "client_id" || name == ".clientid" {
+            String::from_utf8_lossy(effective_raw).into_owned()
+        } else if name == "client_id" || name == "clientid" || name == ".clientid" {
             extract_json_field(payload, "client_id")
+                .or_else(|| extract_json_field(payload, "clientid"))
                 .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 .unwrap_or_default()
         } else if let Some(field) = name.strip_prefix("payload.") {
-            extract_json_field(payload, field)
+            extract_json_field(effective_raw, field)
+                .or_else(|| extract_json_field(payload, field))
                 .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 .unwrap_or_default()
+        } else if let Some(bytes) =
+            extract_json_field(payload, name.strip_prefix('.').unwrap_or(name))
+        {
+            String::from_utf8_lossy(&bytes).into_owned()
         } else {
             return Err(ConnectorError::Dispatch(format!(
                 "unknown template variable {name:?} in key template {template:?}"

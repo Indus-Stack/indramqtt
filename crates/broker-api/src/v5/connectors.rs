@@ -249,6 +249,10 @@ pub async fn create_connector(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let tls_policy = super::action_validation::tls_source_policy_for_tenant(ct, &tenant);
+    if let Err(msg) = super::action_validation::validate_connector_tls_policy(&body, tls_policy) {
+        return ApiError::BadRequest(msg).into_response();
+    }
     let response = super::rules::create_connector(State(state), tenant.clone(), Json(body)).await;
     rewrite_response_namespace(response, &tenant).await
 }
@@ -291,6 +295,13 @@ pub async fn update_connector(
     if !tenant_visible(&tenant, ct, ns_param) {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     }
+    let mut body = body;
+    broker_config::secrets::restore_masked_secrets(&mut body, &stored);
+    super::action_validation::preserve_omitted_ssl_keyfile(&mut body, &stored);
+    let tls_policy = super::action_validation::tls_source_policy_for_tenant(ct, &tenant);
+    if let Err(msg) = super::action_validation::validate_connector_tls_policy(&body, tls_policy) {
+        return ApiError::BadRequest(msg).into_response();
+    }
     let response =
         super::rules::update_connector(State(state), Path(id), Query(query), Json(body)).await;
     rewrite_response_namespace(response, &tenant).await
@@ -318,8 +329,22 @@ pub async fn delete_connector(
 /// `POST /api/v1/connectors_probe`: probe connector reachability.
 pub async fn probe_connector(
     State(state): State<ApiState>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<TokenInfo>>,
     body: Option<Json<serde_json::Value>>,
 ) -> Response {
+    if let Some(Json(ref payload)) = body {
+        let ct = caller_tenant(caller.as_ref());
+        let tenant = ct
+            .or_else(|| query.get("ns").map(String::as_str))
+            .unwrap_or("default");
+        let tls_policy = super::action_validation::tls_source_policy_for_tenant(ct, tenant);
+        if let Err(msg) =
+            super::action_validation::validate_connector_tls_policy(payload, tls_policy)
+        {
+            return ApiError::BadRequest(msg).into_response();
+        }
+    }
     super::rules::probe_connector(State(state), body).await
 }
 

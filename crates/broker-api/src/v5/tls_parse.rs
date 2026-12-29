@@ -120,6 +120,7 @@ pub(crate) fn parse_ssl_client_options(
         ca_cert_file,
         client_cert_file,
         client_key_file,
+        source_policy: broker_connectors::TlsSourcePolicy::AllowInlineOrPath,
     }))
 }
 

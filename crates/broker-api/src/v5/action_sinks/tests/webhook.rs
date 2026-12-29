@@ -10,8 +10,8 @@ fn webhook_record(id: &str, connector: &str, parameters: serde_json::Value) -> A
 #[tokio::test]
 async fn stage_non_owned_kind_wires_nothing() {
     let connectors = ConnectorStore::new();
-    let stage = stage_action_sink(&connectors, &record("act", "no-such-kind", "no-such:up"))
-        .expect("staging a kind with no runtime stages nothing");
+    let stage = stage_action_sink(&connectors, &record("act", "no-such-kind", ""))
+        .expect("staging a kind with no runtime and no connector stages nothing");
     assert!(stage.sink.is_none());
     assert_eq!(stage.wiring, ActionWiring::None);
 }
@@ -31,12 +31,9 @@ async fn stage_missing_connector_field_refuses_the_write() {
 #[tokio::test]
 async fn stage_dangling_connector_stores_disconnected_without_dialling() {
     let connectors = ConnectorStore::new();
-    let stage = stage_action_sink(&connectors, &record("act", "webhook", "webhook:gone-away"))
-        .expect("a dangling reference is not a build failure");
-    assert!(stage.sink.is_none());
-    let ActionWiring::Failed(reason) = stage.wiring else {
-        panic!("a dangling reference reports failed wiring");
-    };
+    let reason = stage_action_sink(&connectors, &record("act", "webhook", "webhook:gone-away"))
+        .err()
+        .expect("B9: a dangling connector reference must be rejected");
     assert!(reason.contains("gone-away"), "{reason}");
     assert!(reason.contains("connector"), "{reason}");
 }
