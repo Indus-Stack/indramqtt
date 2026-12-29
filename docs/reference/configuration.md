@@ -39,12 +39,12 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `node.brokerlink_bind` | socket address string | `"127.0.0.1:18883"` | any string, ignored | Deprecated. Ignored. The kernel serves clients directly. |  |
 | **listeners** | | | | | |
 | `listeners.tcp.enabled` | bool | `true` | true \| false | Whether the plaintext MQTT listener accepts connections. |  |
-| `listeners.tcp.bind` | socket address string | `"0.0.0.0:1883"` | valid host:port, port 1..=65535 | Bind address for the plaintext MQTT listener. |  |
+| `listeners.tcp.bind` | socket address string | `"0.0.0.0:1883"` | valid host:port, port 0..=65535 | Bind address for the plaintext MQTT listener. Port 0 lets the operating system select a free port, logged at startup. |  |
 | `listeners.tcp.max_connections` | u32 | `1000000` | 1..=10000000 | Maximum concurrent connections on the plaintext MQTT listener. |  |
 | `listeners.tcp.backlog` | u32 | `1024` | 1..=65536 | Listener accept backlog for the plaintext MQTT listener. |  |
 | `listeners.tcp.native` | bool | `false` | true \| false | Deprecated. Ignored. The kernel always serves this listener. |  |
 | `listeners.tls.enabled` | bool | `false` | true \| false | Whether the secure TLS MQTT listener accepts connections. |  |
-| `listeners.tls.bind` | socket address string | `"0.0.0.0:8883"` | valid host:port, port 1..=65535 | Bind address for the secure TLS MQTT listener. |  |
+| `listeners.tls.bind` | socket address string | `"0.0.0.0:8883"` | valid host:port, port 0..=65535 | Bind address for the secure TLS MQTT listener. Port 0 lets the operating system select a free port, logged at startup. |  |
 | `listeners.tls.cert_file` | path string | `""` | PEM file path; required when TLS is enabled | Path to the PEM server certificate for the TLS listener. |  |
 | `listeners.tls.key_file` | path string | `""` | PEM file path; required when TLS is enabled | Path to the PEM private key for the TLS listener. |  |
 | `listeners.tls.native` | bool | `false` | true \| false | Deprecated. Ignored. The kernel always serves this listener. |  |
@@ -58,7 +58,7 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `listeners.tls.peer_cert_as_clientid` | string | `"disabled"` | disabled \| cn \| dn | Source for the bind client identifier from the client certificate. |  |
 | `listeners.tls.post_quantum` | string | `"hybrid"` | hybrid \| required \| disabled | Post-quantum hybrid key exchange mode for TLS 1.3 handshakes. |  |
 | `listeners.ws.enabled` | bool | `true` | true \| false | Whether the MQTT-over-WebSocket listener accepts connections. |  |
-| `listeners.ws.bind` | socket address string | `"0.0.0.0:8083"` | valid host:port, port 1..=65535 | Bind address for the MQTT-over-WebSocket listener. |  |
+| `listeners.ws.bind` | socket address string | `"0.0.0.0:8083"` | valid host:port, port 0..=65535 | Bind address for the MQTT-over-WebSocket listener. Port 0 lets the operating system select a free port, logged at startup. |  |
 | `listeners.ws.path` | string | `"/mqtt"` | must start with '/' | HTTP path serving MQTT-over-WebSocket traffic. |  |
 | `listeners.ws.native` | bool | `false` | true \| false | Deprecated. Ignored. The kernel always serves this listener. |  |
 | `listeners.ws.check_origin_enable` | bool | `false` | true \| false | Whether the WebSocket listener validates the HTTP Origin header. |  |
@@ -68,7 +68,7 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `listeners.ws.proxy_address_allow` | string list | `[]` | 0..=64 IP or CIDR entries | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored. |  |
 | `listeners.ws.max_frame_size` | usize | `0` | 0..=67108864 | Maximum WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5). |  |
 | `listeners.wss.enabled` | bool | `false` | true \| false | Whether the secure WebSocket listener accepts connections. |  |
-| `listeners.wss.bind` | socket address string | `"0.0.0.0:8084"` | valid host:port, port 1..=65535 | Bind address for the secure WebSocket listener. |  |
+| `listeners.wss.bind` | socket address string | `"0.0.0.0:8084"` | valid host:port, port 0..=65535 | Bind address for the secure WebSocket listener. Port 0 lets the operating system select a free port, logged at startup. |  |
 | `listeners.wss.path` | string | `"/mqtt"` | must start with '/' | HTTP path serving secure WebSocket traffic. |  |
 | `listeners.wss.cert_file` | path string | `""` | PEM file path; required when secure WebSocket is enabled | Path to the PEM server certificate for the secure WebSocket listener. |  |
 | `listeners.wss.key_file` | path string | `""` | PEM file path; required when secure WebSocket is enabled | Path to the PEM private key for the secure WebSocket listener. |  |
@@ -87,7 +87,7 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `listeners.wss.post_quantum` | string | `"hybrid"` | hybrid \| required \| disabled | Post-quantum hybrid key exchange mode for secure WebSocket TLS 1.3 handshakes. |  |
 | `listeners.wss.max_frame_size` | usize | `0` | 0..=67108864 | Maximum secure WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5). |  |
 | `listeners.api.enabled` | bool | `true` | true \| false | Whether the management REST API and dashboard serve requests. |  |
-| `listeners.api.bind` | socket address string | `"0.0.0.0:18083"` | valid host:port, port 1..=65535; empty disables the API | Bind address for the management REST API. Empty disables the API. |  |
+| `listeners.api.bind` | socket address string | `"0.0.0.0:18083"` | valid host:port, port 0..=65535; empty disables the API | Bind address for the management REST API. Empty disables the API. Port 0 lets the operating system select a free port, logged at startup. |  |
 | `listeners.api.post_quantum` | string | `"hybrid"` | hybrid \| required \| disabled | Post-quantum hybrid key exchange mode for management API TLS 1.3 handshakes. |  |
 | **quotas** | | | | | |
 | `quotas.default_max_connections` | u32 | `10000` | 0..=1000000 (0 = unlimited opt-in) | Default max connections per username (or anonymous client_id) when no per-user override exists (0 = unlimited). Live-reloaded without restart. | no |
@@ -139,7 +139,7 @@ Each setting owns one entry below. An entry with a verified example shows the co
 | `mcp.enabled` | bool | `true` | true \| false | Whether the MCP endpoint on the management listener serves tool calls. |  |
 | `mcp.read_only` | bool | `false` | true \| false | Whether the MCP endpoint refuses mutating tool calls; only read-only tools stay available. |  |
 | **gateway** | | | | | |
-| `gateway.coap_bind` | socket address string | `""` | empty disables the gateway, else valid host:port | CoAP gateway UDP listen address. Empty disables the gateway. |  |
+| `gateway.coap_bind` | socket address string | `""` | empty disables the gateway, else valid host:port, port 0..=65535 | CoAP gateway UDP listen address. Empty disables the gateway. Port 0 lets the operating system select a free port, logged at startup. |  |
 | `gateway.coap_allow_insecure_network` | bool | `false` | true \| false | Allow the CoAP gateway to bind a non-loopback address. CoAP uses plain UDP, so passwords and session tokens are readable on the network. Set it only on a trusted network. |  |
 | **persistence** | | | | | |
 | `persistence.stream_dir` | path string | `""` | any directory; empty disables journaling | Durable stream journal directory. Empty disables journaling. |  |
@@ -355,7 +355,7 @@ Notes:
 
 The default is `0.0.0.0:1883`.
 
-Type: `socket address string`. Default: `"0.0.0.0:1883"`. Range: `valid host:port, port 1..=65535`. Restart: `not proven`.
+Type: `socket address string`. Default: `"0.0.0.0:1883"`. Range: `valid host:port, port 0..=65535`. Restart: `not proven`.
 
 Example configuration:
 
@@ -508,7 +508,7 @@ Notes:
 
 `listeners.tls.bind` sets the address of the secure MQTT listener. The default is `0.0.0.0:8883`. Use `127.0.0.1:8883` to keep the port on loopback. Boot fails when the value is not a valid host and port.
 
-Type: `socket address string`. Default: `"0.0.0.0:8883"`. Range: `valid host:port, port 1..=65535`. Restart: `not proven`.
+Type: `socket address string`. Default: `"0.0.0.0:8883"`. Range: `valid host:port, port 0..=65535`. Restart: `not proven`.
 
 Example configuration:
 
@@ -974,7 +974,7 @@ Notes:
 
 The default is `0.0.0.0:8083`.
 
-Type: `socket address string`. Default: `"0.0.0.0:8083"`. Range: `valid host:port, port 1..=65535`. Restart: `not proven`.
+Type: `socket address string`. Default: `"0.0.0.0:8083"`. Range: `valid host:port, port 0..=65535`. Restart: `not proven`.
 
 Example configuration:
 
@@ -1173,7 +1173,7 @@ Notes:
 
 `listeners.wss.bind` sets the address of the secure WebSocket listener. The default is `0.0.0.0:8084`. Use `127.0.0.1:8084` to keep the port on loopback. Boot fails when the value is not a valid host and port.
 
-Type: `socket address string`. Default: `"0.0.0.0:8084"`. Range: `valid host:port, port 1..=65535`. Restart: `not proven`.
+Type: `socket address string`. Default: `"0.0.0.0:8084"`. Range: `valid host:port, port 0..=65535`. Restart: `not proven`.
 
 Example configuration:
 
@@ -1652,7 +1652,7 @@ Notes:
 
 The default is `0.0.0.0:18083`.
 
-Type: `socket address string`. Default: `"0.0.0.0:18083"`. Range: `valid host:port, port 1..=65535; empty disables the API`. Restart: `not proven`.
+Type: `socket address string`. Default: `"0.0.0.0:18083"`. Range: `valid host:port, port 0..=65535; empty disables the API`. Restart: `not proven`.
 
 Example configuration:
 
@@ -2766,7 +2766,7 @@ Expose the CoAP gateway.
 
 A CoAP POST to `/ps/<topic>` publishes through the router. Subscribers receive the payload on the inner topic. The gateway and the subscribers share the default tenant.
 
-Type: `socket address string`. Default: `""`. Range: `empty disables the gateway, else valid host:port`. Restart: `not proven`.
+Type: `socket address string`. Default: `""`. Range: `empty disables the gateway, else valid host:port, port 0..=65535`. Restart: `not proven`.
 
 Notes:
 

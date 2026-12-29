@@ -1,7 +1,6 @@
 //! Broker-node integration tests for auto-subscribe ACLs, listeners, and connection errors.
 
 use std::net::TcpListener;
-use std::process::Stdio;
 use std::sync::Arc;
 
 use reqwest::{Client, StatusCode};
@@ -11,9 +10,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
 use crate::support::{
-    boot_kernel, connect311, connect311_will, connect_client, dial, distinct_ports, ephemeral_port,
-    kernel_binary, parse_connack311, parse_publish, publish311, recv, send, subscribe, tag,
-    API_KEY, BOOT, STEP,
+    boot_kernel, connect311, connect311_will, connect_client, dial, parse_connack311,
+    parse_publish, publish311, recv, run_boot_expect_failure, send, subscribe, API_KEY, STEP,
 };
 
 /// Standard MQTT 3.1.1 keepalive interval for test connections.
@@ -207,66 +205,34 @@ async fn tc_028_auto_subscribe_respects_acl_denial() {
 async fn tc_028_listener_bind_failure_exits_and_reports_running_bind() {
     let blocker = TcpListener::bind("127.0.0.1:0").expect("bind blocker port");
     let occupied_port = blocker.local_addr().expect("blocker addr").port();
-    let (bl_port, api_port) = loop {
-        let (bl, _, _, api) = distinct_ports();
-        if bl != occupied_port && api != occupied_port {
-            break (bl, api);
-        }
-    };
-
-    let run_tag = tag("bind-fail");
-    let scratch = std::env::temp_dir().join(format!("indramqtt-{run_tag}-data"));
-    let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
-    std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-    std::fs::write(
-        config_dir.join("indra.toml"),
-        format!(
-            "[node]\n\
-             id = \"tc28-{run_tag}\"\n\
-             data_dir = \"{}\"\n\
-             brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-             \n\
-             [listeners.tcp]\n\
-             enabled = true\n\
-             bind = \"127.0.0.1:{occupied_port}\"\n\
-             native = true\n\
-             \n\
-             [listeners.ws]\n\
-             enabled = false\n\
-             \n\
-             [listeners.api]\n\
-             bind = \"127.0.0.1:{api_port}\"\n\
-             \n\
-             [logging]\n\
-             level = \"warn\"\n",
-            scratch.display(),
-        ),
-    )
-    .expect("write bind-fail config");
-
-    let child = tokio::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&config_dir)
-        .arg("--allow-anonymous")
-        .env("INDRA_API_KEYS", API_KEY)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn kernel with occupied port");
-
-    let output = timeout(BOOT, child.wait_with_output())
-        .await
-        .expect("kernel exits before boot timeout")
-        .expect("collect kernel output");
+    let toml = format!(
+        "[node]\n\
+         id = \"tc28-bind-fail\"\n\
+         data_dir = \"{{DATA_DIR}}\"\n\
+         \n\
+         [listeners.tcp]\n\
+         enabled = true\n\
+         bind = \"127.0.0.1:{occupied_port}\"\n\
+         native = true\n\
+         \n\
+         [listeners.tls]\n\
+         enabled = false\n\
+         \n\
+         [listeners.ws]\n\
+         enabled = false\n\
+         \n\
+         [listeners.wss]\n\
+         enabled = false\n\
+         \n\
+         [listeners.api]\n\
+         bind = \"127.0.0.1:0\"\n"
+    );
+    let (status, stderr) = run_boot_expect_failure(&toml, true).await;
     drop(blocker);
-    let _ = std::fs::remove_dir_all(&scratch);
-    let _ = std::fs::remove_dir_all(&config_dir);
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        !output.status.success(),
-        "kernel exits non-zero when the enabled listener cannot bind"
+        !status.success(),
+        "kernel must exit non-zero when an enabled listener cannot bind: {stderr}"
     );
     assert!(
         stderr.contains("listeners tcp:default"),
@@ -274,43 +240,48 @@ async fn tc_028_listener_bind_failure_exits_and_reports_running_bind() {
     );
 
     let kernel = boot_kernel("listener-bind", None, "").await;
-    let http = bounded_http_client();
-    let base = format!("http://127.0.0.1:{}", kernel.api_port);
-    let auth_header = format!("Bearer {API_KEY}");
-
-    let list_resp = timeout(
+    let client = reqwest::Client::new();
+    let resp = timeout(
         STEP,
-        http.get(format!("{base}/api/v1/listeners"))
-            .header("Authorization", &auth_header)
+        client
+            .get(format!(
+                "http://127.0.0.1:{}/api/v1/listeners",
+                kernel.api_port
+            ))
+            .bearer_auth(API_KEY)
             .send(),
     )
     .await
-    .expect("get listeners in time")
-    .expect("get listeners");
-    assert_eq!(list_resp.status(), StatusCode::OK);
-    let rows: Vec<serde_json::Value> = timeout(STEP, list_resp.json())
-        .await
-        .expect("parse listeners json in time")
-        .expect("parse listeners json");
-    let tcp_row = rows
-        .iter()
-        .find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some("tcp:default"))
-        .expect("tcp:default listener row is present");
-    assert_eq!(
-        tcp_row.get("running").and_then(serde_json::Value::as_bool),
-        Some(true)
+    .expect("listeners API responds")
+    .expect("listeners API succeeds");
+    assert!(
+        resp.status().is_success(),
+        "listeners API status: {}",
+        resp.status()
     );
+    let body: serde_json::Value = resp.json().await.expect("listeners json");
     let expected_bind = format!("127.0.0.1:{}", kernel.mqtt_port);
-    assert_eq!(
-        tcp_row.get("bind").and_then(serde_json::Value::as_str),
-        Some(expected_bind.as_str())
+    let rows = body
+        .as_array()
+        .or_else(|| body.get("data").and_then(serde_json::Value::as_array))
+        .expect("listeners array");
+    assert!(
+        rows.iter().any(|row| {
+            row.get("id").and_then(serde_json::Value::as_str) == Some("tcp:default")
+                && row.get("running").and_then(serde_json::Value::as_bool) == Some(true)
+                && row.get("bind").and_then(serde_json::Value::as_str)
+                    == Some(expected_bind.as_str())
+        }),
+        "expected running tcp:default bound to {expected_bind} in {body}"
     );
 
     let invalid_bind = "256.256.256.256:1883";
+    let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let put_resp = timeout(
         STEP,
-        http.put(format!("{base}/api/v1/listeners/tcp:default"))
-            .header("Authorization", &auth_header)
+        client
+            .put(format!("{base}/api/v1/listeners/tcp:default"))
+            .bearer_auth(API_KEY)
             .json(&json!({
                 "type": "tcp",
                 "bind": invalid_bind,
@@ -340,8 +311,9 @@ async fn tc_028_listener_bind_failure_exits_and_reports_running_bind() {
 
     let after_resp = timeout(
         STEP,
-        http.get(format!("{base}/api/v1/listeners"))
-            .header("Authorization", &auth_header)
+        client
+            .get(format!("{base}/api/v1/listeners"))
+            .bearer_auth(API_KEY)
             .send(),
     )
     .await
@@ -526,8 +498,8 @@ async fn tc_028_non_connect_first_packet_closes_connection() {
 /// A failed TLS handshake closes the raw socket without an MQTT DISCONNECT and keeps TLS serving.
 #[tokio::test]
 async fn tc_028_tls_handshake_failure_closes_without_mqtt_disconnect() {
-    let cert_dir = std::env::temp_dir().join(format!("indramqtt-{}", tag("tls-err-certs")));
-    std::fs::create_dir_all(&cert_dir).expect("create temp tls cert dir");
+    let cert_tmp = tempfile::TempDir::new().expect("create temp tls cert dir");
+    let cert_dir = cert_tmp.path().to_path_buf();
     let ca_key = rcgen::KeyPair::generate().expect("generate ca key");
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -549,17 +521,17 @@ async fn tc_028_tls_handshake_failure_closes_without_mqtt_disconnect() {
     std::fs::write(&cert_path, srv_cert.pem()).expect("write cert pem");
     std::fs::write(&key_path, srv_key.serialize_pem()).expect("write key pem");
 
-    let tls_port = ephemeral_port();
     let extra_toml = format!(
         "\n[listeners.tls]\n\
          enabled = true\n\
-         bind = \"127.0.0.1:{tls_port}\"\n\
+         bind = \"127.0.0.1:0\"\n\
          cert_file = \"{}\"\n\
          key_file = \"{}\"\n",
         cert_path.display(),
         key_path.display(),
     );
     let kernel = boot_kernel("tls-handshake-err", None, &extra_toml).await;
+    let tls_port = kernel.broker.listener_port(1).expect("tls listener port");
 
     let mut bad_tls = dial(tls_port).await;
     send(&mut bad_tls, NON_TLS_HANDSHAKE_BYTES).await;

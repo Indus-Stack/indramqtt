@@ -1,8 +1,9 @@
 //! Live broker-node integration tests for `$events/client_connected`
 //! `connected_at` timestamps and `$delayed/` rule republish routing.
 
+mod common;
+
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -18,10 +19,6 @@ const MIN_ONE_SECOND_DELAY: Duration = Duration::from_millis(850);
 const TIMESTAMP_SLACK_MS: i64 = 1_000;
 /// Short wait to confirm no unexpected message arrives.
 const NO_MESSAGE_WINDOW: Duration = Duration::from_millis(300);
-/// Polling interval while waiting for kernel health readiness.
-const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(100);
-/// Per-attempt timeout for the kernel `/healthz` probe.
-const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 /// MQTT keepalive interval (seconds) sent on test CONNECT packets.
 const TEST_KEEPALIVE_SECS: u16 = 60;
 /// Maximum connections configured on the test TCP listener.
@@ -30,50 +27,15 @@ const TEST_MAX_CONNECTIONS: u32 = 100;
 const API_KEY: &str = "df27-live-test-api-key-0001";
 
 struct Kernel {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
     mqtt_port: u16,
     api_port: u16,
-    scratch: PathBuf,
-    config_dir: PathBuf,
 }
 
 impl Drop for Kernel {
     fn drop(&mut self) {
-        let _ = self.child.start_kill();
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
-}
-
-fn kernel_binary() -> PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return PathBuf::from(built);
-    }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Ok(target) = std::env::var("CARGO_TARGET_DIR") {
-        let p = PathBuf::from(target).join("debug/indramqtt");
-        if p.is_file() {
-            return p;
-        }
-    }
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-        manifest.join("../../../target/debug/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build broker-node first");
-}
-
-fn ephemeral_tcp_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("tcp probe binds")
-        .local_addr()
-        .expect("tcp addr")
-        .port()
 }
 
 fn now_epoch_ms() -> i64 {
@@ -84,34 +46,15 @@ fn now_epoch_ms() -> i64 {
     i64::try_from(millis).expect("epoch millis fits in i64")
 }
 
-fn unique_tag(name: &str) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("df27-{name}-{}-{nanos}", std::process::id())
-}
-
 async fn boot_kernel(name: &str, extra_toml: &str) -> Kernel {
-    let tag = unique_tag(name);
-    let scratch = std::env::temp_dir().join(format!("indramqtt-{tag}-data"));
-    let config_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
-    std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-
-    let bl_port = ephemeral_tcp_port();
-    let mqtt_port = ephemeral_tcp_port();
-    let api_port = ephemeral_tcp_port();
-
-    std::fs::write(
-        config_dir.join("indra.toml"),
-        format!(
+    let broker = common::BrokerBuilder::new()
+        .config_toml(format!(
             "[node]\n\
              id = \"df27-{name}\"\n\
-             data_dir = \"{}\"\n\
-             brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
+             data_dir = \"{{DATA_DIR}}\"\n\
              \n\
              [listeners.tcp]\n\
-             bind = \"127.0.0.1:{mqtt_port}\"\n\
+             bind = \"127.0.0.1:0\"\n\
              native = true\n\
              max_connections = {TEST_MAX_CONNECTIONS}\n\
              \n\
@@ -125,63 +68,23 @@ async fn boot_kernel(name: &str, extra_toml: &str) -> Kernel {
              enabled = false\n\
              \n\
              [listeners.api]\n\
-             bind = \"127.0.0.1:{api_port}\"\n\
-             \n\
-             [logging]\n\
-             level = \"warn\"\n\
+             bind = \"127.0.0.1:0\"\n\
              \n\
              [auth]\n\
              allow_anonymous = true\n\
-             {extra_toml}",
-            scratch.display()
-        ),
-    )
-    .expect("write indra.toml");
-
-    let mut cmd = tokio::process::Command::new(kernel_binary());
-    cmd.arg("--config-dir")
-        .arg(&config_dir)
-        .arg("--allow-anonymous")
-        .env("INDRA_API_KEYS", API_KEY)
-        .kill_on_drop(true)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-
-    let child = cmd.spawn().expect("spawn kernel");
-    let mut kernel = Kernel {
-        child,
+             {extra_toml}"
+        ))
+        .allow_anonymous()
+        .api_key(API_KEY)
+        .boot_timeout(BOOT_TIMEOUT)
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
+    Kernel {
+        broker,
         mqtt_port,
         api_port,
-        scratch,
-        config_dir,
-    };
-
-    let http = reqwest::Client::new();
-    let base = format!("http://127.0.0.1:{api_port}");
-    let deadline = tokio::time::Instant::now() + BOOT_TIMEOUT;
-    while tokio::time::Instant::now() < deadline {
-        if let Ok(Some(status)) = kernel.child.try_wait() {
-            panic!("kernel exited early during boot: {status:?}");
-        }
-        let probe = tokio::time::timeout(
-            HEALTH_PROBE_TIMEOUT,
-            http.get(format!("{base}/healthz")).send(),
-        )
-        .await;
-        if let Ok(Ok(res)) = probe {
-            if let Ok(text) = res.text().await {
-                if text.trim() == "OK"
-                    && tokio::net::TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mqtt_port)))
-                        .await
-                        .is_ok()
-                {
-                    return kernel;
-                }
-            }
-        }
-        tokio::time::sleep(HEALTH_POLL_INTERVAL).await;
     }
-    panic!("kernel failed to boot within timeout");
 }
 
 fn push_utf8(buf: &mut Vec<u8>, text: &str) {

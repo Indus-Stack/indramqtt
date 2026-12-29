@@ -12741,9 +12741,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         coap_auth::check_coap_bind_opt(&args.coap_bind, args.coap_allow_insecure_network)?;
         match tokio::net::UdpSocket::bind(&args.coap_bind).await {
             Ok(socket) => {
+                let bound = socket
+                    .local_addr()
+                    .map(|addr| addr.to_string())
+                    .unwrap_or_else(|_| args.coap_bind.clone());
                 let socket = Arc::new(socket);
                 shared.coap_socket = Some(socket.clone());
-                info!("CoAP gateway listening on {}", args.coap_bind);
+                info!("CoAP gateway listening on {bound}");
                 let gateway_shared = shared.clone();
                 tokio::spawn(async move {
                     run_coap_gateway(gateway_shared, socket).await;
@@ -12773,10 +12777,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !record.enable {
             continue;
         }
-        let bind = record.bind.clone();
-        broker_api::v5::listeners::ListenerController::start_listener(&*control, &record)
+        let bound = control
+            .start_listener_bound(&record)
             .map_err(|detail| format!("listeners {id} {detail}"))?;
-        info!("Kernel MQTT listener on {bind}");
+        info!("Kernel MQTT listener on {bound}");
+        record.bind = bound;
         record.running = true;
         shared.listener_store.update(record);
     }

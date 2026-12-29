@@ -37,12 +37,12 @@ flowchart LR
 | Setting | Type | Default | Range | Description |
 |---|---|---|---|---|
 | `listeners.tcp.enabled` | boolean | `true` | boolean | Whether the plaintext MQTT listener accepts connections. |
-| `listeners.tcp.bind` | string | `0.0.0.0:1883` | string | Bind address for the plaintext MQTT listener. |
+| `listeners.tcp.bind` | string | `0.0.0.0:1883` | string | Bind address for the plaintext MQTT listener. Port 0 lets the operating system select a free port, logged at startup. |
 | `listeners.tcp.max_connections` | integer | `1000000` | 1..=10000000 | Maximum concurrent connections on the plaintext MQTT listener. |
 | `listeners.tcp.backlog` | integer | `1024` | 1..=65536 | Listener accept backlog for the plaintext MQTT listener. |
 | `listeners.tcp.native` | boolean | `false` | boolean | Deprecated. Ignored. The kernel always serves this listener. |
 | `listeners.tls.enabled` | boolean | `false` | boolean | Whether the secure TLS MQTT listener accepts connections. |
-| `listeners.tls.bind` | string | `0.0.0.0:8883` | string | Bind address for the secure TLS MQTT listener. |
+| `listeners.tls.bind` | string | `0.0.0.0:8883` | string | Bind address for the secure TLS MQTT listener. Port 0 lets the operating system select a free port, logged at startup. |
 | `listeners.tls.cert_file` | string | `` | string | Path to the PEM server certificate for the TLS listener. |
 | `listeners.tls.key_file` | string | `` | string | Path to the PEM private key for the TLS listener. |
 | `listeners.tls.native` | boolean | `false` | boolean | Deprecated. Ignored. The kernel always serves this listener. |
@@ -56,7 +56,7 @@ flowchart LR
 | `listeners.tls.peer_cert_as_clientid` | string | `disabled` | ["disabled","cn","dn"] | Source for the bind client identifier from the client certificate. |
 | `listeners.tls.post_quantum` | string | `hybrid` | ["hybrid","required","disabled"] | Post-quantum hybrid key exchange mode for TLS 1.3 handshakes. |
 | `listeners.ws.enabled` | boolean | `true` | boolean | Whether the MQTT-over-WebSocket listener accepts connections. |
-| `listeners.ws.bind` | string | `0.0.0.0:8083` | string | Bind address for the MQTT-over-WebSocket listener. |
+| `listeners.ws.bind` | string | `0.0.0.0:8083` | string | Bind address for the MQTT-over-WebSocket listener. Port 0 lets the operating system select a free port, logged at startup. |
 | `listeners.ws.path` | string | `/mqtt` | string | HTTP path serving MQTT-over-WebSocket traffic. |
 | `listeners.ws.native` | boolean | `false` | boolean | Deprecated. Ignored. The kernel always serves this listener. |
 | `listeners.ws.check_origin_enable` | boolean | `false` | boolean | Whether the WebSocket listener validates the HTTP Origin header. |
@@ -66,7 +66,7 @@ flowchart LR
 | `listeners.ws.proxy_address_allow` | array | `[]` | array | Trusted proxy IP addresses or CIDR ranges for forwarded client IP headers. Empty: no peer is trusted and the header is ignored. |
 | `listeners.ws.max_frame_size` | integer | `0` | 0..=67108864 | Maximum WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5). |
 | `listeners.wss.enabled` | boolean | `false` | boolean | Whether the secure WebSocket listener accepts connections. |
-| `listeners.wss.bind` | string | `0.0.0.0:8084` | string | Bind address for the secure WebSocket listener. |
+| `listeners.wss.bind` | string | `0.0.0.0:8084` | string | Bind address for the secure WebSocket listener. Port 0 lets the operating system select a free port, logged at startup. |
 | `listeners.wss.path` | string | `/mqtt` | string | HTTP path serving secure WebSocket traffic. |
 | `listeners.wss.cert_file` | string | `` | string | Path to the PEM server certificate for the secure WebSocket listener. |
 | `listeners.wss.key_file` | string | `` | string | Path to the PEM private key for the secure WebSocket listener. |
@@ -85,7 +85,7 @@ flowchart LR
 | `listeners.wss.post_quantum` | string | `hybrid` | ["hybrid","required","disabled"] | Post-quantum hybrid key exchange mode for secure WebSocket TLS 1.3 handshakes. |
 | `listeners.wss.max_frame_size` | integer | `0` | 0..=67108864 | Maximum secure WebSocket frame and message size in bytes; 0 derives 2 * (session.max_packet_size + 5). |
 | `listeners.api.enabled` | boolean | `true` | boolean | Whether the management REST API and dashboard serve requests. |
-| `listeners.api.bind` | string | `0.0.0.0:18083` | string | Bind address for the management REST API. Empty disables the API. |
+| `listeners.api.bind` | string | `0.0.0.0:18083` | string | Bind address for the management REST API. Empty disables the API. Port 0 lets the operating system select a free port, logged at startup. |
 | `listeners.api.post_quantum` | string | `hybrid` | ["hybrid","required","disabled"] | Post-quantum hybrid key exchange mode for management API TLS 1.3 handshakes. |
 
 ## quotas
@@ -96,8 +96,8 @@ flowchart LR
 | `quotas.default_max_publish_rate` | integer | `50000` | 0..=10000000 | Default token-bucket publish rate limit in messages per second per username or anonymous client_id (0 = unlimited). |
 | `quotas.burst_multiplier` | number | `2.0` | 1.0..=10.0 | Token bucket burst multiplier; burst equals ceil(rate * burst_multiplier). |
 | `quotas.max_connections_per_tenant` | integer | `0` | 0..=1000000 | Default max live connections per tenant (aggregate cap across the tenant), including the default tenant (0 = unlimited). Requires a broker restart. |
-| `quotas.max_sessions_per_tenant` | integer | `0` | 0..=100000 | Default max sessions per tenant, including the default tenant (0 = unlimited). Requires a broker restart. |
-| `quotas.max_retained_per_tenant` | integer | `0` | 0..=100000 | Default max retained topics per tenant, including the default tenant (0 = unlimited). Requires a broker restart. |
+| `quotas.max_sessions_per_tenant` | integer | `0` | 0..=65535 | Default max sessions per tenant, including the default tenant (0 = unlimited). Requires a broker restart. |
+| `quotas.max_retained_per_tenant` | integer | `0` | 0..=65535 | Default max retained topics per tenant, including the default tenant (0 = unlimited). Requires a broker restart. |
 
 ## session
 
@@ -106,14 +106,14 @@ flowchart LR
 | `session.max_session_expiry_secs` | integer | `86400` | 0..=4294967295 | Max session expiry interval in seconds. |
 | `session.max_offline_queue` | integer | `50000` | 1..=1000000 | Maximum queued offline messages per session. |
 | `session.max_inflight_messages` | integer | `65535` | 1..=65535 | Maximum inflight unacknowledged QoS 1 and QoS 2 messages; bounds MQTT 5.0 CONNACK Receive-Maximum. |
-| `session.max_qos0_backlog` | integer | `1000` | 1..=100000 | Per-subscriber QoS 0 egress backlog bound; past it the oldest queued QoS 0 frame drops. |
-| `session.max_qos1_inflight` | integer | `100` | `1..=65535` | Per-session QoS 1 inflight window bound. |
-| `session.max_qos1_spill` | integer | `1000` | `1..=65535` | Per-session QoS 1 spill bound past the window. |
+| `session.max_qos0_backlog` | integer | `1000` | 1..=65535 | Per-subscriber QoS 0 egress backlog bound; past it the oldest queued QoS 0 frame drops. |
+| `session.max_qos1_inflight` | integer | `100` | 1..=65535 | Per-session QoS 1 inflight window bound. |
+| `session.max_qos1_spill` | integer | `1000` | 1..=65535 | Per-session QoS 1 spill bound past the window. |
 | `session.topic_alias_maximum` | integer | `10` | 0..=65535 | Inbound topic-alias maximum advertised in CONNACK. |
 | `session.max_packet_size` | integer | `1048576` | 1..=268435455 | Largest MQTT packet in bytes. Sets the read limit and the WS frame cap. Advertised in CONNACK. |
 | `session.keep_alive_grace` | number | `1.5` | 1.0..=5.0 | Keep-alive grace multiplier before disconnect. |
 | `session.retry_interval_ms` | integer | `30000` | 0..=3600000 | Connected QoS 1/2 inflight retry interval in milliseconds; 0 disables connected retry. |
-| `session.max_subscriptions` | integer | `10000` | 0..=100000 | Per-session subscription quota; 0 means unlimited. |
+| `session.max_subscriptions` | integer | `10000` | 0..=65535 | Per-session subscription quota; 0 means unlimited. |
 
 ## logging
 
@@ -170,7 +170,7 @@ flowchart LR
 
 | Setting | Type | Default | Range | Description |
 |---|---|---|---|---|
-| `gateway.coap_bind` | string | `` | string | CoAP gateway UDP listen address. Empty disables the gateway. |
+| `gateway.coap_bind` | string | `` | string | CoAP gateway UDP listen address. Empty disables the gateway. Port 0 lets the operating system select a free port, logged at startup. |
 | `gateway.coap_allow_insecure_network` | boolean | `false` | boolean | Allow the CoAP gateway to bind a non-loopback address. CoAP uses plain UDP, so passwords and session tokens are readable on the network. Set it only on a trusted network. |
 
 ## persistence
@@ -252,7 +252,7 @@ flowchart LR
 | `dbauth.pool_size` | integer | `8` | 1..=32 | Connections kept per authentication database. |
 | `dbauth.connect_timeout_ms` | integer | `3000` | 100..=60000 | Timeout for connecting to an authentication database in milliseconds. |
 | `dbauth.read_timeout_ms` | integer | `3000` | 100..=60000 | Timeout for one authentication lookup in milliseconds. |
-| `dbauth.cache_size` | integer | `1024` | 0..=100000 | Cached database verdicts per source; 0 disables the cache. |
+| `dbauth.cache_size` | integer | `1024` | 0..=65535 | Cached database verdicts per source; 0 disables the cache. |
 | `dbauth.cache_ttl_secs` | integer | `60` | 0..=3600 | Seconds a cached database verdict stays valid. |
 | `dbauth.password_hash` | string | `bcrypt` | ["sha256","bcrypt"] | Password hashing algorithm for database authentication. |
 
@@ -265,7 +265,7 @@ flowchart LR
 | `webhook.timeout_ms` | integer | `2000` | 100..=60000 | Timeout for one webhook request in milliseconds. |
 | `webhook.breaker_threshold` | integer | `5` | 1..=100 | Consecutive webhook failures that open the circuit breaker. |
 | `webhook.breaker_reset_ms` | integer | `30000` | 1000..=600000 | Milliseconds an open circuit breaker waits before retrying the webhook. |
-| `webhook.cache_size` | integer | `1024` | 0..=100000 | Cached webhook verdicts; 0 disables the cache. |
+| `webhook.cache_size` | integer | `1024` | 0..=65535 | Cached webhook verdicts; 0 disables the cache. |
 | `webhook.cache_ttl_secs` | integer | `60` | 0..=3600 | Seconds a cached webhook verdict stays valid. |
 
 ## prometheus

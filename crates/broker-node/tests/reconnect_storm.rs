@@ -29,6 +29,8 @@
 //! The accept backlog stays at the default 1024. Reason: 1024 absorbs
 //! bursts without an unbounded accept queue (schema default).
 
+mod common;
+
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -46,12 +48,9 @@ const LISTENER_ID: &str = "tcp:default";
 
 // One booted kernel for the test.
 struct Kernel {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
     mqtt_port: u16,
     api_port: u16,
-    scratch: std::path::PathBuf,
-    config_dir: std::path::PathBuf,
-    log_path: std::path::PathBuf,
 }
 
 // Scale of one run.
@@ -82,61 +81,17 @@ impl Scale {
     }
 }
 
-// Locates the kernel binary under test.
-fn kernel_binary() -> std::path::PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return std::path::PathBuf::from(built);
-    }
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
-}
-
-// Takes one free loopback port.
-fn ephemeral_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("probe binds")
-        .local_addr()
-        .expect("probe addr")
-        .port()
-}
-
-// Unique tag for temp dirs of one run.
-fn tag() -> String {
-    format!(
-        "storm-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    )
-}
-
-// Writes the kernel config file with ephemeral ports.
-fn write_config(
-    config_dir: &std::path::Path,
-    scratch: &std::path::Path,
-    tag: &str,
-    mqtt_port: u16,
-    api_port: u16,
-) {
-    std::fs::write(
-        config_dir.join("indra.toml"),
-        format!(
+// Boots one kernel with users disabled at start. The test adds users
+// through the API, so the burst authenticates on the production path.
+async fn spawn_kernel() -> Kernel {
+    let broker = common::BrokerBuilder::new()
+        .config_toml(
             "[node]\n\
-             id = \"storm-{tag}\"\n\
-             data_dir = \"{}\"\n\
+             id = \"storm-test\"\n\
+             data_dir = \"{DATA_DIR}\"\n\
              \n\
              [listeners.tcp]\n\
-             bind = \"127.0.0.1:{mqtt_port}\"\n\
+             bind = \"127.0.0.1:0\"\n\
              \n\
              [listeners.tls]\n\
              enabled = false\n\
@@ -148,111 +103,30 @@ fn write_config(
              enabled = false\n\
              \n\
              [listeners.api]\n\
-             bind = \"127.0.0.1:{api_port}\"\n\
-             \n\
-             [logging]\n\
-             level = \"warn\"\n\
+             bind = \"127.0.0.1:0\"\n\
              \n\
              [auth]\n\
              password_hash = \"bcrypt\"\n\
              \n\
              [[tenants.rules]]\n\
              expression = \"t-storm\"\n",
-            scratch.display(),
-        ),
-    )
-    .expect("write indra.toml");
-}
-
-// Starts the kernel binary. Append keeps the old log lines.
-fn spawn_child(
-    config_dir: &std::path::Path,
-    log_path: &std::path::Path,
-    append: bool,
-) -> tokio::process::Child {
-    let log_file = if append {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_path)
-            .expect("open kernel log")
-    } else {
-        std::fs::File::create(log_path).expect("create kernel log")
-    };
-    tokio::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(config_dir)
-        .env("INDRA_API_KEYS", API_KEY)
-        .stdout(std::process::Stdio::null())
-        .stderr(log_file)
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn real kernel")
-}
-
-// Waits until the kernel serves the API and MQTT.
-async fn wait_ready(child: &mut tokio::process::Child, api_port: u16, mqtt_port: u16) {
-    let http = reqwest::Client::new();
-    let base = format!("http://127.0.0.1:{api_port}");
-    let deadline = std::time::Instant::now() + BOOT;
-    loop {
-        let up = tokio::time::timeout(
-            Duration::from_secs(2),
-            http.get(format!("{base}/healthz")).send(),
         )
-        .await;
-        if let Ok(Ok(res)) = up {
-            if let Ok(text) = res.text().await {
-                if text == "OK"
-                    && tokio::net::TcpStream::connect(("127.0.0.1", mqtt_port))
-                        .await
-                        .is_ok()
-                {
-                    break;
-                }
-            }
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill().await;
-            panic!("kernel never opened API {api_port} and MQTT {mqtt_port}");
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            panic!("kernel exited during boot: {status}");
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-}
-
-// Boots one kernel with users disabled at start. The test adds users
-// through the API, so the burst authenticates on the production path.
-async fn spawn_kernel() -> Kernel {
-    let tag = tag();
-    let scratch = std::env::temp_dir().join(format!("indramqtt-{tag}-data"));
-    let config_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
-    std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-    let mqtt_port = ephemeral_port();
-    let api_port = ephemeral_port();
-    write_config(&config_dir, &scratch, &tag, mqtt_port, api_port);
-    let log_path = std::env::temp_dir().join(format!("indramqtt-{tag}-kernel.log"));
-    let mut child = spawn_child(&config_dir, &log_path, false);
-    wait_ready(&mut child, api_port, mqtt_port).await;
+        .api_key(API_KEY)
+        .boot_timeout(BOOT)
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
     Kernel {
-        child,
+        broker,
         mqtt_port,
         api_port,
-        scratch,
-        config_dir,
-        log_path,
     }
 }
 
 impl Kernel {
-    // Stops the kernel and removes its temp dirs and log.
+    // Stops the kernel and drops its temp dirs.
     async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
-        let _ = std::fs::remove_file(&self.log_path);
+        self.broker.stop();
     }
 }
 
@@ -642,7 +516,7 @@ async fn storm_reconnect_burst_all_get_connack() {
     // with this text, so its absence means no storm drop.
     // Wait 300 ms. Reason: the log flushes before the read.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let log = std::fs::read_to_string(&kernel.log_path).unwrap_or_default();
+    let log = kernel.broker.combined_output();
     assert!(
         !log.contains("accept error"),
         "storm causes no accept error"

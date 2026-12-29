@@ -42,6 +42,9 @@ jobs:
       - name: Check management API stores are driven by the broker
         run: bash tools/wiring_check.sh
 
+      - name: Check broker integration tests use shared start helper
+        run: python3 scripts/check_broker_test_start.py
+
       - name: Check code formatting
         run: cargo fmt --all -- --check
 

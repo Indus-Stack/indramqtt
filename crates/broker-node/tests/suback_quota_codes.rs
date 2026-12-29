@@ -5,6 +5,8 @@
 //! a subsequent SUBSCRIBE for a new filter receives `0x80` on MQTT 3.1.1 and
 //! `0x97` (Quota Exceeded) on MQTT 5.0.
 
+mod common;
+
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -13,54 +15,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const STEP: Duration = Duration::from_secs(30);
 const BATCH_SIZE: usize = 1000;
 
-fn kernel_binary() -> std::path::PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return std::path::PathBuf::from(built);
-    }
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
-}
-
-fn ephemeral_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("probe binds")
-        .local_addr()
-        .expect("probe addr")
-        .port()
-}
-
-fn tag(name: &str) -> String {
-    format!(
-        "suback-quota-{name}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    )
-}
-
 struct Kernel {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
     mqtt_port: u16,
     api_port: u16,
-    scratch: std::path::PathBuf,
-    config_dir: std::path::PathBuf,
 }
 
 impl Kernel {
     async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
 }
 
@@ -69,80 +32,54 @@ async fn boot() -> Kernel {
 }
 
 async fn boot_with_extra(extra_toml: &str) -> Kernel {
-    let scratch = std::env::temp_dir().join(tag("scratch"));
-    let config_dir = std::env::temp_dir().join(tag("config"));
-    std::fs::create_dir_all(&scratch).expect("create scratch");
-    std::fs::create_dir_all(&config_dir).expect("create config dir");
-
-    let mqtt_port = ephemeral_port();
-    let api_port = ephemeral_port();
-
-    std::fs::write(
-        config_dir.join("indra.toml"),
-        format!(
-            "[node]\n\
-             id = \"suback-quota-test\"\n\
-             data_dir = \"{}\"\n\
-             \n\
-             [listeners.tcp]\n\
-             bind = \"127.0.0.1:{mqtt_port}\"\n\
-             \n\
-             [listeners.tls]\n\
-             enabled = false\n\
-             \n\
-             [listeners.ws]\n\
-             enabled = false\n\
-             \n\
-             [listeners.wss]\n\
-             enabled = false\n\
-             \n\
-             [listeners.api]\n\
-             bind = \"127.0.0.1:{api_port}\"\n\
-             \n\
-             [auth]\n\
-             allow_anonymous = true\n\
-             \n\
-             [session]\n\
-             max_subscriptions = 0\n\
-             {extra_toml}",
-            scratch.display()
-        ),
-    )
-    .expect("write indra.toml");
-
-    let mut child = tokio::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&config_dir)
-        .kill_on_drop(true)
-        .env("INDRA_API_KEYS", "suback-quota-test-key")
-        .spawn()
-        .expect("spawn kernel");
-
-    let boot_deadline = std::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        if tokio::net::TcpStream::connect(("127.0.0.1", mqtt_port))
-            .await
-            .is_ok()
-        {
-            break;
-        }
-        if std::time::Instant::now() >= boot_deadline {
-            let _ = child.kill().await;
-            panic!("kernel never opened MQTT port {mqtt_port}");
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            let _ = child.kill().await;
-            panic!("kernel exited during boot: {status}");
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-
+    let toml = format!(
+        "[node]\n\
+         id = \"suback-quota-test\"\n\
+         data_dir = \"{{DATA_DIR}}\"\n\
+         \n\
+         [listeners.tcp]\n\
+         bind = \"127.0.0.1:0\"\n\
+         \n\
+         [listeners.tls]\n\
+         enabled = false\n\
+         \n\
+         [listeners.ws]\n\
+         enabled = false\n\
+         \n\
+         [listeners.wss]\n\
+         enabled = false\n\
+         \n\
+         [listeners.api]\n\
+         bind = \"127.0.0.1:0\"\n\
+         \n\
+         [auth]\n\
+         allow_anonymous = true\n\
+         \n\
+         [session]\n\
+         max_subscriptions = 0\n\
+         {extra_toml}"
+    );
+    let broker = common::BrokerBuilder::new()
+        .config_toml(toml)
+        .api_key("suback-quota-test-key")
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
     Kernel {
-        child,
+        broker,
         mqtt_port,
         api_port,
-        scratch,
-        config_dir,
+    }
+}
+
+async fn assert_user_created(resp: reqwest::Response, label: &str) {
+    let status = resp.status().as_u16();
+    if status != 201 {
+        let body = resp
+            .text()
+            .await
+            .unwrap_or_else(|e| format!("<body read error: {e}>"));
+        panic!("POST /api/v1/auth/users ({label}) expected 201, got {status}: {body}");
     }
 }
 
@@ -511,7 +448,7 @@ async fn df16_default_connection_and_publish_quotas_enforce_live() {
         .send()
         .await
         .expect("create user");
-    assert_eq!(resp.status().as_u16(), 201);
+    assert_user_created(resp, "u_noquota").await;
 
     let (mut u1, _) = connect_auth(kernel.mqtt_port, "u1-c1", 5, Some("u_noquota"), Some(b"pw"))
         .await
@@ -552,7 +489,7 @@ async fn df16_default_connection_and_publish_quotas_enforce_live() {
         .send()
         .await
         .expect("create partial user");
-    assert_eq!(resp.status().as_u16(), 201);
+    assert_user_created(resp, "u_partial").await;
 
     let (mut p1, _) = connect_auth(kernel.mqtt_port, "p-c1", 5, Some("u_partial"), Some(b"pw"))
         .await
@@ -589,7 +526,7 @@ async fn df16_default_connection_and_publish_quotas_enforce_live() {
         .send()
         .await
         .expect("create rate-only user");
-    assert_eq!(resp.status().as_u16(), 201);
+    assert_user_created(resp, "u_rate_only").await;
 
     let (mut r1, _) = connect_auth(
         kernel.mqtt_port,
@@ -1121,7 +1058,7 @@ async fn df16_ws_mqtt_enforces_default_quotas_and_shares_slots() {
         .send()
         .await
         .expect("create ws_shared");
-    assert_eq!(resp.status().as_u16(), 201);
+    assert_user_created(resp, "ws_shared").await;
 
     let (mut tcp_sock, _) = connect_auth(
         kernel.mqtt_port,
@@ -1163,5 +1100,37 @@ async fn df16_ws_mqtt_enforces_default_quotas_and_shares_slots() {
         "/ws/mqtt must succeed after TCP client releases shared slot"
     );
 
+    kernel.finish().await;
+}
+
+#[tokio::test]
+async fn create_user_after_data_dir_deleted_records_status_and_body() {
+    let kernel = boot().await;
+    let data_dir = kernel.broker.data_dir().to_path_buf();
+    std::fs::remove_dir_all(&data_dir).expect("delete running broker data dir");
+    assert!(
+        !data_dir.exists(),
+        "data dir must be removed before POST /api/v1/auth/users"
+    );
+
+    let http = reqwest::Client::new();
+    let api_base = format!("http://127.0.0.1:{}", kernel.api_port);
+    let resp = http
+        .post(format!("{api_base}/api/v1/auth/users"))
+        .header("Authorization", "Bearer suback-quota-test-key")
+        .json(&serde_json::json!({"username": "u_after_rm", "password": "pw"}))
+        .send()
+        .await
+        .expect("POST /api/v1/auth/users after data dir deleted");
+    let status = resp.status().as_u16();
+    let text = resp
+        .text()
+        .await
+        .unwrap_or_else(|e| format!("<body read error: {e}>"));
+    println!("DELETED_DATA_DIR_CREATE_USER status={status} body={text}");
+    assert_eq!(
+        status, 500,
+        "expected 500 after deleting running broker data dir, got status={status} body={text}"
+    );
     kernel.finish().await;
 }
