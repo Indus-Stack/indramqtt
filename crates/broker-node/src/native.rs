@@ -8768,6 +8768,7 @@ mod tests {
                     max_connections: Some(3),
                     max_msg_rate: Some(100),
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
             )
             .expect("quota sets");
@@ -8864,6 +8865,7 @@ mod tests {
                         max_connections: Some(0),
                         max_msg_rate: Some(0),
                         max_rules: None,
+                        ..broker_session::tenant_limits::TenantQuota::default()
                     },
                 )
                 .expect("zero quota sets");
@@ -8876,6 +8878,7 @@ mod tests {
                     max_connections: Some(10),
                     max_msg_rate: Some(2),
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
             )
             .expect("limited quota sets");

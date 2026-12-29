@@ -8083,24 +8083,188 @@ pub(crate) fn rebuild_connector_action_sinks(
     })
 }
 
-/// Probe the registered runtime sinks of the selected actions. Boot,
-/// reload, restore and write paths await this before they answer.
-/// A down target then reads `disconnected` from a real attempt.
-/// No action without a registered sink is dialled.
+/// Maximum number of connector/action probes that run concurrently.
+pub const MAX_CONCURRENT_PROBES: usize = 8;
+
+/// Hard upper bound for a single connector or action probe attempt.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Probe one action sink outside all locks with a bounded timeout and
+/// `(tenant, id, generation)` fencing so stale results are discarded.
+pub async fn probe_action_sink_fenced(
+    sink: Arc<dyn broker_connectors::Sink>,
+    actions: &ActionStore,
+    tenant: &str,
+    id: &str,
+    expected_gen: u64,
+) {
+    let _ = tokio::time::timeout(PROBE_TIMEOUT, sink.probe()).await;
+    if !actions.is_generation_current(id, tenant, expected_gen) {
+        tracing::debug!(
+            tenant = %tenant,
+            action_id = %id,
+            generation = expected_gen,
+            "discarding stale action probe result after mutation or purge"
+        );
+    }
+}
+
+/// Probe the registered runtime sinks of the selected actions concurrently
+/// with bounded concurrency (`MAX_CONCURRENT_PROBES = 8`), a hard `5s` timeout
+/// per probe, and `(tenant, id, generation)` fencing. Never holds any store or
+/// tenant lock across network I/O.
 pub async fn probe_action_sinks(
     engine: &broker_rules::RuleEngine,
     actions: &ActionStore,
     include: impl Fn(&ActionRecord) -> bool,
 ) {
-    for record in actions.snapshot() {
-        if !include(&record) {
-            continue;
-        }
-        let key = broker_config::v5_action_sink_key(&record.id);
-        if let Some(sink) = engine.connectors().get(&key) {
-            let _ = sink.probe().await;
+    let targets: Vec<(String, String, u64, Arc<dyn broker_connectors::Sink>)> = actions
+        .snapshot()
+        .into_iter()
+        .filter(|record| include(record))
+        .filter_map(|record| {
+            let key = broker_config::v5_action_sink_key(&record.id);
+            let sink = engine.connectors().get(&key)?;
+            let gen = actions.generation_of(&record.id)?;
+            Some((record.tenant, record.id, gen, sink))
+        })
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PROBES));
+    let mut join_set = tokio::task::JoinSet::new();
+    for (tenant, id, expected_gen, sink) in targets {
+        let sem = Arc::clone(&semaphore);
+        join_set.spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return (tenant, id, expected_gen);
+            };
+            let _ = tokio::time::timeout(PROBE_TIMEOUT, sink.probe()).await;
+            (tenant, id, expected_gen)
+        });
+    }
+    while let Some(res) = join_set.join_next().await {
+        if let Ok((tenant, id, expected_gen)) = res {
+            if !actions.is_generation_current(&id, &tenant, expected_gen) {
+                tracing::debug!(
+                    tenant = %tenant,
+                    action_id = %id,
+                    generation = expected_gen,
+                    "discarding stale batch action probe result"
+                );
+            }
         }
     }
+}
+
+/// Spawn a non-blocking background task to probe all persisted connectors and
+/// action sinks after listeners are bound or config reconciliation completes.
+/// Bounded to `MAX_CONCURRENT_PROBES = 8` with a `5s` timeout per probe and
+/// `(tenant, id, generation)` fencing so stale results never overwrite newer
+/// mutations or resurrect deleted/purged resources.
+pub fn spawn_startup_probes(
+    engine: Arc<broker_rules::RuleEngine>,
+    connectors: Arc<ConnectorStore>,
+    actions: Arc<ActionStore>,
+    action_sink_locks: Arc<crate::ActionSinkLocks>,
+    ssrf: broker_config::SsrfConf,
+) {
+    tokio::spawn(async move {
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PROBES));
+        let mut join_set = tokio::task::JoinSet::new();
+
+        // 1. Probe persisted connectors concurrently.
+        for doc in connectors.snapshot() {
+            let id = super::connectors::connector_id_of(&doc).to_string();
+            if id.is_empty() {
+                continue;
+            }
+            let conn_type = doc
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let unavailable = broker_config::is_removed_connector_type(&conn_type)
+                || super::rules::kind_refusal(&conn_type).is_some();
+            if unavailable {
+                continue;
+            }
+            if canonical_action_kind(&conn_type) == "pgsql"
+                && !doc
+                    .get("server")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty())
+            {
+                continue;
+            }
+            let enabled = doc.get("enable").and_then(|v| v.as_bool()).unwrap_or(true);
+            if !enabled {
+                continue;
+            }
+            let Some(expected_gen) = connectors.generation_of(&id) else {
+                continue;
+            };
+            let tenant = connectors.tenant_of(&id);
+            let sink = engine.connectors().get(&id);
+            let sem = Arc::clone(&semaphore);
+            let ssrf = ssrf.clone();
+            let connectors = Arc::clone(&connectors);
+            let locks = Arc::clone(&action_sink_locks);
+            join_set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return;
+                };
+                let reachable = if let Some(sink) = sink {
+                    matches!(
+                        tokio::time::timeout(PROBE_TIMEOUT, sink.probe()).await,
+                        Ok(Ok(()))
+                    )
+                } else {
+                    matches!(
+                        tokio::time::timeout(
+                            PROBE_TIMEOUT,
+                            crate::v5::action_validation::probe_connector_reachable_with_ssrf(
+                                &doc, &ssrf,
+                            ),
+                        )
+                        .await,
+                        Ok(true)
+                    )
+                };
+                let status = if reachable {
+                    "connected"
+                } else {
+                    "disconnected"
+                };
+                let _guard = locks.lock_tenant(&tenant).await;
+                let _ = connectors.update_status_if_generation(&id, &tenant, expected_gen, status);
+            });
+        }
+
+        // 2. Probe persisted action sinks concurrently.
+        for record in actions.snapshot() {
+            let key = broker_config::v5_action_sink_key(&record.id);
+            let Some(sink) = engine.connectors().get(&key) else {
+                continue;
+            };
+            let Some(expected_gen) = actions.generation_of(&record.id) else {
+                continue;
+            };
+            let tenant = record.tenant;
+            let id = record.id;
+            let sem = Arc::clone(&semaphore);
+            let actions = Arc::clone(&actions);
+            join_set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return;
+                };
+                probe_action_sink_fenced(sink, &actions, &tenant, &id, expected_gen).await;
+            });
+        }
+
+        while join_set.join_next().await.is_some() {}
+    });
 }
 
 fn rebuild_action_sinks(

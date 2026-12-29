@@ -246,9 +246,13 @@ async fn sb16_action_limit_create_file_and_boot() {
         .filter_map(|row| row["name"].as_str())
         .collect();
     assert!(names.contains(&"action_limit_exceeded"), "{names:?}");
+    let (ns_status, _) = server
+        .post_auth("/api/v1/mt/ns/sb16-other", json!({}), &token)
+        .await;
+    assert!(ns_status == 200 || ns_status == 201 || ns_status == 204);
     let (status, body) = server
         .post_auth(
-            "/api/v1/actions",
+            "/api/v1/actions?ns=sb16-other",
             json!({"name": "limit-one-more", "type": "console"}),
             &token,
         )

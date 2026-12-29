@@ -324,6 +324,10 @@ pub struct ActionStore {
     /// Per-action owned-sink build state (MV-01), recomputed by every
     /// write path that rebuilds sinks and kept memory-only.
     wiring: RwLock<HashMap<String, ActionWiring>>,
+    /// Runtime-only (non-persisted) monotonic generation token per action id
+    /// used to fence in-flight probes against updates, deletes, recreates, and
+    /// tenant purges.
+    generations: RwLock<HashMap<String, u64>>,
     /// Kernel config registry receiving every mutation (`None` in unit
     /// tests and standalone state, which stay memory-only).
     registry: RwLock<Option<Arc<broker_config::ConfigRegistry>>>,
@@ -338,9 +342,55 @@ impl ActionStore {
         Self {
             inner: RwLock::new(HashMap::new()),
             wiring: RwLock::new(HashMap::new()),
+            generations: RwLock::new(HashMap::new()),
             registry: RwLock::new(None),
             save_lock: Mutex::new(()),
         }
+    }
+
+    /// Return the current runtime generation token for `id`, if present.
+    pub fn generation_of(&self, id: &str) -> Option<u64> {
+        self.generations
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(id)
+            .copied()
+    }
+
+    /// Return true iff `id` currently exists for `expected_tenant` with `expected_gen`.
+    pub fn is_generation_current(
+        &self,
+        id: &str,
+        expected_tenant: &str,
+        expected_gen: u64,
+    ) -> bool {
+        let gen_matches = self
+            .generations
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(id)
+            .copied()
+            == Some(expected_gen);
+        if !gen_matches {
+            return false;
+        }
+        let canonical = broker_config::canonical_rule_tenant(expected_tenant);
+        self.inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(id)
+            .is_some_and(|r| broker_config::canonical_rule_tenant(&r.tenant) == canonical)
+    }
+
+    /// Count stored actions belonging to `tenant`.
+    pub fn count_for_tenant(&self, tenant: &str) -> usize {
+        let canonical = broker_config::canonical_rule_tenant(tenant);
+        self.inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .filter(|r| broker_config::canonical_rule_tenant(&r.tenant) == canonical)
+            .count()
     }
 
     /// Seed from the registry's current snapshot and persist every later
@@ -379,6 +429,11 @@ impl ActionStore {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
+        let mut gens = self
+            .generations
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        gens.clear();
         map.clear();
         for entry in &conf.actions {
             // Old files store flat fields only. New files store the
@@ -424,6 +479,7 @@ impl ActionStore {
             // Old rows keyed the map by `{type}:{name}` stay readable:
             // the key form resolves to the bare name here.
             let bare = super::typed::bare_name(&entry.id, &entry.action_type);
+            gens.insert(bare.clone(), crate::next_sink_generation());
             map.insert(
                 bare.clone(),
                 ActionRecord {
@@ -482,6 +538,10 @@ impl ActionStore {
         if map.len() >= MAX_ACTIONS {
             return Err(ActionInsertError::Full);
         }
+        self.generations
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(entry.id.clone(), crate::next_sink_generation());
         map.insert(entry.id.clone(), entry.clone());
         Ok(entry)
     }
@@ -489,11 +549,17 @@ impl ActionStore {
     /// Remove one entry by id. Returns false when the id is unknown
     /// (caller maps to `NOT_FOUND`).
     pub fn remove(&self, id: &str) -> bool {
-        self.inner
+        let removed = self
+            .inner
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(id)
-            .is_some()
+            .is_some();
+        self.generations
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(id);
+        removed
     }
 
     /// Read one entry by id. Clones at most one small record under a
@@ -565,6 +631,10 @@ impl ActionStore {
         if !map.contains_key(id) {
             return false;
         }
+        self.generations
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id.to_string(), crate::next_sink_generation());
         map.insert(id.to_string(), entry);
         true
     }
@@ -804,9 +874,9 @@ pub async fn create_action(
     entry.tenant = tenant;
     let id = entry.id.clone();
     let enable = entry.enable;
-    // Serialise the generation with every other action and connector
-    // sink write. Staged build, persist and swap form one generation.
-    let _sink_guard = state.action_sink_lock.lock().await;
+    // Acquire global read guard + per-tenant mutex (levels 1 -> 2).
+    // Released before any network probe or sink flush I/O.
+    let sink_guard = state.action_sink_locks.lock_tenant(&entry.tenant).await;
     // MV-01 (R2-03/04): stage the action's owned sink before anything
     // stores. A sink that cannot be built from the referenced
     // connector plus these parameters is refused with 400 (naming the
@@ -843,7 +913,31 @@ pub async fn create_action(
         Ok(staged) => staged,
         Err(message) => return ApiError::AlreadyExists(message).into_response(),
     };
-    match state.actions.insert(entry.clone()) {
+    let insert_result = {
+        let _quota_tx = state
+            .quota_tx_lock
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if !state.actions.contains_any(&entry.id) {
+            let max_actions = state.tenant_quotas.effective_max_actions(&entry.tenant) as usize;
+            let current_actions = state.actions.count_for_tenant(&entry.tenant);
+            if current_actions >= max_actions {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(serde_json::json!({
+                        "code": "QUOTA_EXCEEDED",
+                        "message": format!(
+                            "tenant '{}' action quota exceeded: {}/{}",
+                            entry.tenant, current_actions, max_actions
+                        ),
+                    })),
+                )
+                    .into_response();
+            }
+        }
+        state.actions.insert(entry.clone())
+    };
+    match insert_result {
         Ok(entry) => {
             let id = entry.id.clone();
             // MV-01: the engine dispatch key of an action is the
@@ -891,6 +985,7 @@ pub async fn create_action(
             let wiring = staged.wiring;
             let probe_on_create = staged.probe_on_create;
             let previous = state.engine.connectors().get(&key);
+            let mut sink_to_probe: Option<Arc<dyn broker_connectors::Sink>> = None;
             if let Some(sink) = staged.sink {
                 let sink = crate::v5::action_sinks::wrap_action_runtime(
                     &state.engine,
@@ -903,12 +998,6 @@ pub async fn create_action(
                     .engine
                     .connectors()
                     .register(key.clone(), Arc::clone(&sink));
-                // Local kinds share the captured output. The connector
-                // read path (`GET /connectors/:id`) looks up the bare
-                // name, while delivery runs under the action key. Register
-                // the same runtime under the bare connector name so the
-                // captured output is visible in both places. Reason: the
-                // local check reads the connector entry.
                 if crate::v5::action_sinks::canonical_action_kind(entry.action_type.as_str())
                     == "console"
                 {
@@ -917,15 +1006,9 @@ pub async fn create_action(
                         state.engine.connectors().register(bare, Arc::clone(&sink));
                     }
                 }
-                // A down server is stored and reports `disconnected`
-                // from this real connection attempt; the sink keeps the
-                // action and retries on its interval.
                 if probe_on_create {
-                    let _ = sink.probe().await;
+                    sink_to_probe = Some(sink);
                 }
-            }
-            if let Some(old) = previous {
-                let _ = old.flush().await;
             }
             if let crate::v5::actions::ActionWiring::Failed(message) = &wiring {
                 state.alarms.activate(
@@ -943,6 +1026,22 @@ pub async fn create_action(
                     .deactivate(&format!("action_build_failed:{id}"));
             }
             state.actions.set_wiring(&id, wiring.clone());
+            let expected_gen = state.actions.generation_of(&id).unwrap_or(0);
+            // Release per-tenant lock BEFORE any network probe or flush I/O.
+            drop(sink_guard);
+            if let Some(sink) = sink_to_probe {
+                crate::v5::action_sinks::probe_action_sink_fenced(
+                    sink,
+                    &state.actions,
+                    &entry.tenant,
+                    &id,
+                    expected_gen,
+                )
+                .await;
+            }
+            if let Some(old) = previous {
+                let _ = old.flush().await;
+            }
             let health = action_health(&state, &id);
             (
                 StatusCode::CREATED,
@@ -972,9 +1071,12 @@ pub async fn delete_action(
 ) -> Response {
     let ct = super::connectors::caller_tenant(caller.as_ref());
     let ns_param = query.get("ns").map(String::as_str);
-    // Serialise the generation with every other action and connector
-    // sink write.
-    let _sink_guard = state.action_sink_lock.lock().await;
+    let lock_tenant = state
+        .actions
+        .get_any(&id)
+        .map(|r| r.tenant)
+        .unwrap_or_else(|| ct.or(ns_param).unwrap_or("default").to_string());
+    let sink_guard = state.action_sink_locks.lock_tenant(&lock_tenant).await;
     let Some(stored) = state
         .actions
         .get_any(&id)
@@ -1065,9 +1167,6 @@ pub async fn delete_action(
             state.engine.connectors().unregister(bare_name);
         }
     }
-    if let Some(old) = previous {
-        let _ = old.flush().await;
-    }
     // W3-04: drop the id from the dispatch snapshot so a later re-create
     // with the same id starts enabled.
     state.engine.remove_action(&key);
@@ -1077,6 +1176,10 @@ pub async fn delete_action(
     state.engine.remove_action_metrics(&key);
     if let Err(error) = state.actions.persist() {
         return action_persist_error(error);
+    }
+    drop(sink_guard);
+    if let Some(old) = previous {
+        let _ = old.flush().await;
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -1154,9 +1257,12 @@ pub async fn update_action(
 ) -> Response {
     let ct = super::connectors::caller_tenant(caller.as_ref());
     let ns_param = query.get("ns").map(String::as_str);
-    // Serialise the generation with every other action and connector
-    // sink write. Staged build, persist and swap form one generation.
-    let _sink_guard = state.action_sink_lock.lock().await;
+    let lock_tenant = state
+        .actions
+        .get_any(&id)
+        .map(|r| r.tenant)
+        .unwrap_or_else(|| ct.or(ns_param).unwrap_or("default").to_string());
+    let sink_guard = state.action_sink_locks.lock_tenant(&lock_tenant).await;
     let Some(stored) = state
         .actions
         .get_any(&id)
@@ -1255,6 +1361,7 @@ pub async fn update_action(
     let new_console_bare =
         crate::v5::action_sinks::canonical_action_kind(entry.action_type.as_str()) == "console"
             && !new_bare.is_empty();
+    let mut sink_to_probe: Option<Arc<dyn broker_connectors::Sink>> = None;
     match &staged.sink {
         Some(sink) => {
             let sink = crate::v5::action_sinks::wrap_action_runtime(
@@ -1264,21 +1371,10 @@ pub async fn update_action(
                 staged.resource_opts.clone(),
                 staged.health_target.clone(),
             );
-            // A down server is stored and reports `disconnected` from
-            // this real connection attempt; the sink retries. Probe
-            // before the swap so the previous generation stays live
-            // while the new target is checked.
-            if probe_on_create {
-                let _ = sink.probe().await;
-            }
             state
                 .engine
                 .connectors()
                 .register(key.clone(), Arc::clone(&sink));
-            // A stale bare name leaves with the old generation: the
-            // bare name changed or the record is no longer a console
-            // record with a bare name. The same bare name still
-            // console keeps one registration through the write below.
             if old_console_bare && (!new_console_bare || old_bare != new_bare) {
                 state.engine.connectors().unregister(&old_bare);
             }
@@ -1291,6 +1387,9 @@ pub async fn update_action(
             state
                 .alarms
                 .deactivate(&format!("action_build_failed:{bare}"));
+            if probe_on_create {
+                sink_to_probe = Some(sink);
+            }
         }
         None => {
             // A kind step away from the action-owned set drops the key
@@ -1321,12 +1420,23 @@ pub async fn update_action(
             }
         }
     }
-    // Drain the waiting rows of the replaced generation after the
-    // swap. No row is lost: the old sink delivers its buffer.
+    state.actions.set_wiring(&bare, wiring.clone());
+    let expected_gen = state.actions.generation_of(&bare).unwrap_or(0);
+    // Release per-tenant lock BEFORE any network probe or flush I/O.
+    drop(sink_guard);
+    if let Some(sink) = sink_to_probe {
+        crate::v5::action_sinks::probe_action_sink_fenced(
+            sink,
+            &state.actions,
+            &entry.tenant,
+            &bare,
+            expected_gen,
+        )
+        .await;
+    }
     if let Some(old) = previous {
         let _ = old.flush().await;
     }
-    state.actions.set_wiring(&bare, wiring.clone());
     let health = action_health(&state, &bare);
     (
         StatusCode::OK,
@@ -1369,7 +1479,12 @@ pub async fn set_action_enabled(
 ) -> Response {
     let ct = super::connectors::caller_tenant(caller.as_ref());
     let ns_param = query.get("ns").map(String::as_str);
-    let _sink_guard = state.action_sink_lock.lock().await;
+    let lock_tenant = state
+        .actions
+        .get_any(&id)
+        .map(|r| r.tenant)
+        .unwrap_or_else(|| ct.or(ns_param).unwrap_or("default").to_string());
+    let sink_guard = state.action_sink_locks.lock_tenant(&lock_tenant).await;
     let Some(stored) = state
         .actions
         .get_any(&id)
@@ -1406,13 +1521,17 @@ pub async fn set_action_enabled(
         .set_action_enabled(&key, enable && connector_on);
     // A disable stops new fires first, then drains the rows the runtime
     // buffered before the stop.
-    if !enable {
-        if let Some(sink) = state.engine.connectors().get(&key) {
-            let _ = sink.flush().await;
-        }
-    }
+    let sink_to_flush = if !enable {
+        state.engine.connectors().get(&key)
+    } else {
+        None
+    };
     if let Err(error) = state.actions.persist() {
         return action_persist_error(error);
+    }
+    drop(sink_guard);
+    if let Some(sink) = sink_to_flush {
+        let _ = sink.flush().await;
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -1649,7 +1768,12 @@ async fn apply_action_operation(
     caller_tenant: Option<&str>,
     ns_param: Option<&str>,
 ) -> Response {
-    let _sink_guard = state.action_sink_lock.lock().await;
+    let lock_tenant = state
+        .actions
+        .get_any(id)
+        .map(|r| r.tenant)
+        .unwrap_or_else(|| caller_tenant.or(ns_param).unwrap_or("default").to_string());
+    let sink_guard = state.action_sink_locks.lock_tenant(&lock_tenant).await;
     let Some(stored) = state
         .actions
         .get_any(id)
@@ -1685,13 +1809,17 @@ async fn apply_action_operation(
     state
         .engine
         .set_action_enabled(&key, enable && connector_on);
-    if !enable {
-        if let Some(sink) = state.engine.connectors().get(&key) {
-            let _ = sink.flush().await;
-        }
-    }
+    let sink_to_flush = if !enable {
+        state.engine.connectors().get(&key)
+    } else {
+        None
+    };
     if let Err(error) = state.actions.persist() {
         return action_persist_error(error);
+    }
+    drop(sink_guard);
+    if let Some(sink) = sink_to_flush {
+        let _ = sink.flush().await;
     }
     StatusCode::NO_CONTENT.into_response()
 }

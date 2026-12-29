@@ -43,6 +43,9 @@ pub(crate) struct TestState {
     pub(crate) license: Arc<crate::v5::license::LicenseState>,
     pub(crate) mcp: Arc<crate::mcp::McpStore>,
     pub(crate) config: Arc<ConfigRegistry>,
+    pub(crate) connectors: Arc<crate::v5::rules::ConnectorStore>,
+    pub(crate) actions: Arc<crate::v5::actions::ActionStore>,
+    pub(crate) action_sink_locks: Arc<crate::ActionSinkLocks>,
     pub(crate) disk_log_claims: Arc<crate::v5::disk_log_paths::DiskLogPathClaims>,
     pub(crate) edge_rx: Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<BrokerFrame>>>,
 }
@@ -94,6 +97,9 @@ impl TestServer {
             license: api_state.license.clone(),
             mcp: api_state.mcp.clone(),
             config: Arc::clone(&api_state.config),
+            connectors: Arc::clone(&api_state.connectors),
+            actions: Arc::clone(&api_state.actions),
+            action_sink_locks: Arc::clone(&api_state.action_sink_locks),
             disk_log_claims: Arc::clone(&api_state.connectors.disk_log_claims),
             edge_rx: Arc::new(tokio::sync::Mutex::new(edge_rx)),
         };

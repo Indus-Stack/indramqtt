@@ -31,7 +31,7 @@ pub(crate) enum CommitWithQuotasError<E> {
 /// re-seed `state.namespaces`, and apply the planned quota changes under a
 /// single `state.quota_tx_lock` acquisition (zero `.await` points held).
 ///
-/// Lock order: `action_sink_lock` (async) -> `quota_tx_lock` (sync) ->
+/// Lock order: `action_sink_locks` (1. Global RwLock -> 2. Per-tenant Mutex) -> `quota_tx_lock` (sync) ->
 /// `NamespaceStore::save_lock` (sync) -> `TenantQuotaStore::entries` /
 /// `NamespaceStore::inner` / `NamespaceStore::default_quota`.
 pub(crate) fn commit_namespaces_and_quotas_locked<T, E>(
@@ -302,7 +302,13 @@ impl<'a> ReconcileGuard<'a> {
             &state.actions,
             &state.alarms,
         );
-        crate::v5::action_sinks::probe_action_sinks(&state.engine, &state.actions, |_| true).await;
+        crate::v5::action_sinks::spawn_startup_probes(
+            Arc::clone(&state.engine),
+            Arc::clone(&state.connectors),
+            Arc::clone(&state.actions),
+            Arc::clone(&state.action_sink_locks),
+            state.config.snapshot().rule_engine.ssrf.clone(),
+        );
         for old in replaced {
             let _ = old.flush().await;
         }
@@ -321,7 +327,7 @@ impl<'a> ReconcileGuard<'a> {
 /// Apply pre-commit live owners (`mqtt_users`, `rules`, `admin_users`,
 /// live `connectors` sinks, and all 5 `global_zone` fields).
 ///
-/// Caller must hold `state.action_sink_lock`. If any fallible store refuses
+/// Caller must hold `state.action_sink_locks.write_global()`. If any fallible store refuses
 /// `candidate`, every earlier store updated in this call rolls back to
 /// `previous` before returning `Err`.
 pub(crate) async fn stage_pre_commit<'a>(

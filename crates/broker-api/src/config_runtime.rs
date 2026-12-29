@@ -236,7 +236,7 @@ async fn apply_candidate(
 
     // 2. Apply pre-commit live owners in order. None of these touches the
     // registry, so the persisted snapshot stays untouched until step 3.
-    let _sink_guard = state.action_sink_lock.lock().await;
+    let _sink_guard = state.action_sink_locks.write_global().await;
     let mut guard =
         match crate::snapshot_reconcile::stage_pre_commit(state, &previous, candidate).await {
             Ok(guard) => guard,
@@ -340,7 +340,7 @@ async fn apply_restore(
     }
     let diff = state.config.diff(&previous, &candidate);
     let history_len_before = state.config.history_list().len();
-    let _sink_guard = state.action_sink_lock.lock().await;
+    let _sink_guard = state.action_sink_locks.write_global().await;
     let mut guard =
         match crate::snapshot_reconcile::stage_pre_commit(state, &previous, &candidate).await {
             Ok(guard) => guard,
@@ -2793,6 +2793,7 @@ mod tests {
                     max_connections: Some(0),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
                 Some(10),
             ))
@@ -2824,6 +2825,7 @@ mod tests {
                     max_connections: Some(0),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
                 Some(10),
             ))
@@ -2880,6 +2882,7 @@ mod tests {
                     max_connections: Some(2),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
                 Some(10),
             ))
@@ -3013,6 +3016,7 @@ mod tests {
                     max_connections: Some(0),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
                 Some(10),
             ))
@@ -3039,6 +3043,7 @@ mod tests {
                     max_connections: Some(0),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
                 Some(10),
             ))
@@ -3107,6 +3112,7 @@ mod tests {
                     max_connections: Some(5),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
                 Some(10),
             ))
@@ -3199,6 +3205,7 @@ mod tests {
                 max_connections: Some(0),
                 max_msg_rate: None,
                 max_rules: None,
+                ..broker_session::tenant_limits::TenantQuota::default()
             },
             Some(10),
         ));

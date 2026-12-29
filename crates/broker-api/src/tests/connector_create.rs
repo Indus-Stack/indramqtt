@@ -1687,7 +1687,7 @@ async fn s101_no_default_credentials_rejects_and_accepts() {
     let (status, body) = server
         .post_auth(
             "/api/v1/connectors",
-            json!({"name": "s101-ready", "type": "pgsql"}),
+            json!({"name": "s101-ready", "type": "pgsql", "server": "1.2.3.4:5432"}),
             &token,
         )
         .await;

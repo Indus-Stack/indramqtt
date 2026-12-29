@@ -11781,9 +11781,13 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
         &state.actions,
         &state.alarms,
     );
-    // Probe every rebuilt action sink before the API serves.
-    // A down target then reads `disconnected` from a real attempt.
-    broker_api::v5::action_sinks::probe_action_sinks(&state.engine, &state.actions, |_| true).await;
+    // Spawn bounded background probes after listeners are bound so unreachable
+    // persisted sinks never delay MQTT or HTTP management API startup.
+    let startup_probe_engine = Arc::clone(&state.engine);
+    let startup_probe_connectors = Arc::clone(&state.connectors);
+    let startup_probe_actions = Arc::clone(&state.actions);
+    let startup_probe_locks = Arc::clone(&state.action_sink_locks);
+    let startup_probe_ssrf = state.config.snapshot().rule_engine.ssrf.clone();
     // Share the monitor ring (F1-02, T-72) so the kernel sampler and the
     // `GET /monitor` reads observe the same bounded buffer instead of an
     // empty per-request copy. One `Arc` clone; management-plane only, the
@@ -11827,6 +11831,13 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
             conns.route(frame.header.conn_id, frame);
         }
     });
+    broker_api::v5::action_sinks::spawn_startup_probes(
+        startup_probe_engine,
+        startup_probe_connectors,
+        startup_probe_actions,
+        startup_probe_locks,
+        startup_probe_ssrf,
+    );
     broker_api::serve(listener, state).await
 }
 

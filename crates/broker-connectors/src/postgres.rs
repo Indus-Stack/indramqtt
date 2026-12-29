@@ -687,8 +687,9 @@ fn parse_driver_endpoint(url: &str) -> Result<(String, u16, String, String, Stri
     Ok((host, port, user, password, database, use_tls))
 }
 
-/// Checkout timeout for one driver connection: 5 s bounds the handshake.
-const PG_DRIVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Checkout and acquire timeout for one driver connection: 3 s bounds the handshake
+/// and pool acquisition so unreachable servers fail fast.
+const PG_DRIVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Per-statement timeout: 10 s bounds one execute call so a stalled
 /// server cannot hold a pooled connection indefinitely.
@@ -1058,6 +1059,27 @@ impl DriverPgTransport {
         })
     }
 
+    /// Evict all idle pooled PostgreSQL connections after a transport error so
+    /// subsequent calls reconnect cleanly against a restarted backend.
+    pub fn evict_pg_pool(&self) {
+        for slot in &self.pool {
+            if let Ok(mut guard) = slot.try_lock() {
+                *guard = None;
+            }
+        }
+    }
+
+    fn evict_pg_pool_except(&self, skip_slot: usize) {
+        for (idx, slot) in self.pool.iter().enumerate() {
+            if idx == skip_slot {
+                continue;
+            }
+            if let Ok(mut guard) = slot.try_lock() {
+                *guard = None;
+            }
+        }
+    }
+
     async fn dial(&self) -> Result<tokio_postgres::Client> {
         let effective_tls = self.tls.as_ref().filter(|t| t.enable);
         if self.use_tls || effective_tls.is_some() {
@@ -1150,11 +1172,20 @@ impl PgTransport for DriverPgTransport {
         // drops the slot and the batch is retried once on a fresh
         // client, which is also what recovers a killed backend.
         let slot = (self.cursor.fetch_add(1, Ordering::SeqCst) as usize) % self.pool.len();
-        let mut guard = self.pool[slot].lock().await;
+        let mut guard = tokio::time::timeout(PG_DRIVER_CONNECT_TIMEOUT, self.pool[slot].lock())
+            .await
+            .map_err(|_| ConnectorError::Connection("postgres pool acquire timeout".to_string()))?;
         let mut last_error: Option<ConnectorError> = None;
         for _ in 0..2 {
             if guard.is_none() {
-                *guard = Some(self.dial().await?);
+                match self.dial().await {
+                    Ok(client) => *guard = Some(client),
+                    Err(err) => {
+                        drop(guard);
+                        self.evict_pg_pool();
+                        return Err(err);
+                    }
+                }
             }
             // INVARIANT: the guard always holds an active connection after initialization.
             #[allow(clippy::expect_used)]
@@ -1163,6 +1194,7 @@ impl PgTransport for DriverPgTransport {
                 Ok(()) => return Ok(()),
                 Err(ConnectorError::Connection(message)) => {
                     *guard = None;
+                    self.evict_pg_pool_except(slot);
                     last_error = Some(ConnectorError::Connection(message));
                 }
                 Err(other) => return Err(other),

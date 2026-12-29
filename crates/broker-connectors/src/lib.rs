@@ -716,6 +716,8 @@ pub struct ForwardLookup {
 }
 
 /// Registry of live outbound connectors by id.
+type StagedSinks = HashMap<u64, HashMap<String, Arc<dyn Sink>>>;
+
 #[derive(Default)]
 pub struct ConnectorManager {
     connectors: parking_lot::RwLock<HashMap<String, RegisteredConnector>>,
@@ -723,7 +725,7 @@ pub struct ConnectorManager {
     /// open, [`Self::register`] writes here instead of the live map, so a
     /// management write can build every new sink before it persists and
     /// swap them together only after the stores commit.
-    staged: parking_lot::Mutex<Option<HashMap<String, Arc<dyn Sink>>>>,
+    staged: parking_lot::Mutex<StagedSinks>,
     /// Ids registered through the v1 `/connectors` path. They share the
     /// live map with v5 connectors but not the v5 action name space, so
     /// a bare forward to one never attributes to a v5 action metric.
@@ -740,21 +742,34 @@ impl ConnectorManager {
         Self::default()
     }
 
-    /// Open one staging generation. The caller serialises writers, so
-    /// only one stage is open at a time.
+    fn current_stage_key() -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        if let Some(task_id) = tokio::task::try_id() {
+            task_id.hash(&mut hasher);
+        } else {
+            std::thread::current().id().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// Open a staging generation scoped to the current async task (or OS thread),
+    /// so concurrent per-tenant connector mutations never collide.
     pub fn begin_stage(&self) {
-        *self.staged.lock() = Some(HashMap::new());
+        self.staged
+            .lock()
+            .insert(Self::current_stage_key(), HashMap::new());
     }
 
-    /// Drop the staged generation without touching the live map.
+    /// Drop the current task's staged generation without touching the live map.
     pub fn abort_stage(&self) {
-        *self.staged.lock() = None;
+        self.staged.lock().remove(&Self::current_stage_key());
     }
 
-    /// Swap every staged registration into the live map in one step and
-    /// return the sinks they replaced, so the caller can drain them.
+    /// Swap every staged registration for the current task into the live map in
+    /// one step and return the sinks they replaced, so the caller can drain them.
     pub fn commit_stage(&self) -> Vec<Arc<dyn Sink>> {
-        let Some(staged) = self.staged.lock().take() else {
+        let Some(staged) = self.staged.lock().remove(&Self::current_stage_key()) else {
             return Vec::new();
         };
         let mut replaced = Vec::new();
@@ -769,7 +784,8 @@ impl ConnectorManager {
 
     pub fn register(&self, id: impl Into<String>, sink: Arc<dyn Sink>) {
         let id = id.into();
-        if let Some(staged) = self.staged.lock().as_mut() {
+        let key = Self::current_stage_key();
+        if let Some(staged) = self.staged.lock().get_mut(&key) {
             staged.insert(id, sink);
             return;
         }

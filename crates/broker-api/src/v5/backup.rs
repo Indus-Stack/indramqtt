@@ -1465,7 +1465,7 @@ async fn apply_materialized(
             )));
         }
     }
-    let _sink_guard = state.action_sink_lock.lock().await;
+    let _sink_guard = state.action_sink_locks.write_global().await;
     // Re-read the config snapshot after async retained-store reads so a
     // concurrent admin change cannot be overwritten silently.
     let current_snapshot = state.config.snapshot();
@@ -2003,6 +2003,7 @@ mod tests {
                     max_connections: Some(0),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
                 Some(10),
             )
@@ -2014,6 +2015,7 @@ mod tests {
                 max_connections: Some(0),
                 max_msg_rate: None,
                 max_rules: None,
+                ..broker_session::tenant_limits::TenantQuota::default()
             },
             Some(10),
         )
@@ -2092,6 +2094,7 @@ mod tests {
                     max_connections: Some(4),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
                 Some(1),
             ))
@@ -2217,6 +2220,7 @@ mod tests {
                 max_connections: Some(0),
                 max_msg_rate: None,
                 max_rules: None,
+                ..broker_session::tenant_limits::TenantQuota::default()
             },
             Some(10),
         ));

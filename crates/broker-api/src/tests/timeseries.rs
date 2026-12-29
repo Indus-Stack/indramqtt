@@ -1819,25 +1819,58 @@ async fn df39_reconcile_and_seed_use_ssrf_allowlist_for_healthy_influxdb() {
         ..broker_config::SsrfConf::default()
     };
 
-    let store = crate::v5::rules::ConnectorStore::new();
+    let store = Arc::new(crate::v5::rules::ConnectorStore::new());
+    let engine = Arc::new(broker_rules::RuleEngine::new(
+        16,
+        broker_rules::BackpressurePolicy::DropOldest,
+    ));
+    let actions = Arc::new(crate::v5::actions::ActionStore::new());
+    let locks = Arc::new(crate::ActionSinkLocks::new());
+
     store.reconcile(&previous, &candidate, &denied_ssrf).await;
+    crate::v5::action_sinks::spawn_startup_probes(
+        Arc::clone(&engine),
+        Arc::clone(&store),
+        Arc::clone(&actions),
+        Arc::clone(&locks),
+        denied_ssrf,
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     let doc = store
         .get("influxdb:df39-reconcile-influx")
         .expect("reconciled connector stored");
     assert_eq!(doc["status"], json!("disconnected"));
 
     store.reconcile(&previous, &candidate, &allowed_ssrf).await;
-    let doc = store
-        .get("influxdb:df39-reconcile-influx")
-        .expect("reconciled connector stored");
-    assert_eq!(doc["status"], json!("connected"));
+    crate::v5::action_sinks::spawn_startup_probes(
+        Arc::clone(&engine),
+        Arc::clone(&store),
+        Arc::clone(&actions),
+        Arc::clone(&locks),
+        allowed_ssrf.clone(),
+    );
+    let mut reached = false;
+    for _ in 0..40 {
+        if store
+            .get("influxdb:df39-reconcile-influx")
+            .is_some_and(|d| d["status"] == json!("connected"))
+        {
+            reached = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        reached,
+        "background probe with allowed SSRF must mark influxdb connected"
+    );
 
     let dir = unique_data_dir("df39-seed-influx");
     let registry = Arc::new(ConfigRegistry::load(&dir).expect("fresh data dir"));
     registry
         .commit(broker_config::ConfigRoot::RuleEngine(
             broker_config::RuleEngineConf {
-                ssrf: allowed_ssrf,
+                ssrf: allowed_ssrf.clone(),
                 ..broker_config::RuleEngineConf::default()
             },
         ))
@@ -1846,12 +1879,27 @@ async fn df39_reconcile_and_seed_use_ssrf_allowlist_for_healthy_influxdb() {
         .commit(broker_config::ConfigRoot::Connectors(candidate))
         .expect("commit connectors");
 
-    let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
+    let (server, state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
+    crate::v5::action_sinks::spawn_startup_probes(
+        Arc::clone(&state.engine),
+        Arc::clone(&state.connectors),
+        Arc::clone(&state.actions),
+        Arc::clone(&state.action_sink_locks),
+        allowed_ssrf,
+    );
     let token = server.login_as_admin().await;
-    let (status, fetched) = server
-        .get_auth("/api/v1/connectors/influxdb:df39-reconcile-influx", &token)
-        .await;
-    assert_eq!(status, 200, "fetched: {fetched}");
+    let mut fetched = json!(null);
+    for _ in 0..40 {
+        let (status, body) = server
+            .get_auth("/api/v1/connectors/influxdb:df39-reconcile-influx", &token)
+            .await;
+        assert_eq!(status, 200, "fetched: {body}");
+        fetched = body;
+        if fetched["status"] == json!("connected") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert_eq!(fetched["status"], json!("connected"));
 
     drop(server);

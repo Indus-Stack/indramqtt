@@ -243,9 +243,9 @@ impl MySqlTransport for MemoryMySqlTransport {
 // Production transport on the maintained `mysql_async` driver.
 // ---------------------------------------------------------------------------
 
-/// Checkout timeout for one driver-pool connection: 5 s bounds the
-/// handshake (the protocol requires a bound, not a specific value).
-const DRIVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Checkout and acquire timeout for one driver-pool connection: 3 s bounds the
+/// handshake and pool acquisition so unreachable servers fail fast.
+const DRIVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Per-statement timeout for the batch prepare and each row execute:
 /// 10 s bounds each exchange.
@@ -265,7 +265,8 @@ const DRIVER_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// is finite because an unbounded pool under fan-in would repeat the
 /// multi-GB RSS collapse the v4 benchmark measured on this path.
 pub struct DriverMySqlTransport {
-    pool: mysql_async::Pool,
+    opts: mysql_async::Opts,
+    pool: parking_lot::RwLock<mysql_async::Pool>,
 }
 
 impl DriverMySqlTransport {
@@ -282,8 +283,10 @@ impl DriverMySqlTransport {
         })?;
         let pool_opts = mysql_async::PoolOpts::default().with_constraints(constraints);
         let builder = mysql_async::OptsBuilder::from_opts(opts).pool_opts(pool_opts);
+        let resolved_opts = mysql_async::Opts::from(builder);
         Ok(Self {
-            pool: mysql_async::Pool::new(mysql_async::Opts::from(builder)),
+            pool: parking_lot::RwLock::new(mysql_async::Pool::new(resolved_opts.clone())),
+            opts: resolved_opts,
         })
     }
 
@@ -334,9 +337,23 @@ impl DriverMySqlTransport {
             let _ = crate::cloud_tls::default_crypto_provider();
             builder = builder.ssl_opts(Some(build_mysql_ssl_opts(tls)?));
         }
+        let resolved_opts = mysql_async::Opts::from(builder);
         Ok(Self {
-            pool: mysql_async::Pool::new(mysql_async::Opts::from(builder)),
+            pool: parking_lot::RwLock::new(mysql_async::Pool::new(resolved_opts.clone())),
+            opts: resolved_opts,
         })
+    }
+
+    /// Evict the cached MySQL pool on transport/connection error and replace it
+    /// with a fresh pool so recovery after a target restart is immediate.
+    pub fn evict_mysql_pool(&self) {
+        let fresh = mysql_async::Pool::new(self.opts.clone());
+        let old = std::mem::replace(&mut *self.pool.write(), fresh);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = old.disconnect().await;
+            });
+        }
     }
 }
 
@@ -349,22 +366,24 @@ impl MySqlTransport for DriverMySqlTransport {
         if batch.rows.is_empty() {
             return outcome;
         }
-        let mut conn =
-            match tokio::time::timeout(DRIVER_CONNECT_TIMEOUT, self.pool.get_conn()).await {
-                Ok(Ok(conn)) => conn,
-                Ok(Err(e)) => {
-                    outcome.error = Some(ConnectorError::Connection(format!(
-                        "mysql driver connect failed: {e}"
-                    )));
-                    return outcome;
-                }
-                Err(_) => {
-                    outcome.error = Some(ConnectorError::Connection(
-                        "mysql driver connect timeout".to_string(),
-                    ));
-                    return outcome;
-                }
-            };
+        let pool = self.pool.read().clone();
+        let mut conn = match tokio::time::timeout(DRIVER_CONNECT_TIMEOUT, pool.get_conn()).await {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(e)) => {
+                self.evict_mysql_pool();
+                outcome.error = Some(ConnectorError::Connection(format!(
+                    "mysql driver connect failed: {e}"
+                )));
+                return outcome;
+            }
+            Err(_) => {
+                self.evict_mysql_pool();
+                outcome.error = Some(ConnectorError::Connection(
+                    "mysql driver connect timeout".to_string(),
+                ));
+                return outcome;
+            }
+        };
         // Explicit prepare mirrors the legacy COM_STMT_PREPARE: a
         // statement-level failure (unknown table, syntax) stops the
         // batch here instead of being miscounted as row rejections
@@ -382,12 +401,16 @@ impl MySqlTransport for DriverMySqlTransport {
                     return outcome;
                 }
                 Ok(Err(e)) => {
+                    drop(conn);
+                    self.evict_mysql_pool();
                     outcome.error = Some(ConnectorError::Connection(format!(
                         "mysql prepare failed: {e}"
                     )));
                     return outcome;
                 }
                 Err(_) => {
+                    drop(conn);
+                    self.evict_mysql_pool();
                     outcome.error = Some(ConnectorError::Connection(
                         "mysql prepare timeout".to_string(),
                     ));
@@ -423,12 +446,16 @@ impl MySqlTransport for DriverMySqlTransport {
                     outcome.processed += 1;
                 }
                 Ok(Err(e)) => {
+                    drop(conn);
+                    self.evict_mysql_pool();
                     outcome.error = Some(ConnectorError::Connection(format!(
                         "mysql execute failed: {e}"
                     )));
                     return outcome;
                 }
                 Err(_) => {
+                    drop(conn);
+                    self.evict_mysql_pool();
                     outcome.error = Some(ConnectorError::Connection(
                         "mysql execute timeout".to_string(),
                     ));
