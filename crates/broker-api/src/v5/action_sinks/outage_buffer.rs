@@ -1,0 +1,1885 @@
+//! Bounded 3-tier FIFO outage buffer and background timer resend worker (`CN0-03` / `B11`).
+//!
+//! Records whose delivery failed with a retryable error are buffered in strict FIFO order
+//! across three tiers:
+//! 1. In-memory `head` (`VecDeque`, oldest records, replayed first),
+//! 2. Crash-safe disk pages (`page-{seq:020}.jsonl` with `v1` header and `page_refs` refcount),
+//! 3. In-memory `tail` (`Vec`, flushed to disk at `page_size` or early at `1 MiB`).
+//!
+//! Hard bounds are enforced per action (`<= 4 MiB` combined RAM, `<= 1024` memory records,
+//! `<= 32 MiB` disk, `<= 65_536` disk records) and per tenant (`<= 128 MiB` aggregate disk
+//! across all actions via a shared `AtomicU64`). Overflow evicts strictly oldest-first and
+//! counts every dropped record.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use base64::Engine as _;
+use broker_connectors::{ConnectorError, Sink};
+use broker_protocol::{QoS, Topic};
+use broker_rules::action_counters::RuleActionCounters;
+use broker_rules::ActionMetrics;
+use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+/// Maximum in-memory record count in `head`.
+pub(crate) const MAX_MEMORY_RECORDS: usize = 1024;
+/// Maximum combined in-memory bytes (`head_bytes + tail_bytes`) per action (4 MiB).
+pub(crate) const MAX_MEMORY_BYTES: usize = 4 * 1024 * 1024;
+/// Default number of records per disk spill page.
+pub(crate) const DEFAULT_PAGE_SIZE: usize = 256;
+/// Early flush threshold for the in-memory write `tail` (1 MiB).
+pub(crate) const EARLY_TAIL_FLUSH_BYTES: usize = 1024 * 1024;
+/// Maximum disk-spilled records per action.
+pub(crate) const MAX_DISK_RECORDS: usize = 65_536;
+/// Maximum disk-spilled bytes per action (32 MiB).
+pub(crate) const MAX_DISK_BYTES: usize = 32 * 1024 * 1024;
+/// Aggregate disk quota per tenant across all actions (128 MiB).
+pub(crate) const TENANT_MAX_DISK_BYTES: u64 = 128 * 1024 * 1024;
+/// Default resend worker tick interval (2 s).
+pub(crate) const DEFAULT_RESEND_INTERVAL_MS: u64 = 2_000;
+/// Minimum allowed resend interval after server-side clamping (500 ms).
+pub(crate) const MIN_RESEND_INTERVAL_MS: u64 = 500;
+/// Maximum exponential backoff interval while a target stays down (15 s).
+pub(crate) const MAX_RESEND_BACKOFF_MS: u64 = 15_000;
+
+/// Per-entry in-memory overhead accounting.
+const ENTRY_OVERHEAD_BYTES: usize = 64;
+/// First sequence number for newly written pages; persisted head pages at close
+/// count down from below the oldest existing page so they replay first.
+const SEQ_BASE: u64 = 1 << 40;
+/// Current on-disk page format version.
+const FORMAT_VERSION: &str = "v1";
+
+/// Bounded configuration for one action's outage buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OutageBufferConfig {
+    pub max_memory_records: usize,
+    pub max_memory_bytes: usize,
+    pub page_size: usize,
+    pub early_tail_flush_bytes: usize,
+    pub max_disk_records: usize,
+    pub max_disk_bytes: usize,
+    pub resend_interval: Duration,
+    pub max_resend_backoff: Duration,
+    pub tenant_disk_limit: u64,
+}
+
+impl Default for OutageBufferConfig {
+    fn default() -> Self {
+        Self {
+            max_memory_records: MAX_MEMORY_RECORDS,
+            max_memory_bytes: MAX_MEMORY_BYTES,
+            page_size: DEFAULT_PAGE_SIZE,
+            early_tail_flush_bytes: EARLY_TAIL_FLUSH_BYTES,
+            max_disk_records: MAX_DISK_RECORDS,
+            max_disk_bytes: MAX_DISK_BYTES,
+            resend_interval: Duration::from_millis(DEFAULT_RESEND_INTERVAL_MS),
+            max_resend_backoff: Duration::from_millis(MAX_RESEND_BACKOFF_MS),
+            tenant_disk_limit: TENANT_MAX_DISK_BYTES,
+        }
+    }
+}
+
+impl OutageBufferConfig {
+    /// Build a server-side clamped configuration from user-supplied `resource_opts`.
+    pub(crate) fn from_clamped_opts(
+        buffer_memory_limit: usize,
+        buffer_disk_limit: usize,
+        resend_interval_ms: u64,
+    ) -> Self {
+        let memory_bytes = buffer_memory_limit.clamp(1, MAX_MEMORY_BYTES);
+        let disk_bytes = buffer_disk_limit.min(MAX_DISK_BYTES);
+        let resend_ms = resend_interval_ms.max(MIN_RESEND_INTERVAL_MS);
+        let max_backoff_ms = MAX_RESEND_BACKOFF_MS.max(resend_ms);
+        Self {
+            max_memory_records: MAX_MEMORY_RECORDS,
+            max_memory_bytes: memory_bytes,
+            page_size: DEFAULT_PAGE_SIZE,
+            early_tail_flush_bytes: EARLY_TAIL_FLUSH_BYTES.min(memory_bytes),
+            max_disk_records: MAX_DISK_RECORDS,
+            max_disk_bytes: disk_bytes,
+            resend_interval: Duration::from_millis(resend_ms),
+            max_resend_backoff: Duration::from_millis(max_backoff_ms),
+            tenant_disk_limit: TENANT_MAX_DISK_BYTES,
+        }
+    }
+}
+
+/// Shared per-tenant aggregate disk usage tracker (`AtomicU64` bytes per tenant).
+#[derive(Debug, Default)]
+pub(crate) struct TenantDiskQuotaRegistry {
+    tenants: Mutex<HashMap<String, Arc<AtomicU64>>>,
+}
+
+impl TenantDiskQuotaRegistry {
+    pub(crate) fn new() -> Self {
+        Self {
+            tenants: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn tracker_for(&self, tenant: &str) -> Arc<AtomicU64> {
+        let mut map = self
+            .tenants
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(
+            map.entry(tenant.to_string())
+                .or_insert_with(|| Arc::new(AtomicU64::new(0))),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_bytes(&self, tenant: &str) -> u64 {
+        let map = self
+            .tenants
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.get(tenant)
+            .map(|a| a.load(Ordering::Relaxed))
+            .unwrap_or(0)
+    }
+
+    /// Release a tenant's quota entry after all its action outage buffers are closed.
+    pub(crate) fn release_tenant(&self, tenant: &str) {
+        let mut map = self
+            .tenants
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(counter) = map.remove(tenant) {
+            counter.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Process-wide per-tenant outage disk quota registry.
+pub(crate) fn global_tenant_disk_quotas() -> &'static TenantDiskQuotaRegistry {
+    static REGISTRY: OnceLock<TenantDiskQuotaRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(TenantDiskQuotaRegistry::new)
+}
+
+fn try_reserve_quota(tracker: &AtomicU64, limit: u64, bytes: u64) -> bool {
+    if bytes == 0 {
+        return true;
+    }
+    tracker
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+            let next = cur.checked_add(bytes)?;
+            if next <= limit {
+                Some(next)
+            } else {
+                None
+            }
+        })
+        .is_ok()
+}
+
+fn release_quota(tracker: &AtomicU64, bytes: u64) {
+    if bytes == 0 {
+        return;
+    }
+    let _ = tracker.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+        Some(cur.saturating_sub(bytes))
+    });
+}
+
+fn sub_saturating(counter: &AtomicU64, count: u64) {
+    let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        Some(value.saturating_sub(count))
+    });
+}
+
+/// Build a collision-free, traversal-proof path segment `<sanitized_prefix>_<sha256_16hex>`.
+///
+/// `<sanitized_prefix>` keeps only ASCII `[a-zA-Z0-9_-]` truncated to 32 bytes;
+/// `<sha256_16hex>` is the first 16 lowercase hex chars of SHA-256 of the raw ID.
+pub(crate) fn safe_segment(raw: &str) -> String {
+    let prefix: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(32)
+        .collect();
+    let digest = Sha256::digest(raw.as_bytes());
+    let mut hex16 = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex16, "{b:02x}");
+    }
+    format!("{prefix}_{hex16}")
+}
+
+/// Root outage cache directory for one tenant:
+/// `<data_dir>/outage_cache/<tenant_prefix>_<sha256_16hex>/`.
+pub(crate) fn tenant_cache_dir(data_dir: &Path, tenant: &str) -> PathBuf {
+    data_dir.join("outage_cache").join(safe_segment(tenant))
+}
+
+/// Cache directory for one action:
+/// `<data_dir>/outage_cache/<tenant_prefix>_<sha256_16hex>/<action_prefix>_<sha256_16hex>/`.
+pub(crate) fn action_cache_dir(data_dir: &Path, tenant: &str, action_id: &str) -> PathBuf {
+    tenant_cache_dir(data_dir, tenant).join(safe_segment(action_id))
+}
+
+/// Remove one action's cache directory on disk (best-effort; ignores `NotFound`).
+pub(crate) fn purge_action_cache_dir(data_dir: &Path, tenant: &str, action_id: &str) {
+    let dir = action_cache_dir(data_dir, tenant, action_id);
+    if dir.exists() {
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            tracing::warn!(path = %dir.display(), error = %err, "failed to remove action outage cache dir");
+        }
+    }
+}
+
+/// Remove a tenant's entire outage cache directory and release its aggregate disk quota.
+///
+/// Callers must stop and close all active action outage buffers for `tenant` first.
+pub(crate) fn purge_tenant_cache(data_dir: &Path, tenant: &str) {
+    let dir = tenant_cache_dir(data_dir, tenant);
+    if dir.exists() {
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            tracing::warn!(path = %dir.display(), error = %err, "failed to remove tenant outage cache dir");
+        }
+    }
+    global_tenant_disk_quotas().release_tenant(tenant);
+}
+
+/// Classify whether a connector error is retryable (transient outage/backpressure -> buffer)
+/// or non-retryable (4xx client/auth/schema/template error -> fail immediately).
+pub(crate) fn is_retryable_error(error: &ConnectorError) -> bool {
+    match error {
+        ConnectorError::UnknownConnector(_) => false,
+        ConnectorError::Connection(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            // SSRF/policy denials and explicit auth/permission failures are non-retryable.
+            !(lower.contains("ssrf")
+                || lower.contains("blocked")
+                || lower.contains("not allowed")
+                || lower.contains("unauthorized")
+                || lower.contains("forbidden")
+                || lower.contains("authentication failed")
+                || lower.contains("permission denied")
+                || lower.contains("access denied")
+                || lower.contains("invalid credentials"))
+        }
+        ConnectorError::Dispatch(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            // Check explicit HTTP status codes first (e.g. `answered 503`, `answered 429`, `answered 400`).
+            if let Some(status) = extract_http_status(&lower) {
+                return status == 429 || status == 408 || (500..=599).contains(&status);
+            }
+            // Explicit non-retryable client/auth/schema/template errors.
+            if lower.contains("unauthorized")
+                || lower.contains("forbidden")
+                || lower.contains("authentication")
+                || lower.contains("permission denied")
+                || lower.contains("access denied")
+                || lower.contains("syntax error")
+                || lower.contains("schema")
+                || lower.contains("template")
+                || lower.contains("must be utf-8")
+                || lower.contains("encode failed")
+                || lower.contains("malformed")
+                || lower.contains("bad request")
+                || lower.contains("inflight window is closed")
+            {
+                return false;
+            }
+            // Transient transport/timeout/pool/rate-limit phrases reported via Dispatch.
+            lower.contains("timed out")
+                || lower.contains("timeout")
+                || lower.contains("connection refused")
+                || lower.contains("connection reset")
+                || lower.contains("broken pipe")
+                || lower.contains("temporarily unavailable")
+                || lower.contains("service unavailable")
+                || lower.contains("too many requests")
+                || lower.contains("try again")
+                || lower.contains("pool")
+                || lower.contains("dns")
+                || lower.contains("eof")
+        }
+    }
+}
+
+/// Extract a 3-digit HTTP status code following common status phrasing in driver error strings.
+fn extract_http_status(lower: &str) -> Option<u16> {
+    for marker in ["answered ", "status ", "status=", "http ", "code "] {
+        if let Some(pos) = lower.find(marker) {
+            let rest = lower[pos + marker.len()..].trim_start();
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.len() == 3 {
+                if let Ok(code) = digits.parse::<u16>() {
+                    if (100..=599).contains(&code) {
+                        return Some(code);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Serializable payload stored in memory and JSONL disk pages.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct OutageRecord {
+    pub topic: String,
+    pub payload_b64: String,
+    pub qos: u8,
+}
+
+impl OutageRecord {
+    pub(crate) fn from_message(topic: &Topic, payload: &Bytes, qos: QoS) -> Self {
+        Self {
+            topic: topic.as_str().to_string(),
+            payload_b64: base64::engine::general_purpose::STANDARD.encode(payload),
+            qos: u8::from(qos),
+        }
+    }
+
+    pub(crate) fn approx_bytes(&self) -> usize {
+        // Decoded payload length is ~3/4 of base64 length; count topic + decoded payload + overhead.
+        let payload_len = (self.payload_b64.len() * 3) / 4;
+        self.topic
+            .len()
+            .saturating_add(payload_len)
+            .saturating_add(ENTRY_OVERHEAD_BYTES)
+    }
+
+    pub(crate) fn to_message(&self) -> Result<(Topic, Bytes, QoS), String> {
+        let topic = Topic::new(&self.topic).map_err(|e| format!("invalid cached topic: {e}"))?;
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(&self.payload_b64)
+            .map_err(|e| format!("invalid cached payload base64: {e}"))?;
+        let qos = QoS::try_from(self.qos).unwrap_or(QoS::AtMostOnce);
+        Ok((topic, Bytes::from(raw), qos))
+    }
+}
+
+/// First line of every `page-{seq:020}.jsonl` file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PageHeader {
+    format_version: String,
+    tenant: String,
+    action_id: String,
+}
+
+#[derive(Debug)]
+struct DiskPage {
+    seq: u64,
+    count: usize,
+    file_bytes: u64,
+}
+
+#[derive(Debug)]
+struct PageRefState {
+    remaining: usize,
+    file_bytes: u64,
+}
+
+#[derive(Clone)]
+pub(crate) struct OutageEntry {
+    pub record: OutageRecord,
+    pub approx_bytes: usize,
+    page_seq: Option<u64>,
+    pub rule_counters: Option<RuleActionCounters>,
+}
+
+/// Result of pushing one record into `OutageBuffer`.
+pub(crate) struct PushOutcome {
+    /// True if the new record was accepted into the buffer.
+    pub accepted: bool,
+    /// True if rejected because the buffer was already closed for teardown.
+    pub closed: bool,
+    /// Number of previously queued records evicted oldest-first to stay within caps.
+    pub evicted_count: u64,
+    /// Originating rule counters for evicted records (for `record_discarded`).
+    pub evicted_counters: Vec<Option<RuleActionCounters>>,
+}
+
+/// Result of purging an `OutageBuffer` on teardown.
+pub(crate) struct PurgeOutcome {
+    pub dropped_count: u64,
+    pub dropped_counters: Vec<Option<RuleActionCounters>>,
+}
+
+/// Bounded 3-tier FIFO outage cache for one action.
+pub(crate) struct OutageBuffer {
+    cfg: OutageBufferConfig,
+    tenant: String,
+    action_id: String,
+    dir: PathBuf,
+    head: VecDeque<OutageEntry>,
+    head_bytes: usize,
+    pages: VecDeque<DiskPage>,
+    tail: Vec<OutageEntry>,
+    tail_bytes: usize,
+    disk_records: usize,
+    disk_bytes: u64,
+    next_seq: u64,
+    /// Active replaying pages: seq -> remaining unacknowledged records in `head` + file size.
+    page_refs: HashMap<u64, PageRefState>,
+    /// In-memory rule counters for pages spilled during this process lifetime.
+    page_counters: HashMap<u64, Vec<Option<RuleActionCounters>>>,
+    /// Shared per-tenant aggregate disk quota tracker.
+    tenant_disk_used: Arc<AtomicU64>,
+    /// Set to `true` on teardown/replacement before removing files or spawning a replacement worker.
+    closed: bool,
+    /// Total records dropped by this buffer instance due to caps or corrupt lines.
+    pub dropped: u64,
+}
+
+impl OutageBuffer {
+    /// Open (or recover) an action's outage buffer at `dir`.
+    pub(crate) fn open(
+        cfg: OutageBufferConfig,
+        tenant: String,
+        action_id: String,
+        dir: PathBuf,
+        tenant_disk_used: Arc<AtomicU64>,
+    ) -> Self {
+        let mut buf = Self {
+            cfg,
+            tenant,
+            action_id,
+            dir,
+            head: VecDeque::new(),
+            head_bytes: 0,
+            pages: VecDeque::new(),
+            tail: Vec::new(),
+            tail_bytes: 0,
+            disk_records: 0,
+            disk_bytes: 0,
+            next_seq: SEQ_BASE,
+            page_refs: HashMap::new(),
+            page_counters: HashMap::new(),
+            tenant_disk_used,
+            closed: false,
+            dropped: 0,
+        };
+        buf.adopt_pages();
+        buf
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.head.len() + self.disk_records + self.tail.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn memory_bytes(&self) -> usize {
+        self.head_bytes + self.tail_bytes
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disk_bytes(&self) -> u64 {
+        self.disk_bytes
+    }
+
+    fn disk_enabled(&self) -> bool {
+        self.cfg.max_disk_records > 0 && self.cfg.max_disk_bytes > 0
+    }
+
+    fn page_path(&self, seq: u64) -> PathBuf {
+        self.dir.join(format!("page-{seq:020}.jsonl"))
+    }
+
+    fn adopt_pages(&mut self) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        let mut found: Vec<u64> = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("page-") && name.ends_with(".tmp") {
+                let _ = std::fs::remove_file(entry.path());
+                continue;
+            }
+            if let Some(seq) = name
+                .strip_prefix("page-")
+                .and_then(|s| s.strip_suffix(".jsonl"))
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                found.push(seq);
+            }
+        }
+        found.sort_unstable();
+
+        for seq in found {
+            let path = self.page_path(seq);
+            let file_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let Ok(file) = std::fs::File::open(&path) else {
+                continue;
+            };
+            let mut lines = std::io::BufReader::new(file).lines();
+            let Some(Ok(first_line)) = lines.next() else {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            };
+            let header = match serde_json::from_str::<PageHeader>(&first_line) {
+                Ok(h) if h.format_version == FORMAT_VERSION && h.tenant == self.tenant => h,
+                Ok(h) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        version = %h.format_version,
+                        header_tenant = %h.tenant,
+                        expected_tenant = %self.tenant,
+                        "outage buffer: rejecting page with mismatched header version or tenant"
+                    );
+                    let _ = std::fs::remove_file(&path);
+                    continue;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %err,
+                        "outage buffer: rejecting page with corrupt header"
+                    );
+                    let _ = std::fs::remove_file(&path);
+                    continue;
+                }
+            };
+            let _ = header;
+            let mut valid_count = 0usize;
+            for (line_idx, line_res) in lines.enumerate() {
+                let Ok(line) = line_res else {
+                    tracing::warn!(
+                        path = %path.display(),
+                        line = line_idx + 2,
+                        "outage buffer: skipping unreadable JSONL line during recovery"
+                    );
+                    continue;
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<OutageRecord>(&line) {
+                    Ok(_) => valid_count += 1,
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %path.display(),
+                            line = line_idx + 2,
+                            error = %err,
+                            "outage buffer: skipping corrupt JSONL line during recovery"
+                        );
+                    }
+                }
+            }
+            if valid_count == 0 {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+
+            // Enforce per-action disk caps and per-tenant quota while adopting pages.
+            // If only `max_disk_records` is exceeded, refill memory `head` from the oldest
+            // recovered page first (just like pre-crash in-flight replay) before dropping.
+            while self.disk_records + valid_count > self.cfg.max_disk_records
+                && self.head.len() < self.cfg.max_memory_records
+                && self.head_bytes < self.cfg.max_memory_bytes
+                && !self.pages.is_empty()
+            {
+                if !self.load_oldest_page() {
+                    break;
+                }
+            }
+            while self.disk_records + valid_count > self.cfg.max_disk_records
+                || self.disk_bytes + file_bytes > self.cfg.max_disk_bytes as u64
+                || !try_reserve_quota(
+                    &self.tenant_disk_used,
+                    self.cfg.tenant_disk_limit,
+                    file_bytes,
+                )
+            {
+                let mut discarded = Vec::new();
+                if self.drop_oldest_page(&mut discarded) == 0 {
+                    tracing::warn!(
+                        path = %path.display(),
+                        file_bytes,
+                        "outage buffer: dropping recovered page exceeding disk cap or tenant quota"
+                    );
+                    let _ = std::fs::remove_file(&path);
+                    self.dropped += valid_count as u64;
+                    valid_count = 0;
+                    break;
+                }
+            }
+            if valid_count == 0 {
+                continue;
+            }
+            self.next_seq = self.next_seq.max(seq + 1);
+            self.disk_records += valid_count;
+            self.disk_bytes += file_bytes;
+            self.pages.push_back(DiskPage {
+                seq,
+                count: valid_count,
+                file_bytes,
+            });
+        }
+    }
+
+    /// Push one failed record into the bounded 3-tier FIFO buffer.
+    pub(crate) fn push(
+        &mut self,
+        record: OutageRecord,
+        rule_counters: Option<RuleActionCounters>,
+    ) -> PushOutcome {
+        if self.closed {
+            return PushOutcome {
+                accepted: false,
+                closed: true,
+                evicted_count: 0,
+                evicted_counters: Vec::new(),
+            };
+        }
+        let approx_bytes = record.approx_bytes();
+        if approx_bytes > self.cfg.max_memory_bytes {
+            self.dropped += 1;
+            return PushOutcome {
+                accepted: false,
+                closed: false,
+                evicted_count: 0,
+                evicted_counters: Vec::new(),
+            };
+        }
+
+        let entry = OutageEntry {
+            record,
+            approx_bytes,
+            page_seq: None,
+            rule_counters,
+        };
+
+        let mut evicted_count = 0u64;
+        let mut evicted_counters = Vec::new();
+
+        if !self.disk_enabled() {
+            while self.head.len() >= self.cfg.max_memory_records
+                || self.head_bytes.saturating_add(entry.approx_bytes) > self.cfg.max_memory_bytes
+            {
+                if !self.evict_head_front(&mut evicted_count, &mut evicted_counters) {
+                    break;
+                }
+            }
+            self.head_bytes = self.head_bytes.saturating_add(entry.approx_bytes);
+            self.head.push_back(entry);
+            return PushOutcome {
+                accepted: true,
+                closed: false,
+                evicted_count,
+                evicted_counters,
+            };
+        }
+
+        if self.pages.is_empty()
+            && self.tail.is_empty()
+            && self.head.len() < self.cfg.max_memory_records
+            && self.head_bytes.saturating_add(entry.approx_bytes) <= self.cfg.max_memory_bytes
+        {
+            self.head_bytes = self.head_bytes.saturating_add(entry.approx_bytes);
+            self.head.push_back(entry);
+            return PushOutcome {
+                accepted: true,
+                closed: false,
+                evicted_count,
+                evicted_counters,
+            };
+        }
+
+        self.tail_bytes = self.tail_bytes.saturating_add(entry.approx_bytes);
+        self.tail.push(entry);
+
+        if self.tail.len() >= self.cfg.page_size
+            || self.tail_bytes >= self.cfg.early_tail_flush_bytes
+            || self.head_bytes.saturating_add(self.tail_bytes) > self.cfg.max_memory_bytes
+        {
+            self.spill_tail(&mut evicted_count, &mut evicted_counters);
+        }
+
+        // Strict combined RAM invariant: `head_bytes + tail_bytes <= max_memory_bytes`.
+        while self.head_bytes.saturating_add(self.tail_bytes) > self.cfg.max_memory_bytes {
+            if !self.evict_head_front(&mut evicted_count, &mut evicted_counters)
+                && !self.evict_tail_front(&mut evicted_count, &mut evicted_counters)
+            {
+                break;
+            }
+        }
+
+        PushOutcome {
+            accepted: true,
+            closed: false,
+            evicted_count,
+            evicted_counters,
+        }
+    }
+
+    fn evict_head_front(
+        &mut self,
+        evicted_count: &mut u64,
+        evicted_counters: &mut Vec<Option<RuleActionCounters>>,
+    ) -> bool {
+        let Some(entry) = self.head.pop_front() else {
+            return false;
+        };
+        self.head_bytes = self.head_bytes.saturating_sub(entry.approx_bytes);
+        if let Some(seq) = entry.page_seq {
+            self.decrement_page_ref(seq);
+        }
+        self.dropped += 1;
+        *evicted_count += 1;
+        evicted_counters.push(entry.rule_counters);
+        true
+    }
+
+    fn evict_tail_front(
+        &mut self,
+        evicted_count: &mut u64,
+        evicted_counters: &mut Vec<Option<RuleActionCounters>>,
+    ) -> bool {
+        if self.tail.is_empty() {
+            return false;
+        }
+        let entry = self.tail.remove(0);
+        self.tail_bytes = self.tail_bytes.saturating_sub(entry.approx_bytes);
+        self.dropped += 1;
+        *evicted_count += 1;
+        evicted_counters.push(entry.rule_counters);
+        true
+    }
+
+    fn decrement_page_ref(&mut self, seq: u64) {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = self.page_refs.entry(seq) {
+            if entry.get().remaining > 1 {
+                entry.get_mut().remaining -= 1;
+            } else {
+                let state = entry.remove();
+                let _ = std::fs::remove_file(self.page_path(seq));
+                self.disk_bytes = self.disk_bytes.saturating_sub(state.file_bytes);
+                release_quota(&self.tenant_disk_used, state.file_bytes);
+            }
+        }
+    }
+
+    fn drop_oldest_page(&mut self, evicted_counters: &mut Vec<Option<RuleActionCounters>>) -> u64 {
+        let Some(page) = self.pages.pop_front() else {
+            return 0;
+        };
+        let _ = std::fs::remove_file(self.page_path(page.seq));
+        self.disk_records = self.disk_records.saturating_sub(page.count);
+        self.disk_bytes = self.disk_bytes.saturating_sub(page.file_bytes);
+        release_quota(&self.tenant_disk_used, page.file_bytes);
+        if let Some(counters) = self.page_counters.remove(&page.seq) {
+            evicted_counters.extend(counters);
+        }
+        let dropped = page.count as u64;
+        self.dropped += dropped;
+        dropped
+    }
+
+    fn serialize_page(&self, entries: &[OutageEntry]) -> std::io::Result<Vec<u8>> {
+        let mut buf = Vec::with_capacity(entries.len() * 128 + 128);
+        let header = PageHeader {
+            format_version: FORMAT_VERSION.to_string(),
+            tenant: self.tenant.clone(),
+            action_id: self.action_id.clone(),
+        };
+        serde_json::to_writer(&mut buf, &header).map_err(std::io::Error::other)?;
+        buf.push(b'\n');
+        for entry in entries {
+            serde_json::to_writer(&mut buf, &entry.record).map_err(std::io::Error::other)?;
+            buf.push(b'\n');
+        }
+        Ok(buf)
+    }
+
+    fn write_page_bytes(&self, seq: u64, bytes: &[u8]) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let tmp = self.dir.join(format!("page-{seq:020}.tmp"));
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        drop(file);
+        std::fs::rename(tmp, self.page_path(seq))
+    }
+
+    /// Spill `self.tail` to a new disk page, evicting strictly oldest-first if any
+    /// per-action or per-tenant disk bound would be exceeded.
+    fn spill_tail(
+        &mut self,
+        evicted_count: &mut u64,
+        evicted_counters: &mut Vec<Option<RuleActionCounters>>,
+    ) {
+        if self.closed || self.tail.is_empty() {
+            return;
+        }
+        let mut serialized = match self.serialize_page(&self.tail) {
+            Ok(b) => b,
+            Err(err) => {
+                tracing::warn!(dir = %self.dir.display(), error = %err, "outage buffer: page serialization failed");
+                return;
+            }
+        };
+
+        // Ensure the page itself does not exceed the entire action or tenant disk limit.
+        while !self.tail.is_empty()
+            && (serialized.len() as u64 > self.cfg.max_disk_bytes as u64
+                || serialized.len() as u64 > self.cfg.tenant_disk_limit
+                || self.tail.len() > self.cfg.max_disk_records)
+        {
+            if !self.evict_tail_front(evicted_count, evicted_counters) {
+                break;
+            }
+            if self.tail.is_empty() {
+                return;
+            }
+            serialized = match self.serialize_page(&self.tail) {
+                Ok(b) => b,
+                Err(_) => return,
+            };
+        }
+        if self.tail.is_empty() {
+            return;
+        }
+
+        let mut needed_bytes = serialized.len() as u64;
+        let mut quota_reserved = false;
+
+        loop {
+            let fits_action_records =
+                self.disk_records + self.tail.len() <= self.cfg.max_disk_records;
+            let fits_action_bytes =
+                self.disk_bytes + needed_bytes <= self.cfg.max_disk_bytes as u64;
+            if fits_action_records
+                && fits_action_bytes
+                && try_reserve_quota(
+                    &self.tenant_disk_used,
+                    self.cfg.tenant_disk_limit,
+                    needed_bytes,
+                )
+            {
+                quota_reserved = true;
+                break;
+            }
+
+            // When only the disk record count cap is reached (bytes & tenant quota
+            // still have room), rotate the oldest disk page into memory head after
+            // evicting oldest head records — matching rekuiper's crash-safe rotation.
+            if !fits_action_records
+                && fits_action_bytes
+                && !self.pages.is_empty()
+                && self.cfg.max_memory_records >= self.cfg.page_size
+            {
+                let evict_n = self.cfg.page_size.min(self.head.len());
+                for _ in 0..evict_n {
+                    self.evict_head_front(evicted_count, evicted_counters);
+                }
+                if self.load_oldest_page() {
+                    while self.head.len() > self.cfg.max_memory_records
+                        || self.head_bytes.saturating_add(self.tail_bytes)
+                            > self.cfg.max_memory_bytes
+                    {
+                        if !self.evict_head_front(evicted_count, evicted_counters) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            // Otherwise (byte cap or tenant quota reached), drop strictly oldest-first:
+            // head -> oldest disk page -> oldest tail.
+            if self.evict_head_front(evicted_count, evicted_counters) {
+                continue;
+            }
+            let page_dropped = self.drop_oldest_page(evicted_counters);
+            if page_dropped > 0 {
+                *evicted_count += page_dropped;
+                continue;
+            }
+            if self.evict_tail_front(evicted_count, evicted_counters) {
+                if self.tail.is_empty() {
+                    return;
+                }
+                serialized = match self.serialize_page(&self.tail) {
+                    Ok(b) => b,
+                    Err(_) => return,
+                };
+                needed_bytes = serialized.len() as u64;
+                continue;
+            }
+            break;
+        }
+
+        if !quota_reserved || self.tail.is_empty() {
+            return;
+        }
+
+        let seq = self.next_seq;
+        let entries = std::mem::take(&mut self.tail);
+        self.tail_bytes = 0;
+
+        match self.write_page_bytes(seq, &serialized) {
+            Ok(()) => {
+                let count = entries.len();
+                let counters: Vec<Option<RuleActionCounters>> =
+                    entries.into_iter().map(|e| e.rule_counters).collect();
+                self.next_seq += 1;
+                self.disk_records += count;
+                self.disk_bytes += needed_bytes;
+                self.pages.push_back(DiskPage {
+                    seq,
+                    count,
+                    file_bytes: needed_bytes,
+                });
+                if counters.iter().any(Option::is_some) {
+                    self.page_counters.insert(seq, counters);
+                }
+            }
+            Err(err) => {
+                release_quota(&self.tenant_disk_used, needed_bytes);
+                tracing::warn!(
+                    dir = %self.dir.display(),
+                    error = %err,
+                    "outage buffer: disk page write failed; falling back to bounded memory"
+                );
+                for entry in entries {
+                    self.head_bytes = self.head_bytes.saturating_add(entry.approx_bytes);
+                    self.head.push_back(entry);
+                }
+                while self.head.len() > self.cfg.max_memory_records
+                    || self.head_bytes > self.cfg.max_memory_bytes
+                {
+                    if !self.evict_head_front(evicted_count, evicted_counters) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Load the oldest disk page into `self.head`, keeping the page file on disk until
+    /// every loaded record is acknowledged via `pop_front` (crash-safe replay).
+    fn load_oldest_page(&mut self) -> bool {
+        let Some(page) = self.pages.pop_front() else {
+            return false;
+        };
+        let path = self.page_path(page.seq);
+        self.disk_records = self.disk_records.saturating_sub(page.count);
+        let mut stored_counters = self
+            .page_counters
+            .remove(&page.seq)
+            .unwrap_or_default()
+            .into_iter();
+
+        let mut loaded = 0usize;
+        if let Ok(file) = std::fs::File::open(&path) {
+            let mut lines = std::io::BufReader::new(file).lines();
+            // Skip header line (already validated on write or adopt_pages).
+            let _ = lines.next();
+            for (line_idx, line_res) in lines.enumerate() {
+                let Ok(line) = line_res else {
+                    tracing::warn!(
+                        path = %path.display(),
+                        line = line_idx + 2,
+                        "outage buffer: skipping unreadable line during page load"
+                    );
+                    continue;
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<OutageRecord>(&line) {
+                    Ok(record) => {
+                        let approx_bytes = record.approx_bytes();
+                        let rule_counters = stored_counters.next().flatten();
+                        self.head_bytes = self.head_bytes.saturating_add(approx_bytes);
+                        self.head.push_back(OutageEntry {
+                            record,
+                            approx_bytes,
+                            page_seq: Some(page.seq),
+                            rule_counters,
+                        });
+                        loaded += 1;
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %path.display(),
+                            line = line_idx + 2,
+                            error = %err,
+                            "outage buffer: skipping corrupt record during page load"
+                        );
+                    }
+                }
+            }
+        }
+
+        self.dropped += page.count.saturating_sub(loaded) as u64;
+        if loaded > 0 {
+            self.page_refs.insert(
+                page.seq,
+                PageRefState {
+                    remaining: loaded,
+                    file_bytes: page.file_bytes,
+                },
+            );
+        } else {
+            let _ = std::fs::remove_file(&path);
+            self.disk_bytes = self.disk_bytes.saturating_sub(page.file_bytes);
+            release_quota(&self.tenant_disk_used, page.file_bytes);
+        }
+        true
+    }
+
+    /// Peek the oldest cached record (refilling `head` from disk or `tail` if empty).
+    pub(crate) fn front(&mut self) -> Option<&OutageEntry> {
+        if self.closed {
+            return None;
+        }
+        if self.head.is_empty() && !self.load_oldest_page() && !self.tail.is_empty() {
+            let drained = std::mem::take(&mut self.tail);
+            self.tail_bytes = 0;
+            for entry in drained {
+                self.head_bytes = self.head_bytes.saturating_add(entry.approx_bytes);
+                self.head.push_back(entry);
+            }
+        }
+        self.head.front()
+    }
+
+    /// Acknowledge and remove the oldest cached record after a successful resend (or non-retryable fail).
+    pub(crate) fn pop_front(&mut self) -> Option<OutageEntry> {
+        if self.closed {
+            return None;
+        }
+        self.front()?;
+        let entry = self.head.pop_front()?;
+        self.head_bytes = self.head_bytes.saturating_sub(entry.approx_bytes);
+        if let Some(seq) = entry.page_seq {
+            self.decrement_page_ref(seq);
+        }
+        Some(entry)
+    }
+
+    /// Mark closed under mutex so no late worker tick can mutate files or quota.
+    pub(crate) fn mark_closed(&mut self) {
+        self.closed = true;
+    }
+
+    /// Orderly worker replacement (`PUT /api/v1/actions/{id}`): persist in-memory tiers to disk
+    /// and release this instance's quota reservation so the replacement worker re-adopts the files
+    /// cleanly without double-counting `tenant_disk_used`.
+    pub(crate) fn close_and_persist(&mut self) {
+        self.closed = false; // allow final spill_tail
+        let mut evicted_count = 0;
+        let mut evicted_counters = Vec::new();
+        self.spill_tail(&mut evicted_count, &mut evicted_counters);
+
+        // Remove in-flight page files after spill_tail so head records are written once below first seq.
+        let in_flight: Vec<(u64, u64)> = self
+            .page_refs
+            .drain()
+            .map(|(seq, st)| (seq, st.file_bytes))
+            .collect();
+        for (seq, file_bytes) in in_flight {
+            let _ = std::fs::remove_file(self.page_path(seq));
+            self.disk_bytes = self.disk_bytes.saturating_sub(file_bytes);
+            release_quota(&self.tenant_disk_used, file_bytes);
+        }
+
+        if !self.head.is_empty() && self.disk_enabled() {
+            let head_entries: Vec<OutageEntry> = self.head.drain(..).collect();
+            self.head_bytes = 0;
+            let first = self.pages.front().map(|p| p.seq).unwrap_or(self.next_seq);
+            let chunks: Vec<&[OutageEntry]> = head_entries.chunks(self.cfg.page_size).collect();
+            let base = first.saturating_sub(chunks.len() as u64);
+            for (idx, chunk) in chunks.iter().enumerate() {
+                if let Ok(bytes) = self.serialize_page(chunk) {
+                    let len = bytes.len() as u64;
+                    if self.disk_bytes + len <= self.cfg.max_disk_bytes as u64
+                        && try_reserve_quota(
+                            &self.tenant_disk_used,
+                            self.cfg.tenant_disk_limit,
+                            len,
+                        )
+                    {
+                        if self.write_page_bytes(base + idx as u64, &bytes).is_ok() {
+                            self.disk_bytes += len;
+                        } else {
+                            release_quota(&self.tenant_disk_used, len);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Release this handle's quota reservation; the replacement worker will re-reserve on open().
+        let remaining_disk = self.disk_bytes;
+        self.disk_bytes = 0;
+        self.disk_records = 0;
+        self.pages.clear();
+        self.page_counters.clear();
+        self.tail.clear();
+        self.tail_bytes = 0;
+        release_quota(&self.tenant_disk_used, remaining_disk);
+        self.closed = true;
+    }
+
+    /// Destructive teardown (`DELETE`, `purge_tenant`, `backup.rs` import replacement):
+    /// mark closed, remove all disk files, release `tenant_disk_used`, and return dropped count.
+    pub(crate) fn close_and_purge(&mut self) -> PurgeOutcome {
+        self.closed = true;
+        let dropped_count = self.len() as u64;
+        let mut dropped_counters = Vec::new();
+        for entry in self.head.drain(..) {
+            dropped_counters.push(entry.rule_counters);
+        }
+        self.head_bytes = 0;
+        for entry in self.tail.drain(..) {
+            dropped_counters.push(entry.rule_counters);
+        }
+        self.tail_bytes = 0;
+        for (_, counters) in self.page_counters.drain() {
+            dropped_counters.extend(counters);
+        }
+        self.pages.clear();
+        self.page_refs.clear();
+        self.disk_records = 0;
+
+        if self.dir.exists() {
+            if let Err(err) = std::fs::remove_dir_all(&self.dir) {
+                tracing::warn!(
+                    dir = %self.dir.display(),
+                    error = %err,
+                    "outage buffer: failed to remove cache dir on purge"
+                );
+            }
+        }
+        let released = self.disk_bytes;
+        self.disk_bytes = 0;
+        release_quota(&self.tenant_disk_used, released);
+        self.dropped += dropped_count;
+        PurgeOutcome {
+            dropped_count,
+            dropped_counters,
+        }
+    }
+}
+
+/// Active handle owning an action's `OutageBuffer` and its background timer resend worker.
+pub(crate) struct OutageBufferHandle {
+    buffer: Arc<Mutex<OutageBuffer>>,
+    shutdown_tx: watch::Sender<bool>,
+    worker: tokio::sync::Mutex<Option<JoinHandle<()>>>,
+    metrics: Arc<ActionMetrics>,
+}
+
+impl OutageBufferHandle {
+    /// Open (or recover) the outage buffer and spawn its background timer resend worker.
+    pub(crate) fn spawn(
+        cfg: OutageBufferConfig,
+        tenant: String,
+        action_id: String,
+        dir: PathBuf,
+        inner: Arc<dyn Sink>,
+        metrics: Arc<ActionMetrics>,
+        tenant_disk_used: Arc<AtomicU64>,
+    ) -> Arc<Self> {
+        let resend_interval = cfg.resend_interval;
+        let max_backoff = cfg.max_resend_backoff;
+        let buf = OutageBuffer::open(cfg, tenant, action_id, dir, tenant_disk_used);
+        let recovered = buf.len() as u64;
+        if recovered > 0 {
+            metrics.matched.fetch_add(recovered, Ordering::Relaxed);
+            metrics.total.fetch_add(recovered, Ordering::Relaxed);
+            metrics.queuing.fetch_add(recovered, Ordering::Relaxed);
+        }
+        let buffer = Arc::new(Mutex::new(buf));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let worker_handle = if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let buf_clone = Arc::clone(&buffer);
+            let metrics_clone = Arc::clone(&metrics);
+            Some(rt.spawn(run_outage_resend_worker(
+                buf_clone,
+                inner,
+                metrics_clone,
+                resend_interval,
+                max_backoff,
+                shutdown_rx,
+            )))
+        } else {
+            None
+        };
+
+        Arc::new(Self {
+            buffer,
+            shutdown_tx,
+            worker: tokio::sync::Mutex::new(worker_handle),
+            metrics,
+        })
+    }
+
+    /// Enqueue one retryably-failed message into the outage buffer and update metrics exactly once.
+    pub(crate) fn enqueue_failed(
+        &self,
+        topic: &Topic,
+        payload: &Bytes,
+        qos: QoS,
+        rule_counters: Option<RuleActionCounters>,
+    ) {
+        let record = OutageRecord::from_message(topic, payload, qos);
+        let outcome = {
+            let mut buf = self
+                .buffer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            buf.push(record, rule_counters.clone())
+        };
+
+        if outcome.evicted_count > 0 {
+            sub_saturating(&self.metrics.queuing, outcome.evicted_count);
+            self.metrics
+                .dropped
+                .fetch_add(outcome.evicted_count, Ordering::Relaxed);
+            self.metrics
+                .dropped_queue_full
+                .fetch_add(outcome.evicted_count, Ordering::Relaxed);
+            super::super::action_metrics_sync::record_discarded_iter(
+                outcome.evicted_counters.iter().map(Option::as_ref),
+            );
+        }
+
+        if outcome.accepted {
+            self.metrics.queuing.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.metrics.dropped.fetch_add(1, Ordering::Relaxed);
+            if outcome.closed {
+                self.metrics
+                    .dropped_resource_stopped
+                    .fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.metrics
+                    .dropped_queue_full
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            super::super::action_metrics_sync::record_discarded(rule_counters.as_ref());
+        }
+    }
+
+    /// Synchronously signal shutdown and mark the buffer closed (used by `Drop`).
+    pub(crate) fn signal_shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+        let mut buf = self
+            .buffer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        buf.mark_closed();
+    }
+
+    /// Gracefully stop the background resend worker, await its `JoinHandle` outside the buffer
+    /// mutex, and either purge the cache directory (`purge_cache = true`) or persist in-memory
+    /// records for a replacement worker (`purge_cache = false`).
+    pub(crate) async fn shutdown(&self, purge_cache: bool) {
+        // 1. Signal shutdown channel and mark closed under mutex first so no late tick writes.
+        let _ = self.shutdown_tx.send(true);
+        {
+            let mut buf = self
+                .buffer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            buf.mark_closed();
+        }
+        // 2. Await the background worker JoinHandle OUTSIDE the buffer mutex.
+        let handle = {
+            let mut guard = self.worker.lock().await;
+            guard.take()
+        };
+        if let Some(handle) = handle {
+            let _ = handle.await;
+        }
+        // 3. Finalize disk state and release tenant quota accounting.
+        if purge_cache {
+            let outcome = {
+                let mut buf = self
+                    .buffer
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                buf.close_and_purge()
+            };
+            if outcome.dropped_count > 0 {
+                sub_saturating(&self.metrics.queuing, outcome.dropped_count);
+                self.metrics
+                    .dropped
+                    .fetch_add(outcome.dropped_count, Ordering::Relaxed);
+                self.metrics
+                    .dropped_resource_stopped
+                    .fetch_add(outcome.dropped_count, Ordering::Relaxed);
+                super::super::action_metrics_sync::record_discarded_iter(
+                    outcome.dropped_counters.iter().map(Option::as_ref),
+                );
+            }
+        } else {
+            let mut buf = self
+                .buffer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            buf.close_and_persist();
+        }
+    }
+}
+
+/// Background timer resend worker: wakes periodically, drains `OutageBuffer` in FIFO order
+/// without requiring any new incoming MQTT message, applies capped exponential backoff while
+/// the target remains down, and exits immediately on `shutdown_rx`.
+async fn run_outage_resend_worker(
+    buffer: Arc<Mutex<OutageBuffer>>,
+    inner: Arc<dyn Sink>,
+    metrics: Arc<ActionMetrics>,
+    base_interval: Duration,
+    max_backoff: Duration,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    let base = if base_interval.is_zero() {
+        Duration::from_millis(MIN_RESEND_INTERVAL_MS)
+    } else {
+        base_interval
+    };
+    let cap = max_backoff.max(base);
+    let mut current_delay = base;
+
+    loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+        tokio::select! {
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            _ = tokio::time::sleep(current_delay) => {}
+        }
+        if *shutdown_rx.borrow() {
+            break;
+        }
+
+        // Drain as many consecutive buffered records as succeed once the target is back up.
+        loop {
+            if *shutdown_rx.borrow() {
+                return;
+            }
+            let next_record = {
+                let mut buf = buffer
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if buf.closed {
+                    return;
+                }
+                buf.front().map(|entry| entry.record.clone())
+            };
+            let Some(record) = next_record else {
+                current_delay = base;
+                break;
+            };
+
+            let (topic, payload, qos) = match record.to_message() {
+                Ok(decoded) => decoded,
+                Err(err) => {
+                    tracing::warn!(error = %err, "outage buffer: dropping undecodable cached record");
+                    let popped = {
+                        let mut buf = buffer
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        buf.pop_front()
+                    };
+                    if let Some(entry) = popped {
+                        sub_saturating(&metrics.queuing, 1);
+                        metrics.failed.fetch_add(1, Ordering::Relaxed);
+                        if let Some(rc) = entry.rule_counters {
+                            rc.record_failed();
+                        }
+                    }
+                    continue;
+                }
+            };
+
+            metrics.retried.fetch_add(1, Ordering::Relaxed);
+            metrics.inflight.fetch_add(1, Ordering::Relaxed);
+            let result = inner.send(&topic, &payload, qos).await;
+            sub_saturating(&metrics.inflight, 1);
+
+            match result {
+                Ok(()) => {
+                    let popped = {
+                        let mut buf = buffer
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if buf.closed {
+                            return;
+                        }
+                        buf.pop_front()
+                    };
+                    if let Some(entry) = popped {
+                        sub_saturating(&metrics.queuing, 1);
+                        metrics.success.fetch_add(1, Ordering::Relaxed);
+                        if let Some(rc) = entry.rule_counters {
+                            rc.record_success();
+                        }
+                    }
+                    current_delay = base;
+                }
+                Err(err) if is_retryable_error(&err) => {
+                    // Target is still unavailable: keep record at head and back off up to `cap`.
+                    current_delay = current_delay.saturating_mul(2).min(cap);
+                    break;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "outage buffer: non-retryable error during replay; failing record"
+                    );
+                    let popped = {
+                        let mut buf = buffer
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if buf.closed {
+                            return;
+                        }
+                        buf.pop_front()
+                    };
+                    if let Some(entry) = popped {
+                        sub_saturating(&metrics.queuing, 1);
+                        metrics.failed.fetch_add(1, Ordering::Relaxed);
+                        if let Some(rc) = entry.rule_counters {
+                            rc.record_failed();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "indra-outage-buf-{name}-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn make_record(seq: u64, payload_len: usize) -> OutageRecord {
+        let topic = Topic::new(format!("sensors/dev/{seq}")).expect("valid topic");
+        let mut payload = format!(r#"{{"seq":{seq},"pad":""#).into_bytes();
+        while payload.len() + 2 < payload_len {
+            payload.push(b'x');
+        }
+        payload.extend_from_slice(b"\"}");
+        OutageRecord::from_message(&topic, &Bytes::from(payload), QoS::AtLeastOnce)
+    }
+
+    fn record_seq(record: &OutageRecord) -> u64 {
+        let (_, payload, _) = record.to_message().expect("decode");
+        let v: serde_json::Value = serde_json::from_slice(&payload).expect("json");
+        v["seq"].as_u64().expect("seq")
+    }
+
+    fn drain_seqs(buf: &mut OutageBuffer) -> Vec<u64> {
+        let mut out = Vec::new();
+        while let Some(entry) = buf.pop_front() {
+            out.push(record_seq(&entry.record));
+        }
+        out
+    }
+
+    #[test]
+    fn clamp_resource_opts_enforces_server_side_limits() {
+        let cfg = OutageBufferConfig::from_clamped_opts(512 * 1024 * 1024, 1024 * 1024 * 1024, 10);
+        assert_eq!(cfg.max_memory_bytes, MAX_MEMORY_BYTES);
+        assert_eq!(cfg.max_disk_bytes, MAX_DISK_BYTES);
+        assert_eq!(
+            cfg.resend_interval,
+            Duration::from_millis(MIN_RESEND_INTERVAL_MS)
+        );
+        assert_eq!(cfg.max_memory_records, MAX_MEMORY_RECORDS);
+        assert_eq!(cfg.max_disk_records, MAX_DISK_RECORDS);
+        assert_eq!(cfg.tenant_disk_limit, TENANT_MAX_DISK_BYTES);
+    }
+
+    #[test]
+    fn cache_dir_is_collision_free_and_traversal_proof() {
+        let root = Path::new("/tmp/indra-data");
+        let a = action_cache_dir(root, "default", "http:a_b");
+        let b = action_cache_dir(root, "default", "http_a:b");
+        assert_ne!(a, b, "distinct IDs with : and _ must never collide");
+
+        let traversal = action_cache_dir(root, "../../etc", "../passwd");
+        assert!(traversal.starts_with(root.join("outage_cache")));
+        for comp in traversal.components() {
+            assert_ne!(comp, std::path::Component::ParentDir);
+        }
+    }
+
+    #[test]
+    fn is_retryable_error_classifies_transient_vs_client_errors() {
+        assert!(is_retryable_error(&ConnectorError::Connection(
+            "connection refused".to_string()
+        )));
+        assert!(is_retryable_error(&ConnectorError::Dispatch(
+            "webhook http://127.0.0.1/hook answered 503 Service Unavailable".to_string()
+        )));
+        assert!(is_retryable_error(&ConnectorError::Dispatch(
+            "webhook http://127.0.0.1/hook answered 429 Too Many Requests".to_string()
+        )));
+        assert!(is_retryable_error(&ConnectorError::Dispatch(
+            "db pool timed out".to_string()
+        )));
+
+        assert!(!is_retryable_error(&ConnectorError::Dispatch(
+            "webhook http://127.0.0.1/hook answered 400 Bad Request".to_string()
+        )));
+        assert!(!is_retryable_error(&ConnectorError::Dispatch(
+            "webhook http://127.0.0.1/hook answered 401 Unauthorized".to_string()
+        )));
+        assert!(!is_retryable_error(&ConnectorError::Dispatch(
+            "webhook http://127.0.0.1/hook answered 403 Forbidden".to_string()
+        )));
+        assert!(!is_retryable_error(&ConnectorError::Dispatch(
+            "SQL syntax error near FROM".to_string()
+        )));
+        assert!(!is_retryable_error(&ConnectorError::UnknownConnector(
+            "missing".to_string()
+        )));
+    }
+
+    #[test]
+    fn spills_to_disk_and_resends_in_fifo_order() {
+        let dir = temp_dir("fifo");
+        let quotas = TenantDiskQuotaRegistry::new();
+        let cfg = OutageBufferConfig {
+            max_memory_records: 4,
+            max_memory_bytes: MAX_MEMORY_BYTES,
+            page_size: 3,
+            early_tail_flush_bytes: EARLY_TAIL_FLUSH_BYTES,
+            max_disk_records: 1000,
+            max_disk_bytes: MAX_DISK_BYTES,
+            ..OutageBufferConfig::default()
+        };
+        let mut buf = OutageBuffer::open(
+            cfg,
+            "t1".to_string(),
+            "act1".to_string(),
+            dir.clone(),
+            quotas.tracker_for("t1"),
+        );
+        for i in 0..20 {
+            let res = buf.push(make_record(i, 32), None);
+            assert!(res.accepted);
+            assert_eq!(res.evicted_count, 0);
+        }
+        assert_eq!(buf.len(), 20);
+        assert!(buf.disk_bytes() > 0);
+        assert_eq!(quotas.current_bytes("t1"), buf.disk_bytes());
+
+        let mut out = Vec::new();
+        for _ in 0..6 {
+            out.push(record_seq(&buf.pop_front().unwrap().record));
+        }
+        for i in 20..25 {
+            assert!(buf.push(make_record(i, 32), None).accepted);
+        }
+        out.extend(drain_seqs(&mut buf));
+        assert_eq!(out, (0..25).collect::<Vec<_>>());
+        assert!(buf.is_empty());
+        assert_eq!(buf.disk_bytes(), 0);
+        assert_eq!(quotas.current_bytes("t1"), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn early_tail_flush_at_1_mib_and_memory_byte_cap_drops_oldest() {
+        let dir = temp_dir("bytecap");
+        let quotas = TenantDiskQuotaRegistry::new();
+        let cfg = OutageBufferConfig {
+            max_memory_records: 1024,
+            max_memory_bytes: 2048,
+            page_size: 256,
+            early_tail_flush_bytes: 1024,
+            max_disk_records: 1024,
+            max_disk_bytes: 4096,
+            ..OutageBufferConfig::default()
+        };
+        let mut buf = OutageBuffer::open(
+            cfg,
+            "t_bytes".to_string(),
+            "act_bytes".to_string(),
+            dir.clone(),
+            quotas.tracker_for("t_bytes"),
+        );
+        let mut total_evicted = 0u64;
+        for i in 0..40 {
+            let res = buf.push(make_record(i, 300), None);
+            assert!(res.accepted);
+            total_evicted += res.evicted_count;
+            assert!(
+                buf.memory_bytes() <= 2048,
+                "RAM exceeded cap: {}",
+                buf.memory_bytes()
+            );
+            assert!(
+                buf.disk_bytes() <= 4096,
+                "Disk exceeded cap: {}",
+                buf.disk_bytes()
+            );
+        }
+        assert!(
+            total_evicted > 0,
+            "must evict oldest records under byte cap"
+        );
+        let out = drain_seqs(&mut buf);
+        assert_eq!(out.len() as u64 + total_evicted, 40);
+        assert!(
+            out.windows(2).all(|w| w[0] < w[1]),
+            "FIFO order violated: {out:?}"
+        );
+        assert_eq!(*out.last().unwrap(), 39, "newest record must survive");
+        assert_eq!(quotas.current_bytes("t_bytes"), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn per_tenant_aggregate_disk_quota_enforced_across_actions() {
+        let dir1 = temp_dir("tenant_q1");
+        let dir2 = temp_dir("tenant_q2");
+        let quotas = TenantDiskQuotaRegistry::new();
+        let tenant_cap = 3_000u64;
+        let cfg = OutageBufferConfig {
+            max_memory_records: 2,
+            max_memory_bytes: 2048,
+            page_size: 2,
+            early_tail_flush_bytes: 512,
+            max_disk_records: 1000,
+            max_disk_bytes: 10_000,
+            tenant_disk_limit: tenant_cap,
+            ..OutageBufferConfig::default()
+        };
+        let mut b1 = OutageBuffer::open(
+            cfg.clone(),
+            "acme".to_string(),
+            "a1".to_string(),
+            dir1.clone(),
+            quotas.tracker_for("acme"),
+        );
+        let mut b2 = OutageBuffer::open(
+            cfg,
+            "acme".to_string(),
+            "a2".to_string(),
+            dir2.clone(),
+            quotas.tracker_for("acme"),
+        );
+        for i in 0..20 {
+            let _ = b1.push(make_record(i, 250), None);
+            let _ = b2.push(make_record(100 + i, 250), None);
+            assert!(
+                quotas.current_bytes("acme") <= tenant_cap,
+                "tenant quota exceeded: {} > {}",
+                quotas.current_bytes("acme"),
+                tenant_cap
+            );
+        }
+        assert!(b1.dropped + b2.dropped > 0);
+        b1.close_and_purge();
+        b2.close_and_purge();
+        assert_eq!(quotas.current_bytes("acme"), 0);
+        let _ = std::fs::remove_dir_all(dir1);
+        let _ = std::fs::remove_dir_all(dir2);
+    }
+
+    #[test]
+    fn crash_recovery_does_not_lose_unacknowledged_records() {
+        let dir = temp_dir("crash_recovery");
+        let quotas = TenantDiskQuotaRegistry::new();
+        let cfg = OutageBufferConfig {
+            max_memory_records: 4,
+            max_memory_bytes: MAX_MEMORY_BYTES,
+            page_size: 3,
+            early_tail_flush_bytes: EARLY_TAIL_FLUSH_BYTES,
+            max_disk_records: 6,
+            max_disk_bytes: MAX_DISK_BYTES,
+            ..OutageBufferConfig::default()
+        };
+        let mut buf = OutageBuffer::open(
+            cfg.clone(),
+            "default".to_string(),
+            "http:a1".to_string(),
+            dir.clone(),
+            quotas.tracker_for("default"),
+        );
+        for i in 0..13 {
+            let _ = buf.push(make_record(i, 32), None);
+        }
+        while let Some(entry) = buf.pop_front() {
+            if record_seq(&entry.record) == 5 {
+                break;
+            }
+        }
+        // Simulate abrupt crash without close(): drop directly.
+        drop(buf);
+
+        let quotas2 = TenantDiskQuotaRegistry::new();
+        let mut reopened = OutageBuffer::open(
+            cfg,
+            "default".to_string(),
+            "http:a1".to_string(),
+            dir.clone(),
+            quotas2.tracker_for("default"),
+        );
+        let recovered = drain_seqs(&mut reopened);
+        assert!(
+            recovered.contains(&6),
+            "unacknowledged record 6 must survive crash recovery; got {recovered:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn crash_recovery_skips_corrupt_jsonl_lines_and_wrong_tenant_header() {
+        let dir = temp_dir("corrupt_recovery");
+        std::fs::create_dir_all(&dir).unwrap();
+        let good_rec = serde_json::to_string(&make_record(42, 32)).unwrap();
+        let good_page = format!(
+            "{{\"format_version\":\"v1\",\"tenant\":\"t1\",\"action_id\":\"a1\"}}\n\
+             {good_rec}\n\
+             {{not valid json\n\
+             {{\"format_version\":\"v1\"}}\n"
+        );
+        std::fs::write(dir.join(format!("page-{:020}.jsonl", SEQ_BASE)), good_page).unwrap();
+
+        let wrong_tenant_page = format!(
+            "{{\"format_version\":\"v1\",\"tenant\":\"other_tenant\",\"action_id\":\"a1\"}}\n\
+             {good_rec}\n"
+        );
+        std::fs::write(
+            dir.join(format!("page-{:020}.jsonl", SEQ_BASE + 1)),
+            wrong_tenant_page,
+        )
+        .unwrap();
+
+        let quotas = TenantDiskQuotaRegistry::new();
+        let mut buf = OutageBuffer::open(
+            OutageBufferConfig::default(),
+            "t1".to_string(),
+            "a1".to_string(),
+            dir.clone(),
+            quotas.tracker_for("t1"),
+        );
+        let recovered = drain_seqs(&mut buf);
+        assert_eq!(recovered, vec![42]);
+        assert!(!dir
+            .join(format!("page-{:020}.jsonl", SEQ_BASE + 1))
+            .exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    struct ToggleSink {
+        down: AtomicBool,
+        delivered: Mutex<Vec<u64>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Sink for ToggleSink {
+        async fn send(
+            &self,
+            _topic: &Topic,
+            payload: &Bytes,
+            _qos: QoS,
+        ) -> broker_connectors::Result<()> {
+            if self.down.load(Ordering::SeqCst) {
+                return Err(ConnectorError::Connection("target down".to_string()));
+            }
+            let v: serde_json::Value = serde_json::from_slice(payload).unwrap();
+            self.delivered
+                .lock()
+                .unwrap()
+                .push(v["seq"].as_u64().unwrap());
+            Ok(())
+        }
+        fn kind(&self) -> &'static str {
+            "test_toggle"
+        }
+    }
+
+    #[tokio::test]
+    async fn timer_worker_delivers_on_recovery_without_new_publish_and_shutdown_cleans_up() {
+        let dir = temp_dir("worker_recovery");
+        let quotas = TenantDiskQuotaRegistry::new();
+        let sink = Arc::new(ToggleSink {
+            down: AtomicBool::new(true),
+            delivered: Mutex::new(Vec::new()),
+        });
+        let metrics = Arc::new(ActionMetrics::new());
+        let cfg = OutageBufferConfig {
+            resend_interval: Duration::from_millis(50),
+            max_resend_backoff: Duration::from_millis(100),
+            page_size: 4,
+            ..OutageBufferConfig::default()
+        };
+        let handle = OutageBufferHandle::spawn(
+            cfg,
+            "t_worker".to_string(),
+            "act_worker".to_string(),
+            dir.clone(),
+            Arc::clone(&sink) as Arc<dyn Sink>,
+            Arc::clone(&metrics),
+            quotas.tracker_for("t_worker"),
+        );
+
+        for i in 0..10 {
+            let topic = Topic::new("t/1").unwrap();
+            let payload = Bytes::from(format!(r#"{{"seq":{i}}}"#));
+            metrics.matched.fetch_add(1, Ordering::Relaxed);
+            handle.enqueue_failed(&topic, &payload, QoS::AtLeastOnce, None);
+        }
+        assert_eq!(metrics.snapshot().queuing, 10);
+        assert_eq!(metrics.snapshot().failed, 0);
+
+        // Bring target back up without sending any new messages.
+        sink.down.store(false, Ordering::SeqCst);
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while metrics.snapshot().success < 10 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let snap = metrics.snapshot();
+        assert_eq!(snap.success, 10);
+        assert_eq!(snap.failed, 0);
+        assert_eq!(snap.dropped, 0);
+        assert_eq!(snap.queuing, 0);
+        assert!(snap.retried >= 10);
+        assert_eq!(
+            snap.success + snap.failed + snap.dropped + snap.queuing,
+            snap.matched
+        );
+        assert_eq!(*sink.delivered.lock().unwrap(), (0..10).collect::<Vec<_>>());
+
+        handle.shutdown(true).await;
+        assert!(!dir.exists(), "purge shutdown must remove cache dir");
+        assert_eq!(quotas.current_bytes("t_worker"), 0);
+    }
+}

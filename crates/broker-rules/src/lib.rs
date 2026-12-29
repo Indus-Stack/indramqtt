@@ -1117,6 +1117,8 @@ pub struct ActionMetrics {
     pub queuing: AtomicU64,
     /// Messages in flight at the connector.
     pub inflight: AtomicU64,
+    /// Replay attempts made by the outage buffer resend worker.
+    pub retried: AtomicU64,
 }
 
 /// Lock-free snapshot of one action's metric counters.
@@ -1133,6 +1135,7 @@ pub struct ActionMetricsSnapshot {
     pub dropped_other: u64,
     pub queuing: u64,
     pub inflight: u64,
+    pub retried: u64,
 }
 
 impl ActionMetrics {
@@ -1155,6 +1158,7 @@ impl ActionMetrics {
             dropped_other: self.dropped_other.load(Ordering::Relaxed),
             queuing: self.queuing.load(Ordering::Relaxed),
             inflight: self.inflight.load(Ordering::Relaxed),
+            retried: self.retried.load(Ordering::Relaxed),
         }
     }
 
@@ -1172,6 +1176,7 @@ impl ActionMetrics {
         self.dropped_other.store(0, Ordering::Relaxed);
         self.queuing.store(0, Ordering::Relaxed);
         self.inflight.store(0, Ordering::Relaxed);
+        self.retried.store(0, Ordering::Relaxed);
     }
 }
 

@@ -256,6 +256,11 @@ pub trait Sink: Send + Sync {
     /// overrides it: it empties its queue and counts each row as dropped.
     fn discard_buffered(&self) {}
 
+    /// Stop any background outage resend worker for this sink, marking its
+    /// buffer closed before awaiting completion. When `purge_cache` is true,
+    /// also remove its local disk cache directory and release tenant quota.
+    async fn shutdown_outage_buffer(&self, _purge_cache: bool) {}
+
     /// Stable kind name for management display (`webhook`, `console`,
     /// `kafka`, `rabbitmq`, ...).
     fn kind(&self) -> &'static str;
