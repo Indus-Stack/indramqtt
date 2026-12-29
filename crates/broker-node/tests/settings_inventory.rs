@@ -213,6 +213,47 @@ fn az01_typed_field_coverage_and_table_are_current() {
     }
 }
 
+fn reap_closed_streams(active: &mut Vec<tokio::net::TcpStream>, buf: &mut [u8]) {
+    active.retain_mut(|existing| loop {
+        match existing.try_read(buf) {
+            Ok(0) => return false,
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return true,
+            Err(_) => return false,
+        }
+    });
+}
+
+async fn spawn_silent_ldap_listener(
+    expected_limit: usize,
+    drain_wait: Duration,
+) -> (u16, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("fake ldap listener binds");
+    let port = listener.local_addr().unwrap().port();
+    let max_seen = Arc::new(AtomicUsize::new(0));
+    let maxc = max_seen.clone();
+    tokio::spawn(async move {
+        let mut active: Vec<tokio::net::TcpStream> = Vec::new();
+        let mut buf = [0u8; 1024];
+        while let Ok((stream, _)) = listener.accept().await {
+            reap_closed_streams(&mut active, &mut buf);
+            active.push(stream);
+            if active.len() > expected_limit {
+                // Wait briefly so the runtime can deliver readiness events for
+                // streams whose client already closed before releasing its pool
+                // permit, then reap and recount. Genuine over-limit connections
+                // stay open until the read timeout (3 s), so they remain counted.
+                tokio::time::sleep(drain_wait).await;
+                reap_closed_streams(&mut active, &mut buf);
+            }
+            maxc.fetch_max(active.len(), Ordering::Relaxed);
+        }
+    });
+    (port, max_seen)
+}
+
 // Regression test: LDAP pool_size and timeouts from indra.toml reach the
 // live authenticator. Boots the kernel from a file with pool_size=4 and
 // 3000 ms timeouts. Drives concurrent credentialed CONNECTs against a silent
@@ -228,37 +269,13 @@ async fn ldap_file_pool_and_timeouts_reach_live_authenticator() {
     const READ_TIMEOUT_MS: u64 = 3000;
     const API_KEY: &str = "ldap-pool-test-key-000001";
     const CLIENT_COUNT: usize = 8;
+    const DRAIN_WAIT: Duration = Duration::from_millis(200);
 
     // Fake LDAP directory: accepts TCP connections and holds them open.
     // The bind never completes, so the LDAP client times out after
     // read_timeout_ms and releases its pool slot. Tracks the maximum
     // number of simultaneous connections ever accepted.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("fake ldap listener binds");
-    let ldap_port = listener.local_addr().unwrap().port();
-    let max_seen = Arc::new(AtomicUsize::new(0));
-    let maxc = max_seen.clone();
-    tokio::spawn(async move {
-        let mut active: Vec<tokio::net::TcpStream> = Vec::new();
-        let mut buf = [0u8; 1024];
-        while let Ok((stream, _)) = listener.accept().await {
-            // Reap any connections whose client has already closed (EOF) before
-            // counting the newly accepted connection, so an unbind/close plus
-            // immediate permit-reuse connect cannot race across independent
-            // reader tasks and transiently over-count active slots.
-            active.retain_mut(|existing| loop {
-                match existing.try_read(&mut buf) {
-                    Ok(0) => return false,
-                    Ok(_) => continue,
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return true,
-                    Err(_) => return false,
-                }
-            });
-            active.push(stream);
-            maxc.fetch_max(active.len(), Ordering::Relaxed);
-        }
-    });
+    let (ldap_port, max_seen) = spawn_silent_ldap_listener(POOL_SIZE, DRAIN_WAIT).await;
 
     // Boot the kernel from indra.toml with pool_size=4 and 3000 ms timeouts.
     let mut broker = common::BrokerBuilder::new()
@@ -381,6 +398,45 @@ async fn ldap_file_pool_and_timeouts_reach_live_authenticator() {
     }
 
     broker.stop();
+}
+
+#[tokio::test]
+async fn ldap_mock_listener_detects_over_limit_pool() {
+    const EXPECTED_LIMIT: usize = 4;
+    const OVER_LIMIT_POOL: usize = 6;
+    const CLIENT_COUNT: usize = 8;
+    const DRAIN_WAIT: Duration = Duration::from_millis(200);
+    const HOLD_DURATION: Duration = Duration::from_secs(1);
+
+    let (port, max_seen) = spawn_silent_ldap_listener(EXPECTED_LIMIT, DRAIN_WAIT).await;
+    let pool = Arc::new(tokio::sync::Semaphore::new(OVER_LIMIT_POOL));
+    let gate = Arc::new(tokio::sync::Barrier::new(CLIENT_COUNT + 1));
+    let mut tasks = Vec::with_capacity(CLIENT_COUNT);
+    for _ in 0..CLIENT_COUNT {
+        let pool = pool.clone();
+        let gate = gate.clone();
+        tasks.push(tokio::spawn(async move {
+            gate.wait().await;
+            let permit = pool.acquire_owned().await.expect("permit acquired");
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("connect to mock listener");
+            tokio::time::sleep(HOLD_DURATION).await;
+            let _ = stream.shutdown().await;
+            drop(stream);
+            drop(permit);
+        }));
+    }
+    gate.wait().await;
+    for task in tasks {
+        task.await.expect("client task succeeds");
+    }
+
+    let max = max_seen.load(Ordering::Relaxed);
+    assert_eq!(
+        max, OVER_LIMIT_POOL,
+        "drain wait must still catch an unenforced pool limit: got {max}, expected {OVER_LIMIT_POOL}"
+    );
 }
 
 // Encodes a remaining length.
