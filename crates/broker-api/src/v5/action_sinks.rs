@@ -4067,6 +4067,22 @@ pub(crate) fn build_influxdb_sink(
     if let Some(write_syntax) = param_string(record, "write_syntax") {
         sink = sink.with_write_syntax(write_syntax);
     }
+    if let Some(serde_json::Value::Object(map)) = param_value(record, "tags") {
+        let tags = map.iter().filter_map(|(k, v)| match v {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(s) => Some((k.clone(), s.clone())),
+            other => Some((k.clone(), other.to_string())),
+        });
+        sink = sink.with_tags(tags);
+    }
+    if let Some(serde_json::Value::Object(map)) = param_value(record, "fields") {
+        let fields = map.iter().filter_map(|(k, v)| match v {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(s) => Some((k.clone(), s.clone())),
+            other => Some((k.clone(), other.to_string())),
+        });
+        sink = sink.with_fields(fields);
+    }
     Ok(Arc::new(sink))
 }
 

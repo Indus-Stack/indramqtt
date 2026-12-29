@@ -1780,12 +1780,13 @@ pub struct PostgreSqlSink {
 
 /// Shared sink state; the linger-flush task holds only a weak reference
 /// to it, so dropping the sink stops the task.
+type BufferedPgRow = (Vec<Vec<u8>>, Option<Vec<SqlParam>>);
+
 struct PostgreSqlSinkCore {
     config: PostgreSqlSinkConfig,
     compiled_emqx: Option<CompiledEmqxSql>,
     transport: Arc<dyn PgTransport>,
-    buffer: parking_lot::Mutex<super::BatchQueue<Vec<Vec<u8>>>>,
-    param_buffer: parking_lot::Mutex<std::collections::VecDeque<Vec<SqlParam>>>,
+    buffer: parking_lot::Mutex<super::BatchQueue<BufferedPgRow>>,
     backoff: parking_lot::Mutex<super::BackoffState>,
     sent_batches: AtomicU64,
     rejected_rows: AtomicU64,
@@ -1797,22 +1798,25 @@ struct PostgreSqlSinkCore {
 impl PostgreSqlSinkCore {
     async fn flush(&self) -> Result<()> {
         self.backoff.lock().check()?;
-        let (rows, oldest) = self.buffer.lock().take_batch();
-        if rows.is_empty() {
+        let (entries, oldest) = self.buffer.lock().take_batch();
+        if entries.is_empty() {
             return Ok(());
         }
-        let row_params: Option<Vec<Vec<SqlParam>>> = self.compiled_emqx.as_ref().map(|_| {
-            let mut pb = self.param_buffer.lock();
-            let take = rows.len().min(pb.len());
-            pb.drain(..take).collect()
-        });
-        let mut guard = super::BatchGuard::new(rows, {
+        let mut guard = super::BatchGuard::new(entries, {
             let buffer = &self.buffer;
             let linger_notify = &self.linger_notify;
-            move |rows| {
-                buffer.lock().restore(rows, oldest);
+            move |entries| {
+                buffer.lock().restore(entries, oldest);
                 linger_notify.notify_one();
             }
+        });
+        let rows: Vec<Vec<Vec<u8>>> = guard.rows().iter().map(|(r, _)| r.clone()).collect();
+        let row_params: Option<Vec<Vec<SqlParam>>> = self.compiled_emqx.as_ref().map(|_| {
+            guard
+                .rows()
+                .iter()
+                .map(|(_, p)| p.clone().unwrap_or_default())
+                .collect()
         });
         let sql = self
             .compiled_emqx
@@ -1821,7 +1825,7 @@ impl PostgreSqlSinkCore {
             .unwrap_or_else(|| self.config.sql_template.clone());
         let batch = PgBatch {
             sql: sql.clone(),
-            rows: guard.to_vec(),
+            rows,
             row_params: row_params.clone(),
         };
         match self.transport.execute_batch(&batch).await {
@@ -1837,12 +1841,6 @@ impl PostgreSqlSinkCore {
                     _ => false,
                 };
                 if !data_error {
-                    if let Some(params) = row_params {
-                        let mut pb = self.param_buffer.lock();
-                        for p in params.into_iter().rev() {
-                            pb.push_front(p);
-                        }
-                    }
                     self.backoff.lock().failure();
                     return Err(e);
                 }
@@ -1877,14 +1875,8 @@ impl PostgreSqlSinkCore {
                                 rejected += 1;
                                 index += 1;
                             } else {
-                                let rest: Vec<Vec<Vec<u8>>> =
-                                    batch.rows.into_iter().skip(index).collect();
-                                if let Some(params) = row_params {
-                                    let mut pb = self.param_buffer.lock();
-                                    for p in params.into_iter().skip(index).rev() {
-                                        pb.push_front(p);
-                                    }
-                                }
+                                let rest: Vec<BufferedPgRow> =
+                                    guard.rows().iter().skip(index).cloned().collect();
                                 guard.update_rows(rest);
                                 self.backoff.lock().failure();
                                 return Err(row_error);
@@ -1915,7 +1907,6 @@ impl PostgreSqlSink {
         };
         let core = Arc::new(PostgreSqlSinkCore {
             buffer: parking_lot::Mutex::new(super::BatchQueue::new(config.batch_size, linger)),
-            param_buffer: parking_lot::Mutex::new(std::collections::VecDeque::new()),
             config,
             compiled_emqx,
             transport,
@@ -1970,18 +1961,25 @@ impl PostgreSqlSink {
     }
 
     fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> bool {
-        let was_empty = self.core.buffer.lock().is_empty();
-        let should_flush = if let Some(compiled) = self.core.compiled_emqx.as_ref() {
+        let entry: BufferedPgRow = if let Some(compiled) = self.core.compiled_emqx.as_ref() {
             let params = resolve_sql_params(&compiled.params, topic, qos, payload);
             let row_bytes = params.iter().map(SqlParam::to_lossy_bytes).collect();
-            self.core.param_buffer.lock().push_back(params);
-            self.core.buffer.lock().push(row_bytes)
+            (row_bytes, Some(params))
         } else {
-            self.core.buffer.lock().push(vec![
-                topic.as_str().as_bytes().to_vec(),
-                u8::from(qos).to_string().into_bytes(),
-                payload.to_vec(),
-            ])
+            (
+                vec![
+                    topic.as_str().as_bytes().to_vec(),
+                    u8::from(qos).to_string().into_bytes(),
+                    payload.to_vec(),
+                ],
+                None,
+            )
+        };
+        let (was_empty, should_flush) = {
+            let mut queue = self.core.buffer.lock();
+            let was_empty = queue.is_empty();
+            let should_flush = queue.push(entry);
+            (was_empty, should_flush)
         };
         if was_empty {
             self.core.linger_notify.notify_one();

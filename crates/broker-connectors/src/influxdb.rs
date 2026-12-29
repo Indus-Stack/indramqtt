@@ -198,6 +198,8 @@ fn render_line_at(
 struct InfluxDbSinkInner {
     config: InfluxDbSinkConfig,
     write_syntax: parking_lot::Mutex<Option<String>>,
+    tags: parking_lot::Mutex<Vec<(String, String)>>,
+    fields: parking_lot::Mutex<Vec<(String, String)>>,
     client: reqwest::Client,
     ssrf: broker_config::SsrfConf,
     probe_client: reqwest::Client,
@@ -252,6 +254,8 @@ impl InfluxDbSink {
             buffer: parking_lot::Mutex::new(BatchQueue::new(config.batch_size, linger)),
             config,
             write_syntax: parking_lot::Mutex::new(None),
+            tags: parking_lot::Mutex::new(Vec::new()),
+            fields: parking_lot::Mutex::new(Vec::new()),
             client,
             ssrf,
             probe_client,
@@ -303,6 +307,28 @@ impl InfluxDbSink {
         if !s.trim().is_empty() {
             *self.inner.write_syntax.lock() = Some(s);
         }
+        self
+    }
+
+    /// Configure optional line-protocol tag key/template-value pairs.
+    pub fn with_tags(self, tags: impl IntoIterator<Item = (String, String)>) -> Self {
+        let mut items: Vec<(String, String)> = tags
+            .into_iter()
+            .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        *self.inner.tags.lock() = items;
+        self
+    }
+
+    /// Configure optional line-protocol field key/template-value pairs.
+    pub fn with_fields(self, fields: impl IntoIterator<Item = (String, String)>) -> Self {
+        let mut items: Vec<(String, String)> = fields
+            .into_iter()
+            .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        *self.inner.fields.lock() = items;
         self
     }
 
@@ -476,15 +502,56 @@ impl InfluxDbSinkInner {
         // precisions would otherwise collapse into one stored point.
         let timestamp = self.next_timestamp();
         let custom = self.write_syntax.lock().clone();
+        let custom_tags = self.tags.lock().clone();
+        let custom_fields = self.fields.lock().clone();
+        let vars = vec![
+            ("topic", topic.as_str().to_string()),
+            ("qos", u8::from(qos).to_string()),
+            ("timestamp", timestamp.to_string()),
+        ];
         let line = if let Some(template) = custom {
-            let vars = vec![
-                ("topic", topic.as_str().to_string()),
-                ("qos", u8::from(qos).to_string()),
-                ("timestamp", timestamp.to_string()),
-            ];
-            let rendered =
-                crate::render_event_template(&template, &vars, payload.as_bytes(), None)?;
-            rendered
+            crate::render_event_template(&template, &vars, payload.as_bytes(), None)?
+        } else if !custom_tags.is_empty() || !custom_fields.is_empty() {
+            let measurement = self.config.measurement_for(topic.as_str());
+            let mut tag_parts = Vec::with_capacity(custom_tags.len() + 1);
+            if !custom_tags.iter().any(|(k, _)| k == "topic") {
+                tag_parts.push(format!("topic={}", escape_tag(topic.as_str())));
+            }
+            for (k, v_tmpl) in &custom_tags {
+                let v = crate::render_event_template(v_tmpl, &vars, payload.as_bytes(), None)?;
+                tag_parts.push(format!("{}={}", escape_tag(k), escape_tag(&v)));
+            }
+            let field_set = if custom_fields.is_empty() {
+                format!(
+                    "qos={}i,payload=\"{}\"",
+                    u8::from(qos),
+                    escape_field_string(payload)
+                )
+            } else {
+                let mut field_parts = Vec::with_capacity(custom_fields.len());
+                for (k, v_tmpl) in &custom_fields {
+                    let v = crate::render_event_template(v_tmpl, &vars, payload.as_bytes(), None)?;
+                    let formatted = if let Ok(i) = v.parse::<i64>() {
+                        format!("{i}i")
+                    } else if let Ok(f) = v.parse::<f64>() {
+                        if f.is_finite() {
+                            v
+                        } else {
+                            format!("\"{}\"", escape_field_string(&v))
+                        }
+                    } else if v == "true" || v == "false" {
+                        v
+                    } else {
+                        format!("\"{}\"", escape_field_string(&v))
+                    };
+                    field_parts.push(format!("{}={formatted}", escape_tag(k)));
+                }
+                field_parts.join(",")
+            };
+            format!(
+                "{measurement},{} {field_set} {timestamp}",
+                tag_parts.join(",")
+            )
         } else {
             let rendered = render_line(&self.config, topic, payload, qos);
             let prefix = rendered
@@ -1620,6 +1687,37 @@ mod tests {
         assert!(
             body.contains(r#"telemetry,clientid=i-1 temp=20.5,note="O'Reilly""#),
             "unexpected line protocol body: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cn08_tags_and_fields_render_line_protocol() {
+        let captured = Arc::new(Captured::default());
+        *captured.status.lock().unwrap() = 204u16;
+        let port = serve_captured(captured.clone()).await;
+        let mut cfg = test_config(&format!("http://127.0.0.1:{port}"));
+        cfg.batch_size = 1;
+        let sink = InfluxDbSink::with_client_and_ssrf(cfg, test_client(), loopback_ssrf())
+            .unwrap()
+            .with_tags([("device".to_string(), "${clientid}".to_string())])
+            .with_fields([
+                ("temp".to_string(), "${temp}".to_string()),
+                ("count".to_string(), "${count}".to_string()),
+                ("note".to_string(), "${note}".to_string()),
+            ]);
+        let topic = Topic::new("sensors/t1").unwrap();
+        let payload = Bytes::from(r#"{"clientid":"d-9","temp":20.5,"count":7,"note":"O'Reilly"}"#);
+        sink.send(&topic, &payload, QoS::AtLeastOnce)
+            .await
+            .expect("send succeeds");
+        let body = captured.body.lock().unwrap().clone();
+        assert!(
+            body.contains("topic=sensors/t1,device=d-9"),
+            "missing tags in line protocol: {body}"
+        );
+        assert!(
+            body.contains(r#"count=7i,note="O'Reilly",temp=20.5"#),
+            "missing typed fields in line protocol: {body}"
         );
     }
 }

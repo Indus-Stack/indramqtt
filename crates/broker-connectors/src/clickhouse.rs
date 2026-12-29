@@ -196,9 +196,11 @@ fn escape_clickhouse_string(s: &str) -> String {
     for ch in s.chars() {
         match ch {
             '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\\'"),
+            '\'' => out.push_str("\\'"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
             other => out.push(other),
         }
     }
@@ -1188,8 +1190,12 @@ mod tests {
         .expect("sql renders");
         assert!(sql.contains("'c-1'"), "missing clientid: {sql}");
         assert!(sql.contains(", 20.5,"), "float coerced: {sql}");
-        assert!(sql.contains(r"'O'Reilly'"), "apostrophe not escaped: {sql}");
+        assert!(
+            sql.contains(r"'O\'Reilly'"),
+            "apostrophe not escaped: {sql}"
+        );
         assert!(sql.contains("NULL"), "missing optional must be NULL: {sql}");
+        assert_eq!(escape_clickhouse_string("a\tb\0c"), r"'a\tb\0c'");
     }
 
     #[tokio::test]

@@ -503,12 +503,13 @@ pub struct MySqlSink {
 
 /// Shared sink state; the linger-flush task holds only a weak reference
 /// to it, so dropping the sink stops the task.
+type BufferedMySqlRow = (Vec<Vec<u8>>, Option<Vec<crate::postgres::SqlParam>>);
+
 struct MySqlSinkCore {
     config: MySqlSinkConfig,
     compiled_emqx: Option<crate::postgres::CompiledEmqxSql>,
     transport: Arc<dyn MySqlTransport>,
-    buffer: parking_lot::Mutex<super::BatchQueue<Vec<Vec<u8>>>>,
-    param_buffer: parking_lot::Mutex<std::collections::VecDeque<Vec<crate::postgres::SqlParam>>>,
+    buffer: parking_lot::Mutex<super::BatchQueue<BufferedMySqlRow>>,
     backoff: parking_lot::Mutex<super::BackoffState>,
     sent_batches: AtomicU64,
     inserted_rows: AtomicU64,
@@ -524,23 +525,26 @@ struct MySqlSinkCore {
 impl MySqlSinkCore {
     async fn flush(&self) -> Result<()> {
         self.backoff.lock().check()?;
-        let (rows, oldest) = self.buffer.lock().take_batch();
-        if rows.is_empty() {
+        let (entries, oldest) = self.buffer.lock().take_batch();
+        if entries.is_empty() {
             return Ok(());
         }
-        let mut guard = super::BatchGuard::new(rows, {
+        let mut guard = super::BatchGuard::new(entries, {
             let buffer = &self.buffer;
             let linger_notify = &self.linger_notify;
-            move |rows| {
-                buffer.lock().restore(rows, oldest);
+            move |entries| {
+                buffer.lock().restore(entries, oldest);
                 linger_notify.notify_one();
             }
         });
+        let rows: Vec<Vec<Vec<u8>>> = guard.rows().iter().map(|(r, _)| r.clone()).collect();
         let row_params: Option<Vec<Vec<crate::postgres::SqlParam>>> =
             self.compiled_emqx.as_ref().map(|_| {
-                let mut pb = self.param_buffer.lock();
-                let take = guard.rows().len().min(pb.len());
-                pb.drain(..take).collect()
+                guard
+                    .rows()
+                    .iter()
+                    .map(|(_, p)| p.clone().unwrap_or_default())
+                    .collect()
             });
         let sql = self
             .compiled_emqx
@@ -549,8 +553,8 @@ impl MySqlSinkCore {
             .unwrap_or_else(|| self.config.sql_template.clone());
         let batch = MySqlBatch {
             sql,
-            rows: guard.to_vec(),
-            row_params: row_params.clone(),
+            rows,
+            row_params,
         };
         let outcome = self.transport.execute_batch(&batch).await;
         let inserted = outcome.processed.saturating_sub(outcome.rejected.len()) as u64;
@@ -568,13 +572,12 @@ impl MySqlSinkCore {
                 // Only rows that never reached a final state go back
                 // into the buffer, in their original order; inserted or
                 // rejected rows are never sent again.
-                let remaining: Vec<_> = batch.rows.into_iter().skip(outcome.processed).collect();
-                if let Some(params) = row_params {
-                    let mut pb = self.param_buffer.lock();
-                    for p in params.into_iter().skip(outcome.processed).rev() {
-                        pb.push_front(p);
-                    }
-                }
+                let remaining: Vec<BufferedMySqlRow> = guard
+                    .rows()
+                    .iter()
+                    .skip(outcome.processed)
+                    .cloned()
+                    .collect();
                 guard.update_rows(remaining);
                 self.backoff.lock().failure();
                 Err(e)
@@ -598,7 +601,6 @@ impl MySqlSink {
         };
         let core = Arc::new(MySqlSinkCore {
             buffer: parking_lot::Mutex::new(super::BatchQueue::new(config.batch_size, linger)),
-            param_buffer: parking_lot::Mutex::new(std::collections::VecDeque::new()),
             config,
             compiled_emqx,
             transport,
@@ -643,21 +645,28 @@ impl MySqlSink {
     }
 
     fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> bool {
-        let was_empty = self.core.buffer.lock().is_empty();
-        let should_flush = if let Some(compiled) = self.core.compiled_emqx.as_ref() {
+        let entry: BufferedMySqlRow = if let Some(compiled) = self.core.compiled_emqx.as_ref() {
             let params = crate::postgres::resolve_sql_params(&compiled.params, topic, qos, payload);
             let row_bytes = params
                 .iter()
                 .map(crate::postgres::SqlParam::to_lossy_bytes)
                 .collect();
-            self.core.param_buffer.lock().push_back(params);
-            self.core.buffer.lock().push(row_bytes)
+            (row_bytes, Some(params))
         } else {
-            self.core.buffer.lock().push(vec![
-                topic.as_str().as_bytes().to_vec(),
-                u8::from(qos).to_string().into_bytes(),
-                payload.to_vec(),
-            ])
+            (
+                vec![
+                    topic.as_str().as_bytes().to_vec(),
+                    u8::from(qos).to_string().into_bytes(),
+                    payload.to_vec(),
+                ],
+                None,
+            )
+        };
+        let (was_empty, should_flush) = {
+            let mut queue = self.core.buffer.lock();
+            let was_empty = queue.is_empty();
+            let should_flush = queue.push(entry);
+            (was_empty, should_flush)
         };
         if was_empty {
             self.core.linger_notify.notify_one();
