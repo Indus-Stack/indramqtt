@@ -2828,6 +2828,22 @@ pub(crate) fn resolve_action_connector(
     Some((connector_bare_name(&doc), doc))
 }
 
+/// Resolve an action's connector reference strictly within `tenant` (`B9`).
+/// Cross-tenant or missing references return `None`.
+pub(crate) fn resolve_action_connector_in_tenant(
+    connectors: &ConnectorStore,
+    reference: &str,
+    tenant: &str,
+) -> Option<(String, serde_json::Value)> {
+    let target_tenant = broker_config::canonical_rule_tenant(tenant);
+    let (bare, doc) = resolve_action_connector(connectors, reference)?;
+    let owner = connectors.tenant_of(&bare);
+    if broker_config::canonical_rule_tenant(&owner) != target_tenant {
+        return None;
+    }
+    Some((bare, doc))
+}
+
 pub(crate) fn redact_connector_doc(value: &serde_json::Value) -> serde_json::Value {
     broker_config::secrets::masked_secrets(value)
 }
@@ -3179,6 +3195,10 @@ fn live_sink_kind(conn_type: &str) -> &str {
 fn canonical_connector_kind(conn_type: &str) -> &str {
     match conn_type {
         "http" | "rest" => "webhook",
+        "mqtt" => "mqtt_bridge",
+        "opents" => "opentsdb",
+        "azure_blob_storage" => "azure_blob",
+        "aws_timestream" => "timestream",
         "logger" => "console",
         "mongo" | "documentdb" => "mongodb",
         "couch" | "cb" => "couchbase",
@@ -7863,37 +7883,6 @@ pub async fn create_connector(
             )
                 .into_response();
         }
-        // `POST /connectors` documents one 400 code, `ALREADY_EXISTS`.
-        // The http, device, object, file and cloud kinds answer with that
-        // code so the refusal body validates. Other kinds keep
-        // `BAD_REQUEST`.
-        if matches!(
-            crate::v5::action_sinks::canonical_action_kind(&conn_type_early),
-            "s3" | "azure_blob"
-                | "dynamodb"
-                | "bigquery"
-                | "disk_log"
-                | "snowflake"
-                | "tablestore"
-                | "databricks"
-                | "http"
-                | "opc_ua"
-                | "sparkplug_b"
-                | "kinesis"
-                | "gcp_pubsub"
-                | "azure_eventhubs"
-                | "gcp_iot"
-                | "kafka"
-                | "confluent"
-                | "rabbitmq"
-                | "redis"
-                | "mqtt_bridge"
-                | "mqtt"
-                | "pulsar"
-                | "rocketmq"
-        ) {
-            return ApiError::AlreadyExists(message).into_response();
-        }
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
@@ -8385,6 +8374,16 @@ pub async fn update_connector(
     // that drops a credential or identity is rejected with the field named.
     apply_cloud_reference_fields(&conn_type, &mut body);
     broker_config::secrets::restore_masked_secrets(&mut body, &stored);
+    crate::v5::action_validation::preserve_omitted_ssl_keyfile(&mut body, &stored);
+    let stored_tenant = state
+        .connectors
+        .tenant_of(super::connectors::connector_id_of(&stored));
+    let tls_policy =
+        crate::v5::action_validation::tls_source_policy_for_tenant(None, &stored_tenant);
+    if let Err(msg) = crate::v5::action_validation::validate_connector_tls_policy(&body, tls_policy)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     if let Some(missing) = missing_connector_field(&conn_type, &body, &state.connectors.data_dir())
     {
         return ApiError::BadRequest(format!(
@@ -10155,8 +10154,14 @@ fn is_known_probe_action_type(kind: &str) -> bool {
 // exposed network target, storing nothing, until the checker pins it.
 pub async fn probe_action(
     State(state): State<ApiState>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<axum::Extension<crate::v5::auth::TokenInfo>>,
     body: Option<Json<serde_json::Value>>,
 ) -> Response {
+    let ct = super::connectors::caller_tenant(caller.as_ref());
+    let probe_tenant = ct
+        .or_else(|| query.get("ns").map(String::as_str))
+        .unwrap_or("default");
     let body = match body {
         Some(Json(b)) => b,
         None => return probe_failed("request body is required"),
@@ -10193,10 +10198,10 @@ pub async fn probe_action(
         .map(str::trim)
         .filter(|reference| !reference.is_empty())
     {
-        if resolve_action_connector(&state.connectors, reference).is_none() {
-            return probe_failed(format!(
-                "connector {reference:?} of the action not found (field `connector`)"
-            ));
+        if resolve_action_connector_in_tenant(&state.connectors, reference, probe_tenant).is_none()
+        {
+            return ApiError::BadRequest(format!("connector '{reference}' not found"))
+                .into_response();
         }
     }
     // Document kinds fail without their required fields, never read

@@ -329,18 +329,26 @@ fn render_raw_arg(template: &str, topic: &str, payload: &[u8]) -> Result<Vec<u8>
                 "empty template variable in raw command template {template:?}"
             )));
         }
+        let raw_payload = super::current_raw_payload();
+        let effective_raw: &[u8] = raw_payload.as_deref().unwrap_or(payload);
         if name == "topic" {
             out.extend_from_slice(topic.as_bytes());
         } else if name == "payload" {
-            out.extend_from_slice(payload);
+            out.extend_from_slice(effective_raw);
         } else if name == "clientid" || name == "client_id" || name == ".clientid" {
             if let Some(bytes) = extract_client_id(payload) {
                 out.extend_from_slice(&bytes);
             }
         } else if let Some(field) = name.strip_prefix("payload.") {
-            if let Some(bytes) = extract_payload_field(payload, field) {
+            if let Some(bytes) = extract_payload_field(effective_raw, field)
+                .or_else(|| extract_payload_field(payload, field))
+            {
                 out.extend_from_slice(&bytes);
             }
+        } else if let Some(bytes) =
+            extract_payload_field(payload, name.strip_prefix('.').unwrap_or(name))
+        {
+            out.extend_from_slice(&bytes);
         } else {
             return Err(ConnectorError::Dispatch(format!(
                 "unknown template variable {name:?} in raw command template {template:?}"

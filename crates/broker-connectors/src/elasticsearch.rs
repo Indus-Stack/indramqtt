@@ -346,34 +346,26 @@ impl ElasticsearchSinkConfig {
         qos: u8,
         millis: i64,
     ) -> Result<serde_json::Value> {
+        self.render_doc_with_raw(template, topic, payload, None, qos, millis)
+    }
+
+    fn render_doc_with_raw(
+        &self,
+        template: &str,
+        topic: &str,
+        payload: &[u8],
+        raw_payload: Option<&[u8]>,
+        qos: u8,
+        millis: i64,
+    ) -> Result<serde_json::Value> {
         let normalized = template.replace("${.}", "${payload}").replace("${.", "${");
-        let template = normalized.as_str();
-        let doc: serde_json::Value = serde_json::from_slice(payload).unwrap_or_default();
-        let mut vars: Vec<(String, String)> = vec![
-            ("topic".to_string(), topic.to_string()),
-            ("qos".to_string(), qos.to_string()),
-            ("timestamp".to_string(), millis.to_string()),
-            (
-                "payload".to_string(),
-                String::from_utf8_lossy(payload).into_owned(),
-            ),
+        let vars = [
+            ("topic", topic.to_string()),
+            ("qos", qos.to_string()),
+            ("timestamp", millis.to_string()),
         ];
-        for (name, value) in doc.as_object().into_iter().flatten() {
-            let text = match value {
-                serde_json::Value::String(text) => text.clone(),
-                scalar if scalar.is_number() || scalar.is_boolean() => scalar.to_string(),
-                _ => continue,
-            };
-            vars.push((format!("payload.{name}"), text.clone()));
-            if !vars.iter().any(|(key, _)| key == name) {
-                vars.push((name.clone(), text));
-            }
-        }
-        let borrowed: Vec<(&str, String)> = vars
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.clone()))
-            .collect();
-        let rendered = render_template(template, &borrowed)?;
+        let rendered =
+            super::render_event_template(normalized.as_str(), &vars, payload, raw_payload)?;
         let parsed: serde_json::Value = serde_json::from_str(&rendered).map_err(|e| {
             ConnectorError::Dispatch(format!(
                 "elasticsearch doc_template must render a JSON document: {e}"
@@ -449,6 +441,7 @@ fn expand_date_shorthands(template: &str) -> String {
 struct EsRow {
     topic: String,
     payload: Vec<u8>,
+    raw_payload: Option<Vec<u8>>,
     qos: u8,
     seq: u64,
 }
@@ -776,10 +769,14 @@ impl ElasticsearchSink {
             return Ok(body);
         }
         let doc = match &self.config.doc_template {
-            Some(template) => {
-                self.config
-                    .render_doc(template, &row.topic, &row.payload, row.qos, now)?
-            }
+            Some(template) => self.config.render_doc_with_raw(
+                template,
+                &row.topic,
+                &row.payload,
+                row.raw_payload.as_deref(),
+                row.qos,
+                now,
+            )?,
             None => {
                 let payload: serde_json::Value = serde_json::from_slice(&row.payload)
                     .unwrap_or_else(|_| {
@@ -1122,6 +1119,7 @@ impl ElasticsearchSink {
         Ok(self.buffer.lock().push(EsRow {
             topic: topic.as_str().to_string(),
             payload: payload.to_vec(),
+            raw_payload: super::current_raw_payload().map(|b| b.to_vec()),
             qos: u8::from(qos),
             seq: self.seq.fetch_add(1, Ordering::SeqCst),
         }))

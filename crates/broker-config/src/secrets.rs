@@ -175,6 +175,7 @@ pub const SECRET_FIELD_NAMES: &[&str] = &[
     "auth_token",
     "bearer_token",
     "credentials_json",
+    "keyfile",
     "mfa_secret",
     "passphrase",
     "passwd",

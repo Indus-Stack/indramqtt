@@ -93,6 +93,7 @@ pub(crate) async fn dispatch_forward_action(
     throttle: &parking_lot::Mutex<HashMap<(String, String), super::ThrottleEntry>>,
     disabled: &HashSet<String>,
     action_metrics: &HashMap<String, Arc<super::ActionMetrics>>,
+    raw_ingress_payload: Option<&[u8]>,
 ) {
     let lookup = connectors.forward_lookup(connector_id);
     let per_action = action_metrics.get(connector_id).or_else(|| {
@@ -124,8 +125,14 @@ pub(crate) async fn dispatch_forward_action(
     let (outcome, owns_metrics) = match lookup.sink {
         Some(ref sink) => {
             let owns = sink.owns_action_metrics();
-            let res =
-                with_rule_counters(rule_counters.clone(), sink.send(topic, payload, qos_cap)).await;
+            let raw_bytes = raw_ingress_payload
+                .map(Bytes::copy_from_slice)
+                .unwrap_or_else(|| payload.clone());
+            let res = with_rule_counters(
+                rule_counters.clone(),
+                broker_connectors::with_raw_payload(raw_bytes, sink.send(topic, payload, qos_cap)),
+            )
+            .await;
             (res, owns)
         }
         None => (

@@ -308,6 +308,15 @@ pub enum PushOutcome {
     SpilledToDisk(u64),
 }
 
+/// MQTT publisher metadata supplied to rule evaluation (`B1`).
+#[derive(Debug, Clone, Default)]
+pub struct IngressSenderMeta {
+    pub clientid: Option<String>,
+    pub username: Option<String>,
+    pub id: Option<String>,
+    pub peerhost: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct StreamEvent {
     pub topic: Topic,
@@ -4129,6 +4138,31 @@ impl RuleEngine {
         retain: bool,
         broker_sink: &Arc<dyn BrokerSink>,
     ) -> usize {
+        self.dispatch_ingress_message_with_sender(
+            tenant,
+            topic,
+            payload,
+            qos,
+            retain,
+            &IngressSenderMeta::default(),
+            broker_sink,
+        )
+        .await
+    }
+
+    /// [`RuleEngine::dispatch_ingress_message`] with MQTT publisher
+    /// metadata (`clientid`, `username`, `id`, `peerhost`) for `B1`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn dispatch_ingress_message_with_sender(
+        &self,
+        tenant: &str,
+        topic: &Topic,
+        payload: &Bytes,
+        qos: QoS,
+        retain: bool,
+        sender: &IngressSenderMeta,
+        broker_sink: &Arc<dyn BrokerSink>,
+    ) -> usize {
         // W3-10: skip system topics while the flag holds. Test the
         // topic first so plain traffic pays no settings load.
         if is_system_topic(topic) && self.engine_config_snapshot().ignore_sys_message {
@@ -4218,7 +4252,7 @@ impl RuleEngine {
                 windowed.push(rule.clone());
                 continue;
             }
-            let outputs = match apply_rule(rule, topic, payload, qos) {
+            let outputs = match apply_rule(rule, topic, payload, qos, sender) {
                 std_eval::RuleEvalOutcome::Rows(rows) => rows,
                 std_eval::RuleEvalOutcome::NoResult => {
                     rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
@@ -4340,20 +4374,29 @@ impl RuleEngine {
                         windowed_for_event.push(rule.clone());
                         continue;
                     }
-                    let outputs =
-                        match apply_rule(rule, &event.topic, &event.payload, QoS::AtMostOnce) {
-                            std_eval::RuleEvalOutcome::Rows(rows) => rows,
-                            std_eval::RuleEvalOutcome::NoResult => {
-                                rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
-                                rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
-                                continue;
-                            }
-                            std_eval::RuleEvalOutcome::Exception => {
-                                rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
-                                rule.exception_cnt.fetch_add(1, Ordering::Relaxed);
-                                continue;
-                            }
-                        };
+                    let event_sender = IngressSenderMeta {
+                        clientid: event.client_id.clone(),
+                        ..Default::default()
+                    };
+                    let outputs = match apply_rule(
+                        rule,
+                        &event.topic,
+                        &event.payload,
+                        QoS::AtMostOnce,
+                        &event_sender,
+                    ) {
+                        std_eval::RuleEvalOutcome::Rows(rows) => rows,
+                        std_eval::RuleEvalOutcome::NoResult => {
+                            rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                            rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        std_eval::RuleEvalOutcome::Exception => {
+                            rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                            rule.exception_cnt.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                    };
                     rule.passed_cnt.fetch_add(1, Ordering::Relaxed);
                     for data in outputs {
                         run_actions_in_tenant(
@@ -4567,6 +4610,7 @@ async fn run_actions_in_tenant(
                     throttle,
                     disabled,
                     action_metrics,
+                    input_payload,
                 )
                 .await;
             }
@@ -5596,6 +5640,7 @@ fn build_std_record(
     payload: &Bytes,
     qos: QoS,
     rule_id: &str,
+    sender: &IngressSenderMeta,
 ) -> (
     serde_json::Map<String, serde_json::Value>,
     Vec<String>,
@@ -5626,6 +5671,39 @@ fn build_std_record(
     if !record.contains_key("qos") {
         record.insert("qos".to_string(), serde_json::Value::from(u8::from(qos)));
         injected.push("qos".to_string());
+    }
+    if let Some(clientid) = sender.clientid.as_deref() {
+        if !record.contains_key("clientid") {
+            record.insert(
+                "clientid".to_string(),
+                serde_json::Value::String(clientid.to_string()),
+            );
+            injected.push("clientid".to_string());
+        }
+    }
+    if let Some(username) = sender.username.as_deref() {
+        if !record.contains_key("username") {
+            record.insert(
+                "username".to_string(),
+                serde_json::Value::String(username.to_string()),
+            );
+            injected.push("username".to_string());
+        }
+    }
+    if let Some(id) = sender.id.as_deref() {
+        if !record.contains_key("id") {
+            record.insert("id".to_string(), serde_json::Value::String(id.to_string()));
+            injected.push("id".to_string());
+        }
+    }
+    if let Some(peerhost) = sender.peerhost.as_deref() {
+        if !record.contains_key("peerhost") {
+            record.insert(
+                "peerhost".to_string(),
+                serde_json::Value::String(peerhost.to_string()),
+            );
+            injected.push("peerhost".to_string());
+        }
     }
     std_foreach::inject_std_context(&mut record, &mut injected, rule_id);
     (record, injected, payload_is_object)
@@ -6219,17 +6297,27 @@ fn split_into_connector(sql: &str) -> Result<(String, Option<String>), RuleEngin
 ///
 /// The caller already matched the rule against the topic through
 /// [`rule_matches_ingress`], so this does not repeat the source check.
-fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> std_eval::RuleEvalOutcome {
+fn apply_rule(
+    rule: &Rule,
+    topic: &Topic,
+    payload: &Bytes,
+    qos: QoS,
+    sender: &IngressSenderMeta,
+) -> std_eval::RuleEvalOutcome {
     let stmt = match rule.parsed_query.as_ref() {
         Some(stmt) => stmt,
         None => return std_eval::RuleEvalOutcome::Rows(vec![payload.clone()]),
     };
     if let Some(plan) = rule.std_foreach.as_ref() {
-        let (base, _, _) = build_std_record(topic, payload, qos, &rule.id);
+        let (base, _, _) = build_std_record(topic, payload, qos, &rule.id, sender);
         stdlib::ensure_stdlib_registered();
         let ctx = stdlib::RuleContext {
             topic: Some(topic.as_str().to_string()),
+            client_id: sender.clientid.clone(),
+            username: sender.username.clone(),
+            peerhost: sender.peerhost.clone(),
             qos: Some(qos as u8),
+            msg_id: sender.id.clone(),
             record: base.clone(),
             payload_raw: std::str::from_utf8(payload).ok().map(str::to_string),
             payload_bytes: Some(payload.clone()),
@@ -6269,7 +6357,8 @@ fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> std_eval
             Some(qos),
         );
     }
-    let (record, injected, payload_is_object) = build_std_record(topic, payload, qos, &rule.id);
+    let (record, injected, payload_is_object) =
+        build_std_record(topic, payload, qos, &rule.id, sender);
     let raw_payload = injected
         .iter()
         .any(|k| k == "payload")
@@ -6278,7 +6367,11 @@ fn apply_rule(rule: &Rule, topic: &Topic, payload: &Bytes, qos: QoS) -> std_eval
     stdlib::ensure_stdlib_registered();
     let ctx = stdlib::RuleContext {
         topic: Some(topic.as_str().to_string()),
+        client_id: sender.clientid.clone(),
+        username: sender.username.clone(),
+        peerhost: sender.peerhost.clone(),
         qos: Some(qos as u8),
+        msg_id: sender.id.clone(),
         record: record.clone(),
         payload_raw: std::str::from_utf8(payload).ok().map(str::to_string),
         payload_bytes: Some(payload.clone()),
@@ -6386,3 +6479,117 @@ fn apply_sql(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cn0_02_sender_and_template_tests {
+    use super::*;
+    use async_trait::async_trait;
+    use std::sync::Mutex;
+
+    struct NullBrokerSink;
+    #[async_trait]
+    impl BrokerSink for NullBrokerSink {
+        async fn publish(
+            &self,
+            _topic: Topic,
+            _payload: Bytes,
+            _qos: QoS,
+            _retain: bool,
+        ) -> Result<(), RuleEngineError> {
+            Ok(())
+        }
+    }
+
+    struct CaptureTemplateSink {
+        captured: Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait]
+    impl broker_connectors::Sink for CaptureTemplateSink {
+        fn kind(&self) -> &'static str {
+            "capture"
+        }
+        async fn send(
+            &self,
+            topic: &Topic,
+            payload: &Bytes,
+            qos: QoS,
+        ) -> broker_connectors::Result<()> {
+            let vars = [
+                ("topic", topic.as_str().to_string()),
+                ("qos", u8::from(qos).to_string()),
+            ];
+            let rendered = broker_connectors::render_event_template(
+                "raw=${payload}|temp=${temp}|cid=${clientid}|user=${username}|id=${id}|peer=${peerhost}|t=${topic}",
+                &vars,
+                payload,
+                None,
+            )?;
+            let row_str = String::from_utf8_lossy(payload).into_owned();
+            self.captured.lock().unwrap().push((row_str, rendered));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn b1_b3_b4_sender_metadata_and_preserved_raw_payload_in_action_templates() {
+        let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+        let capture = Arc::new(CaptureTemplateSink {
+            captured: Mutex::new(Vec::new()),
+        });
+        engine
+            .connectors()
+            .register("cap".to_string(), capture.clone());
+        engine
+            .create_rule_with_id(
+                "r-b1-b3-b4".to_string(),
+                "r-b1-b3-b4".to_string(),
+                TopicFilter::new("t/#").expect("filter"),
+                Some(
+                    r#"SELECT clientid, username, id, peerhost, payload.temp AS temp FROM "t/#""#
+                        .to_string(),
+                ),
+                true,
+                vec![RuleAction::ForwardConnector {
+                    connector_id: "cap".to_string(),
+                }],
+            )
+            .expect("create rule");
+
+        let topic = Topic::new("t/room1").expect("topic");
+        let raw_payload = Bytes::from_static(br#"{"temp":23.5,"extra":"keep"}"#);
+        let sender = IngressSenderMeta {
+            clientid: Some("sensor-01".to_string()),
+            username: Some("alice".to_string()),
+            id: Some("0000000000000042".to_string()),
+            peerhost: Some("10.0.0.9".to_string()),
+        };
+        let sink: Arc<dyn BrokerSink> = Arc::new(NullBrokerSink);
+        let fired = engine
+            .dispatch_ingress_message_with_sender(
+                "default",
+                &topic,
+                &raw_payload,
+                QoS::AtLeastOnce,
+                false,
+                &sender,
+                &sink,
+            )
+            .await;
+        assert_eq!(fired, 1);
+
+        let items = capture.captured.lock().unwrap();
+        assert_eq!(items.len(), 1);
+        let (row_json, rendered) = &items[0];
+        let row: serde_json::Value = serde_json::from_str(row_json).expect("valid row json");
+        assert_eq!(row["clientid"], "sensor-01");
+        assert_eq!(row["username"], "alice");
+        assert_eq!(row["id"], "0000000000000042");
+        assert_eq!(row["peerhost"], "10.0.0.9");
+        assert_eq!(row["temp"], 23.5);
+        assert_eq!(
+            rendered,
+            r#"raw={"temp":23.5,"extra":"keep"}|temp=23.5|cid=sensor-01|user=alice|id=0000000000000042|peer=10.0.0.9|t=t/room1"#
+        );
+    }
+}

@@ -131,6 +131,69 @@ pub fn default_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     broker_config::build_crypto_provider(broker_config::PqcMode::Hybrid)
 }
 
+/// Maximum size in bytes of any inline PEM TLS field (`cacertfile`, `certfile`, `keyfile`).
+pub const MAX_INLINE_PEM_BYTES: usize = 64 * 1024;
+
+/// Policy controlling allowed TLS certificate/key sources (`CN0-02`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsSourcePolicy {
+    /// Platform admin mode: accepts inline PEM strings (capped at 64 KiB) or local paths.
+    #[default]
+    AllowInlineOrPath,
+    /// Tenant / Mode A mode: enforces inline PEM strings only (capped at 64 KiB),
+    /// rejecting local filesystem paths and non-PEM values.
+    InlinePemOnly,
+}
+
+impl TlsSourcePolicy {
+    /// True when `value` looks like an inline PEM certificate block.
+    #[must_use]
+    pub fn is_inline_cert_pem(value: &str) -> bool {
+        let trimmed = value.trim();
+        trimmed.contains("-----BEGIN CERTIFICATE-----")
+            && trimmed.contains("-----END CERTIFICATE-----")
+    }
+
+    /// True when `value` looks like an inline PEM private key block.
+    #[must_use]
+    pub fn is_inline_key_pem(value: &str) -> bool {
+        let trimmed = value.trim();
+        trimmed.contains("-----BEGIN ")
+            && trimmed.contains("PRIVATE KEY-----")
+            && trimmed.contains("-----END ")
+    }
+
+    /// Validate one TLS field (`cacertfile`, `certfile`, `keyfile`) against this policy.
+    pub fn validate_field(
+        self,
+        field: &str,
+        value: &str,
+        is_private_key: bool,
+    ) -> std::result::Result<(), String> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let is_pem = if is_private_key {
+            Self::is_inline_key_pem(trimmed)
+        } else {
+            Self::is_inline_cert_pem(trimmed)
+        };
+        if trimmed.len() > MAX_INLINE_PEM_BYTES {
+            return Err(format!(
+                "field `ssl.{field}` exceeds maximum inline PEM size of {MAX_INLINE_PEM_BYTES} bytes"
+            ));
+        }
+        if matches!(self, Self::InlinePemOnly) && !is_pem {
+            return Err(format!(
+                "inline PEM required for tenant TLS fields (field `ssl.{field}`)"
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Client TLS config with optional mutual authentication and ALPN.
 /// Outbound TLS options for MQTT bridge, source, and Sparkplug B transports.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -140,6 +203,8 @@ pub struct TlsClientOptions {
     pub ca_cert_file: Option<std::path::PathBuf>,
     pub client_cert_file: Option<std::path::PathBuf>,
     pub client_key_file: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub source_policy: TlsSourcePolicy,
 }
 
 impl Default for TlsClientOptions {
@@ -150,6 +215,7 @@ impl Default for TlsClientOptions {
             ca_cert_file: None,
             client_cert_file: None,
             client_key_file: None,
+            source_policy: TlsSourcePolicy::AllowInlineOrPath,
         }
     }
 }
@@ -200,20 +266,31 @@ impl TlsClientOptions {
                 "TLS client_cert_file and client_key_file must both be set for mTLS".to_string(),
             ));
         }
+        let read_tls_source =
+            |path: &std::path::Path, field: &str, is_key: bool| -> Result<String> {
+                let as_str = path.to_string_lossy();
+                self.source_policy
+                    .validate_field(field, &as_str, is_key)
+                    .map_err(ConnectorError::Dispatch)?;
+                let is_inline = if is_key {
+                    TlsSourcePolicy::is_inline_key_pem(&as_str)
+                } else {
+                    TlsSourcePolicy::is_inline_cert_pem(&as_str)
+                };
+                if is_inline {
+                    return Ok(as_str.into_owned());
+                }
+                std::fs::read_to_string(path).map_err(|e| {
+                    ConnectorError::Dispatch(format!(
+                        "TLS {field} read failed ({}): {e}",
+                        path.display()
+                    ))
+                })
+            };
         let client_cert = match (&self.client_cert_file, &self.client_key_file) {
             (Some(cert_path), Some(key_path)) => {
-                let cert_pem = std::fs::read_to_string(cert_path).map_err(|e| {
-                    ConnectorError::Dispatch(format!(
-                        "TLS client certificate read failed ({}): {e}",
-                        cert_path.display()
-                    ))
-                })?;
-                let key_pem = std::fs::read_to_string(key_path).map_err(|e| {
-                    ConnectorError::Dispatch(format!(
-                        "TLS client key read failed ({}): {e}",
-                        key_path.display()
-                    ))
-                })?;
+                let cert_pem = read_tls_source(cert_path, "certfile", false)?;
+                let key_pem = read_tls_source(key_path, "keyfile", true)?;
                 Some((certs_from_pem(&cert_pem)?, private_key_from_pem(&key_pem)?))
             }
             _ => None,
@@ -236,12 +313,7 @@ impl TlsClientOptions {
             return Ok(Arc::new(config));
         }
         let ca_pem = match &self.ca_cert_file {
-            Some(ca_path) => Some(std::fs::read_to_string(ca_path).map_err(|e| {
-                ConnectorError::Dispatch(format!(
-                    "TLS CA certificate read failed ({}): {e}",
-                    ca_path.display()
-                ))
-            })?),
+            Some(ca_path) => Some(read_tls_source(ca_path, "cacertfile", false)?),
             None => None,
         };
         let roots = root_store_with(ca_pem.as_deref())?;

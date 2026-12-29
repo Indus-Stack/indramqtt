@@ -432,3 +432,172 @@ pub(crate) async fn probe_connector_reachable_with_ssrf(
         None => !probe_kind_needs_target(kind),
     }
 }
+
+/// Determine the [`broker_connectors::TlsSourcePolicy`] for a connector request.
+///
+/// Mode A / non-admin tenants (any scoped caller tenant or non-default tenant)
+/// are strictly restricted to inline PEM strings (`<= 64 KiB`).
+pub(crate) fn tls_source_policy_for_tenant(
+    caller_tenant: Option<&str>,
+    tenant: &str,
+) -> broker_connectors::TlsSourcePolicy {
+    let canonical = broker_config::canonical_rule_tenant(tenant);
+    if caller_tenant.is_some() || canonical != "default" {
+        broker_connectors::TlsSourcePolicy::InlinePemOnly
+    } else {
+        broker_connectors::TlsSourcePolicy::AllowInlineOrPath
+    }
+}
+
+/// Validate `ssl.{cacertfile, certfile, keyfile}` (at top-level `ssl` or
+/// `parameters.ssl`) against `policy` BEFORE persistence.
+pub(crate) fn validate_connector_tls_policy(
+    body: &serde_json::Value,
+    policy: broker_connectors::TlsSourcePolicy,
+) -> Result<(), String> {
+    let ssl_blocks = [
+        body.get("ssl"),
+        body.get("parameters").and_then(|p| p.get("ssl")),
+    ];
+    for ssl in ssl_blocks.into_iter().flatten() {
+        let Some(map) = ssl.as_object() else {
+            continue;
+        };
+        for (field, is_private_key) in [
+            ("cacertfile", false),
+            ("certfile", false),
+            ("keyfile", true),
+        ] {
+            let Some(val) = map.get(field).filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let Some(text) = val.as_str() else {
+                return Err(format!("field `ssl.{field}` must be a string"));
+            };
+            policy.validate_field(field, text, is_private_key)?;
+        }
+    }
+    Ok(())
+}
+
+/// Preserve stored `ssl.keyfile` (top-level `ssl` or `parameters.ssl`) on `PUT`
+/// when the incoming update omits `keyfile` or sets it to `null` / empty string.
+/// Masked sentinel (`******`) values are already restored by
+/// `broker_config::secrets::restore_masked_secrets`.
+pub(crate) fn preserve_omitted_ssl_keyfile(
+    body: &mut serde_json::Value,
+    stored: &serde_json::Value,
+) {
+    fn copy_if_omitted(
+        dst_ssl: Option<&mut serde_json::Value>,
+        src_ssl: Option<&serde_json::Value>,
+    ) {
+        let (Some(serde_json::Value::Object(dst)), Some(serde_json::Value::Object(src))) =
+            (dst_ssl, src_ssl)
+        else {
+            return;
+        };
+        let Some(stored_key) = src
+            .get("keyfile")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        else {
+            return;
+        };
+        let incoming_empty = match dst.get("keyfile") {
+            None | Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::String(s)) => s.trim().is_empty(),
+            _ => false,
+        };
+        if incoming_empty {
+            dst.insert(
+                "keyfile".to_string(),
+                serde_json::Value::String(stored_key.to_string()),
+            );
+        }
+    }
+
+    copy_if_omitted(body.get_mut("ssl"), stored.get("ssl"));
+    copy_if_omitted(
+        body.get_mut("parameters").and_then(|p| p.get_mut("ssl")),
+        stored.get("parameters").and_then(|p| p.get("ssl")),
+    );
+}
+
+#[cfg(test)]
+mod cn0_02_action_validation_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tls_source_policy_enforces_inline_pem_and_64kib_cap_for_tenants() {
+        let tenant_policy = tls_source_policy_for_tenant(Some("tenant-a"), "tenant-a");
+        assert_eq!(
+            tenant_policy,
+            broker_connectors::TlsSourcePolicy::InlinePemOnly
+        );
+        let admin_policy = tls_source_policy_for_tenant(None, "default");
+        assert_eq!(
+            admin_policy,
+            broker_connectors::TlsSourcePolicy::AllowInlineOrPath
+        );
+
+        let local_path_doc = json!({
+            "ssl": {
+                "enable": true,
+                "cacertfile": "/etc/ssl/certs/ca.pem"
+            }
+        });
+        let err = validate_connector_tls_policy(&local_path_doc, tenant_policy)
+            .expect_err("local path must be rejected for tenant");
+        assert!(err.contains("inline PEM required for tenant TLS fields"));
+        validate_connector_tls_policy(&local_path_doc, admin_policy)
+            .expect("admin allows local path");
+
+        let valid_pem_doc = json!({
+            "ssl": {
+                "enable": true,
+                "cacertfile": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+                "certfile": "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----",
+                "keyfile": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----"
+            }
+        });
+        validate_connector_tls_policy(&valid_pem_doc, tenant_policy)
+            .expect("valid inline PEM accepted for tenant");
+
+        let huge = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----",
+            "A".repeat(broker_connectors::MAX_INLINE_PEM_BYTES + 1)
+        );
+        let oversized_doc = json!({ "ssl": { "cacertfile": huge } });
+        assert!(validate_connector_tls_policy(&oversized_doc, tenant_policy).is_err());
+        assert!(validate_connector_tls_policy(&oversized_doc, admin_policy).is_err());
+    }
+
+    #[test]
+    fn preserve_omitted_ssl_keyfile_and_mask_redaction() {
+        let stored = json!({
+            "ssl": {
+                "enable": true,
+                "keyfile": "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----"
+            }
+        });
+        let masked = broker_config::secrets::masked_secrets(&stored);
+        assert_eq!(
+            masked["ssl"]["keyfile"],
+            broker_config::secrets::SECRET_MASK
+        );
+
+        let mut omitted_put = json!({
+            "ssl": { "enable": true }
+        });
+        preserve_omitted_ssl_keyfile(&mut omitted_put, &stored);
+        assert_eq!(omitted_put["ssl"]["keyfile"], stored["ssl"]["keyfile"]);
+
+        let mut masked_put = json!({
+            "ssl": { "enable": true, "keyfile": broker_config::secrets::SECRET_MASK }
+        });
+        broker_config::secrets::restore_masked_secrets(&mut masked_put, &stored);
+        assert_eq!(masked_put["ssl"]["keyfile"], stored["ssl"]["keyfile"]);
+    }
+}

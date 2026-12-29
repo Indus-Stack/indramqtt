@@ -87,7 +87,7 @@ pub use clickhouse::{
     ClickHouseSinkConfig, ClickHouseTransport, DriverClickHouseTransport, HttpClickHouseTransport,
     MockClickHouseOutcome, MockClickHouseTransport,
 };
-pub use cloud_tls::TlsClientOptions;
+pub use cloud_tls::{TlsClientOptions, TlsSourcePolicy, MAX_INLINE_PEM_BYTES};
 pub use disk_log::{
     BackupInfo, DiskLogCompression, DiskLogConnector, DiskLogFormat, DiskLogSink,
     DiskLogSinkConfig, DiskLogWriter, DiskSyncMode, FileDiskLogWriter, MemoryDiskLogWriter,
@@ -1195,6 +1195,125 @@ impl BackoffState {
     }
 }
 
+tokio::task_local! {
+    static CURRENT_RAW_PAYLOAD: Bytes;
+}
+
+/// Run `fut` with the preserved raw ingress MQTT payload bound in the
+/// task-local action dispatch context so `${payload}` renders the raw
+/// ingress message payload rather than the full rule result envelope.
+pub async fn with_raw_payload<F, R>(raw_payload: Bytes, fut: F) -> R
+where
+    F: std::future::Future<Output = R>,
+{
+    CURRENT_RAW_PAYLOAD.scope(raw_payload, fut).await
+}
+
+/// Return the preserved raw ingress MQTT payload for the current action
+/// dispatch, if bound.
+#[must_use]
+pub fn current_raw_payload() -> Option<Bytes> {
+    CURRENT_RAW_PAYLOAD.try_with(Clone::clone).ok()
+}
+
+/// Format a JSON value for template substitution.
+#[must_use]
+pub fn json_value_to_template_string(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// Look up a dotted path inside a JSON value (for example `"temp"` or `"sensor.temp"`).
+#[must_use]
+pub fn lookup_json_path<'a>(
+    root: &'a serde_json::Value,
+    path: &str,
+) -> Option<&'a serde_json::Value> {
+    let mut cur = root;
+    for segment in path.split('.') {
+        cur = cur.get(segment)?;
+    }
+    Some(cur)
+}
+
+/// Render an action template against built-in variables (`vars`), the
+/// projected rule result row (`rule_row_bytes`), and the optional
+/// preserved raw ingress payload (`raw_payload`, falling back to
+/// [`current_raw_payload`] and then `rule_row_bytes`).
+///
+/// - `${payload}` and `${.}` resolve to the preserved raw ingress payload.
+/// - `${payload.<field>}` resolves nested fields from the raw ingress payload
+///   first, falling back to `rule_row_bytes`.
+/// - `${<field>}` (and `${.<field>}`) resolves any rule-selected column from
+///   `rule_row_bytes`, then built-in `vars` (such as `topic`, `qos`, `timestamp`).
+pub fn render_event_template(
+    template: &str,
+    vars: &[(&str, String)],
+    rule_row_bytes: &[u8],
+    raw_payload: Option<&[u8]>,
+) -> Result<String> {
+    let task_raw = current_raw_payload();
+    let effective_raw: &[u8] = raw_payload
+        .or(task_raw.as_deref())
+        .unwrap_or(rule_row_bytes);
+    let raw_json: Option<serde_json::Value> = serde_json::from_slice(effective_raw).ok();
+    let row_json: Option<serde_json::Value> = serde_json::from_slice(rule_row_bytes).ok();
+
+    render_template_with(template, |name| {
+        if name == "payload" || name == "." {
+            return Some(String::from_utf8_lossy(effective_raw).into_owned());
+        }
+        if let Some(subpath) = name.strip_prefix("payload.") {
+            if let Some(val) = raw_json
+                .as_ref()
+                .and_then(|doc| lookup_json_path(doc, subpath))
+            {
+                return Some(json_value_to_template_string(val));
+            }
+            if let Some(val) = row_json.as_ref().and_then(|doc| {
+                lookup_json_path(doc, name).or_else(|| lookup_json_path(doc, subpath))
+            }) {
+                return Some(json_value_to_template_string(val));
+            }
+            return None;
+        }
+        let clean = name.strip_prefix('.').unwrap_or(name);
+        // Prefer built-in vars for transport-formatted fields (`topic`, `qos`, `timestamp`, date parts)
+        if matches!(
+            clean,
+            "topic" | "qos" | "timestamp" | "YYYY" | "MM" | "DD" | "HH" | "mm" | "ss" | "seq"
+        ) {
+            if let Some((_, v)) = vars.iter().find(|(k, _)| *k == clean || *k == name) {
+                return Some(v.clone());
+            }
+        }
+        // Check rule-selected column in projected row JSON.
+        if let Some(doc) = row_json.as_ref() {
+            if let Some(val) = lookup_json_path(doc, clean) {
+                return Some(json_value_to_template_string(val));
+            }
+            if clean == "client_id" || clean == "clientid" {
+                let alt = if clean == "client_id" {
+                    "clientid"
+                } else {
+                    "client_id"
+                };
+                if let Some(val) = doc.get(alt) {
+                    return Some(json_value_to_template_string(val));
+                }
+            }
+        }
+        // Fall back to caller-supplied vars.
+        if let Some((_, v)) = vars.iter().find(|(k, _)| *k == clean || *k == name) {
+            return Some(v.clone());
+        }
+        None
+    })
+}
+
 /// Strict `${name}` template renderer shared by the object-storage and
 /// search sinks (S3 keys, Elasticsearch indices/doc ids). Every
 /// `${...}` must close and must name a key present in `vars`; anything
@@ -1913,6 +2032,30 @@ mod tests {
         assert_eq!(out, "caf\u{e9}/x/\u{4e2d}");
         let err = render_template_with("${gone}", |_| None).unwrap_err();
         assert!(err.to_string().contains("unknown template variable"));
+    }
+
+    #[tokio::test]
+    async fn test_render_event_template_preserves_raw_payload_and_rule_fields() {
+        let raw = Bytes::from_static(br#"{"temp":42,"nested":{"unit":"C"}}"#);
+        let projected = br#"{"temp":42,"clientid":"dev-1","device_id":"d9"}"#;
+        let vars = [
+            ("topic", "sensors/t1".to_string()),
+            ("qos", "1".to_string()),
+        ];
+        let rendered = with_raw_payload(raw.clone(), async {
+            render_event_template(
+                "raw=${payload}|temp=${temp}|cid=${clientid}|dev=${device_id}|unit=${payload.nested.unit}|t=${topic}",
+                &vars,
+                projected,
+                None,
+            )
+        })
+        .await
+        .expect("template renders");
+        assert_eq!(
+            rendered,
+            r#"raw={"temp":42,"nested":{"unit":"C"}}|temp=42|cid=dev-1|dev=d9|unit=C|t=sensors/t1"#
+        );
     }
 
     #[test]

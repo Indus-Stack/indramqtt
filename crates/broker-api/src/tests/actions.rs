@@ -89,7 +89,7 @@ async fn actions_list_create_delete_round_trip() {
         )
         .await;
     assert_eq!(status, 400, "unknown action kind must be 400");
-    assert_eq!(body["code"], json!("ALREADY_EXISTS"));
+    assert_eq!(body["code"], json!("BAD_REQUEST"));
     // Create one action.
     let (status, body) = server
         .post_auth(
@@ -1657,12 +1657,12 @@ async fn action_types_lists_documented_names() {
         "type list holds the documented ready kind pgsql"
     );
     for ready in [
-        "mqtt",
-        "kafka_producer",
+        "mqtt_bridge",
+        "kafka",
         "redis",
         "rabbitmq",
         "pulsar",
-        "confluent_producer",
+        "confluent",
     ] {
         assert!(
             kinds.contains(ready),
@@ -1672,7 +1672,7 @@ async fn action_types_lists_documented_names() {
     for ready in [
         "mysql",
         "oracle",
-        "sqlserver",
+        "mssql",
         "redshift",
         "alloydb",
         "cockroachdb",
@@ -1683,12 +1683,10 @@ async fn action_types_lists_documented_names() {
             "type list holds the documented ready kind {ready}"
         );
     }
-    // New device kinds have no reference schema and stay out of the
-    // documented listing until the contract lands.
-    for unlisted in ["opc_ua", "sparkplug_b"] {
+    for ready in ["opc_ua", "sparkplug_b"] {
         assert!(
-            !kinds.contains(unlisted),
-            "type list stays without the unlisted kind {unlisted}"
+            kinds.contains(ready),
+            "type list holds the canonical ready kind {ready}"
         );
     }
     for name in &kinds {
@@ -1760,7 +1758,7 @@ async fn ap05_http_action_typed_round_trip() {
         )
         .await;
     assert_eq!(status, 400);
-    assert_eq!(bad["code"], json!("ALREADY_EXISTS"));
+    assert_eq!(bad["code"], json!("BAD_REQUEST"));
     let (status, missing) = server
         .get_auth("/api/v1/actions/webhook:no-such", &token)
         .await;
@@ -1809,7 +1807,12 @@ async fn ap05_mqtt_kafka_actions_typed_round_trip() {
             )
             .await;
         assert_eq!(status, 400, "{kind} action must be refused: {body}");
-        assert_eq!(body["code"], json!("ALREADY_EXISTS"), "{kind}");
+        let expected_code = if kind == "s3_tables" {
+            "BAD_REQUEST"
+        } else {
+            "ALREADY_EXISTS"
+        };
+        assert_eq!(body["code"], json!(expected_code), "{kind}");
         assert!(
             body["message"]
                 .as_str()
@@ -1886,6 +1889,18 @@ async fn ap05_typed_action_fires_through_the_rule_path() {
     }
     let (server, state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    let (c_status, c_body) = server
+        .post_auth(
+            "/api/v1/connectors",
+            json!({
+                "type": "webhook",
+                "name": "ap05-up",
+                "url": "https://93.184.216.34",
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(c_status, 201, "create parent connector: {c_body}");
     let (status, _) = server
         .post_auth(
             "/api/v1/actions",

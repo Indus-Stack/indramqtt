@@ -581,6 +581,7 @@ impl HttpTransport for ReqwestHttpTransport {
 struct HttpRow {
     topic: String,
     payload: Vec<u8>,
+    raw_payload: Option<Vec<u8>>,
     qos: u8,
     millis: i64,
 }
@@ -769,10 +770,23 @@ impl HttpSinkCore {
             HttpSinkConfig::event_vars(&row.topic, &row.payload, qos_from(row.qos), row.millis);
         let borrowed: Vec<(&str, String)> =
             vars.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        let url = render_template(&self.config.url, &borrowed)?;
+        let url = super::render_event_template(
+            &self.config.url,
+            &borrowed,
+            &row.payload,
+            row.raw_payload.as_deref(),
+        )?;
         let mut rendered = Vec::with_capacity(self.config.headers.len());
         for (name, template) in &self.config.headers {
-            rendered.push((name.clone(), render_template(template, &borrowed)?));
+            rendered.push((
+                name.clone(),
+                super::render_event_template(
+                    template,
+                    &borrowed,
+                    &row.payload,
+                    row.raw_payload.as_deref(),
+                )?,
+            ));
         }
         Ok((url, rendered))
     }
@@ -931,6 +945,7 @@ impl HttpSinkCore {
         let row = HttpRow {
             topic: topic.as_str().to_string(),
             payload: payload.to_vec(),
+            raw_payload: super::current_raw_payload().map(|b| b.to_vec()),
             qos: u8::from(qos),
             millis: now_millis(),
         };

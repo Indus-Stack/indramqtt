@@ -16,7 +16,9 @@ use tokio::net::TcpStream;
 use tokio::sync::{watch, Mutex};
 use tokio_rustls::client::TlsStream;
 
-use crate::cloud_tls::{encode_mqtt_connect, mqtt_connect_over_tls, tls_dial, TlsClientOptions};
+use crate::cloud_tls::{
+    encode_mqtt_connect, mqtt_connect_over_tls, tls_dial, TlsClientOptions, TlsSourcePolicy,
+};
 use crate::mqtt_bridge::{
     BridgeEndpoint, MqttBridgeProtocol, MqttBridgeSinkConfig, MqttBridgeTransport,
     SerializedMqttPacket,
@@ -550,6 +552,19 @@ pub fn tls_options_from_connector_json(
     doc: &serde_json::Value,
     endpoint_tls: bool,
 ) -> Result<Option<TlsClientOptions>> {
+    tls_options_from_connector_json_with_policy(
+        doc,
+        endpoint_tls,
+        TlsSourcePolicy::AllowInlineOrPath,
+    )
+}
+
+/// Parse `ssl` JSON object from a connector config enforcing `policy`.
+pub fn tls_options_from_connector_json_with_policy(
+    doc: &serde_json::Value,
+    endpoint_tls: bool,
+    policy: TlsSourcePolicy,
+) -> Result<Option<TlsClientOptions>> {
     let Some(ssl) = doc
         .get("ssl")
         .or_else(|| doc.get("parameters").and_then(|p| p.get("ssl")))
@@ -620,11 +635,27 @@ pub fn tls_options_from_connector_json(
             "mTLS requires both `ssl.certfile` and `ssl.keyfile`".to_string(),
         ));
     }
+    if let Some(ref p) = ca_cert_file {
+        policy
+            .validate_field("cacertfile", &p.to_string_lossy(), false)
+            .map_err(ConnectorError::Dispatch)?;
+    }
+    if let Some(ref p) = client_cert_file {
+        policy
+            .validate_field("certfile", &p.to_string_lossy(), false)
+            .map_err(ConnectorError::Dispatch)?;
+    }
+    if let Some(ref p) = client_key_file {
+        policy
+            .validate_field("keyfile", &p.to_string_lossy(), true)
+            .map_err(ConnectorError::Dispatch)?;
+    }
     Ok(Some(TlsClientOptions {
         enable: true,
         verify_peer,
         ca_cert_file,
         client_cert_file,
         client_key_file,
+        source_policy: policy,
     }))
 }
