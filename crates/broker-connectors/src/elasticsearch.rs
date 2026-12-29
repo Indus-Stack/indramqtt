@@ -275,56 +275,71 @@ impl ElasticsearchSinkConfig {
     ) -> Result<String> {
         let millis = now_millis();
         let (year, month, day) = ymd_from_millis(millis);
+        let raw = super::current_raw_payload();
+        let raw_doc: serde_json::Value = raw
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .unwrap_or_default();
         let doc: serde_json::Value = serde_json::from_slice(payload).unwrap_or_default();
-        let field = |name: &str| match doc.get(name) {
-            Some(serde_json::Value::String(text)) => text.clone(),
-            Some(scalar) if scalar.is_number() || scalar.is_boolean() => scalar.to_string(),
-            _ => String::new(),
+        let scalar_string = |value: Option<&serde_json::Value>| match value {
+            Some(serde_json::Value::String(text)) => Some(text.clone()),
+            Some(scalar) if scalar.is_number() || scalar.is_boolean() => Some(scalar.to_string()),
+            _ => None,
         };
-        // Collect `${field:x}` / alias values by scanning the template.
-        let mut extra: Vec<(String, String)> = Vec::new();
-        let mut rest = template;
-        while let Some(start) = rest.find("${field:") {
-            let after = &rest[start + "${field:".len()..];
-            if let Some(close) = after.find('}') {
-                let name = &after[..close];
-                extra.push((format!("field:{name}"), field(name)));
-                rest = &after[close + 1..];
-            } else {
-                break;
-            }
-        }
-        if template.contains("${client_id}") {
-            extra.push(("client_id".to_string(), field("client_id")));
-        }
-        if template.contains("${device_id}") {
-            extra.push(("device_id".to_string(), field("device_id")));
-        }
-        // `${payload.<name>}` extracts one payload field, as the
-        // reference action examples do.
-        let mut rest = template;
-        while let Some(start) = rest.find("${payload.") {
-            let after = &rest[start + "${payload.".len()..];
-            if let Some(close) = after.find('}') {
-                let name = &after[..close];
-                extra.push((format!("payload.{name}"), field(name)));
-                rest = &after[close + 1..];
-            } else {
-                break;
-            }
-        }
-        let mut vars = vec![
-            ("timestamp", millis.to_string()),
-            ("seq", seq.to_string()),
-            ("topic", topic.to_string()),
-            ("YYYY", format!("{year:04}")),
-            ("MM", format!("{month:02}")),
-            ("DD", format!("{day:02}")),
+        let field = |name: &str| {
+            let clean = name.strip_prefix('.').unwrap_or(name);
+            scalar_string(doc.get(clean))
+                .or_else(|| scalar_string(raw_doc.get(clean)))
+                .unwrap_or_default()
+        };
+        let raw_field = |name: &str| {
+            let clean = name.strip_prefix('.').unwrap_or(name);
+            scalar_string(raw_doc.get(clean))
+                .or_else(|| scalar_string(doc.get(clean)))
+                .unwrap_or_default()
+        };
+        // Built-in template variables.
+        let mut vars: Vec<(String, String)> = vec![
+            ("timestamp".to_string(), millis.to_string()),
+            ("seq".to_string(), seq.to_string()),
+            ("topic".to_string(), topic.to_string()),
+            ("YYYY".to_string(), format!("{year:04}")),
+            ("MM".to_string(), format!("{month:02}")),
+            ("DD".to_string(), format!("{day:02}")),
         ];
-        for (key, value) in &extra {
-            vars.push((key.as_str(), value.clone()));
+        // Scan every `${...}` placeholder so `${id}`, `${clientid}`,
+        // `${.clientid}`, `${temp}`, `${field:x}`, and `${payload.x}`
+        // resolve deterministically without rejecting EMQX field names.
+        let mut rest = template;
+        while let Some(start) = rest.find("${") {
+            let after = &rest[start + 2..];
+            let Some(close) = after.find('}') else {
+                return Err(ConnectorError::Dispatch(format!(
+                    "unclosed template variable in elasticsearch doc_id_template {template:?}"
+                )));
+            };
+            let name = &after[..close];
+            let already_present = vars.iter().any(|(k, _)| k == name);
+            if !already_present {
+                let value = if let Some(inner) = name.strip_prefix("field:") {
+                    field(inner)
+                } else if let Some(inner) = name.strip_prefix("payload.") {
+                    raw_field(inner)
+                } else if name == "client_id" || name == "clientid" || name == ".clientid" {
+                    scalar_string(doc.get("client_id"))
+                        .or_else(|| scalar_string(doc.get("clientid")))
+                        .or_else(|| scalar_string(raw_doc.get("client_id")))
+                        .or_else(|| scalar_string(raw_doc.get("clientid")))
+                        .unwrap_or_default()
+                } else {
+                    field(name)
+                };
+                vars.push((name.to_string(), value));
+            }
+            rest = &after[close + 1..];
         }
-        let borrowed: Vec<(&str, String)> = vars.iter().map(|(k, v)| (*k, v.clone())).collect();
+        let borrowed: Vec<(&str, String)> =
+            vars.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
         let id = render_template(template, &borrowed)?;
         if id.trim().is_empty() {
             return Err(ConnectorError::Dispatch(
@@ -1298,6 +1313,36 @@ mod tests {
             .resolve_doc_id("auto-${seq}", "t", b"not json", 4)
             .unwrap();
         assert_eq!(id, "auto-4");
+    }
+
+    #[test]
+    fn test_doc_id_accepts_id_clientid_and_rule_fields() {
+        let config = test_config();
+        let payload = br#"{"id":"abc-123","clientid":"dev-42","temp":23.5}"#;
+        assert_eq!(
+            config
+                .resolve_doc_id("${id}", "sensors/1", payload, 1)
+                .unwrap(),
+            "abc-123"
+        );
+        assert_eq!(
+            config
+                .resolve_doc_id("${clientid}-${temp}", "sensors/1", payload, 1)
+                .unwrap(),
+            "dev-42-23.5"
+        );
+        assert_eq!(
+            config
+                .resolve_doc_id("${.clientid}", "sensors/1", payload, 1)
+                .unwrap(),
+            "dev-42"
+        );
+        assert_eq!(
+            config
+                .resolve_doc_id("prefix-${missing_var}", "sensors/1", payload, 1)
+                .unwrap(),
+            "prefix-"
+        );
     }
 
     #[tokio::test]

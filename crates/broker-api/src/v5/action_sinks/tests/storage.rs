@@ -63,6 +63,30 @@ async fn s3_action_builder_requires_the_bucket_and_key() {
     assert_eq!(sink.kind(), "s3");
 }
 
+#[cfg(feature = "s3")]
+#[tokio::test]
+async fn cn12_s3_accepts_default_endpoint_connector_bucket_and_payload_content() {
+    let rec = mv02d_record(
+        "act-s3",
+        "s3",
+        "s3:up",
+        serde_json::json!({
+            "bucket": "test-bucket",
+            "key": "k/${topic}.ndjson",
+            "content": "${payload}"
+        }),
+    );
+    let doc = serde_json::json!({
+        "bucket": "connector-default-bucket",
+        "access_key_id": "ak",
+        "secret_access_key": "sk"
+    });
+    let sink = build_s3_object_sink(&rec, &doc, &ActionResourceOpts::default()).expect(
+        "omitted endpoint defaults to aws s3 and connector bucket + ${payload} are accepted",
+    );
+    assert_eq!(sink.kind(), "s3");
+}
+
 #[cfg(feature = "azure_blob")]
 #[tokio::test]
 async fn azure_blob_action_builder_requires_the_container_and_blob() {

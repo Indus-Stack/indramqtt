@@ -2474,7 +2474,7 @@ pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), St
 /// accepted and ignored.
 fn refuse_object_upload_overrides(record: &ActionRecord) -> Result<(), String> {
     if let Some(content) = param_string(record, "content") {
-        if content != "${.}" {
+        if content != "${.}" && content != "${payload}" {
             return Err(format!(
                 "action {:?} field `parameters.content` value {content:?} is not supported: the driver writes the projected event body",
                 record.id
@@ -5342,12 +5342,17 @@ pub(crate) fn build_s3_object_sink(
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors::s3::{S3Compression, S3Sink, S3SinkConfig, SdkS3Transport};
     let connector = record.connector.trim().to_string();
-    let endpoint = object_endpoint(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["endpoint", "url", "server", "host"],
-    )?;
+    let endpoint = if first_string(connector_doc, &["endpoint", "url", "server", "host"]).is_some()
+    {
+        object_endpoint(
+            connector_doc,
+            &connector,
+            &record.id,
+            &["endpoint", "url", "server", "host"],
+        )?
+    } else {
+        "https://s3.amazonaws.com".to_string()
+    };
     let bucket = param_string(record, "bucket")
         .ok_or_else(|| format!("action {:?} is missing required field: bucket", record.id))?;
     let key = param_string(record, "key")
@@ -5362,13 +5367,14 @@ pub(crate) fn build_s3_object_sink(
             ));
         }
     };
-    // The bucket and key belong to the action. The driver sends no session
-    // token. These connector fields would be ignored, so they are refused.
+    // The action's bucket/key take precedence; connector-level optional
+    // `bucket` is accepted for schema parity. The driver sends no session
+    // token or connector key_template, so those remain refused.
     refuse_connector_fields(
         connector_doc,
         &connector,
         &record.id,
-        &["bucket", "key_template", "session_token"],
+        &["key_template", "session_token"],
     )?;
     let s3_batch = super::object_storage_batch::s3_batch_params(opts);
     let config = S3SinkConfig {
@@ -6738,10 +6744,9 @@ pub(crate) fn rabbitmq_sink_config(
         &connector,
         &format!("action {:?}", record.id),
     )?;
-    // The driver derives the port from `servers` and has no heartbeat
-    // or timeout knob. A present value is refused instead of stored
-    // as an ignored setting.
-    for field in ["port", "heartbeat", "timeout"] {
+    // The driver has no heartbeat or timeout knob. A present value is
+    // refused instead of stored as an ignored setting.
+    for field in ["heartbeat", "timeout"] {
         let present = connector_doc.get(field).or_else(|| {
             connector_doc
                 .get("parameters")
@@ -6754,6 +6759,30 @@ pub(crate) fn rabbitmq_sink_config(
             ));
         }
     }
+    let explicit_port = match connector_doc.get("port").or_else(|| {
+        connector_doc
+            .get("parameters")
+            .and_then(|params| params.get("port"))
+    }) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => {
+            let parsed = value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
+            match parsed
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|&p| p > 0)
+            {
+                Some(port) => Some(port),
+                None => {
+                    return Err(format!(
+                        "connector {connector:?} field `port` must be an integer between 1 and 65535 (action {:?})",
+                        record.id
+                    ));
+                }
+            }
+        }
+    };
     let servers = required_nested_field(
         connector_doc,
         &connector,
@@ -6778,7 +6807,20 @@ pub(crate) fn rabbitmq_sink_config(
     let virtual_host = nested_field(connector_doc, &["virtual_host", "vhost"])
         .map(|value| value.into_owned())
         .unwrap_or_else(|| "/".to_string());
-    let host = servers.trim().trim_start_matches("amqp://");
+    let raw_host = servers
+        .trim()
+        .trim_start_matches("amqp://")
+        .trim_start_matches("amqps://")
+        .trim_end_matches('/');
+    let has_port = if let Some((_, rest)) = raw_host.rsplit_once(']') {
+        rest.starts_with(':')
+    } else {
+        raw_host.contains(':')
+    };
+    let host = match (has_port, explicit_port) {
+        (false, Some(port)) => format!("{raw_host}:{port}"),
+        _ => raw_host.to_string(),
+    };
     let endpoint = format!(
         "amqp://{username}:{password}@{host}{vhost}",
         vhost = virtual_host_for_url(&virtual_host)
