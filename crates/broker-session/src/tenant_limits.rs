@@ -270,8 +270,8 @@ pub const MAX_TENANT_QUOTA_MSG_RATE: u64 = 10_000_000;
 
 /// Upper bound for `TenantQuota::max_rules`.
 ///
-/// Reason: bounds per-tenant rule count to 10,000 rules.
-pub const MAX_TENANT_QUOTA_RULES: u32 = 10_000;
+/// Reason: matches `broker_config::MAX_RULES` (1024).
+pub const MAX_TENANT_QUOTA_RULES: u32 = 1024;
 
 /// Per-tenant connection, publish-rate, and rule quota (`0` means block all / fail closed).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -860,5 +860,27 @@ mod tests {
         // Recreating after delete starts clean with version 1 allowed.
         store.set_quota_versioned("acme", q1, Some(1)).unwrap();
         assert_eq!(store.get_quota("acme"), Some(q1));
+    }
+
+    #[test]
+    fn tenant_quota_max_rules_bounds() {
+        let ok_quota = TenantQuota {
+            max_connections: None,
+            max_msg_rate: None,
+            max_rules: Some(MAX_TENANT_QUOTA_RULES),
+        };
+        assert_eq!(MAX_TENANT_QUOTA_RULES, 1024);
+        assert!(ok_quota.validate().is_ok());
+
+        let over_quota = TenantQuota {
+            max_connections: None,
+            max_msg_rate: None,
+            max_rules: Some(MAX_TENANT_QUOTA_RULES + 1),
+        };
+        let err = over_quota
+            .validate()
+            .expect_err("1025 must fail validation");
+        assert!(err.contains("max_rules"), "err: {err}");
+        assert!(err.contains("1024"), "err: {err}");
     }
 }

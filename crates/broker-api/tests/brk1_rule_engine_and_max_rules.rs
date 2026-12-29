@@ -478,3 +478,39 @@ async fn concurrent_rule_creates_cannot_exceed_max_rules() {
         "other parallel creates must hit rule quota exceeded"
     );
 }
+
+#[tokio::test]
+async fn max_rules_accepts_1024_and_rejects_1025() {
+    let harness = Ma1Harness::new();
+
+    let (status, body) = harness
+        .put(
+            "/api/v1/tenants/a/limits",
+            &harness.admin_token,
+            json!({ "max_rules": 1024 }),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "max_rules=1024 must succeed: {body}"
+    );
+    assert_eq!(body["max_rules"], 1024);
+
+    let (status, body) = harness
+        .put(
+            "/api/v1/tenants/a/limits",
+            &harness.admin_token,
+            json!({ "max_rules": 1025 }),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "max_rules=1025 must be rejected: {body}"
+    );
+    assert!(
+        body.to_string().contains("1024"),
+        "expected upper bound 1024 in error, got: {body}"
+    );
+}

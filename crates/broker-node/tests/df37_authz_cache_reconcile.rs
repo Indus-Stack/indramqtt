@@ -452,11 +452,20 @@ async fn non_authorization_reload_leaves_cache_intact() {
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
     let mqtt_port = kernel.mqtt_port;
 
-    // Set no_match=allow via config reload so ConfigRegistry and runtime agree,
-    // and add an allow rule.
+    // Set no_match=allow and the allow ACL rule in the same config reload so
+    // config-history.json and live ConfigRegistry agree before the unrelated
+    // reload below (direct mqtt_users/ACL mutations do not push history entries).
     let mut allow_snapshot = fetch_current_snapshot(&http, &base).await;
     allow_snapshot["authz_settings"]["no_match"] = serde_json::json!("allow");
     allow_snapshot["authz_settings"]["deny_action"] = serde_json::json!("ignore");
+    allow_snapshot["mqtt_users"]["acls"] = serde_json::json!([
+        {
+            "username": "*",
+            "topic": "authz/data",
+            "action": "publish",
+            "allow": true
+        }
+    ]);
     let status = http
         .post(format!("{base}/api/v1/config/reload"))
         .bearer_auth(API_KEY)
@@ -468,25 +477,6 @@ async fn non_authorization_reload_leaves_cache_intact() {
         .expect("post initial allow config reload is accepted")
         .status();
     assert_eq!(status.as_u16(), 200);
-
-    let status = http
-        .post(format!(
-            "{base}/api/v1/authorization/sources/built_in_database/rules"
-        ))
-        .bearer_auth(API_KEY)
-        .json(&serde_json::json!({
-            "clientid": "*",
-            "action": "publish",
-            "topic": "authz/data",
-            "permission": "allow"
-        }))
-        .send()
-        .await
-        .expect("post authz rule sends")
-        .error_for_status()
-        .expect("post authz rule is accepted")
-        .status();
-    assert_eq!(status.as_u16(), 201);
 
     // Client connects and publishes: allow -> PUBACK 0x00.
     let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", mqtt_port))

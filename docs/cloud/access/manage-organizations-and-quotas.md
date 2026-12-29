@@ -84,11 +84,6 @@ _Step 3: Verify the updated plan tier in the Organizations table._
 - **Default and allowed values:** Default is empty (uses plan limit). When set, must be a positive whole number (`>= 1`).
 - **Example and error behavior:** Example: `10`. Zero, negative, or decimal input shows `Quota overrides must be positive whole numbers.`
 
-- **Option label and key:** **Max rules** (`max_rules`).
-- **What it does:** Limits how many rules one tenant can store on the broker.
-- **Default and allowed values:** Default is empty (uses global limit `1024`). Set `0` to block new rules.
-- **Example and error behavior:** Example: `50`. Requests above the limit fail with `400`.
-
 - **Option label and key:** **Audit reason** (`reason`).
 - **What it does:** Records why you changed the organization plan or quota overrides in the audit trail.
 - **Default and allowed values:** Default is empty. Required text with at least `5` non-space characters.
