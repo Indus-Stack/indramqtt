@@ -28,6 +28,8 @@ use bytes::{Bytes, BytesMut};
 use futures::{Sink, Stream};
 use std::collections::HashMap;
 use std::pin::Pin;
+#[cfg(feature = "latency-hist")]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -2027,6 +2029,69 @@ where
 /// the bytes until the connection task writes them.
 type PendingConnackAuth = Option<(Option<String>, Option<Vec<u8>>)>;
 
+#[cfg(feature = "latency-hist")]
+struct PendingLatency {
+    dequeue_ns: [AtomicU64; EGRESS_BATCH_FRAMES],
+    dequeue_len: AtomicUsize,
+    puback_read_ns: [AtomicU64; EGRESS_BATCH_FRAMES],
+    puback_len: AtomicUsize,
+}
+
+#[cfg(feature = "latency-hist")]
+impl PendingLatency {
+    fn new() -> Self {
+        Self {
+            dequeue_ns: std::array::from_fn(|_| AtomicU64::new(0)),
+            dequeue_len: AtomicUsize::new(0),
+            puback_read_ns: std::array::from_fn(|_| AtomicU64::new(0)),
+            puback_len: AtomicUsize::new(0),
+        }
+    }
+
+    fn push_dequeue(&self, ts: u64) {
+        let idx = self.dequeue_len.load(Ordering::Relaxed);
+        if idx < EGRESS_BATCH_FRAMES {
+            self.dequeue_ns[idx].store(ts, Ordering::Relaxed);
+            self.dequeue_len.store(idx + 1, Ordering::Relaxed);
+        }
+    }
+
+    fn push_puback(&self, ts: u64) {
+        let idx = self.puback_len.load(Ordering::Relaxed);
+        if idx < EGRESS_BATCH_FRAMES {
+            self.puback_read_ns[idx].store(ts, Ordering::Relaxed);
+            self.puback_len.store(idx + 1, Ordering::Relaxed);
+        }
+    }
+
+    fn take(
+        &self,
+    ) -> (
+        [u64; EGRESS_BATCH_FRAMES],
+        usize,
+        [u64; EGRESS_BATCH_FRAMES],
+        usize,
+    ) {
+        let dq_len = self
+            .dequeue_len
+            .swap(0, Ordering::Relaxed)
+            .min(EGRESS_BATCH_FRAMES);
+        let mut dq = [0u64; EGRESS_BATCH_FRAMES];
+        for (slot, src) in dq[..dq_len].iter_mut().zip(&self.dequeue_ns[..dq_len]) {
+            *slot = src.load(Ordering::Relaxed);
+        }
+        let pa_len = self
+            .puback_len
+            .swap(0, Ordering::Relaxed)
+            .min(EGRESS_BATCH_FRAMES);
+        let mut pa = [0u64; EGRESS_BATCH_FRAMES];
+        for (slot, src) in pa[..pa_len].iter_mut().zip(&self.puback_read_ns[..pa_len]) {
+            *slot = src.load(Ordering::Relaxed);
+        }
+        (dq, dq_len, pa, pa_len)
+    }
+}
+
 struct NativeSink {
     out: parking_lot::Mutex<Vec<u8>>,
     /// Negotiated protocol level (4 until CONNECT is decoded).
@@ -2043,6 +2108,9 @@ struct NativeSink {
     accepted: AtomicBool,
     /// Pending initial enhanced-auth method/data to embed in v5 CONNACK.
     pending_connack_auth: parking_lot::Mutex<PendingConnackAuth>,
+    /// Lock-free bounded pending latency timestamps for the next flush.
+    #[cfg(feature = "latency-hist")]
+    pending_latency: PendingLatency,
 }
 
 impl NativeSink {
@@ -2056,7 +2124,31 @@ impl NativeSink {
             close_abnormal: AtomicBool::new(false),
             accepted: AtomicBool::new(false),
             pending_connack_auth: parking_lot::Mutex::new(None),
+            #[cfg(feature = "latency-hist")]
+            pending_latency: PendingLatency::new(),
         }
+    }
+
+    #[cfg(feature = "latency-hist")]
+    fn record_pending_dequeue(&self, ts: u64) {
+        self.pending_latency.push_dequeue(ts);
+    }
+
+    #[cfg(feature = "latency-hist")]
+    fn record_pending_puback(&self, ts: u64) {
+        self.pending_latency.push_puback(ts);
+    }
+
+    #[cfg(feature = "latency-hist")]
+    fn take_pending_latency(
+        &self,
+    ) -> (
+        [u64; EGRESS_BATCH_FRAMES],
+        usize,
+        [u64; EGRESS_BATCH_FRAMES],
+        usize,
+    ) {
+        self.pending_latency.take()
     }
 
     fn level(&self) -> u8 {
@@ -3420,6 +3512,12 @@ where
             }
             routed = rx.recv() => {
                 let Some(frame) = routed else { break Stop::Abnormal };
+                #[cfg(feature = "latency-hist")]
+                {
+                    let dequeue_ns = crate::latency_hist::now_ns();
+                    crate::latency_hist::record_route_to_dequeue(frame.enqueue_ns);
+                    sink.record_pending_dequeue(dequeue_ns);
+                }
                 sink.encode(&frame);
                 shared.metrics.inc_transport_sent_by(1);
                 collect_egress(&mut rx, &shared, conn.conn_id, &sink, &waker);
@@ -3503,6 +3601,8 @@ where
             out.shrink_to(EGRESS_BUF_IDLE_CAP);
         }
     }
+    #[cfg(feature = "latency-hist")]
+    let batch_bytes = flush_buf.len();
     let write = async {
         writer.write_all(flush_buf).await?;
         // A TLS stream keeps the record until the flush.
@@ -3515,6 +3615,44 @@ where
             "the client does not read",
         )),
     };
+    #[cfg(feature = "latency-hist")]
+    {
+        let (dq_buf, dq_len, pa_buf, pa_len) = sink.take_pending_latency();
+        if result.is_ok() {
+            let write_done_ns = crate::latency_hist::now_ns();
+            let mut max_write_us = 0u64;
+            let mut max_stage = "";
+            for &ts in &dq_buf[..dq_len] {
+                let elapsed_ns = write_done_ns.saturating_sub(ts);
+                crate::latency_hist::record_dequeue_to_write_ns(elapsed_ns);
+                let us = elapsed_ns / 1_000;
+                if us > max_write_us {
+                    max_write_us = us;
+                    max_stage = "dequeue_to_write";
+                }
+            }
+            for &ts in &pa_buf[..pa_len] {
+                let elapsed_ns = write_done_ns.saturating_sub(ts);
+                crate::latency_hist::record_read_to_puback_write_ns(elapsed_ns);
+                let us = elapsed_ns / 1_000;
+                if us > max_write_us {
+                    max_write_us = us;
+                    max_stage = "read_to_puback_write";
+                }
+            }
+            let batch_frames = if max_stage == "read_to_puback_write" {
+                pa_len
+            } else {
+                dq_len
+            };
+            crate::latency_hist::maybe_log_slow_event(
+                max_stage,
+                batch_frames,
+                batch_bytes,
+                max_write_us,
+            );
+        }
+    }
     flush_buf.clear();
     if flush_buf.capacity() > EGRESS_BUF_IDLE_CAP {
         flush_buf.shrink_to(EGRESS_BUF_IDLE_CAP);
@@ -3562,6 +3700,14 @@ fn collect_egress(
     }
     let batch = merge_egress_batch(guaranteed, qos0);
     let batch_bytes: usize = batch.iter().map(BrokerFrame::total_frame_len).sum();
+    #[cfg(feature = "latency-hist")]
+    {
+        let dequeue_ns = crate::latency_hist::now_ns();
+        for frame in &batch {
+            crate::latency_hist::record_route_to_dequeue(frame.enqueue_ns);
+            sink.record_pending_dequeue(dequeue_ns);
+        }
+    }
     {
         let mut out = sink.out.lock();
         for frame in &batch {
@@ -3592,6 +3738,10 @@ async fn drain_inbound(
         // One atomic load for each packet, no lock. After a close order the
         // rest of the buffer is not handled: the task writes the close
         // packet and ends.
+        #[cfg(feature = "latency-hist")]
+        let mut pending_publish_read_ns: Option<u64> = None;
+        #[cfg(feature = "latency-hist")]
+        let mut pending_puback_read_ns: Option<u64> = None;
         if conn
             .closing
             .as_ref()
@@ -3967,6 +4117,8 @@ async fn drain_inbound(
                 continue;
             }
             kind::PUBLISH => {
+                #[cfg(feature = "latency-hist")]
+                let publish_read_ns = Some(crate::latency_hist::now_ns());
                 let publish = wire::decode_publish(header.flags, &body, conn.level)?;
                 if !shared.tenant_quotas.check_publish(&conn.tenant) {
                     if publish.qos == 0 {
@@ -4004,6 +4156,15 @@ async fn drain_inbound(
                     return Ok(Some(Stop::Abnormal));
                 }
                 let payload = body.slice_ref(publish.payload);
+                #[cfg(feature = "latency-hist")]
+                {
+                    if let Some(read_ns) = publish_read_ns {
+                        pending_publish_read_ns = Some(read_ns);
+                        if publish.qos == 1 {
+                            pending_puback_read_ns = Some(read_ns);
+                        }
+                    }
+                }
                 match conn.frame(OpCode::PublishIn, meta, payload) {
                     Some(frame) => Some(frame),
                     None => {
@@ -4145,6 +4306,15 @@ async fn drain_inbound(
             .is_err()
         {
             return Ok(Some(Stop::Abnormal));
+        }
+        #[cfg(feature = "latency-hist")]
+        if let Some(read_ns) = pending_publish_read_ns {
+            crate::latency_hist::record_read_to_route_ns(
+                crate::latency_hist::now_ns().saturating_sub(read_ns),
+            );
+            if let Some(ack_read_ns) = pending_puback_read_ns {
+                sink.record_pending_puback(ack_read_ns);
+            }
         }
     }
 }

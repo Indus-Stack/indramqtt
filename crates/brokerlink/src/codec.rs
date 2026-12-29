@@ -125,6 +125,8 @@ impl FrameCodec {
             header,
             metadata,
             payload,
+            #[cfg(feature = "latency-hist")]
+            enqueue_ns: 0,
         }))
     }
 }

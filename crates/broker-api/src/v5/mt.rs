@@ -1907,11 +1907,12 @@ mod mt_tests {
             .await;
         assert_eq!(status, 404);
         assert_eq!(body["code"], serde_json::json!("NOT_FOUND"));
-        // A viewer reads but cannot write.
-        let (status, _) = server
+        // A viewer cannot read or write `/api/v1/mt/*`.
+        let (status, body) = server
             .send("GET", "/api/v1/mt/managed_ns_list", None, Some(&viewer))
             .await;
-        assert_eq!(status, 200);
+        assert_eq!(status, 403);
+        assert_eq!(body["code"], serde_json::json!("FORBIDDEN"));
         let (status, body) = server
             .send(
                 "POST",

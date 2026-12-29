@@ -2,7 +2,7 @@
 
 use axum::{
     body::Bytes,
-    extract::{Extension, Path, State},
+    extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -10,7 +10,7 @@ use axum::{
 use broker_session::tenant_limits::{TenantQuota, TenantQuotaError, MAX_TENANT_QUOTA_ENTRIES};
 use serde::{Deserialize, Serialize};
 
-use crate::api_auth::FullAdministrator;
+use crate::api_auth::RequireTenantManager;
 use crate::errors::ApiError;
 use crate::ApiState;
 
@@ -448,18 +448,16 @@ pub fn restore_tenant_quotas_from_namespaces(
 
 /// `GET /api/v1/tenants/:namespace/limits`: read per-tenant connection and publish quotas.
 ///
-/// Requires full global administrator credentials; returns `403` for non-admin
-/// or tenant-scoped keys, `404` for unknown namespaces, and `200` with explicit
-/// `null` fields when no quota entry exists for a known namespace.
+/// Requires global administrator credentials with no explicit scope list or with
+/// the `system` scope (enforced by [`RequireTenantManager`]); returns `403` for
+/// non-admin, scoped non-system, or tenant-scoped callers, `404` for unknown
+/// namespaces, and `200` with explicit `null` fields when no quota entry exists
+/// for a known namespace.
 pub async fn get_tenant_limits(
     State(state): State<ApiState>,
-    full_admin: Option<Extension<FullAdministrator>>,
+    _tm: RequireTenantManager,
     Path(namespace): Path<String>,
 ) -> Response {
-    if !full_admin.is_some_and(|Extension(flag)| flag.0) {
-        return ApiError::Forbidden("global administrator role required".to_string())
-            .into_response();
-    }
     if !state.namespaces.contains(&namespace) {
         return ApiError::NotFound(format!("tenant namespace '{namespace}' not found"))
             .into_response();
@@ -483,20 +481,17 @@ pub async fn get_tenant_limits(
 
 /// `PUT /api/v1/tenants/:namespace/limits`: set per-tenant connection and publish quotas.
 ///
-/// Requires full global administrator credentials; returns `403` for non-admin
-/// or tenant-scoped keys, `404` for unknown namespaces without allocating state,
-/// `400` for invalid JSON or out-of-range limits, `409` for stale versions, and
-/// `200` on success.
+/// Requires global administrator credentials with no explicit scope list or with
+/// the `system` scope (enforced by [`RequireTenantManager`]); returns `403` for
+/// non-admin, scoped non-system, or tenant-scoped callers, `404` for unknown
+/// namespaces without allocating state, `400` for invalid JSON or out-of-range
+/// limits, `409` for stale versions, and `200` on success.
 pub async fn put_tenant_limits(
     State(state): State<ApiState>,
-    full_admin: Option<Extension<FullAdministrator>>,
+    _tm: RequireTenantManager,
     Path(namespace): Path<String>,
     body: Bytes,
 ) -> Response {
-    if !full_admin.is_some_and(|Extension(flag)| flag.0) {
-        return ApiError::Forbidden("global administrator role required".to_string())
-            .into_response();
-    }
     let req: PutTenantLimitsRequest = match serde_json::from_slice(&body) {
         Ok(parsed) => parsed,
         Err(err) => {
@@ -684,19 +679,17 @@ mod tests {
             ))
         );
 
+        assert!(state.tenant_quotas.is_empty());
+
         let scoped_sys_tok = state.tokens.issue("admin-sys", AdminRole::Administrator);
-        let (status, body) = send_put(
+        let (status, _body) = send_put(
             state.clone(),
             "/api/v1/tenants/acme/limits",
             &scoped_sys_tok,
             r#"{"max_connections": 10, "max_msg_rate": 20}"#,
         )
         .await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(
-            body.get("message"),
-            Some(&serde_json::json!("global administrator role required"))
-        );
+        assert_eq!(status, StatusCode::OK);
 
         let tenant_admin_tok = state.tokens.issue(
             "t-admin",
@@ -723,7 +716,16 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        assert!(state.tenant_quotas.is_empty());
+        assert_eq!(
+            state.tenant_quotas.get_entry_snapshot("acme"),
+            Some((
+                TenantQuota {
+                    max_connections: Some(10),
+                    max_msg_rate: Some(20),
+                },
+                None,
+            ))
+        );
 
         let mut admin_key_req = NewApiKey::new("global-admin-key");
         admin_key_req.role = KeyRole::Administrator;
@@ -1284,17 +1286,13 @@ mod tests {
         );
 
         let scoped_sys_tok = state.tokens.issue("admin-sys", AdminRole::Administrator);
-        let (status, body) = send_get(
+        let (status, _body) = send_get(
             state.clone(),
             "/api/v1/tenants/acme/limits",
             &scoped_sys_tok,
         )
         .await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(
-            body.get("message"),
-            Some(&serde_json::json!("global administrator role required"))
-        );
+        assert_eq!(status, StatusCode::OK);
 
         let tenant_admin_tok = state.tokens.issue(
             "t-admin",
