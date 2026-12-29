@@ -1103,14 +1103,27 @@ async fn tc_029_failed_listener_startup_reports_cause_and_stays_stopped() {
     assert_eq!(show_json["bind"].as_str(), Some(expected_bind.as_str()));
 
     drop(runtime_blocker);
-    let (recover_status, recover_body) = api_request(
-        &http,
-        Method::POST,
-        kernel.api_port,
-        "/api/v1/listeners/tcp:default/start",
-        None,
-    )
-    .await;
+    // Parallel tests can briefly claim this ephemeral port between dropping
+    // `runtime_blocker` and the broker rebinding it. Retry only on EADDRINUSE.
+    let recover_deadline = Instant::now() + STEP;
+    let (recover_status, recover_body) = loop {
+        let (status, body) = api_request(
+            &http,
+            Method::POST,
+            kernel.api_port,
+            "/api/v1/listeners/tcp:default/start",
+            None,
+        )
+        .await;
+        if status == HTTP_OK
+            || status != HTTP_BAD_REQUEST
+            || !body.contains("Address already in use")
+            || Instant::now() >= recover_deadline
+        {
+            break (status, body);
+        }
+        tokio::time::sleep(METRIC_POLL_INTERVAL).await;
+    };
     assert_eq!(
         recover_status, HTTP_OK,
         "listener starts once port frees: {recover_body}"
