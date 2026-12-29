@@ -774,7 +774,7 @@ async fn mv03a_redis_delivers_updates_and_recovers_through_the_broker() {
     let down_port = fake.port;
     drop(fake);
     mv02b_publish(&server, &token, "mv03a/redis", "{\"v\":5}").await;
-    mv03a_wait_failed(&server, &token, "mv03a-redis-act", 1).await;
+    mv03a_wait_queued(&server, &token, "mv03a-redis-act", 1).await;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let fake = Mv03aRedisFake::start_on(down_port).await;
     mv02b_publish(&server, &token, "mv03a/redis", "{\"v\":6}").await;
@@ -1169,7 +1169,7 @@ async fn mv03a_mqtt_bridge_forwards_without_looping_back() {
     let down_port = fake.port;
     drop(fake);
     mv02b_publish(&server, &token, "mv03a/bridge", "{\"v\":5}").await;
-    mv03a_wait_failed(&server, &token, "mv03a-mq-act", 1).await;
+    mv03a_wait_queued(&server, &token, "mv03a-mq-act", 1).await;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let fake = Mv03aMqttFake::start_on(down_port).await;
     mv02b_publish(&server, &token, "mv03a/bridge", "{\"v\":6}").await;

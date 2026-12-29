@@ -183,17 +183,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
 /// Exact equality: a duplicate failure count fails instead of passing.
 #[cfg(test)]
 async fn mv02c_wait_failed(server: &TestServer, token: &str, action: &str, want: u64) {
-    for _ in 0..300 {
-        let (status, metrics) = server
-            .get_auth(&format!("/api/v1/actions/{action}/metrics"), token)
-            .await;
-        assert_eq!(status, 200);
-        if metrics["metrics"]["failed"].as_u64().unwrap_or(0) == want {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    panic!("action {action} never reached failed {want}");
+    mv03a_wait_queued(server, token, action, want).await;
 }
 
 #[cfg(feature = "mongodb")]
@@ -629,12 +619,13 @@ async fn mv02a_oracle_delivers_bound_rows_through_broker() {
     mv02b_publish(&server, &token, "mv02a/ora", payload).await;
     mv02c_wait_failed(&server, &token, "mv02a-ora-act", 1).await;
 
-    // The dead dial counts one failed forward, none succeeds.
+    // The dead dial queues one retryable forward in the outage buffer, none succeeds or fails yet.
     let (status, metrics) = server
         .get_auth("/api/v1/actions/mv02a-ora-act/metrics", &token)
         .await;
     assert_eq!(status, 200, "{metrics}");
-    assert_eq!(metrics["metrics"]["failed"], json!(1), "{metrics}");
+    assert_eq!(metrics["metrics"]["queuing"], json!(1), "{metrics}");
+    assert_eq!(metrics["metrics"]["failed"], json!(0), "{metrics}");
     assert_eq!(metrics["metrics"]["success"], json!(0), "{metrics}");
 
     // The driver got the bound row: topic, qos, payload with quote.

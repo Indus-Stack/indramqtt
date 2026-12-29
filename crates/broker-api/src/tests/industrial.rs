@@ -125,19 +125,7 @@ async fn mv03c_http_delivers_updates_and_counts_a_dead_server_through_the_broker
     );
     drop(fake);
     mv03c_publish_mqtt(server.mqtt_port, "mv03c/http", "{\"v\":24}").await;
-    let mut failed = 0;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv03c-http-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
-        if failed >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(failed >= 1, "a dead HTTP target counts one failed forward");
+    mv03a_wait_queued(&server, &token, "mv03c-http-act", 1).await;
     drop(server);
     drop(registry);
     let reloaded = Arc::new(ConfigRegistry::load(&dir).expect("reload data dir"));
@@ -908,19 +896,7 @@ async fn mv03c_opc_ua_delivers_updates_and_counts_a_dead_server_through_the_brok
     // Reason: a closed socket becomes visible at the next poll.
     tokio::time::sleep(std::time::Duration::from_millis(DEAD_SOCKET_SETTLE_MS)).await;
     mv03c_publish_mqtt(server.mqtt_port, "mv03c/opc", "{\"v\":23}").await;
-    let mut failed = 0;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv03c-opc-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
-        if failed >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(failed >= 1, "a dead OPC server counts one failed forward");
+    mv03a_wait_queued(&server, &token, "mv03c-opc-act", 1).await;
     // The first failure sets a 2 s backoff window. Wait past it so the
     // next event retries the restored row instead of meeting the cap.
     #[cfg(test)]
@@ -1228,19 +1204,7 @@ async fn mv03c_sparkplug_b_delivers_updates_through_the_broker() {
         "{\"metrics\":{\"temp\":24}}",
     )
     .await;
-    let mut failed = 0;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv03c-spb-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
-        if failed >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(failed >= 1, "a dead MQTT target counts one failed forward");
+    mv03a_wait_queued(&server, &token, "mv03c-spb-act", 1).await;
     // Stop the old server and its connector pump before the rebind,
     // so the restarted broker is the only client on the port.
     drop(server);

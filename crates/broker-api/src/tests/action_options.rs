@@ -155,9 +155,10 @@ async fn action_resource_opts_apply_through_publish_and_metrics_report_them() {
     assert_eq!(body["metrics"]["failed"], json!(0));
     assert_eq!(body["metrics"]["queuing"], json!(0));
     assert_eq!(body["metrics"]["inflight"], json!(0));
-    assert!(
-        body["metrics"].get("retried").is_none(),
-        "the invented retried counter is gone: {body}"
+    assert_eq!(
+        body["metrics"]["retried"],
+        json!(0),
+        "CN0-03 exposes retried counter starting at 0: {body}"
     );
     let (status, _) = server
         .send(
@@ -975,21 +976,40 @@ async fn rule_action_metrics_sync_and_async_success_and_failure() {
                 .await;
             assert_eq!(status, 200, "metrics {name}: {body}");
             let m = &body["metrics"];
-            let done = if expect_ok {
-                m["actions.success"] == json!(1)
-            } else {
-                m["actions.failed"] == json!(1)
-            };
-            if done {
-                assert_eq!(m["matched"], json!(1), "{name}: {body}");
-                assert_eq!(m["actions.total"], json!(1), "{name}: {body}");
-                assert_eq!(m["actions.discarded"], json!(0), "{name}: {body}");
-                if expect_ok {
+            if expect_ok {
+                if m["actions.success"] == json!(1) {
+                    assert_eq!(m["matched"], json!(1), "{name}: {body}");
+                    assert_eq!(m["actions.total"], json!(1), "{name}: {body}");
+                    assert_eq!(m["actions.discarded"], json!(0), "{name}: {body}");
                     assert_eq!(m["actions.failed"], json!(0), "{name}: {body}");
-                } else {
-                    assert_eq!(m["actions.success"], json!(0), "{name}: {body}");
+                    break;
                 }
-                break;
+            } else {
+                // /fail returns HTTP 500 (retryable), so CN0-03 buffers it in the
+                // outage queue (`queuing == 1`, `failed == 0`).
+                let (astatus, abody) = server
+                    .get_auth(&format!("/api/v1/actions/{name}/metrics"), &token)
+                    .await;
+                assert_eq!(astatus, 200, "action metrics {name}: {abody}");
+                let am = &abody["metrics"];
+                if am["queuing"] == json!(1) && m["actions.total"] == json!(1) {
+                    assert_eq!(m["matched"], json!(1), "{name}: {body}");
+                    assert_eq!(m["actions.discarded"], json!(0), "{name}: {body}");
+                    assert_eq!(m["actions.success"], json!(0), "{name}: {body}");
+                    assert_eq!(m["actions.failed"], json!(0), "{name}: {body}");
+                    let success = am["success"].as_u64().unwrap_or(0);
+                    let failed = am["failed"].as_u64().unwrap_or(0);
+                    let dropped = am["dropped"].as_u64().unwrap_or(0);
+                    let queuing = am["queuing"].as_u64().unwrap_or(0);
+                    let matched = am["matched"].as_u64().unwrap_or(0);
+                    assert_eq!(
+                        success + failed + dropped + queuing,
+                        matched,
+                        "{name} accounting invariant: {abody}"
+                    );
+                    assert_eq!(failed, 0, "{name} retryable failure is queued: {abody}");
+                    break;
+                }
             }
             assert!(
                 std::time::Instant::now() < deadline,

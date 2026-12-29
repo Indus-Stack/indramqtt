@@ -1501,6 +1501,7 @@ pub(crate) async fn mv03c_start_mqtt_ingress(
 /// Poll one action's metrics until `failed` reaches `want`.
 /// Exact equality: a duplicate failure count fails instead of passing.
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) async fn mv03a_wait_failed(server: &TestServer, token: &str, action: &str, want: u64) {
     for _ in 0..400 {
         let (status, metrics) = server
@@ -1513,6 +1514,38 @@ pub(crate) async fn mv03a_wait_failed(server: &TestServer, token: &str, action: 
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     panic!("action {action} never reached failed {want}");
+}
+
+/// Poll one action's metrics until a retryable failure is queued in the outage
+/// buffer (`queuing >= want`, `failed == 0`, and `success + failed + dropped + queuing == matched`).
+#[cfg(test)]
+pub(crate) async fn mv03a_wait_queued(server: &TestServer, token: &str, action: &str, want: u64) {
+    for _ in 0..400 {
+        let (status, metrics) = server
+            .get_auth(&format!("/api/v1/actions/{action}/metrics"), token)
+            .await;
+        assert_eq!(status, 200);
+        let m = &metrics["metrics"];
+        let queuing = m["queuing"].as_u64().unwrap_or(0);
+        if queuing >= want {
+            let success = m["success"].as_u64().unwrap_or(0);
+            let failed = m["failed"].as_u64().unwrap_or(0);
+            let dropped = m["dropped"].as_u64().unwrap_or(0);
+            let matched = m["matched"].as_u64().unwrap_or(0);
+            assert_eq!(
+                failed, 0,
+                "{action} retryable failure should queue, not fail: {metrics}"
+            );
+            assert_eq!(
+                success + failed + dropped + queuing,
+                matched,
+                "{action} accounting invariant: {metrics}"
+            );
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("action {action} never reached queuing >= {want}");
 }
 
 /// The `Authorization: Basic` value for an API key.

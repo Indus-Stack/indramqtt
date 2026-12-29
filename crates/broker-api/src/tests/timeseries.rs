@@ -254,21 +254,7 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/influx", "{\"temp\": 24.5}").await;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02b-influx-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    let (status, metrics) = server
-        .get_auth("/api/v1/actions/mv02b-influx-act/metrics", &token)
-        .await;
-    assert_eq!(status, 200);
-    assert_eq!(metrics["metrics"]["failed"], json!(1));
+    mv03a_wait_queued(&server, &token, "mv02b-influx-act", 1).await;
     drop(server);
     drop(registry);
 
@@ -525,21 +511,7 @@ async fn mv02b_greptimedb_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/greptime", "{\"temp\": 24.5}").await;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02b-greptime-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    let (status, metrics) = server
-        .get_auth("/api/v1/actions/mv02b-greptime-act/metrics", &token)
-        .await;
-    assert_eq!(status, 200);
-    assert_eq!(metrics["metrics"]["failed"], json!(1));
+    mv03a_wait_queued(&server, &token, "mv02b-greptime-act", 1).await;
     drop(server);
     drop(registry);
 
@@ -711,21 +683,7 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/opents", "{\"temp\": 24.5}").await;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02b-opents-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    let (status, metrics) = server
-        .get_auth("/api/v1/actions/mv02b-opents-act/metrics", &token)
-        .await;
-    assert_eq!(status, 200);
-    assert_eq!(metrics["metrics"]["failed"], json!(1));
+    mv03a_wait_queued(&server, &token, "mv02b-opents-act", 1).await;
     drop(server);
     drop(registry);
 
@@ -1064,21 +1022,7 @@ async fn mv02b_iotdb_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/iot", "{\"temperature\": 24.5}").await;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02b-iot-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    let (status, metrics) = server
-        .get_auth("/api/v1/actions/mv02b-iot-act/metrics", &token)
-        .await;
-    assert_eq!(status, 200);
-    assert_eq!(metrics["metrics"]["failed"], json!(1));
+    mv03a_wait_queued(&server, &token, "mv02b-iot-act", 1).await;
     drop(server);
     drop(registry);
 
@@ -1197,21 +1141,7 @@ async fn mv02b_doris_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/doris", "{\"temp\": 24.5}").await;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02b-doris-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    let (status, metrics) = server
-        .get_auth("/api/v1/actions/mv02b-doris-act/metrics", &token)
-        .await;
-    assert_eq!(status, 200);
-    assert_eq!(metrics["metrics"]["failed"], json!(1));
+    mv03a_wait_queued(&server, &token, "mv02b-doris-act", 1).await;
     drop(server);
     drop(registry);
 
@@ -1344,21 +1274,7 @@ async fn mv02b_datalayers_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/dl", "{\"temp\": 24.5}").await;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02b-dl-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    let (status, metrics) = server
-        .get_auth("/api/v1/actions/mv02b-dl-act/metrics", &token)
-        .await;
-    assert_eq!(status, 200);
-    assert_eq!(metrics["metrics"]["failed"], json!(1));
+    mv03a_wait_queued(&server, &token, "mv02b-dl-act", 1).await;
     drop(server);
     drop(registry);
 
@@ -1524,21 +1440,7 @@ async fn mv02b_timestream_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/ts", "{\"temperature\": 24.5}").await;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02b-ts-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    let (status, metrics) = server
-        .get_auth("/api/v1/actions/mv02b-ts-act/metrics", &token)
-        .await;
-    assert_eq!(status, 200);
-    assert_eq!(metrics["metrics"]["failed"], json!(1));
+    mv03a_wait_queued(&server, &token, "mv02b-ts-act", 1).await;
     drop(server);
     drop(registry);
 

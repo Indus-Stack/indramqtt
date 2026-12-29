@@ -649,19 +649,7 @@ async fn mv02d_snowflake_delivers_updates_and_recovers_through_the_broker() {
     );
     drop(fake);
     mv02b_publish(&server, &token, "mv02d/sf", "{\"v\":4}").await;
-    let mut failed = 0;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02d-sf-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
-        if failed >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(failed >= 1, "a dead pipe counts one failed forward");
+    mv03a_wait_queued(&server, &token, "mv02d-sf-act", 1).await;
     let fake = Mv02bFake::start_on(port, 200, r#"{"next_continuation_token":"mv02d-tok-2"}"#).await;
     // Backoff blocks sends for 2 s after the failure. Wait past it.
     // Then republish. Keep the backoff check.
@@ -776,19 +764,7 @@ async fn mv02d_tablestore_delivers_updates_and_recovers_through_the_broker() {
     );
     drop(fake);
     mv02b_publish(&server, &token, "mv02d/ots", "{\"temp\":24}").await;
-    let mut failed = 0;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02d-ots-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
-        if failed >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(failed >= 1, "a dead table counts one failed forward");
+    mv03a_wait_queued(&server, &token, "mv02d-ots-act", 1).await;
     let fake = Mv02bFake::start_on(port, 200, "").await;
     // Backoff blocks sends for 2 s after the failure. Wait past it.
     // Then republish. Keep the backoff check.
