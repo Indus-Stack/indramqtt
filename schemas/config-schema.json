@@ -39,7 +39,7 @@
             "bind": {
               "type": "string",
               "default": "0.0.0.0:1883",
-              "description": "Bind address for the plaintext MQTT listener."
+              "description": "Bind address for the plaintext MQTT listener. Port 0 lets the operating system select a free port, logged at startup."
             },
             "max_connections": {
               "type": "integer",
@@ -73,7 +73,7 @@
             "bind": {
               "type": "string",
               "default": "0.0.0.0:8883",
-              "description": "Bind address for the secure TLS MQTT listener."
+              "description": "Bind address for the secure TLS MQTT listener. Port 0 lets the operating system select a free port, logged at startup."
             },
             "cert_file": {
               "type": "string",
@@ -167,7 +167,7 @@
             "bind": {
               "type": "string",
               "default": "0.0.0.0:8083",
-              "description": "Bind address for the MQTT-over-WebSocket listener."
+              "description": "Bind address for the MQTT-over-WebSocket listener. Port 0 lets the operating system select a free port, logged at startup."
             },
             "path": {
               "type": "string",
@@ -227,7 +227,7 @@
             "bind": {
               "type": "string",
               "default": "0.0.0.0:8084",
-              "description": "Bind address for the secure WebSocket listener."
+              "description": "Bind address for the secure WebSocket listener. Port 0 lets the operating system select a free port, logged at startup."
             },
             "path": {
               "type": "string",
@@ -351,7 +351,7 @@
             "bind": {
               "type": "string",
               "default": "0.0.0.0:18083",
-              "description": "Bind address for the management REST API. Empty disables the API."
+              "description": "Bind address for the management REST API. Empty disables the API. Port 0 lets the operating system select a free port, logged at startup."
             },
             "post_quantum": {
               "type": "string",
@@ -373,7 +373,7 @@
         "default_max_connections": {
           "type": "integer",
           "default": 10000,
-          "description": "Default max connections per username or anonymous client_id when no per-user override exists (0 = unlimited).",
+          "description": "Default max connections per username (or anonymous client_id) when no per-user override exists (0 = unlimited). Live-reloaded without restart.",
           "minimum": 0,
           "maximum": 1000000
         },
@@ -394,23 +394,23 @@
         "max_connections_per_tenant": {
           "type": "integer",
           "default": 0,
-          "description": "Default max live connections per tenant, including the default tenant (0 = unlimited).",
+          "description": "Default max live connections per tenant (aggregate cap across the tenant), including the default tenant (0 = unlimited). Requires a broker restart.",
           "minimum": 0,
           "maximum": 1000000
         },
         "max_sessions_per_tenant": {
           "type": "integer",
           "default": 0,
-          "description": "Default max sessions per tenant, including the default tenant (0 = unlimited).",
+          "description": "Default max sessions per tenant, including the default tenant (0 = unlimited). Requires a broker restart.",
           "minimum": 0,
-          "maximum": 100000
+          "maximum": 65535
         },
         "max_retained_per_tenant": {
           "type": "integer",
           "default": 0,
-          "description": "Default max retained topics per tenant, including the default tenant (0 = unlimited).",
+          "description": "Default max retained topics per tenant, including the default tenant (0 = unlimited). Requires a broker restart.",
           "minimum": 0,
-          "maximum": 100000
+          "maximum": 65535
         }
       }
     },
@@ -443,7 +443,7 @@
           "default": 1000,
           "description": "Per-subscriber QoS 0 egress backlog bound; past it the oldest queued QoS 0 frame drops.",
           "minimum": 1,
-          "maximum": 100000
+          "maximum": 65535
         },
         "max_qos1_inflight": {
           "type": "integer",
@@ -492,7 +492,7 @@
           "default": 10000,
           "description": "Per-session subscription quota; 0 means unlimited.",
           "minimum": 0,
-          "maximum": 100000
+          "maximum": 65535
         }
       }
     },
@@ -670,7 +670,7 @@
         "coap_bind": {
           "type": "string",
           "default": "",
-          "description": "CoAP gateway UDP listen address. Empty disables the gateway."
+          "description": "CoAP gateway UDP listen address. Empty disables the gateway. Port 0 lets the operating system select a free port, logged at startup."
         },
         "coap_allow_insecure_network": {
           "type": "boolean",
@@ -957,7 +957,7 @@
           "default": 1024,
           "description": "Cached database verdicts per source; 0 disables the cache.",
           "minimum": 0,
-          "maximum": 100000
+          "maximum": 65535
         },
         "cache_ttl_secs": {
           "type": "integer",
@@ -1018,7 +1018,7 @@
           "default": 1024,
           "description": "Cached webhook verdicts; 0 disables the cache.",
           "minimum": 0,
-          "maximum": 100000
+          "maximum": 65535
         },
         "cache_ttl_secs": {
           "type": "integer",

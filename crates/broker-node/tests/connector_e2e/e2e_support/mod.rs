@@ -805,14 +805,15 @@ async fn serve_mqtt(mut stream: TcpStream, shared: &TargetShared) {
     }
 }
 
+#[path = "../../common/mod.rs"]
+pub mod common;
+
 /// One booted kernel.
 pub struct TestBroker {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
     pub mqtt_port: u16,
     pub api_port: u16,
-    scratch: PathBuf,
-    config_dir: PathBuf,
-    envs: Vec<(String, String)>,
+    extra_toml: String,
     http: reqwest::Client,
     api_key: String,
 }
@@ -825,35 +826,14 @@ impl TestBroker {
 
     /// Boots a kernel with extra environment variables.
     pub async fn start_with_env(extra_toml: &str, envs: &[(&str, String)]) -> Self {
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            match Self::try_start(extra_toml, envs).await {
-                Ok(broker) => return broker,
-                Err(error) if error.0 && attempt < 3 => continue,
-                Err(error) => panic!("{}", error.1),
-            }
-        }
-    }
-
-    async fn try_start(extra_toml: &str, envs: &[(&str, String)]) -> Result<Self, (bool, String)> {
-        let tag = unique_tag("ce01");
-        let scratch = std::env::temp_dir().join(format!("{tag}-data"));
-        let config_dir = std::env::temp_dir().join(format!("{tag}-cfg"));
-        std::fs::create_dir_all(&config_dir).map_err(|e| (false, e.to_string()))?;
-        let bl_port = free_port();
-        let mqtt_port = free_port();
-        let api_port = free_port();
-        std::fs::write(
-            config_dir.join("indra.toml"),
-            format!(
+        let mut builder = common::BrokerBuilder::new()
+            .config_toml(format!(
                 "[node]\n\
                  id = \"ce01-e2e\"\n\
-                 data_dir = \"{}\"\n\
-                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
+                 data_dir = \"{{DATA_DIR}}\"\n\
                  \n\
                  [listeners.tcp]\n\
-                 bind = \"127.0.0.1:{mqtt_port}\"\n\
+                 bind = \"127.0.0.1:0\"\n\
                  \n\
                  [listeners.tls]\n\
                  enabled = false\n\
@@ -865,90 +845,40 @@ impl TestBroker {
                  enabled = false\n\
                  \n\
                  [listeners.api]\n\
-                 bind = \"127.0.0.1:{api_port}\"\n\
+                 bind = \"127.0.0.1:0\"\n\
                  \n\
-                 [logging]\n\
-                 level = \"warn\"\n\
-                 \n\
-                 {extra_toml}",
-                scratch.display(),
-            ),
-        )
-        .map_err(|e| (false, e.to_string()))?;
-        let mut child = kernel_command(&config_dir, envs)
-            .spawn()
-            .map_err(|e| (false, e.to_string()))?;
-        if let Err(error) = Self::wait_until_ready(&mut child, mqtt_port, api_port).await {
-            let _ = child.kill().await;
-            let _ = std::fs::remove_dir_all(&scratch);
-            let _ = std::fs::remove_dir_all(&config_dir);
-            return Err(error);
+                 {extra_toml}"
+            ))
+            .allow_anonymous()
+            .api_key(API_KEY)
+            .env("NO_COLOR", "1")
+            .boot_timeout(BOOT);
+        for (name, value) in envs {
+            builder = builder.env(*name, value.as_str());
         }
-        let broker = Self {
-            child,
+        let broker = builder.start();
+        let mqtt_port = broker.mqtt_port();
+        let api_port = broker.api_port();
+        let this = Self {
+            broker,
             mqtt_port,
             api_port,
-            scratch,
-            config_dir,
-            envs: envs
-                .iter()
-                .map(|(name, value)| (name.to_string(), value.to_string()))
-                .collect(),
+            extra_toml: extra_toml.to_string(),
             http: reqwest::Client::new(),
             api_key: API_KEY.to_string(),
         };
-        let (status, body) = broker
+        let (status, body) = this
             .api(
                 reqwest::Method::PUT,
                 "/api/v1/rule_engine",
                 serde_json::json!({"ssrf": {"allow_cidrs": ["127.0.0.1/32"]}}),
             )
             .await;
-        if status != 200 {
-            return Err((
-                false,
-                format!("PUT /api/v1/rule_engine failed ({status}): {body}"),
-            ));
-        }
-        Ok(broker)
-    }
-
-    async fn wait_until_ready(
-        child: &mut tokio::process::Child,
-        mqtt_port: u16,
-        api_port: u16,
-    ) -> Result<(), (bool, String)> {
-        let http = reqwest::Client::new();
-        let base = format!("http://127.0.0.1:{api_port}");
-        let deadline = Instant::now() + BOOT;
-        loop {
-            // Reason: 2 s bounds one health probe.
-            // Source: pipeline timeout budget.
-            let up = tokio::time::timeout(
-                Duration::from_secs(2),
-                http.get(format!("{base}/healthz")).send(),
-            )
-            .await;
-            if let Ok(Ok(response)) = up {
-                if let Ok(text) = response.text().await {
-                    if text == "OK" && TcpStream::connect(("127.0.0.1", mqtt_port)).await.is_ok() {
-                        return Ok(());
-                    }
-                }
-            }
-            if Instant::now() >= deadline {
-                return Err((
-                    false,
-                    format!("kernel never opened API {api_port} and MQTT {mqtt_port}"),
-                ));
-            }
-            if let Ok(Some(status)) = child.try_wait() {
-                return Err((true, format!("kernel exited during boot: {status}")));
-            }
-            // Reason: 200 ms polls boot without load.
-            // Source: pipeline timeout budget.
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+        assert_eq!(
+            status, 200,
+            "PUT /api/v1/rule_engine failed ({status}): {body}"
+        );
+        this
     }
 
     /// Sends SIGTERM and waits for the kernel to stop in order.
@@ -958,7 +888,7 @@ impl TestBroker {
         #[cfg(unix)]
         {
             let mut sent = false;
-            if let Some(pid) = self.child.id() {
+            if let Some(pid) = self.broker.pid() {
                 sent = std::process::Command::new("kill")
                     .arg("-TERM")
                     .arg(pid.to_string())
@@ -966,23 +896,24 @@ impl TestBroker {
                     .is_ok_and(|status| status.success());
             }
             if !sent {
-                let _ = self.child.start_kill();
+                self.broker.stop();
+                return;
             }
         }
         #[cfg(not(unix))]
         {
-            let _ = self.child.start_kill();
+            self.broker.stop();
+            return;
         }
         let deadline = Instant::now() + STEP;
         loop {
-            match self.child.try_wait() {
+            match self.broker.try_wait() {
                 Ok(Some(_)) => return,
                 Ok(None) if Instant::now() < deadline => {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 Ok(None) | Err(_) => {
-                    let _ = self.child.kill().await;
-                    let _ = self.child.wait().await;
+                    self.broker.stop();
                     return;
                 }
             }
@@ -993,16 +924,30 @@ impl TestBroker {
     /// Reason: an orderly stop must keep the data directory.
     /// Source: CE-01 item 4 orderly stop.
     pub async fn start_again(&mut self) {
-        let mut child = kernel_command(&self.config_dir, &self.envs)
-            .spawn()
-            .expect("kernel restarts");
-        if let Err((_, message)) =
-            Self::wait_until_ready(&mut child, self.mqtt_port, self.api_port).await
-        {
-            let _ = child.kill().await;
-            panic!("{message}");
-        }
-        self.child = child;
+        let toml = format!(
+            "[node]\n\
+             id = \"ce01-e2e\"\n\
+             data_dir = \"{{DATA_DIR}}\"\n\
+             \n\
+             [listeners.tcp]\n\
+             bind = \"127.0.0.1:{}\"\n\
+             \n\
+             [listeners.tls]\n\
+             enabled = false\n\
+             \n\
+             [listeners.ws]\n\
+             enabled = false\n\
+             \n\
+             [listeners.wss]\n\
+             enabled = false\n\
+             \n\
+             [listeners.api]\n\
+             bind = \"127.0.0.1:{}\"\n\
+             \n\
+             {}",
+            self.mqtt_port, self.api_port, self.extra_toml
+        );
+        self.broker.restart_with_toml(&toml);
     }
 
     /// Stops the kernel in order, then starts it again.
@@ -1178,20 +1123,17 @@ impl TestBroker {
 
     /// Reads the captured kernel log text.
     pub fn log_text(&self) -> String {
-        std::fs::read_to_string(self.config_dir.join("kernel.log")).unwrap_or_default()
+        self.broker.combined_output()
     }
 
     /// Returns the kernel process id if still running.
     pub fn pid(&self) -> Option<u32> {
-        self.child.id()
+        self.broker.pid()
     }
 
     /// Stops the kernel and removes its temp dirs.
     pub async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        let _ = self.child.wait().await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
 }
 
@@ -1239,61 +1181,6 @@ impl MqttClient {
         let _ = self.stream.write_all(&[0xE0, 0x00]).await;
         let _ = self.stream.shutdown().await;
     }
-}
-
-fn kernel_command<S: AsRef<str>>(
-    config_dir: &Path,
-    envs: &[(S, String)],
-) -> tokio::process::Command {
-    let log_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(config_dir.join("kernel.log"))
-        .expect("kernel.log opens");
-    let err_file = log_file.try_clone().expect("kernel.log clones");
-    let mut command = tokio::process::Command::new(kernel_binary());
-    command
-        .arg("--config-dir")
-        .arg(config_dir)
-        .arg("--allow-anonymous")
-        .env("INDRA_API_KEYS", API_KEY)
-        .env("NO_COLOR", "1")
-        .stdout(std::process::Stdio::from(log_file))
-        .stderr(std::process::Stdio::from(err_file))
-        .kill_on_drop(true);
-    for (name, value) in envs {
-        command.env(name.as_ref(), value);
-    }
-    command
-}
-
-fn kernel_binary() -> PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return PathBuf::from(built);
-    }
-    let exe = if cfg!(windows) {
-        "indramqtt.exe"
-    } else {
-        "indramqtt"
-    };
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for candidate in [
-        manifest.join(format!("../../target/debug/{exe}")),
-        manifest.join(format!("../../target/ci-check/debug/{exe}")),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
-}
-
-pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("probe binds")
-        .local_addr()
-        .expect("probe address")
-        .port()
 }
 
 /// Reads VmRSS of a process in KiB from procfs.

@@ -12,6 +12,8 @@
 //! subscription options, no-local on shared filters, session-present
 //! in both versions and unknown unsubscribe filters.
 
+mod common;
+
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -29,76 +31,74 @@ const CLOSE_READ_BUF_BYTES: usize = 64;
 
 /// One booted kernel for a test.
 struct Kernel {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
     mqtt_port: u16,
     ws_port: u16,
     api_port: u16,
-    scratch: std::path::PathBuf,
-    config_dir: std::path::PathBuf,
+    node_id: String,
+    tcp_max: Option<u32>,
+    extra_toml: String,
 }
 
 impl Kernel {
-    /// Stops the kernel and removes its temp dirs.
+    /// Stops the kernel and drops its temp dirs.
     async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
 }
 
-/// Locates the kernel binary under test.
-fn kernel_binary() -> std::path::PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return std::path::PathBuf::from(built);
-    }
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
-}
-
-/// Takes one free loopback port.
-fn ephemeral_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("probe binds")
-        .local_addr()
-        .expect("probe addr")
+async fn lookup_listener_port(api_port: u16, id: &str) -> u16 {
+    let http = reqwest::Client::new();
+    let body: serde_json::Value = http
+        .get(format!("http://127.0.0.1:{api_port}/api/v1/listeners"))
+        .bearer_auth(API_KEY)
+        .send()
+        .await
+        .expect("GET /api/v1/listeners")
+        .json()
+        .await
+        .expect("listeners JSON");
+    let rows = body
+        .as_array()
+        .or_else(|| body.get("data").and_then(|v| v.as_array()))
+        .expect("listeners array");
+    let bind = rows
+        .iter()
+        .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(id))
+        .and_then(|r| r.get("bind").and_then(|v| v.as_str()))
+        .unwrap_or_else(|| panic!("listener {id} missing from {body}"));
+    bind.parse::<std::net::SocketAddr>()
+        .unwrap_or_else(|e| panic!("bad bind {bind} for {id}: {e}"))
         .port()
 }
 
-/// Unique tag for temp dirs of one test.
-fn tag(name: &str) -> String {
+fn render_toml(
+    node_id: &str,
+    tcp_port: u16,
+    ws_port: u16,
+    api_port: u16,
+    tcp_max: Option<u32>,
+    extra_toml: &str,
+) -> String {
+    let max_line = tcp_max.map_or(String::new(), |m| format!("max_connections = {m}\n"));
     format!(
-        "lc-{name}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+        "[node]\n\
+         id = \"{node_id}\"\n\
+         data_dir = \"{{DATA_DIR}}\"\n\
+         \n\
+         [listeners.tcp]\n\
+         bind = \"127.0.0.1:{tcp_port}\"\n\
+         native = true\n\
+         {max_line}\
+         [listeners.ws]\n\
+         bind = \"127.0.0.1:{ws_port}\"\n\
+         native = true\n\
+         \n\
+         [listeners.api]\n\
+         bind = \"127.0.0.1:{api_port}\"\n\
+         \n\
+         {extra_toml}"
     )
-}
-
-/// Takes four free loopback ports. All four differ.
-/// Parallel tests probe at once. Distinct ports stop self collision.
-fn distinct_ports() -> (u16, u16, u16, u16) {
-    loop {
-        let ports = (
-            ephemeral_port(),
-            ephemeral_port(),
-            ephemeral_port(),
-            ephemeral_port(),
-        );
-        let (a, b, c, d) = ports;
-        if a != b && a != c && a != d && b != c && b != d && c != d {
-            return ports;
-        }
-    }
 }
 
 /// Boots one kernel with the kernel listener on ephemeral ports.
@@ -108,103 +108,29 @@ async fn spawn_kernel(name: &str, tcp_max: Option<u32>) -> Kernel {
 }
 
 /// Boots one kernel with extra lines appended to `indra.toml`.
-/// The boot path matches `spawn_kernel`; `extra_toml` carries whole
-/// sections such as `[session]`. Each test boots a real kernel and
-/// speaks MQTT over real TCP. No test touches the store directly.
 async fn boot_kernel(name: &str, tcp_max: Option<u32>, extra_toml: &str) -> Kernel {
-    // Retry boot when ports collide. A probe frees its port.
-    // Another test sometimes binds it first. Fresh ports fix it.
-    for attempt in 1..=3 {
-        let run_tag = format!("{}-{attempt}", tag(name));
-        let scratch = std::env::temp_dir().join(format!("indramqtt-{run_tag}-data"));
-        let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
-        std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-        let (bl_port, mqtt_port, ws_port, api_port) = distinct_ports();
-        let max_line = tcp_max.map_or(String::new(), |m| format!("max_connections = {m}\n"));
-        std::fs::write(
-            config_dir.join("indra.toml"),
-            format!(
-                "[node]\n\
-                 id = \"lc-{run_tag}\"\n\
-                 data_dir = \"{}\"\n\
-                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-                 \n\
-                 [listeners.tcp]\n\
-                 bind = \"127.0.0.1:{mqtt_port}\"\n\
-                 native = true\n\
-                 {max_line}\
-                 [listeners.ws]\n\
-                 bind = \"127.0.0.1:{ws_port}\"\n\
-                 native = true\n\
-                 \n\
-                 [listeners.api]\n\
-                 bind = \"127.0.0.1:{api_port}\"\n\
-                 \n\
-                 [logging]\n\
-                 level = \"warn\"\n\
-                 {extra_toml}",
-                scratch.display(),
-            ),
-        )
-        .expect("write indra.toml");
-        let mut child = tokio::process::Command::new(kernel_binary())
-            .arg("--config-dir")
-            .arg(&config_dir)
-            .arg("--allow-anonymous")
-            .env("INDRA_API_KEYS", API_KEY)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("spawn real kernel");
-        let http = reqwest::Client::new();
-        let base = format!("http://127.0.0.1:{api_port}");
-        let deadline = std::time::Instant::now() + BOOT;
-        loop {
-            let up = tokio::time::timeout(
-                Duration::from_secs(2),
-                http.get(format!("{base}/healthz")).send(),
-            )
-            .await;
-            if let Ok(Ok(res)) = up {
-                if let Ok(text) = res.text().await {
-                    if text == "OK"
-                        && tokio::net::TcpStream::connect(("127.0.0.1", mqtt_port))
-                            .await
-                            .is_ok()
-                        && tokio::net::TcpStream::connect(("127.0.0.1", ws_port))
-                            .await
-                            .is_ok()
-                    {
-                        return Kernel {
-                            child,
-                            mqtt_port,
-                            ws_port,
-                            api_port,
-                            scratch,
-                            config_dir,
-                        };
-                    }
-                }
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill().await;
-                panic!("kernel never opened API {api_port} and MQTT {mqtt_port}");
-            }
-            if let Ok(Some(status)) = child.try_wait() {
-                // Clean stale dirs. Next attempt uses fresh ports.
-                let _ = child.kill().await;
-                let _ = std::fs::remove_dir_all(&scratch);
-                let _ = std::fs::remove_dir_all(&config_dir);
-                if attempt >= 3 {
-                    panic!("kernel exited during boot: {status}");
-                }
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+    let node_id = format!("lc-{name}");
+    let expected_listeners = 2 + usize::from(extra_toml.contains("[listeners.wss]"));
+    let toml = render_toml(&node_id, 0, 0, 0, tcp_max, extra_toml);
+    let broker = common::BrokerBuilder::new()
+        .config_toml(toml)
+        .allow_anonymous()
+        .api_key(API_KEY)
+        .expect_listeners(expected_listeners)
+        .boot_timeout(BOOT)
+        .start();
+    let api_port = broker.api_port();
+    let mqtt_port = lookup_listener_port(api_port, "tcp:default").await;
+    let ws_port = lookup_listener_port(api_port, "ws:default").await;
+    Kernel {
+        broker,
+        mqtt_port,
+        ws_port,
+        api_port,
+        node_id,
+        tcp_max,
+        extra_toml: extra_toml.to_string(),
     }
-    panic!("kernel never started after retries");
 }
 
 /// Opens one TCP connection to the kernel listener.
@@ -1942,51 +1868,18 @@ async fn wait_detached(api_port: u16, client_id: &str) {
 /// Restarts the kernel process on the same dirs and ports.
 /// The config and the data dir survive, so durable state reloads.
 async fn restart_kernel(kernel: &mut Kernel) {
-    kernel
-        .child
-        .kill()
-        .await
-        .expect("stop kernel before restart");
-    kernel.child = tokio::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&kernel.config_dir)
-        .arg("--allow-anonymous")
-        .env("INDRA_API_KEYS", API_KEY)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("restart real kernel");
-    let http = reqwest::Client::new();
-    let base = format!("http://127.0.0.1:{}", kernel.api_port);
-    let deadline = std::time::Instant::now() + BOOT;
-    loop {
-        let up = tokio::time::timeout(
-            Duration::from_secs(2),
-            http.get(format!("{base}/healthz")).send(),
-        )
-        .await;
-        if let Ok(Ok(res)) = up {
-            if let Ok(text) = res.text().await {
-                if text == "OK"
-                    && tokio::net::TcpStream::connect(("127.0.0.1", kernel.mqtt_port))
-                        .await
-                        .is_ok()
-                {
-                    return;
-                }
-            }
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "restart opens listeners in time"
-        );
-        assert!(
-            kernel.child.try_wait().expect("restart status").is_none(),
-            "restarted kernel stays running"
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    let toml = render_toml(
+        &kernel.node_id,
+        kernel.mqtt_port,
+        kernel.ws_port,
+        kernel.api_port,
+        kernel.tcp_max,
+        &kernel.extra_toml,
+    );
+    kernel.broker.restart_with_toml(&toml);
+    kernel.api_port = kernel.broker.api_port();
+    kernel.mqtt_port = lookup_listener_port(kernel.api_port, "tcp:default").await;
+    kernel.ws_port = lookup_listener_port(kernel.api_port, "ws:default").await;
 }
 
 /// Reads one counter of the Prometheus text exposition.
@@ -2144,7 +2037,7 @@ async fn sa10_torn_tail_truncates_and_replays_prefix() {
     drop(publisher);
     // No writer is active at this point: the publisher is gone and the
     // session is detached, so the append cannot race a broker write.
-    let offline = kernel.scratch.join("offline");
+    let offline = kernel.broker.data_dir().join("offline");
     let logs: Vec<std::path::PathBuf> = std::fs::read_dir(&offline)
         .expect("offline dir lists")
         .filter_map(|entry| entry.ok())
@@ -2401,15 +2294,14 @@ async fn df20_retainer_rejects_unknown_keys_and_disc_storage() {
 /// restart after `PUT /api/v1/listeners/wss:default`.
 #[tokio::test]
 async fn df20_wss_default_cert_reload_takes_effect_on_restart() {
-    let cert_dir = std::env::temp_dir().join(format!("indramqtt-{}-certs", tag("df20-wss")));
-    std::fs::create_dir_all(&cert_dir).expect("create cert dir");
+    let cert_dir = tempfile::TempDir::new().expect("create cert dir");
 
     let pair_a =
         rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).expect("generate cert A");
     let cert_a_pem = pair_a.cert.pem();
     let key_a_pem = pair_a.key_pair.serialize_pem();
-    let cert_a_path = cert_dir.join("cert-a.pem");
-    let key_a_path = cert_dir.join("key-a.pem");
+    let cert_a_path = cert_dir.path().join("cert-a.pem");
+    let key_a_path = cert_dir.path().join("key-a.pem");
     std::fs::write(&cert_a_path, &cert_a_pem).expect("write cert A");
     std::fs::write(&key_a_path, &key_a_pem).expect("write key A");
 
@@ -2417,15 +2309,14 @@ async fn df20_wss_default_cert_reload_takes_effect_on_restart() {
         rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).expect("generate cert B");
     let cert_b_pem = pair_b.cert.pem();
     let key_b_pem = pair_b.key_pair.serialize_pem();
-    let cert_b_path = cert_dir.join("cert-b.pem");
-    let key_b_path = cert_dir.join("key-b.pem");
+    let cert_b_path = cert_dir.path().join("cert-b.pem");
+    let key_b_path = cert_dir.path().join("key-b.pem");
     std::fs::write(&cert_b_path, &cert_b_pem).expect("write cert B");
     std::fs::write(&key_b_path, &key_b_pem).expect("write key B");
 
-    let wss_port = ephemeral_port();
     let extra = format!(
         r#"[listeners.wss]
-bind = "127.0.0.1:{wss_port}"
+bind = "127.0.0.1:0"
 enabled = true
 native = true
 cert_file = "{}"
@@ -2435,6 +2326,7 @@ key_file = "{}"
         key_a_path.display()
     );
     let kernel = boot_kernel("df20-wss", None, &extra).await;
+    let wss_port = lookup_listener_port(kernel.api_port, "wss:default").await;
 
     async fn tls_accepts(port: u16, cert_pem: &str) -> bool {
         use rustls::pki_types::pem::PemObject as _;
@@ -2517,7 +2409,7 @@ async fn df20_post_listeners_refuses_dead_rows() {
     let kernel = boot_kernel("df20-post-lst", None, "").await;
     let http = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", kernel.api_port);
-    let port = ephemeral_port();
+    let port = 0;
 
     let res = http
         .post(format!("{base}/api/v1/listeners"))

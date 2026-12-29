@@ -1,6 +1,5 @@
 //! Integration tests for ACL wildcard topic matching over MQTT 5.0 TCP sockets.
 
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -14,33 +13,21 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 // Loopback operator API key for `indra ctl` requests.
 const API_KEY: &str = "tr050-acl-wildcards-key-0001";
 
+mod common;
+
 struct Kernel {
-    child: tokio::process::Child,
+    _broker: common::TestBroker,
     mqtt_port: u16,
     api_port: u16,
-    scratch: PathBuf,
-    config_dir: PathBuf,
 }
 
-impl Drop for Kernel {
-    fn drop(&mut self) {
-        let _ = self.child.start_kill();
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
-    }
-}
-
-fn find_binary(built_env: Option<&'static str>, name: &str) -> PathBuf {
-    if let Some(built) = built_env {
+fn ctl_binary() -> PathBuf {
+    if let Some(built) = option_env!("CARGO_BIN_EXE_indra") {
         return PathBuf::from(built);
     }
-    let exe = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
-    };
+    let exe = if cfg!(windows) { "indra.exe" } else { "indra" };
     if let Ok(target) = std::env::var("CARGO_TARGET_DIR") {
-        let candidate = PathBuf::from(target).join("debug").join(&exe);
+        let candidate = PathBuf::from(target).join("debug").join(exe);
         if candidate.is_file() {
             return candidate;
         }
@@ -55,144 +42,48 @@ fn find_binary(built_env: Option<&'static str>, name: &str) -> PathBuf {
             return candidate;
         }
     }
-    panic!("binary {name} not found: build the workspace first");
-}
-
-fn kernel_binary() -> PathBuf {
-    find_binary(option_env!("CARGO_BIN_EXE_indramqtt"), "indramqtt")
-}
-
-fn ctl_binary() -> PathBuf {
-    find_binary(option_env!("CARGO_BIN_EXE_indra"), "indra")
-}
-
-fn ephemeral_tcp_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("tcp probe binds")
-        .local_addr()
-        .expect("tcp addr")
-        .port()
-}
-
-fn unique_tag(name: &str) -> String {
-    format!(
-        "tr050-{name}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    )
+    panic!("binary indra not found: build the workspace first");
 }
 
 async fn boot_kernel(name: &str) -> Kernel {
-    for attempt in 1..=3 {
-        let tag = format!("{}-{attempt}", unique_tag(name));
-        let scratch = std::env::temp_dir().join(format!("indramqtt-{tag}-data"));
-        let config_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
-        std::fs::create_dir_all(&config_dir).expect("create temp config dir");
+    let broker = common::BrokerBuilder::new()
+        .config_toml(format!(
+            "[node]\n\
+             id = \"tr050-{name}\"\n\
+             data_dir = \"{{DATA_DIR}}\"\n\
+             \n\
+             [listeners.tcp]\n\
+             bind = \"127.0.0.1:0\"\n\
+             native = true\n\
+             max_connections = 100\n\
+             \n\
+             [listeners.tls]\n\
+             enabled = false\n\
+             \n\
+             [listeners.ws]\n\
+             enabled = false\n\
+             \n\
+             [listeners.wss]\n\
+             enabled = false\n\
+             \n\
+             [listeners.api]\n\
+             bind = \"127.0.0.1:0\"\n\
+             \n\
+             [auth]\n\
+             allow_anonymous = true\n"
+        ))
+        .allow_anonymous()
+        .api_key(API_KEY)
+        .boot_timeout(BOOT_TIMEOUT)
+        .start();
 
-        let bl_port = ephemeral_tcp_port();
-        let mqtt_port = ephemeral_tcp_port();
-        let api_port = ephemeral_tcp_port();
-
-        std::fs::write(
-            config_dir.join("indra.toml"),
-            format!(
-                "[node]\n\
-                 id = \"{tag}\"\n\
-                 data_dir = \"{}\"\n\
-                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-                 \n\
-                 [listeners.tcp]\n\
-                 bind = \"127.0.0.1:{mqtt_port}\"\n\
-                 native = true\n\
-                 max_connections = 100\n\
-                 \n\
-                 [listeners.tls]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.ws]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.wss]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.api]\n\
-                 bind = \"127.0.0.1:{api_port}\"\n\
-                 \n\
-                 [logging]\n\
-                 level = \"warn\"\n\
-                 \n\
-                 [auth]\n\
-                 allow_anonymous = true\n",
-                scratch.display()
-            ),
-        )
-        .expect("write indra.toml");
-
-        let mut cmd = tokio::process::Command::new(kernel_binary());
-        cmd.arg("--config-dir")
-            .arg(&config_dir)
-            .arg("--allow-anonymous")
-            .env("INDRA_API_KEYS", API_KEY)
-            .kill_on_drop(true)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-
-        let child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&config_dir);
-                let _ = std::fs::remove_dir_all(&scratch);
-                panic!("failed to spawn kernel: {e}");
-            }
-        };
-
-        let mut kernel = Kernel {
-            child,
-            mqtt_port,
-            api_port,
-            scratch,
-            config_dir,
-        };
-
-        let http = reqwest::Client::new();
-        let base = format!("http://127.0.0.1:{api_port}");
-        let deadline = tokio::time::Instant::now() + BOOT_TIMEOUT;
-        let mut ready = false;
-        while tokio::time::Instant::now() < deadline {
-            if let Ok(Some(_)) = kernel.child.try_wait() {
-                break;
-            }
-            let up = tokio::time::timeout(
-                Duration::from_millis(500),
-                http.get(format!("{base}/healthz")).send(),
-            )
-            .await;
-            if let Ok(Ok(res)) = up {
-                if let Ok(text) = res.text().await {
-                    if text.trim() == "OK"
-                        && tokio::net::TcpStream::connect(SocketAddr::from((
-                            [127, 0, 0, 1],
-                            mqtt_port,
-                        )))
-                        .await
-                        .is_ok()
-                    {
-                        ready = true;
-                        break;
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-
-        if ready {
-            return kernel;
-        }
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
+    Kernel {
+        _broker: broker,
+        mqtt_port,
+        api_port,
     }
-    panic!("kernel failed to boot within timeout after 3 attempts");
 }
 
 async fn create_acl_rule(

@@ -10,6 +10,8 @@
 //! directory. The last tests enforce the documentation standard: each
 //! page carries a Mermaid visual, and each Mermaid block parses.
 
+mod common;
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -21,28 +23,6 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
-}
-
-/// Locates the kernel binary under test.
-fn kernel_binary() -> PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return PathBuf::from(built);
-    }
-    let exe = if cfg!(windows) {
-        "indramqtt.exe"
-    } else {
-        "indramqtt"
-    };
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for candidate in [
-        manifest.join(format!("../../target/debug/{exe}")),
-        manifest.join(format!("../../target/ci-check/debug/{exe}")),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
 }
 
 /// Locates the operator CLI binary under test.
@@ -172,7 +152,7 @@ fn indramqtt_flags_match_live_help() {
     let page = read_cli_page();
     let documented = documented_flags(&page);
     assert!(!documented.is_empty(), "page lists flags");
-    let live = live_long_flags(&kernel_binary(), &[]);
+    let live = live_long_flags(&common::kernel_binary(), &[]);
     // Each live flag owns one row, except the automatic help flags.
     for flag in &live {
         if flag == "--help" || flag == "--version" {
@@ -272,107 +252,56 @@ fn ctl_commands_match_live_help() {
 fn check_config_example_runs() {
     // The page documents `indramqtt --check-config`. An empty directory
     // starts on defaults, so the check exits 0 with no fixture.
-    let tag = format!(
-        "doc-cli-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
-    let dir = std::env::temp_dir().join(tag);
-    std::fs::create_dir_all(&dir).expect("create temp config dir");
-    let output = std::process::Command::new(kernel_binary())
+    let dir = tempfile::TempDir::new().expect("create temp config dir");
+    let output = std::process::Command::new(common::kernel_binary())
         .arg("--config-dir")
-        .arg(&dir)
+        .arg(dir.path())
         .arg("--check-config")
         .output()
         .expect("kernel runs --check-config");
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(
         output.status.success(),
         "documented --check-config exits 0 on defaults"
     );
 }
 
-/// Takes a free loopback port. The caller binds it right away.
-fn drift_free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("free port");
-    listener.local_addr().expect("port").port()
-}
-
 /// A running broker for the live drift tests.
 struct DriftBroker {
-    child: std::process::Child,
-    _work: tempfile::TempDir,
+    _inner: common::TestBroker,
     api: u16,
 }
 
-impl Drop for DriftBroker {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// Starts the broker on free ports with a minimal file.
+/// Starts the broker on OS-assigned ports with a minimal file.
 fn start_drift_broker() -> DriftBroker {
-    let work = tempfile::TempDir::new().expect("temp dir");
-    let cfg = work.path().join("cfg");
-    std::fs::create_dir_all(&cfg).expect("config dir");
-    // Pin each listener that the harness remaps. An omitted bind
-    // keeps its default port. Parallel brokers then collide on it.
-    let mqtt = drift_free_port();
-    let tls = drift_free_port();
-    let ws = drift_free_port();
-    let wss = drift_free_port();
-    let api = drift_free_port();
-    std::fs::write(
-        cfg.join("indra.toml"),
-        format!(
-            "[node]\nid = \"drift-check\"\ndata_dir = \"{}\"\n\n[listeners.tcp]\nbind = \"127.0.0.1:{mqtt}\"\n\n[listeners.tls]\nbind = \"127.0.0.1:{tls}\"\n\n[listeners.ws]\nbind = \"127.0.0.1:{ws}\"\n\n[listeners.wss]\nbind = \"127.0.0.1:{wss}\"\n\n[listeners.api]\nbind = \"127.0.0.1:{api}\"\n\n[logging]\nlevel = \"warn\"\n",
-            work.path().join("data").display(),
-        ),
-    )
-    .expect("write config");
-    let log = std::fs::File::create(work.path().join("broker.log")).expect("log file");
-    let errors = log.try_clone().expect("log clone");
-    let mut child = std::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&cfg)
-        .env("INDRA_API_KEYS", DRIFT_API_KEY)
+    let inner = common::BrokerBuilder::new()
+        .config_toml(
+            "[node]\n\
+             id = \"drift-check\"\n\
+             data_dir = \"{DATA_DIR}\"\n\
+             \n\
+             [listeners.tcp]\n\
+             bind = \"127.0.0.1:0\"\n\
+             \n\
+             [listeners.tls]\n\
+             bind = \"127.0.0.1:0\"\n\
+             \n\
+             [listeners.ws]\n\
+             bind = \"127.0.0.1:0\"\n\
+             \n\
+             [listeners.wss]\n\
+             bind = \"127.0.0.1:0\"\n\
+             \n\
+             [listeners.api]\n\
+             bind = \"127.0.0.1:0\"\n\
+             \n\
+             [logging]\n\
+             level = \"info\"\n",
+        )
+        .api_key(DRIFT_API_KEY)
         .env("INDRA_API_KEY", DRIFT_API_KEY)
-        .stdout(std::process::Stdio::from(log))
-        .stderr(std::process::Stdio::from(errors))
-        .spawn()
-        .expect("start broker");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    loop {
-        if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", api)) {
-            stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-                .expect("timeout");
-            let _ = stream.write_all(b"GET /healthz HTTP/1.0\r\nHost: drift\r\n\r\n");
-            let mut body = String::new();
-            if stream.read_to_string(&mut body).is_ok() && body.lines().last().unwrap_or("") == "OK"
-            {
-                break;
-            }
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            panic!("broker never answered on API port {api}");
-        }
-        if child.try_wait().expect("poll broker").is_some() {
-            panic!("broker exited at once");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    DriftBroker {
-        child,
-        _work: work,
-        api,
-    }
+        .start();
+    let api = inner.api_port();
+    DriftBroker { _inner: inner, api }
 }
 
 /// Reads one HTTP body from the broker over plain TCP.
@@ -415,9 +344,8 @@ fn api_pages_match_served_openapi() {
     assert_eq!(status, 200, "broker serves its OpenAPI document");
     let served: serde_json::Value = serde_json::from_str(&body).expect("served doc parses");
     assert!(served.get("paths").is_some(), "served doc has paths");
-    let dir = std::env::temp_dir().join(format!("doc-served-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir exists");
-    let served_file = dir.join("served.json");
+    let dir = tempfile::TempDir::new().expect("temp dir exists");
+    let served_file = dir.path().join("served.json");
     std::fs::write(&served_file, &body).expect("served doc writes");
     let output = std::process::Command::new("python3")
         .arg("tools/gen_reference_docs.py")
@@ -428,7 +356,6 @@ fn api_pages_match_served_openapi() {
         .current_dir(workspace_root())
         .output()
         .expect("python3 runs the generator");
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(
         output.status.success(),
         "pages differ from generator run on served document:\n{}",

@@ -7,159 +7,68 @@ use crate::jwks_test_support;
 pub const STEP: Duration = Duration::from_secs(10);
 /// Bound for one kernel boot. Kernel bootstrap margin on cold runner.
 pub const BOOT: Duration = Duration::from_secs(60);
-/// Timeout for an individual HTTP health-check probe during boot.
-pub const HEALTH_POLL_TIMEOUT: Duration = Duration::from_secs(2);
-/// Sleep interval between health-check polls while waiting for boot.
-pub const BOOT_POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// API key for the management API.
 pub const API_KEY: &str = "pv14-reauth-test-key-0001";
 /// SCRAM password of the default administrator.
 pub const SCRAM_USER: &str = "admin";
 pub const SCRAM_PASSWORD: &str = "public";
 
+#[path = "../common/mod.rs"]
+pub mod common;
+
 pub struct Kernel {
-    pub child: tokio::process::Child,
+    pub broker: common::TestBroker,
     pub mqtt_port: u16,
     pub api_port: u16,
-    pub scratch: std::path::PathBuf,
-    pub config_dir: std::path::PathBuf,
 }
 
 impl Kernel {
     pub async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
-}
-
-pub fn kernel_binary() -> std::path::PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return std::path::PathBuf::from(built);
-    }
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
-}
-
-pub fn ephemeral_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("probe binds")
-        .local_addr()
-        .expect("probe addr")
-        .port()
-}
-
-pub fn tag(name: &str) -> String {
-    format!(
-        "pv14-{name}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    )
 }
 
 pub async fn boot_kernel(name: &str, extra_toml: &str) -> Kernel {
-    for attempt in 1..=3 {
-        let run_tag = format!("{}-{attempt}", tag(name));
-        let scratch = std::env::temp_dir().join(format!("indramqtt-{run_tag}-data"));
-        let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
-        std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-        let bl_port = ephemeral_port();
-        let mqtt_port = ephemeral_port();
-        let api_port = ephemeral_port();
-        std::fs::write(
-            config_dir.join("indra.toml"),
-            format!(
-                "[node]\n\
-                 id = \"pv14-{run_tag}\"\n\
-                 data_dir = \"{}\"\n\
-                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-                 \n\
-                 [listeners.tcp]\n\
-                 bind = \"127.0.0.1:{mqtt_port}\"\n\
-                 native = true\n\
-                 \n\
-                 [listeners.tls]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.ws]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.wss]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.api]\n\
-                 bind = \"127.0.0.1:{api_port}\"\n\
-                 \n\
-                 [logging]\n\
-                 level = \"warn\"\n\
-                 {extra_toml}",
-                scratch.display(),
-            ),
-        )
-        .expect("write indra.toml");
-        let mut child = tokio::process::Command::new(kernel_binary())
-            .arg("--config-dir")
-            .arg(&config_dir)
-            .env("INDRA_API_KEYS", API_KEY)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("spawn real kernel");
-        let http = reqwest::Client::new();
-        let base = format!("http://127.0.0.1:{api_port}");
-        let deadline = std::time::Instant::now() + BOOT;
-        loop {
-            let up = tokio::time::timeout(
-                HEALTH_POLL_TIMEOUT,
-                http.get(format!("{base}/healthz")).send(),
-            )
-            .await;
-            if let Ok(Ok(res)) = up {
-                if let Ok(text) = res.text().await {
-                    if text == "OK"
-                        && tokio::net::TcpStream::connect(("127.0.0.1", mqtt_port))
-                            .await
-                            .is_ok()
-                    {
-                        return Kernel {
-                            child,
-                            mqtt_port,
-                            api_port,
-                            scratch,
-                            config_dir,
-                        };
-                    }
-                }
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill().await;
-                panic!("kernel never opened API {api_port} and MQTT {mqtt_port}");
-            }
-            if let Ok(Some(status)) = child.try_wait() {
-                let _ = child.kill().await;
-                let _ = std::fs::remove_dir_all(&scratch);
-                let _ = std::fs::remove_dir_all(&config_dir);
-                if attempt >= 3 {
-                    panic!("kernel exited during boot: {status}");
-                }
-                break;
-            }
-            tokio::time::sleep(BOOT_POLL_INTERVAL).await;
-        }
+    boot_kernel_with_env(name, extra_toml, &[]).await
+}
+
+pub async fn boot_kernel_with_env(name: &str, extra_toml: &str, envs: &[(&str, &str)]) -> Kernel {
+    let mut builder = common::BrokerBuilder::new()
+        .config_toml(format!(
+            "[node]\n\
+             id = \"pv14-{name}\"\n\
+             data_dir = \"{{DATA_DIR}}\"\n\
+             \n\
+             [listeners.tcp]\n\
+             bind = \"127.0.0.1:0\"\n\
+             native = true\n\
+             \n\
+             [listeners.tls]\n\
+             enabled = false\n\
+             \n\
+             [listeners.ws]\n\
+             enabled = false\n\
+             \n\
+             [listeners.wss]\n\
+             enabled = false\n\
+             \n\
+             [listeners.api]\n\
+             bind = \"127.0.0.1:0\"\n\
+             {extra_toml}"
+        ))
+        .api_key(API_KEY)
+        .boot_timeout(BOOT);
+    for (k, v) in envs {
+        builder = builder.env(*k, *v);
     }
-    panic!("kernel never started after retries");
+    let broker = builder.start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
+    Kernel {
+        broker,
+        mqtt_port,
+        api_port,
+    }
 }
 
 pub async fn dial(port: u16) -> tokio::net::TcpStream {

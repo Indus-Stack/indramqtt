@@ -1,9 +1,7 @@
 //! Broker-node integration tests for shutdown connector close, listener startup,
 //! TLS certificate subject attributes, and TLS key material paths.
 
-use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,25 +19,13 @@ use tokio::net::{TcpListener as TokioTcpListener, TcpSocket, TcpStream};
 use tokio::time::timeout;
 
 use crate::support::{
-    boot_kernel, connect311, connect5, distinct_ports, ephemeral_port, kernel_binary, mqtt_str,
-    parse_connack5, publish5, rl, tag, API_KEY, BOOT, STEP,
+    boot_kernel, common, connect311, connect5, mqtt_str, parse_connack5, publish5, rl,
+    run_boot_expect_failure, API_KEY, BOOT, STEP,
 };
-
-/// Timeout for one health probe request during kernel boot.
-/// Reason: prevents one stalled probe from consuming the full boot budget.
-const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Delay between readiness probes while a test kernel starts.
-/// Reason: keeps boot polling responsive without high CPU load.
-const BOOT_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Delay between rule metric polls before orderly shutdown.
 /// Reason: loopback dispatch completes quickly while avoiding tight busy loops.
 const METRIC_POLL_INTERVAL: Duration = Duration::from_millis(50);
-
-/// Retry limit when an ephemeral port collides during test kernel boot.
-/// Reason: absorbs rare port races with sibling test processes.
-const BOOT_RETRIES: u32 = 3;
 
 /// Maximum wait for orderly shutdown with a failing connector sink.
 /// Reason: covers SHUTDOWN_GRACE (10s) plus SHUTDOWN_CONNECTOR_FLUSH (5s).
@@ -161,18 +147,6 @@ const HTTP_CREATED: u16 = 201;
 /// Reason: RFC 9110 section 15.5.1 Bad Request status code.
 const HTTP_BAD_REQUEST: u16 = 400;
 
-/// Port count for a logged plain kernel (brokerlink, mqtt, api).
-/// Reason: each enabled listener binds a distinct loopback port.
-const LOGGED_KERNEL_PORT_COUNT: usize = 3;
-
-/// Port count for a TLS-without-WS boot failure probe (brokerlink, mqtt, api, tls).
-/// Reason: each enabled listener binds a distinct loopback port.
-const TLS_NO_WS_PORT_COUNT: usize = 4;
-
-/// Port count for an mTLS kernel (brokerlink, mqtt, ws, api, tls).
-/// Reason: each enabled listener binds a distinct loopback port.
-const TLS_KERNEL_PORT_COUNT: usize = 5;
-
 /// Listen backlog for one loopback port blocker socket.
 /// Reason: one slot suffices to hold the address in LISTEN state.
 const BLOCKER_BACKLOG: u32 = 1;
@@ -193,11 +167,9 @@ struct ClientIdentity {
 
 /// Running kernel configured with a CA-backed mTLS listener.
 struct TlsKernel {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
     tls_port: u16,
     api_port: u16,
-    scratch: PathBuf,
-    config_dir: PathBuf,
     ca_pem: String,
     ca_cert: rcgen::Certificate,
     ca_key: rcgen::KeyPair,
@@ -229,30 +201,20 @@ impl TlsKernel {
 
     /// Stops the kernel process and removes temporary directories.
     async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        let _ = timeout(STEP, self.child.wait()).await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
 }
 
 /// Running plain kernel whose stdout and stderr write to a log file.
 struct LoggedKernel {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
     mqtt_port: u16,
     api_port: u16,
-    scratch: PathBuf,
-    config_dir: PathBuf,
-    log_path: PathBuf,
 }
 
 impl LoggedKernel {
-    /// Removes temporary directories after the kernel exits.
     async fn cleanup(mut self) {
-        let _ = self.child.kill().await;
-        let _ = timeout(STEP, self.child.wait()).await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
 }
 
@@ -265,21 +227,6 @@ fn bounded_http_client(request_timeout: Duration) -> Client {
 }
 
 /// Allocates `count` distinct free loopback ports.
-fn distinct_port_vec(count: usize) -> Vec<u16> {
-    loop {
-        let mut ports = Vec::with_capacity(count);
-        for _ in 0..count {
-            ports.push(ephemeral_port());
-        }
-        let mut sorted = ports.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        if sorted.len() == count {
-            return ports;
-        }
-    }
-}
-
 /// Sends one authenticated management API request within `STEP`.
 async fn api_request(
     http: &Client,
@@ -470,225 +417,101 @@ fn write_ca_and_server_cert(
     (ca_key, ca_cert, ca_path, cert_path, key_path)
 }
 
-/// Polls `/healthz` and required listener ports until the kernel is ready.
-async fn wait_kernel_ready(
-    child: &mut tokio::process::Child,
-    api_port: u16,
-    ports: &[u16],
-) -> Result<(), String> {
-    let http = bounded_http_client(HEALTH_PROBE_TIMEOUT);
-    let url = format!("http://127.0.0.1:{api_port}/healthz");
-    let deadline = Instant::now() + BOOT;
-    loop {
-        let mut healthy = false;
-        if let Ok(Ok(res)) = timeout(HEALTH_PROBE_TIMEOUT, http.get(&url).send()).await {
-            if let Ok(Ok(text)) = timeout(HEALTH_PROBE_TIMEOUT, res.text()).await {
-                healthy = text == "OK";
-            }
-        }
-        if healthy {
-            let mut all_open = true;
-            for &port in ports {
-                let open = timeout(
-                    HEALTH_PROBE_TIMEOUT,
-                    TcpStream::connect(("127.0.0.1", port)),
-                )
-                .await
-                .is_ok_and(|res| res.is_ok());
-                if !open {
-                    all_open = false;
-                    break;
-                }
-            }
-            if all_open {
-                return Ok(());
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(format!("kernel did not become ready on API {api_port}"));
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("kernel exited during boot: {status}"));
-        }
-        tokio::time::sleep(BOOT_POLL_INTERVAL).await;
-    }
-}
-
 /// Boots a kernel with a CA-verified mTLS listener and `peer_cert_as_username`.
 async fn boot_tls_kernel(name: &str, peer_cert_as_username: &str) -> TlsKernel {
-    for attempt in 1..=BOOT_RETRIES {
-        let run_tag = format!("{}-{attempt}", tag(name));
-        let scratch = std::env::temp_dir().join(format!("indramqtt-{run_tag}-data"));
-        let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
-        if let Err(err) = std::fs::create_dir_all(&config_dir) {
-            panic!("create temp config dir: {err}");
-        }
-        let ports = distinct_port_vec(TLS_KERNEL_PORT_COUNT);
-        let (bl_port, mqtt_port, ws_port, api_port, tls_port) =
-            (ports[0], ports[1], ports[2], ports[3], ports[4]);
-        let (ca_key, ca_cert, ca_path, cert_path, key_path) = write_ca_and_server_cert(&config_dir);
-        let ca_pem = ca_cert.pem();
-
-        let config = format!(
-            "[node]\n\
-             id = \"tc29-{run_tag}\"\n\
-             data_dir = \"{}\"\n\
-             brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-             \n\
-             [listeners.tcp]\n\
-             bind = \"127.0.0.1:{mqtt_port}\"\n\
-             native = true\n\
-             \n\
-             [listeners.ws]\n\
-             bind = \"127.0.0.1:{ws_port}\"\n\
-             native = true\n\
-             \n\
-             [listeners.tls]\n\
-             enabled = true\n\
-             bind = \"127.0.0.1:{tls_port}\"\n\
-             native = true\n\
-             cert_file = \"{}\"\n\
-             key_file = \"{}\"\n\
-             cacertfile = \"{}\"\n\
-             verify = \"verify_peer\"\n\
-             fail_if_no_peer_cert = true\n\
-             peer_cert_as_username = \"{peer_cert_as_username}\"\n\
-             \n\
-             [listeners.api]\n\
-             bind = \"127.0.0.1:{api_port}\"\n\
-             \n\
-             [logging]\n\
-             level = \"warn\"\n",
-            scratch.display(),
-            cert_path.display(),
-            key_path.display(),
-            ca_path.display(),
-        );
-        if let Err(err) = std::fs::write(config_dir.join("indra.toml"), config) {
-            panic!("write indra.toml: {err}");
-        }
-
-        let Ok(mut child) = tokio::process::Command::new(kernel_binary())
-            .arg("--config-dir")
-            .arg(&config_dir)
-            .arg("--allow-anonymous")
-            .env("INDRA_API_KEYS", API_KEY)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-        else {
-            panic!("spawn TLS kernel");
-        };
-
-        match wait_kernel_ready(&mut child, api_port, &[mqtt_port, tls_port]).await {
-            Ok(()) => {
-                return TlsKernel {
-                    child,
-                    tls_port,
-                    api_port,
-                    scratch,
-                    config_dir,
-                    ca_pem,
-                    ca_cert,
-                    ca_key,
-                };
-            }
-            Err(err) => {
-                let _ = child.kill().await;
-                let _ = timeout(STEP, child.wait()).await;
-                let _ = std::fs::remove_dir_all(&scratch);
-                let _ = std::fs::remove_dir_all(&config_dir);
-                if attempt >= BOOT_RETRIES {
-                    panic!("TLS kernel boot failed after retries: {err}");
-                }
-            }
-        }
+    let builder = common::BrokerBuilder::new();
+    let (ca_key, ca_cert, ca_path, cert_path, key_path) =
+        write_ca_and_server_cert(builder.config_dir());
+    let ca_pem = ca_cert.pem();
+    let config = format!(
+        "[node]\n\
+         id = \"tc29-{name}\"\n\
+         data_dir = \"{{DATA_DIR}}\"\n\
+         \n\
+         [listeners.tcp]\n\
+         bind = \"127.0.0.1:0\"\n\
+         native = true\n\
+         \n\
+         [listeners.ws]\n\
+         bind = \"127.0.0.1:0\"\n\
+         native = true\n\
+         \n\
+         [listeners.wss]\n\
+         enabled = false\n\
+         \n\
+         [listeners.tls]\n\
+         enabled = true\n\
+         bind = \"127.0.0.1:0\"\n\
+         native = true\n\
+         cert_file = \"{}\"\n\
+         key_file = \"{}\"\n\
+         cacertfile = \"{}\"\n\
+         verify = \"verify_peer\"\n\
+         fail_if_no_peer_cert = true\n\
+         peer_cert_as_username = \"{peer_cert_as_username}\"\n\
+         \n\
+         [listeners.api]\n\
+         bind = \"127.0.0.1:0\"\n",
+        cert_path.display(),
+        key_path.display(),
+        ca_path.display(),
+    );
+    let broker = builder
+        .config_toml(config)
+        .allow_anonymous()
+        .api_key(API_KEY)
+        .expect_listeners(3)
+        .boot_timeout(BOOT)
+        .start();
+    let tls_port = broker.listener_port(1).expect("tls listener port");
+    let api_port = broker.api_port();
+    TlsKernel {
+        broker,
+        tls_port,
+        api_port,
+        ca_pem,
+        ca_cert,
+        ca_key,
     }
-    panic!("TLS kernel never started");
 }
 
 /// Boots a plain kernel with info logging captured to `kernel.log`.
 async fn boot_logged_kernel(name: &str) -> LoggedKernel {
-    for attempt in 1..=BOOT_RETRIES {
-        let run_tag = format!("{}-{attempt}", tag(name));
-        let scratch = std::env::temp_dir().join(format!("indramqtt-{run_tag}-data"));
-        let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
-        if let Err(err) = std::fs::create_dir_all(&config_dir) {
-            panic!("create temp config dir: {err}");
-        }
-        let ports = distinct_port_vec(LOGGED_KERNEL_PORT_COUNT);
-        let (bl_port, mqtt_port, api_port) = (ports[0], ports[1], ports[2]);
-        let config = format!(
+    let broker = common::BrokerBuilder::new()
+        .config_toml(format!(
             "[node]\n\
-             id = \"tc29-{run_tag}\"\n\
-             data_dir = \"{}\"\n\
-             brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
+             id = \"tc29-{name}\"\n\
+             data_dir = \"{{DATA_DIR}}\"\n\
              \n\
              [listeners.tcp]\n\
              enabled = true\n\
-             bind = \"127.0.0.1:{mqtt_port}\"\n\
+             bind = \"127.0.0.1:0\"\n\
              native = true\n\
+             \n\
+             [listeners.tls]\n\
+             enabled = false\n\
              \n\
              [listeners.ws]\n\
              enabled = false\n\
              \n\
-             [listeners.api]\n\
-             bind = \"127.0.0.1:{api_port}\"\n\
+             [listeners.wss]\n\
+             enabled = false\n\
              \n\
-             [logging]\n\
-             level = \"info\"\n",
-            scratch.display(),
-        );
-        if let Err(err) = std::fs::write(config_dir.join("indra.toml"), config) {
-            panic!("write indra.toml: {err}");
-        }
-
-        let log_path = config_dir.join("kernel.log");
-        let Ok(out_file) = OpenOptions::new().create(true).append(true).open(&log_path) else {
-            panic!("open kernel.log");
-        };
-        let Ok(err_file) = out_file.try_clone() else {
-            panic!("clone kernel.log handle");
-        };
-
-        let Ok(mut child) = tokio::process::Command::new(kernel_binary())
-            .arg("--config-dir")
-            .arg(&config_dir)
-            .arg("--allow-anonymous")
-            .env("INDRA_API_KEYS", API_KEY)
-            .env("NO_COLOR", "1")
-            .stdout(Stdio::from(out_file))
-            .stderr(Stdio::from(err_file))
-            .kill_on_drop(true)
-            .spawn()
-        else {
-            panic!("spawn logged kernel");
-        };
-
-        match wait_kernel_ready(&mut child, api_port, &[mqtt_port]).await {
-            Ok(()) => {
-                return LoggedKernel {
-                    child,
-                    mqtt_port,
-                    api_port,
-                    scratch,
-                    config_dir,
-                    log_path,
-                };
-            }
-            Err(err) => {
-                let _ = child.kill().await;
-                let _ = timeout(STEP, child.wait()).await;
-                let _ = std::fs::remove_dir_all(&scratch);
-                let _ = std::fs::remove_dir_all(&config_dir);
-                if attempt >= BOOT_RETRIES {
-                    panic!("logged kernel boot failed after retries: {err}");
-                }
-            }
-        }
+             [listeners.api]\n\
+             bind = \"127.0.0.1:0\"\n"
+        ))
+        .allow_anonymous()
+        .api_key(API_KEY)
+        .env("NO_COLOR", "1")
+        .boot_timeout(BOOT)
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
+    LoggedKernel {
+        broker,
+        mqtt_port,
+        api_port,
     }
-    panic!("logged kernel never started");
 }
 
 /// Connects an mTLS MQTT 3.1.1 client and asserts CONNACK accepted.
@@ -761,42 +584,11 @@ async fn connect_tls_client(
 }
 
 /// Runs `indramqtt` with `toml_body`, waits for exit within `BOOT`, and returns status and stderr.
-async fn run_boot_failure(name: &str, toml_body: &str) -> (std::process::ExitStatus, String) {
-    let run_tag = tag(name);
-    let scratch = std::env::temp_dir().join(format!("indramqtt-{run_tag}-data"));
-    let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
-    if let Err(err) = std::fs::create_dir_all(&config_dir) {
-        panic!("create boot-failure config dir: {err}");
-    }
+async fn run_boot_failure(_name: &str, toml_body: &str) -> (std::process::ExitStatus, String) {
     let rendered = toml_body
-        .replace("__RUN_TAG__", &run_tag)
-        .replace("__DATA_DIR__", &scratch.display().to_string());
-    if let Err(err) = std::fs::write(config_dir.join("indra.toml"), rendered) {
-        panic!("write boot-failure indra.toml: {err}");
-    }
-    let Ok(child) = tokio::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&config_dir)
-        .arg("--allow-anonymous")
-        .env("INDRA_API_KEYS", API_KEY)
-        .env("NO_COLOR", "1")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-    else {
-        panic!("spawn boot-failure kernel");
-    };
-    let Ok(waited) = timeout(BOOT, child.wait_with_output()).await else {
-        panic!("boot-failure kernel did not exit within BOOT");
-    };
-    let Ok(output) = waited else {
-        panic!("collect boot-failure output");
-    };
-    let _ = std::fs::remove_dir_all(&scratch);
-    let _ = std::fs::remove_dir_all(&config_dir);
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    (output.status, stderr)
+        .replace("__RUN_TAG__", "boot-fail")
+        .replace("__DATA_DIR__", "{DATA_DIR}");
+    run_boot_expect_failure(&rendered, true).await
 }
 
 /// Binds a reusable loopback LISTEN socket to occupy `port`.
@@ -1115,7 +907,7 @@ async fn tc_029_orderly_stop_completes_with_failing_connector_sink() {
     );
 
     let stop_started = Instant::now();
-    let Some(pid) = kernel.child.id() else {
+    let Some(pid) = kernel.broker.pid() else {
         panic!("running kernel missing PID");
     };
     let Ok(kill_status) = std::process::Command::new("kill")
@@ -1135,11 +927,16 @@ async fn tc_029_orderly_stop_completes_with_failing_connector_sink() {
     );
     assert_peer_closed(&mut client, "MQTT 5 client closes after DISCONNECT 0x8B").await;
 
-    let Ok(exited) = timeout(SHUTDOWN_BUDGET, kernel.child.wait()).await else {
-        panic!("kernel did not complete orderly shutdown within budget");
-    };
-    let Ok(exit_status) = exited else {
-        panic!("wait for orderly kernel exit");
+    let wait_deadline = Instant::now() + SHUTDOWN_BUDGET;
+    let exit_status = loop {
+        match kernel.broker.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < wait_deadline => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Ok(None) => panic!("kernel did not complete orderly shutdown within budget"),
+            Err(err) => panic!("wait for orderly kernel exit: {err}"),
+        }
     };
     let stop_elapsed = stop_started.elapsed();
     assert!(
@@ -1172,9 +969,7 @@ async fn tc_029_orderly_stop_completes_with_failing_connector_sink() {
     };
     assert_eq!(flushed_json, json!([{ "seq": 1 }, { "seq": 2 }]));
 
-    let Ok(log_text) = std::fs::read_to_string(&kernel.log_path) else {
-        panic!("read kernel.log");
-    };
+    let log_text = kernel.broker.combined_output();
     assert!(
         log_text.contains("connector flush failed"),
         "log records failing sink flush error: {log_text}"
@@ -1210,12 +1005,7 @@ async fn tc_029_failed_listener_startup_reports_cause_and_stays_stopped() {
         panic!("read boot blocker addr");
     };
     let occupied_port = blocked_addr.port();
-    let (bl_port, api_port) = loop {
-        let (bl, _, _, api) = distinct_ports();
-        if bl != occupied_port && api != occupied_port {
-            break (bl, api);
-        }
-    };
+    let (bl_port, api_port) = (0u16, 0u16);
     let boot_toml = format!(
         "[node]\n\
          id = \"tc29-__RUN_TAG__\"\n\
@@ -1313,14 +1103,27 @@ async fn tc_029_failed_listener_startup_reports_cause_and_stays_stopped() {
     assert_eq!(show_json["bind"].as_str(), Some(expected_bind.as_str()));
 
     drop(runtime_blocker);
-    let (recover_status, recover_body) = api_request(
-        &http,
-        Method::POST,
-        kernel.api_port,
-        "/api/v1/listeners/tcp:default/start",
-        None,
-    )
-    .await;
+    // Parallel tests can briefly claim this ephemeral port between dropping
+    // `runtime_blocker` and the broker rebinding it. Retry only on EADDRINUSE.
+    let recover_deadline = Instant::now() + STEP;
+    let (recover_status, recover_body) = loop {
+        let (status, body) = api_request(
+            &http,
+            Method::POST,
+            kernel.api_port,
+            "/api/v1/listeners/tcp:default/start",
+            None,
+        )
+        .await;
+        if status == HTTP_OK
+            || status != HTTP_BAD_REQUEST
+            || !body.contains("Address already in use")
+            || Instant::now() >= recover_deadline
+        {
+            break (status, body);
+        }
+        tokio::time::sleep(METRIC_POLL_INTERVAL).await;
+    };
     assert_eq!(
         recover_status, HTTP_OK,
         "listener starts once port frees: {recover_body}"
@@ -1617,7 +1420,8 @@ async fn tc_029_peer_cert_subject_preserves_title() {
 /// Missing server certificate or private key paths refuse kernel boot without panicking.
 #[tokio::test]
 async fn tc_029_missing_tls_key_material_path_refuses_boot() {
-    let fixture_dir = std::env::temp_dir().join(format!("indramqtt-{}", tag("tc029-bad-tls-path")));
+    let fixture_tmp = tempfile::TempDir::new().expect("create TLS fixture dir");
+    let fixture_dir = fixture_tmp.path().to_path_buf();
     if let Err(err) = std::fs::create_dir_all(&fixture_dir) {
         panic!("create TLS fixture dir: {err}");
     }
@@ -1630,8 +1434,7 @@ async fn tc_029_missing_tls_key_material_path_refuses_boot() {
         ("missing-key", valid_cert.as_path(), missing_key.as_path()),
     ];
     for (label, cert_path, key_path) in cases {
-        let ports = distinct_port_vec(TLS_NO_WS_PORT_COUNT);
-        let (bl_port, mqtt_port, api_port, tls_port) = (ports[0], ports[1], ports[2], ports[3]);
+        let (bl_port, mqtt_port, api_port, tls_port) = (0u16, 0u16, 0u16, 0u16);
         let toml_body = format!(
             "[node]\n\
              id = \"tc29-__RUN_TAG__\"\n\

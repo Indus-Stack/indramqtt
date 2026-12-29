@@ -3,7 +3,7 @@
 //! live updates via `/api/v1/listeners/{id}`.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustls::pki_types::pem::PemObject as _;
 use serde_json::json;
@@ -13,48 +13,23 @@ const STEP: Duration = Duration::from_secs(10);
 const BOOT: Duration = Duration::from_secs(60);
 const API_KEY: &str = "ws-proxy-origin-test-key-01";
 
+mod common;
+
 struct Kernel {
-    child: tokio::process::Child,
+    _broker: common::TestBroker,
     ws: u16,
     wss: u16,
     api: u16,
-    dirs: [std::path::PathBuf; 2],
 }
 
 impl Kernel {
     async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        for d in &self.dirs {
-            let _ = std::fs::remove_dir_all(d);
-        }
+        self._broker.stop();
     }
 }
 
 async fn io<T>(m: &str, f: impl std::future::Future<Output = std::io::Result<T>>) -> T {
     tokio::time::timeout(STEP, f).await.expect(m).expect(m)
-}
-
-fn kernel_binary() -> std::path::PathBuf {
-    if let Some(b) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return b.into();
-    }
-    let m = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    [
-        "../../target/debug/indramqtt",
-        "../../target/ci-check/debug/indramqtt",
-    ]
-    .into_iter()
-    .map(|r| m.join(r))
-    .find(|p| p.is_file())
-    .expect("kernel binary not found")
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 async fn dial(port: u16) -> tokio::net::TcpStream {
@@ -81,69 +56,48 @@ async fn api(
 }
 
 async fn boot_kernel(name: &str, ws_extra: &str, wss_extra: &str) -> Kernel {
-    let ns = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let tag = format!("wspo-{name}-{}-{ns}", std::process::id());
-    let dirs = [
-        std::env::temp_dir().join(format!("indramqtt-{tag}-data")),
-        std::env::temp_dir().join(format!("indramqtt-{tag}-cfg")),
-    ];
-    std::fs::create_dir_all(&dirs[1]).unwrap();
-    let [bl, mqtt, ws, wss, api_port] = loop {
-        let p = [
-            free_port(),
-            free_port(),
-            free_port(),
-            free_port(),
-            free_port(),
-        ];
-        if (0..5).all(|i| ((i + 1)..5).all(|j| p[i] != p[j])) {
-            break p;
-        }
-    };
-    let cfg = format!(
-        "[node]\nid = \"{tag}\"\ndata_dir = \"{}\"\nbrokerlink_bind = \"127.0.0.1:{bl}\"\n\
-         [listeners.tcp]\nbind = \"127.0.0.1:{mqtt}\"\n[listeners.ws]\nbind = \"127.0.0.1:{ws}\"\n{ws_extra}\n\
-         [listeners.wss]\nbind = \"127.0.0.1:{wss}\"\n{wss_extra}\n[listeners.api]\nbind = \"127.0.0.1:{api_port}\"\n\
-         [logging]\nlevel = \"warn\"\n",
-        dirs[0].display(),
-    );
-    std::fs::write(dirs[1].join("indra.toml"), cfg).unwrap();
-    let mut child = tokio::process::Command::new(kernel_binary())
-        .args([
-            "--config-dir",
-            &dirs[1].to_string_lossy(),
-            "--allow-anonymous",
-        ])
-        .env("INDRA_API_KEYS", API_KEY)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let http = reqwest::Client::new();
-    let deadline = Instant::now() + BOOT;
-    loop {
-        if let Ok(Some(st)) = child.try_wait() {
-            panic!("kernel exited early: {st}");
-        }
-        if http
-            .get(format!("http://127.0.0.1:{api_port}/healthz"))
-            .send()
-            .await
-            .is_ok_and(|r| r.status().is_success())
-        {
-            return Kernel {
-                child,
-                ws,
-                wss,
-                api: api_port,
-                dirs,
-            };
-        }
-        assert!(Instant::now() < deadline, "kernel boot timeout");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    let broker = common::BrokerBuilder::new()
+        .config_toml(format!(
+            "[node]
+id = \"wspo-{name}\"
+data_dir = \"{{DATA_DIR}}\"
+\
+             [listeners.tcp]
+bind = \"127.0.0.1:0\"
+\
+             [listeners.tls]
+enabled = false
+\
+             [listeners.ws]
+bind = \"127.0.0.1:0\"
+{ws_extra}
+\
+             [listeners.wss]
+bind = \"127.0.0.1:0\"
+{wss_extra}
+\
+             [listeners.api]
+bind = \"127.0.0.1:0\"
+"
+        ))
+        .allow_anonymous()
+        .api_key(API_KEY)
+        .expect_listeners(if wss_extra.contains("cert_file") {
+            3
+        } else {
+            2
+        })
+        .boot_timeout(BOOT)
+        .start();
+
+    let ws = broker.listener_port(1).expect("ws listener port");
+    let wss = broker.listener_port(2).unwrap_or(0);
+    let api = broker.api_port();
+    Kernel {
+        _broker: broker,
+        ws,
+        wss,
+        api,
     }
 }
 
@@ -616,87 +570,55 @@ fn jwks_insecure_skip_verify_hidden_and_gated() {
 
 #[tokio::test]
 async fn jwks_insecure_skip_verify_boots_real_broker_when_allowed() {
-    let ns = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let tag = format!("jwks-allow-{}-{ns}", std::process::id());
-    let data_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-data"));
-    let cfg_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
-    std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
-    let (bl, tcp, api_port) = (free_port(), free_port(), free_port());
-    let toml_body = format!(
-        concat!(
-            "[node]\n",
-            "id = \"{tag}\"\n",
-            "data_dir = \"{data}\"\n",
-            "brokerlink_bind = \"127.0.0.1:{bl}\"\n",
-            "[listeners.tcp]\n",
-            "bind = \"127.0.0.1:{tcp}\"\n",
-            "native = true\n",
-            "[listeners.tls]\n",
-            "enabled = false\n",
-            "[listeners.ws]\n",
-            "enabled = false\n",
-            "[listeners.wss]\n",
-            "enabled = false\n",
-            "[listeners.api]\n",
-            "bind = \"127.0.0.1:{api_port}\"\n",
-            "[logging]\n",
-            "level = \"warn\"\n",
-        ),
-        tag = tag,
-        data = data_dir.display(),
-        bl = bl,
-        tcp = tcp,
-        api_port = api_port,
-    );
-    std::fs::write(cfg_dir.join("indra.toml"), toml_body).expect("write indra.toml");
-    let mut child = tokio::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&cfg_dir)
+    let broker = common::BrokerBuilder::new()
+        .config_toml(
+            "[node]
+\
+             id = \"jwks-allow\"
+\
+             data_dir = \"{{DATA_DIR}}\"
+\
+             [listeners.tcp]
+\
+             bind = \"127.0.0.1:0\"
+\
+             native = true
+\
+             [listeners.tls]
+\
+             enabled = false
+\
+             [listeners.ws]
+\
+             enabled = false
+\
+             [listeners.wss]
+\
+             enabled = false
+\
+             [listeners.api]
+\
+             bind = \"127.0.0.1:0\"
+",
+        )
         .arg("--jwks-insecure-skip-verify")
         .env("INDRA_ALLOW_INSECURE_TEST_FLAGS", "1")
-        .env("INDRA_API_KEYS", API_KEY)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn indramqtt with --jwks-insecure-skip-verify");
+        .api_key(API_KEY)
+        .boot_timeout(BOOT)
+        .start();
 
     let client = reqwest::Client::new();
-    let deadline = Instant::now() + BOOT;
-    let mut ready = false;
-    while Instant::now() < deadline {
-        if let Ok(Some(status)) = child.try_wait() {
-            let mut stderr = String::new();
-            if let Some(mut pipe) = child.stderr.take() {
-                let _ = pipe.read_to_string(&mut stderr).await;
-            }
-            let _ = std::fs::remove_dir_all(&data_dir);
-            let _ = std::fs::remove_dir_all(&cfg_dir);
-            panic!(
-                "broker exited early ({status}) with INDRA_ALLOW_INSECURE_TEST_FLAGS=1: {stderr}"
-            );
-        }
-        if let Ok(Ok(res)) = tokio::time::timeout(
-            Duration::from_millis(400),
-            client
-                .get(format!("http://127.0.0.1:{api_port}/healthz"))
-                .send(),
-        )
-        .await
-        {
-            if res.status().is_success() {
-                ready = true;
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let _ = child.kill().await;
-    let _ = std::fs::remove_dir_all(&data_dir);
-    let _ = std::fs::remove_dir_all(&cfg_dir);
+    let res = tokio::time::timeout(
+        Duration::from_secs(5),
+        client
+            .get(format!("http://127.0.0.1:{}/healthz", broker.api_port()))
+            .send(),
+    )
+    .await
+    .expect("healthz request completes")
+    .expect("healthz succeeds");
     assert!(
-        ready,
+        res.status().is_success(),
         "broker must become healthy when INDRA_ALLOW_INSECURE_TEST_FLAGS=1"
     );
 }

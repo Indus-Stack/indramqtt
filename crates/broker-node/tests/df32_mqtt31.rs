@@ -1,6 +1,8 @@
 //! DF-32: Full MQTT 3.1 (`MQIsdp` / Version 3) protocol preservation & wire
 //! semantics over real TCP sockets and the management REST API.
 
+mod common;
+
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -8,141 +10,54 @@ const STEP: Duration = Duration::from_secs(10);
 const QUIET: Duration = Duration::from_millis(350);
 const API_KEY: &str = "df32-mqtt31-test-key";
 
-fn kernel_binary() -> std::path::PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return std::path::PathBuf::from(built);
-    }
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
-}
-
-fn ephemeral_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("probe binds")
-        .local_addr()
-        .expect("probe addr")
-        .port()
-}
-
-fn tag(name: &str) -> String {
-    format!(
-        "df32-{name}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    )
-}
-
 struct Kernel {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
     mqtt_port: u16,
     api_port: u16,
-    scratch: std::path::PathBuf,
-    config_dir: std::path::PathBuf,
 }
 
 impl Kernel {
     async fn finish(mut self) {
-        let _ = self.child.kill().await;
-        let _ = self.child.wait().await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
 }
 
 async fn boot(name: &str) -> Kernel {
-    for attempt in 1..=3 {
-        let run_tag = format!("{}-{attempt}", tag(name));
-        let scratch = std::env::temp_dir().join(format!("{run_tag}-data"));
-        let config_dir = std::env::temp_dir().join(format!("{run_tag}-cfg"));
-        std::fs::create_dir_all(&scratch).expect("create scratch");
-        std::fs::create_dir_all(&config_dir).expect("create config dir");
-
-        let mqtt_port = ephemeral_port();
-        let api_port = ephemeral_port();
-        let bl_port = ephemeral_port();
-
-        std::fs::write(
-            config_dir.join("indra.toml"),
-            format!(
-                "[node]\n\
-                 id = \"{run_tag}\"\n\
-                 data_dir = \"{}\"\n\
-                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-                 \n\
-                 [listeners.tcp]\n\
-                 bind = \"127.0.0.1:{mqtt_port}\"\n\
-                 \n\
-                 [listeners.tls]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.ws]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.wss]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.api]\n\
-                 bind = \"127.0.0.1:{api_port}\"\n\
-                 \n\
-                 [auth]\n\
-                 allow_anonymous = true\n",
-                scratch.display()
-            ),
-        )
-        .expect("write indra.toml");
-
-        let mut child = tokio::process::Command::new(kernel_binary())
-            .arg("--config-dir")
-            .arg(&config_dir)
-            .kill_on_drop(true)
-            .env("INDRA_API_KEYS", API_KEY)
-            .spawn()
-            .expect("spawn kernel");
-
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        let mut ready = false;
-        while std::time::Instant::now() < deadline {
-            if child.try_wait().expect("poll child").is_some() {
-                break;
-            }
-            if tokio::net::TcpStream::connect(("127.0.0.1", mqtt_port))
-                .await
-                .is_ok()
-                && tokio::net::TcpStream::connect(("127.0.0.1", api_port))
-                    .await
-                    .is_ok()
-            {
-                ready = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        if ready {
-            return Kernel {
-                child,
-                mqtt_port,
-                api_port,
-                scratch,
-                config_dir,
-            };
-        }
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        let _ = std::fs::remove_dir_all(&scratch);
-        let _ = std::fs::remove_dir_all(&config_dir);
+    let toml = format!(
+        "[node]\n\
+         id = \"df32-{name}\"\n\
+         data_dir = \"{{DATA_DIR}}\"\n\
+         brokerlink_bind = \"127.0.0.1:0\"\n\
+         \n\
+         [listeners.tcp]\n\
+         bind = \"127.0.0.1:0\"\n\
+         \n\
+         [listeners.tls]\n\
+         enabled = false\n\
+         \n\
+         [listeners.ws]\n\
+         enabled = false\n\
+         \n\
+         [listeners.wss]\n\
+         enabled = false\n\
+         \n\
+         [listeners.api]\n\
+         bind = \"127.0.0.1:0\"\n\
+         \n\
+         [auth]\n\
+         allow_anonymous = true\n"
+    );
+    let broker = common::BrokerBuilder::new()
+        .config_toml(toml)
+        .api_key(API_KEY)
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
+    Kernel {
+        broker,
+        mqtt_port,
+        api_port,
     }
-    panic!("kernel failed to boot");
 }
 
 fn encode_rl(mut len: usize) -> Vec<u8> {

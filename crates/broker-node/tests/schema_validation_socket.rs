@@ -7,8 +7,9 @@
 //! 4. Publisher connection disconnect with reason code 0x83 when failure action is disconnect.
 //! 5. Validation deletion via management HTTP API.
 
+mod common;
+
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -17,176 +18,55 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 const API_KEY: &str = "pv08-socket-test-key-0001";
 
 struct Kernel {
-    child: tokio::process::Child,
+    broker: common::TestBroker,
     mqtt_port: u16,
     api_port: u16,
-    scratch: PathBuf,
-    config_dir: PathBuf,
 }
 
 impl Drop for Kernel {
     fn drop(&mut self) {
-        let _ = self.child.start_kill();
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        let _ = std::fs::remove_dir_all(&self.config_dir);
+        self.broker.stop();
     }
-}
-
-fn kernel_binary() -> PathBuf {
-    if let Some(built) = option_env!("CARGO_BIN_EXE_indramqtt") {
-        return PathBuf::from(built);
-    }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Ok(target) = std::env::var("CARGO_TARGET_DIR") {
-        let p = PathBuf::from(target).join("debug/indramqtt");
-        if p.is_file() {
-            return p;
-        }
-    }
-    for candidate in [
-        manifest.join("../../target/debug/indramqtt"),
-        manifest.join("../../target/ci-check/debug/indramqtt"),
-        manifest.join("../../../target/debug/indramqtt"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("kernel binary not found: build the workspace first");
-}
-
-fn ephemeral_tcp_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("tcp probe binds")
-        .local_addr()
-        .expect("tcp addr")
-        .port()
-}
-
-fn unique_tag(name: &str) -> String {
-    format!(
-        "pv08-{name}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    )
 }
 
 async fn boot_kernel(name: &str) -> Kernel {
-    for attempt in 1..=3 {
-        let tag = format!("{}-{attempt}", unique_tag(name));
-        let scratch = std::env::temp_dir().join(format!("indramqtt-{tag}-data"));
-        let config_dir = std::env::temp_dir().join(format!("indramqtt-{tag}-cfg"));
-        std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-
-        let bl_port = ephemeral_tcp_port();
-        let mqtt_port = ephemeral_tcp_port();
-        let api_port = ephemeral_tcp_port();
-
-        std::fs::write(
-            config_dir.join("indra.toml"),
-            format!(
-                "[node]\n\
-                 id = \"pv08-{tag}\"\n\
-                 data_dir = \"{}\"\n\
-                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-                 \n\
-                 [listeners.tcp]\n\
-                 bind = \"127.0.0.1:{mqtt_port}\"\n\
-                 native = true\n\
-                 max_connections = 100\n\
-                 \n\
-                 [listeners.tls]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.ws]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.wss]\n\
-                 enabled = false\n\
-                 \n\
-                 [listeners.api]\n\
-                 bind = \"127.0.0.1:{api_port}\"\n\
-                 \n\
-                 [logging]\n\
-                 level = \"warn\"\n\
-                 \n\
-                 [auth]\n\
-                 allow_anonymous = true\n",
-                scratch.display()
-            ),
-        )
-        .expect("write indra.toml");
-
-        let mut cmd = tokio::process::Command::new(kernel_binary());
-        cmd.arg("--config-dir")
-            .arg(&config_dir)
-            .arg("--allow-anonymous")
-            .env("INDRA_API_KEYS", API_KEY)
-            .kill_on_drop(true)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-
-        let child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&config_dir);
-                let _ = std::fs::remove_dir_all(&scratch);
-                panic!("failed to spawn kernel: {e}");
-            }
-        };
-
-        let mut kernel = Kernel {
-            child,
-            mqtt_port,
-            api_port,
-            scratch,
-            config_dir,
-        };
-
-        let http = reqwest::Client::new();
-        let base = format!("http://127.0.0.1:{api_port}");
-        let deadline = tokio::time::Instant::now() + BOOT_TIMEOUT;
-        let mut ready = false;
-        while tokio::time::Instant::now() < deadline {
-            if let Ok(Some(status)) = kernel.child.try_wait() {
-                tracing::warn!(
-                    ?status,
-                    attempt,
-                    "kernel exited early during boot, retrying"
-                );
-                break;
-            }
-            let up = tokio::time::timeout(
-                Duration::from_millis(500),
-                http.get(format!("{base}/healthz")).send(),
-            )
-            .await;
-            if let Ok(Ok(res)) = up {
-                if let Ok(text) = res.text().await {
-                    if text.trim() == "OK"
-                        && tokio::net::TcpStream::connect(SocketAddr::from((
-                            [127, 0, 0, 1],
-                            mqtt_port,
-                        )))
-                        .await
-                        .is_ok()
-                    {
-                        ready = true;
-                        break;
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-
-        if ready {
-            return kernel;
-        }
+    let broker = common::BrokerBuilder::new()
+        .config_toml(format!(
+            "[node]\n\
+             id = \"pv08-{name}\"\n\
+             data_dir = \"{{DATA_DIR}}\"\n\
+             \n\
+             [listeners.tcp]\n\
+             bind = \"127.0.0.1:0\"\n\
+             native = true\n\
+             max_connections = 100\n\
+             \n\
+             [listeners.tls]\n\
+             enabled = false\n\
+             \n\
+             [listeners.ws]\n\
+             enabled = false\n\
+             \n\
+             [listeners.wss]\n\
+             enabled = false\n\
+             \n\
+             [listeners.api]\n\
+             bind = \"127.0.0.1:0\"\n\
+             \n\
+             [auth]\n\
+             allow_anonymous = true\n"
+        ))
+        .allow_anonymous()
+        .api_key(API_KEY)
+        .boot_timeout(BOOT_TIMEOUT)
+        .start();
+    let mqtt_port = broker.mqtt_port();
+    let api_port = broker.api_port();
+    Kernel {
+        broker,
+        mqtt_port,
+        api_port,
     }
-    panic!("kernel failed to boot within timeout after 3 attempts");
 }
 
 async fn read_packet(sock: &mut tokio::net::TcpStream) -> (u8, Vec<u8>) {

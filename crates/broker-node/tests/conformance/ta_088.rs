@@ -493,8 +493,8 @@ async fn ta_088_offline_queue_mixed_qos0_and_qos1_replay() {
 /// without affecting a sibling TCP client.
 #[tokio::test]
 async fn ta_088_tls_invalid_handshake_closes_socket() {
-    let cert_dir = std::env::temp_dir().join(tag("ta088-tls"));
-    std::fs::create_dir_all(&cert_dir).expect("create cert dir");
+    let cert_tmp = tempfile::TempDir::new().expect("create cert dir");
+    let cert_dir = cert_tmp.path().to_path_buf();
     let ca_k = rcgen::KeyPair::generate().expect("generate ca key");
     let mut ca_p = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
     ca_p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -515,13 +515,13 @@ async fn ta_088_tls_invalid_handshake_closes_socket() {
     std::fs::write(&cert_p, srv.pem()).expect("write server cert");
     std::fs::write(&key_p, srv_k.serialize_pem()).expect("write server key");
 
-    let tls_port = ephemeral_port();
     let extra_toml = format!(
-        "\n[listeners.tls]\nenabled = true\nbind = \"127.0.0.1:{tls_port}\"\ncert_file = \"{}\"\nkey_file = \"{}\"\n",
+        "\n[listeners.tls]\nenabled = true\nbind = \"127.0.0.1:0\"\ncert_file = \"{}\"\nkey_file = \"{}\"\n",
         cert_p.display(),
         key_p.display()
     );
     let kernel = boot_kernel("ta-088-tls", None, &extra_toml).await;
+    let tls_port = kernel.broker.listener_port(1).expect("tls listener port");
 
     let mut tcp_client = dial(kernel.mqtt_port).await;
     send(&mut tcp_client, &connect5("ta88-tls-sibling", true, 60, 0)).await;

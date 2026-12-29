@@ -3,14 +3,13 @@
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const TEST_ADMIN_PASSWORD: &str = "E2eBrokerPass123";
 const TEST_MQTT_PASSWORD: &str = "E2eMqttPass123";
 
 struct BrokerGuard {
     pid_file: PathBuf,
-    base_dir: PathBuf,
+    _base_dir: tempfile::TempDir,
 }
 
 impl Drop for BrokerGuard {
@@ -22,7 +21,6 @@ impl Drop for BrokerGuard {
                 let _ = Command::new("kill").args(["-KILL", pid]).status();
             }
         }
-        let _ = std::fs::remove_dir_all(&self.base_dir);
     }
 }
 
@@ -34,13 +32,6 @@ fn free_loopback_port() -> u16 {
         .port()
 }
 
-fn unique_suffix() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    format!("{}-{nanos}", std::process::id())
-}
-
 #[tokio::test]
 async fn e2e_broker_start_script_boots_and_authenticates() {
     let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -50,14 +41,13 @@ async fn e2e_broker_start_script_boots_and_authenticates() {
     let start_script = workspace_root.join("tools/e2e_broker/start.sh");
     assert!(start_script.is_file(), "start.sh must exist");
 
-    let suffix = unique_suffix();
-    let base_tmp = std::env::temp_dir().join(format!("e2e-broker-start-{suffix}"));
-    let config_dir = base_tmp.join("config");
-    let data_dir = base_tmp.join("data");
-    let pid_file = base_tmp.join("broker.pid");
+    let base_tmp = tempfile::TempDir::new().expect("create temp dir");
+    let config_dir = base_tmp.path().join("config");
+    let data_dir = base_tmp.path().join("data");
+    let pid_file = base_tmp.path().join("broker.pid");
     let _guard = BrokerGuard {
         pid_file: pid_file.clone(),
-        base_dir: base_tmp.clone(),
+        _base_dir: base_tmp,
     };
 
     let mqtt_port = free_loopback_port();
@@ -147,14 +137,13 @@ async fn e2e_broker_seed_script_is_idempotent_and_persists_resources() {
     assert!(start_script.is_file(), "start.sh must exist");
     assert!(seed_script.is_file(), "seed.sh must exist");
 
-    let suffix = unique_suffix();
-    let base_tmp = std::env::temp_dir().join(format!("e2e-broker-seed-{suffix}"));
-    let config_dir = base_tmp.join("config");
-    let data_dir = base_tmp.join("data");
-    let pid_file = base_tmp.join("broker.pid");
+    let base_tmp = tempfile::TempDir::new().expect("create temp dir");
+    let config_dir = base_tmp.path().join("config");
+    let data_dir = base_tmp.path().join("data");
+    let pid_file = base_tmp.path().join("broker.pid");
     let _guard = BrokerGuard {
         pid_file: pid_file.clone(),
-        base_dir: base_tmp.clone(),
+        _base_dir: base_tmp,
     };
 
     let mqtt_port = free_loopback_port();
@@ -337,15 +326,14 @@ async fn e2e_broker_start_seed_and_smoke_writes_signoff() {
     assert!(seed_script.is_file(), "seed.sh must exist");
     assert!(smoke_script.is_file(), "smoke.sh must exist");
 
-    let suffix = unique_suffix();
-    let base_tmp = std::env::temp_dir().join(format!("e2e-broker-smoke-{suffix}"));
-    let config_dir = base_tmp.join("config");
-    let data_dir = base_tmp.join("data");
-    let pid_file = base_tmp.join("broker.pid");
-    let signoff_file = base_tmp.join("signoff-API_V1_READY");
+    let base_tmp = tempfile::TempDir::new().expect("create temp dir");
+    let config_dir = base_tmp.path().join("config");
+    let data_dir = base_tmp.path().join("data");
+    let pid_file = base_tmp.path().join("broker.pid");
+    let signoff_file = base_tmp.path().join("signoff-API_V1_READY");
     let _guard = BrokerGuard {
         pid_file: pid_file.clone(),
-        base_dir: base_tmp.clone(),
+        _base_dir: base_tmp,
     };
 
     let mqtt_port = free_loopback_port();

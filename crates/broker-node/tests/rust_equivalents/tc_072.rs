@@ -49,7 +49,7 @@ const ROTATED_ADMIN_PASS: &str = "Tc072-Readiness-9!";
 const KERNEL_BOOT_NAME: &str = "tc-072-readiness";
 
 /// Expected node name prefix (`boot_kernel` prepends `lc-` to `support::tag`, which prepends `lc-`).
-const KERNEL_NODE_PREFIX: &str = "lc-lc-tc-072-readiness-";
+const KERNEL_NODE_PREFIX: &str = "lc-tc-072-readiness@";
 
 /// Builds an HTTP client whose requests fail if no response arrives within `STEP`.
 fn bounded_http_client() -> Client {

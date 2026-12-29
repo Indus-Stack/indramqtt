@@ -3,7 +3,6 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use broker_gateway::coap::{option_number, CoapCode, CoapMessage, CoapOption, CoapType};
 use bytes::Bytes;
@@ -11,8 +10,8 @@ use tokio::net::{TcpListener as TokioTcpListener, TcpSocket, UdpSocket};
 use tokio::time::timeout;
 
 use crate::support::{
-    boot_kernel, connect_client, dial, ephemeral_port, kernel_binary, parse_publish, recv, send,
-    subscribe, tag, API_KEY, BOOT, STEP,
+    boot_kernel, connect_client, dial, parse_publish, recv, run_boot_expect_failure, send,
+    subscribe, API_KEY, STEP,
 };
 
 /// Ephemeral port number requested from the OS.
@@ -22,18 +21,6 @@ const EPHEMERAL_BIND_PORT: u16 = 0;
 /// Listen backlog for loopback port blockers.
 /// Reason: a small queue occupies the port cleanly for bind-failure tests.
 const BLOCKER_BACKLOG: u32 = 16;
-
-/// Maximum attempts to collect distinct loopback TCP ports.
-/// Reason: bounds the port-probing loop deterministically.
-const PORT_PROBE_LIMIT: usize = 64;
-
-/// Distinct TCP ports needed to start a TLS boot-failure probe.
-/// Reason: brokerlink, TCP, API, and TLS each require one distinct port.
-const TLS_BOOT_PORT_COUNT: usize = 4;
-
-/// Distinct free TCP ports needed alongside two occupied listener ports.
-/// Reason: brokerlink and API each require one unoccupied port.
-const ALL_FAIL_PORT_COUNT: usize = 2;
 
 /// Maximum UDP datagram buffer size for CoAP gateway exchanges.
 /// Reason: matches the 2048-byte gateway receive buffer in the kernel.
@@ -95,30 +82,7 @@ const MQTT_PACKET_TYPE_MASK: u8 = 0xF0;
 /// Reason: confirms the inbound MQTT packet is a PUBLISH delivery.
 const MQTT_PUBLISH_TYPE: u8 = 0x30;
 
-/// Removes one temporary test directory when dropped.
-struct DirGuard(PathBuf);
-
-impl Drop for DirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// Collects `count` distinct free loopback TCP ports excluding `excluded`.
-fn collect_distinct_ports(count: usize, excluded: &[u16]) -> Vec<u16> {
-    let mut ports = Vec::with_capacity(count);
-    for _ in 0..PORT_PROBE_LIMIT {
-        let port = ephemeral_port();
-        if !excluded.contains(&port) && !ports.contains(&port) {
-            ports.push(port);
-            if ports.len() == count {
-                return ports;
-            }
-        }
-    }
-    panic!("collect {count} distinct loopback ports within {PORT_PROBE_LIMIT} probes");
-}
-
 /// Reserves one ephemeral loopback UDP port for a test CoAP gateway.
 fn ephemeral_udp_port() -> u16 {
     let Ok(sock) = std::net::UdpSocket::bind(("127.0.0.1", EPHEMERAL_BIND_PORT)) else {
@@ -193,42 +157,11 @@ fn write_server_cert_and_key(dir: &Path) -> (PathBuf, PathBuf) {
 }
 
 /// Runs `indramqtt` with `toml_body`, waits for exit within `BOOT`, and returns status and stderr.
-async fn run_boot_failure(name: &str, toml_body: &str) -> (std::process::ExitStatus, String) {
-    let run_tag = tag(name);
-    let scratch = std::env::temp_dir().join(format!("indramqtt-{run_tag}-data"));
-    let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
-    let _scratch_guard = DirGuard(scratch.clone());
-    let _config_guard = DirGuard(config_dir.clone());
-    if let Err(err) = std::fs::create_dir_all(&config_dir) {
-        panic!("create boot-failure config dir: {err}");
-    }
+async fn run_boot_failure(_name: &str, toml_body: &str) -> (std::process::ExitStatus, String) {
     let rendered = toml_body
-        .replace("__RUN_TAG__", &run_tag)
-        .replace("__DATA_DIR__", &scratch.display().to_string());
-    if let Err(err) = std::fs::write(config_dir.join("indra.toml"), rendered) {
-        panic!("write boot-failure indra.toml: {err}");
-    }
-    let Ok(child) = tokio::process::Command::new(kernel_binary())
-        .arg("--config-dir")
-        .arg(&config_dir)
-        .arg("--allow-anonymous")
-        .env("INDRA_API_KEYS", API_KEY)
-        .env("NO_COLOR", "1")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-    else {
-        panic!("spawn boot-failure kernel");
-    };
-    let Ok(waited) = timeout(BOOT, child.wait_with_output()).await else {
-        panic!("boot-failure kernel did not exit within BOOT");
-    };
-    let Ok(output) = waited else {
-        panic!("collect boot-failure output");
-    };
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    (output.status, stderr)
+        .replace("__RUN_TAG__", "boot-fail")
+        .replace("__DATA_DIR__", "{DATA_DIR}");
+    run_boot_expect_failure(&rendered, true).await
 }
 
 /// Builds a confirmable CoAP request targeting `/ps/<topic>` without session credentials.
@@ -291,8 +224,8 @@ async fn recv_coap_datagram(sock: &UdpSocket, label: &str) -> CoapMessage {
 /// Missing client CA trust file refuses TLS listener boot under both verification switches.
 #[tokio::test]
 async fn tc_030_missing_tls_ca_trust_path_refuses_boot() {
-    let fixture_dir = std::env::temp_dir().join(format!("indramqtt-{}", tag("tc030-bad-ca-path")));
-    let _fixture_guard = DirGuard(fixture_dir.clone());
+    let fixture_tmp = tempfile::TempDir::new().expect("create TLS fixture dir");
+    let fixture_dir = fixture_tmp.path().to_path_buf();
     if let Err(err) = std::fs::create_dir_all(&fixture_dir) {
         panic!("create TLS fixture dir: {err}");
     }
@@ -310,8 +243,7 @@ async fn tc_030_missing_tls_ca_trust_path_refuses_boot() {
         ),
     ];
     for (label, verify_lines) in cases {
-        let ports = collect_distinct_ports(TLS_BOOT_PORT_COUNT, &[]);
-        let (bl_port, mqtt_port, api_port, tls_port) = (ports[0], ports[1], ports[2], ports[3]);
+        let (bl_port, mqtt_port, api_port, tls_port) = (0u16, 0u16, 0u16, 0u16);
         let toml_body = format!(
             "[node]\n\
              id = \"tc30-__RUN_TAG__\"\n\
@@ -377,8 +309,7 @@ async fn tc_030_all_enabled_listeners_failing_refuses_boot() {
     };
     let tcp_port = tcp_addr.port();
     let ws_port = ws_addr.port();
-    let free_ports = collect_distinct_ports(ALL_FAIL_PORT_COUNT, &[tcp_port, ws_port]);
-    let (bl_port, api_port) = (free_ports[0], free_ports[1]);
+    let (bl_port, api_port) = (0u16, 0u16);
 
     let toml_body = format!(
         "[node]\n\

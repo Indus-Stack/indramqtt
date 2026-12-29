@@ -8,7 +8,6 @@
 //! over real TCP sockets and management endpoints.
 
 use super::support::*;
-use std::time::Duration;
 
 /// Builds an MQTT 3.1.1 CONNECT packet with a username and no password.
 fn connect311_user(client_id: &str, clean: bool, keepalive: u16, username: &str) -> Vec<u8> {
@@ -111,90 +110,7 @@ fn connect311_will_user_pass(
 
 /// Boots a kernel with custom settings without the command-line anonymous override.
 async fn boot_kernel_strict_auth(name: &str, extra_toml: &str) -> Kernel {
-    for attempt in 1..=3 {
-        let run_tag = format!("{}-{attempt}", tag(name));
-        let scratch = std::env::temp_dir().join(format!("indramqtt-{run_tag}-data"));
-        let config_dir = std::env::temp_dir().join(format!("indramqtt-{run_tag}-cfg"));
-        std::fs::create_dir_all(&config_dir).expect("create temp config dir");
-        let (bl_port, mqtt_port, ws_port, api_port) = distinct_ports();
-        std::fs::write(
-            config_dir.join("indra.toml"),
-            format!(
-                "[node]\n\
-                 id = \"lc-{run_tag}\"\n\
-                 data_dir = \"{}\"\n\
-                 brokerlink_bind = \"127.0.0.1:{bl_port}\"\n\
-                 \n\
-                 [listeners.tcp]\n\
-                 bind = \"127.0.0.1:{mqtt_port}\"\n\
-                 native = true\n\
-                 \n\
-                 [listeners.ws]\n\
-                 bind = \"127.0.0.1:{ws_port}\"\n\
-                 native = true\n\
-                 \n\
-                 [listeners.api]\n\
-                 bind = \"127.0.0.1:{api_port}\"\n\
-                 \n\
-                 [logging]\n\
-                 level = \"warn\"\n\
-                 {extra_toml}",
-                scratch.display(),
-            ),
-        )
-        .expect("write indra.toml");
-        let mut child = tokio::process::Command::new(kernel_binary())
-            .arg("--config-dir")
-            .arg(&config_dir)
-            .env("INDRA_API_KEYS", API_KEY)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("spawn real kernel");
-        let http = reqwest::Client::new();
-        let base = format!("http://127.0.0.1:{api_port}");
-        let deadline = std::time::Instant::now() + BOOT;
-        loop {
-            let up = tokio::time::timeout(
-                Duration::from_secs(2),
-                http.get(format!("{base}/healthz")).send(),
-            )
-            .await;
-            if let Ok(Ok(res)) = up {
-                if let Ok(text) = res.text().await {
-                    if text == "OK"
-                        && tokio::net::TcpStream::connect(("127.0.0.1", mqtt_port))
-                            .await
-                            .is_ok()
-                        && tokio::net::TcpStream::connect(("127.0.0.1", ws_port))
-                            .await
-                            .is_ok()
-                    {
-                        return Kernel {
-                            child,
-                            mqtt_port,
-                            ws_port,
-                            api_port,
-                            scratch,
-                            config_dir,
-                        };
-                    }
-                }
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill().await;
-                panic!("kernel never opened API {api_port} and MQTT {mqtt_port}");
-            }
-            if let Ok(Some(_status)) = child.try_wait() {
-                let _ = std::fs::remove_dir_all(&scratch);
-                let _ = std::fs::remove_dir_all(&config_dir);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-    panic!("kernel failed to boot after 3 attempts");
+    boot_kernel_strict(name, extra_toml).await
 }
 
 /// When a user has a password in the database, connecting without a password fails with a not-authorized CONNACK.
