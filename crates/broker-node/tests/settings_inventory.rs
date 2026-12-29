@@ -237,27 +237,26 @@ async fn ldap_file_pool_and_timeouts_reach_live_authenticator() {
         .await
         .expect("fake ldap listener binds");
     let ldap_port = listener.local_addr().unwrap().port();
-    let current = Arc::new(AtomicUsize::new(0));
     let max_seen = Arc::new(AtomicUsize::new(0));
-    let curr = current.clone();
     let maxc = max_seen.clone();
     tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            let c = curr.clone();
-            let m = maxc.clone();
-            tokio::spawn(async move {
-                let n = c.fetch_add(1, Ordering::Relaxed) + 1;
-                m.fetch_max(n, Ordering::Relaxed);
-                let mut buf = [0u8; 1024];
-                loop {
-                    match stream.read(&mut buf).await {
-                        Ok(0) => break,
-                        Ok(_) => continue,
-                        Err(_) => break,
-                    }
+        let mut active: Vec<tokio::net::TcpStream> = Vec::new();
+        let mut buf = [0u8; 1024];
+        while let Ok((stream, _)) = listener.accept().await {
+            // Reap any connections whose client has already closed (EOF) before
+            // counting the newly accepted connection, so an unbind/close plus
+            // immediate permit-reuse connect cannot race across independent
+            // reader tasks and transiently over-count active slots.
+            active.retain_mut(|existing| loop {
+                match existing.try_read(&mut buf) {
+                    Ok(0) => return false,
+                    Ok(_) => continue,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return true,
+                    Err(_) => return false,
                 }
-                let _ = c.fetch_sub(1, Ordering::Relaxed);
             });
+            active.push(stream);
+            maxc.fetch_max(active.len(), Ordering::Relaxed);
         }
     });
 
