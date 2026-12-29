@@ -107,6 +107,41 @@ impl PublishV5Props {
         self.format == 0 && self.expiry.is_none() && self.users.is_empty()
     }
 
+    /// Exact byte length of the MQTT 5.0 PUBLISH properties section for data-use
+    /// accounting (WT-04), matching `broker_protocol::wire::encode_publish`.
+    /// Returns 0 when no properties are present (including all MQTT 3.1.1 packets).
+    pub(crate) fn encoded_mqtt_len(&self, alias: u16, sub_ids: &[u32]) -> usize {
+        if alias == 0 && sub_ids.is_empty() && self.is_empty() {
+            return 0;
+        }
+        let mut len = 0usize;
+        if alias != 0 {
+            len += 3;
+        }
+        for &sub_id in sub_ids {
+            if sub_id != 0 && sub_id <= broker_router::MAX_SUBSCRIPTION_ID {
+                len += 1 + mqtt_varint_len(sub_id as usize);
+            }
+        }
+        if self.format != 0 {
+            len += 2;
+        }
+        if self.expiry.is_some() {
+            len += 5;
+        }
+        for (k, v) in &self.users {
+            if k.as_slice() == SENTINEL_CONTENT_TYPE
+                || k.as_slice() == SENTINEL_RESPONSE_TOPIC
+                || k.as_slice() == SENTINEL_CORRELATION_DATA
+            {
+                len += 1 + 2 + v.len();
+            } else {
+                len += 1 + 2 + k.len() + 2 + v.len();
+            }
+        }
+        len
+    }
+
     /// Render outbound v5 properties as a JSON object for `$events/message_dropped` `pub_props`.
     /// Returns `None` when no v5 properties are set.
     pub(crate) fn to_pub_props_json(&self) -> Option<serde_json::Value> {
@@ -913,11 +948,20 @@ pub(crate) fn decode_publish_v5_section(
 /// Expiry:32be | UserCount:16be | pairs | [ContentType | ResponseTopic |
 /// CorrelationData]`) after the fixed publish head, failing explicitly on
 /// section overflow rather than silently stripping properties.
+#[cfg(test)]
 pub(crate) fn decode_publish_v5_section_with_limit(
     meta: &[u8],
     topic_len: usize,
     max_section_len: usize,
 ) -> Result<PublishV5Props, V5PropsDecodeError> {
+    decode_publish_v5_section_inner(meta, topic_len, max_section_len).map(|(v5, _)| v5)
+}
+
+fn decode_publish_v5_section_inner(
+    meta: &[u8],
+    topic_len: usize,
+    max_section_len: usize,
+) -> Result<(PublishV5Props, bool), V5PropsDecodeError> {
     let old_len = 2 + topic_len + 2 + 3;
     if meta.len() < old_len + 2 + 1 + 4 + 2 {
         return Err(V5PropsDecodeError::Malformed);
@@ -928,11 +972,12 @@ pub(crate) fn decode_publish_v5_section_with_limit(
     }
     let base = 2 + topic_len;
     let format_byte = meta[base + 7];
-    if format_byte & !0x03 != 0 {
+    if format_byte & !0x07 != 0 {
         return Err(V5PropsDecodeError::Malformed);
     }
     let format = format_byte & 0x01;
     let expiry_present = (format_byte & 0x02) != 0;
+    let format_present = (format_byte & 0x04) != 0 || format != 0;
     let raw_expiry = u32::from_be_bytes([
         meta[base + 8],
         meta[base + 9],
@@ -1033,18 +1078,22 @@ pub(crate) fn decode_publish_v5_section_with_limit(
     if cursor != meta.len() {
         return Err(V5PropsDecodeError::Malformed);
     }
-    Ok(PublishV5Props::from_parts(
-        format,
-        expiry,
-        content_type,
-        response_topic,
-        correlation_data,
-        users,
+    Ok((
+        PublishV5Props::from_parts(
+            format,
+            expiry,
+            content_type,
+            response_topic,
+            correlation_data,
+            users,
+        ),
+        format_present,
     ))
 }
 
-/// Decoded inbound `PublishIn` metadata head plus MQTT 5.0 properties.
-pub(crate) type DecodedPublishMeta = (String, u16, u8, bool, u16, bool, PublishV5Props);
+/// Decoded inbound `PublishIn` metadata head plus MQTT 5.0 properties
+/// and whether Payload Format Indicator was explicitly present on the wire.
+pub(crate) type DecodedPublishMeta = (String, u16, u8, bool, u16, bool, PublishV5Props, bool);
 
 /// Decode `PublishIn` metadata using the default BrokerLink section limit.
 pub(crate) fn decode_publish_meta(meta: &[u8]) -> Option<DecodedPublishMeta> {
@@ -1063,12 +1112,12 @@ pub(crate) fn decode_publish_meta_with_limit(
     let topic_len = u16::from_be_bytes([meta[0], meta[1]]) as usize;
     let old_len = 2 + topic_len + 2 + 3;
     let new_len = old_len + 2;
-    let v5 = if meta.len() > new_len {
-        decode_publish_v5_section_with_limit(meta, topic_len, max_section_len)?
+    let (v5, format_present) = if meta.len() > new_len {
+        decode_publish_v5_section_inner(meta, topic_len, max_section_len)?
     } else if meta.len() != old_len && meta.len() != new_len {
         return Err(V5PropsDecodeError::Malformed);
     } else {
-        PublishV5Props::default()
+        (PublishV5Props::default(), false)
     };
     if meta.len() < old_len {
         return Err(V5PropsDecodeError::Malformed);
@@ -1106,7 +1155,16 @@ pub(crate) fn decode_publish_meta_with_limit(
     if topic_len == 0 && !alias_present {
         return Err(V5PropsDecodeError::Malformed);
     }
-    Ok((topic, packet_id, qos, retain, alias, alias_present, v5))
+    Ok((
+        topic,
+        packet_id,
+        qos,
+        retain,
+        alias,
+        alias_present,
+        v5,
+        format_present,
+    ))
 }
 
 /// Extract `(packet_id, qos)` from the fixed head of a `PublishIn` frame so an
@@ -1123,6 +1181,155 @@ pub(crate) fn publish_meta_head(meta: &[u8]) -> Option<(u16, u8)> {
     let packet_id = u16::from_be_bytes([meta[base], meta[base + 1]]);
     let qos = meta[base + 2];
     Some((packet_id, qos))
+}
+
+/// Fast check: returns `true` only when a `PublishOut` frame carries an
+/// extended MQTT 5.0 metadata tail past the 7-byte fixed head (`topic_len +
+/// topic + packet_id + qos + retain + dup`).
+#[inline]
+pub(crate) fn publish_out_has_v5_props(frame: &BrokerFrame) -> bool {
+    let meta = &frame.metadata;
+    if meta.len() < 7 {
+        return false;
+    }
+    let topic_len = usize::from(u16::from_be_bytes([meta[0], meta[1]]));
+    meta.len() > 2 + topic_len + 5
+}
+
+/// Zero-allocation exact customer data-use bytes (`topic.len() + encoded MQTT
+/// properties len + payload.len()`) for an outbound `PublishOut` frame (WT-04).
+///
+/// When `is_v5` is `false` (MQTT 3.1/3.1.1 subscriber) or the frame carries no
+/// v5 property tail, this executes in O(1) with zero allocation and returns
+/// `topic.len() + payload.len()`.
+pub(crate) fn publish_out_data_bytes(frame: &BrokerFrame, is_v5: bool) -> u64 {
+    let meta = &frame.metadata;
+    if meta.len() < 7 {
+        return frame.payload.len() as u64;
+    }
+    let topic_len = usize::from(u16::from_be_bytes([meta[0], meta[1]]));
+    let head = 2 + topic_len + 5;
+    if !is_v5 || meta.len() <= head {
+        return (topic_len + frame.payload.len()) as u64;
+    }
+    let props_len = publish_out_v5_props_wire_len(&meta[head..]);
+    (topic_len + props_len + frame.payload.len()) as u64
+}
+
+fn publish_out_v5_props_wire_len(mut rest: &[u8]) -> usize {
+    let mut len = 0usize;
+    if rest.len() < 2 {
+        return len;
+    }
+    let alias = u16::from_be_bytes([rest[0], rest[1]]);
+    if alias != 0 {
+        len += 3;
+    }
+    rest = &rest[2..];
+    if rest.len() < 4 {
+        return len;
+    }
+    let first_sub_id = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]);
+    if first_sub_id != 0 && first_sub_id <= broker_router::MAX_SUBSCRIPTION_ID {
+        len += 1 + mqtt_varint_len(first_sub_id as usize);
+    }
+    rest = &rest[4..];
+    if rest.len() < 2 {
+        return len;
+    }
+    let payload_format = rest[0];
+    if payload_format != 0 {
+        len += 2;
+    }
+    let expiry_present = rest[1];
+    match expiry_present {
+        0 => rest = &rest[2..],
+        1 => {
+            if rest.len() < 6 {
+                return len;
+            }
+            len += 5;
+            rest = &rest[6..];
+        }
+        _ => return len,
+    }
+    if rest.len() < 2 {
+        return len;
+    }
+    let user_count = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
+    rest = &rest[2..];
+    for _ in 0..user_count {
+        if rest.len() < 2 {
+            return len;
+        }
+        let k_len = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
+        if rest.len() < 2 + k_len + 2 {
+            return len;
+        }
+        rest = &rest[2 + k_len..];
+        let v_len = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
+        if rest.len() < 2 + v_len {
+            return len;
+        }
+        rest = &rest[2 + v_len..];
+        len += 1 + 2 + k_len + 2 + v_len;
+    }
+    if rest.is_empty() {
+        return len;
+    }
+    // Optional content_type, response_topic, correlation_data
+    for _ in 0..3 {
+        if rest.is_empty() {
+            return len;
+        }
+        let presence = rest[0];
+        rest = &rest[1..];
+        match presence {
+            0 => {}
+            1 => {
+                if rest.len() < 2 {
+                    return len;
+                }
+                let field_len = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
+                rest = &rest[2..];
+                if rest.len() < field_len {
+                    return len;
+                }
+                rest = &rest[field_len..];
+                len += 1 + 2 + field_len;
+            }
+            _ => return len,
+        }
+    }
+    if rest.len() < 2 {
+        return len;
+    }
+    let extra_cnt = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
+    rest = &rest[2..];
+    if extra_cnt >= MAX_PUBLISH_V5_SUB_IDS || rest.len() < extra_cnt * 4 {
+        return len;
+    }
+    for _ in 0..extra_cnt {
+        let id = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]);
+        rest = &rest[4..];
+        if id != 0 && id <= broker_router::MAX_SUBSCRIPTION_ID {
+            len += 1 + mqtt_varint_len(id as usize);
+        }
+    }
+    len
+}
+
+#[inline]
+fn mqtt_varint_len(value: usize) -> usize {
+    if value < 128 {
+        1
+    } else if value < 16_384 {
+        2
+    } else if value < 2_097_152 {
+        3
+    } else {
+        4
+    }
 }
 
 #[cfg(test)]

@@ -611,6 +611,8 @@ pub struct Publish<'a> {
     pub alias: Option<u16>,
     /// Payload Format Indicator (0 when absent).
     pub payload_format: u8,
+    /// True when Payload Format Indicator was explicitly present on the wire.
+    pub payload_format_present: bool,
     /// Message Expiry Interval in seconds (0 when absent).
     pub message_expiry: u32,
     /// True when Message Expiry Interval was explicitly present on the wire.
@@ -695,6 +697,7 @@ pub fn decode_publish(flags: u8, body: &[u8], level: u8) -> Result<Publish<'_>> 
         packet_id,
         alias,
         payload_format: format.unwrap_or(0),
+        payload_format_present: format.is_some(),
         message_expiry: expiry.unwrap_or(0),
         message_expiry_present: expiry.is_some(),
         content_type,
@@ -2679,6 +2682,28 @@ mod tests {
         let decoded = decode_publish(header.flags, body, 5).expect("decode");
         assert_eq!(decoded.message_expiry, 0);
         assert!(decoded.message_expiry_present);
+        assert!(!decoded.payload_format_present);
+    }
+
+    #[test]
+    fn decode_publish_distinguishes_explicit_zero_payload_format_from_absent() {
+        // Topic "t", properties [0x01, 0x00] (explicit PFI = 0), empty payload.
+        let explicit_zero = [0x00, 0x01, b't', 0x02, 0x01, 0x00];
+        let decoded = decode_publish(0, &explicit_zero, 5).expect("decode explicit PFI=0");
+        assert_eq!(decoded.payload_format, 0);
+        assert!(decoded.payload_format_present);
+
+        // Topic "t", properties [] (absent PFI), empty payload.
+        let absent = [0x00, 0x01, b't', 0x00];
+        let decoded_absent = decode_publish(0, &absent, 5).expect("decode absent PFI");
+        assert_eq!(decoded_absent.payload_format, 0);
+        assert!(!decoded_absent.payload_format_present);
+
+        // Topic "t", properties [0x01, 0x01] (explicit PFI = 1), empty payload.
+        let explicit_one = [0x00, 0x01, b't', 0x02, 0x01, 0x01];
+        let decoded_one = decode_publish(0, &explicit_one, 5).expect("decode explicit PFI=1");
+        assert_eq!(decoded_one.payload_format, 1);
+        assert!(decoded_one.payload_format_present);
     }
 
     #[test]

@@ -682,7 +682,10 @@ fn namespaced_exposition_body(
         None => namespaces,
     };
 
-    let mut text = String::from("# Per-tenant metrics, one series per namespace.\n");
+    let start_time = state.metrics.start_time_seconds_string();
+    let mut text = format!(
+        "# Per-tenant metrics, one series per namespace.\n         # HELP process_start_time_seconds Start time of the process since unix epoch in seconds.\n         # TYPE process_start_time_seconds gauge\n         process_start_time_seconds {start_time}\n"
+    );
     if namespaces.is_empty() {
         text.push_str(
             "# HELP indramqtt_bytes_received_total Bytes received for tenant namespace.\n\

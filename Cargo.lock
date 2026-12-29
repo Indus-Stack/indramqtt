@@ -1768,6 +1768,7 @@ dependencies = [
 name = "broker-session"
 version = "2026.11.0-beta.1"
 dependencies = [
+ "broker-observability",
  "broker-protocol",
  "broker-storage",
  "bytes",
