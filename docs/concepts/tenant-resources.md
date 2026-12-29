@@ -37,7 +37,7 @@ The internal `"default"` tenant represents global resources. In `/api/v1` JSON r
 - A global rule (`namespace: null`) evaluates messages published across all tenants.
 - When `limit_selects_in_namespace` is `true`, a tenant rule selecting another tenant topic does not match other tenant traffic.
 - A `republish` action in a tenant rule publishes only inside that tenant namespace.
-- `kv_store_put`, `kv_store_get`, and `kv_store_del` isolate keys per tenant, with bounds of `10 000` entries per tenant map, `64 KiB` per value, `16 MiB` per tenant, and `128 MiB` globally across all tenants (see [Rule state functions](../rules/functions-state.md#kv_store_put)).
+- Each tenant has its own `kv_store` map, including in window rules and `GROUP BY` expressions. `kv_store_put`, `kv_store_get`, and `kv_store_del` enforce bounds of `10 000` entries per tenant map, `64 KiB` per value, `16 MiB` per tenant, and `128 MiB` globally (see [Rule state functions](../rules/functions-state.md#kv_store_put)).
 
 > [!NOTE]
 > When a tenant `kv_store` map reaches its entry or byte budget (`10 000` entries, `64 KiB` per value, `16 MiB` per tenant, or `128 MiB` global), new writes fail closed, return `null`, increment the overflow counter, and write a warning log.

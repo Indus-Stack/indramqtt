@@ -4817,10 +4817,16 @@ async fn flush_rule_window(
     }
     // One task serves one tenant: the feeder drops other tenants, so
     // the batch carries one tenant. Flush output fans out in it.
-    let batch_tenant = batch
-        .first()
-        .map(|timed| timed.tenant.clone())
-        .unwrap_or_else(|| "default".to_string());
+    let Some(batch_tenant) = batch.first().map(|timed| timed.tenant.clone()) else {
+        return 0;
+    };
+    let Some(eval_tenant) = RuleTenant::new(&batch_tenant) else {
+        tracing::error!(
+            rule_id = %rule_id,
+            "window batch missing tenant; dropping flush"
+        );
+        return 0;
+    };
     // Ingress-QoS floor over the flushed batch: the most conservative
     // (lowest) ingress QoS, so `min(ingress, action)` never upgrades.
     let qos_floor = batch
@@ -4872,7 +4878,7 @@ async fn flush_rule_window(
         .collect();
     let mut rows_out = 0usize;
     for (topic, mut row, injected) in
-        aggregate_partitioned_with_metadata(stmt, agg_input, rule_id, "", false)
+        aggregate_partitioned_with_metadata(stmt, agg_input, rule_id, &eval_tenant, false)
     {
         std_eval::strip_injected_keys(
             &mut row,
@@ -4928,10 +4934,34 @@ async fn flush_rule_window(
 /// first record instead of stale/empty state from another thread. Without
 /// the guard the window path would evaluate with whatever context the
 /// flushing thread last saw.
+/// Non-empty tenant identifier required by aggregation paths so a caller
+/// cannot omit the tenant and silently fall back to `"default"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleTenant(String);
+
+impl RuleTenant {
+    /// Construct a validated non-empty tenant identifier. Returns `None`
+    /// when `raw` is empty or whitespace-only.
+    pub fn new(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(Self(trimmed.to_string()))
+        }
+    }
+
+    /// Borrow the non-empty tenant identifier.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 pub fn aggregate_partitioned(
     stmt: &SelectStmt,
     records: Vec<(Topic, serde_json::Map<String, serde_json::Value>)>,
     rule_id: &str,
+    tenant: &RuleTenant,
     dry_run: bool,
 ) -> Vec<(Topic, serde_json::Map<String, serde_json::Value>)> {
     aggregate_partitioned_with_metadata(
@@ -4941,7 +4971,7 @@ pub fn aggregate_partitioned(
             .map(|(topic, row)| (topic, row, ()))
             .collect(),
         rule_id,
-        "",
+        tenant,
         dry_run,
     )
     .into_iter()
@@ -4952,20 +4982,109 @@ pub fn aggregate_partitioned(
 type AggregateRecord<M> = (Topic, serde_json::Map<String, serde_json::Value>, M);
 type AggregateGroup<M> = (Topic, Vec<serde_json::Map<String, serde_json::Value>>, M);
 
+/// Return `true` when `expr` contains any function call (which may read
+/// `RuleContext` or tenant-scoped state). Plain field references and
+/// literals return `false` so `GROUP BY` can skip per-record context setup.
+fn expr_has_function_call(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { .. } | Expr::Over { .. } => true,
+        Expr::BinaryOp { left, right, .. } => {
+            expr_has_function_call(left) || expr_has_function_call(right)
+        }
+        Expr::UnaryOp { expr, .. } | Expr::IsNull { expr, .. } => expr_has_function_call(expr),
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            expr_has_function_call(expr)
+                || expr_has_function_call(low)
+                || expr_has_function_call(high)
+        }
+        Expr::InList { expr, list, .. } => {
+            expr_has_function_call(expr) || list.iter().any(expr_has_function_call)
+        }
+        Expr::FieldAccess { parent, .. } => expr_has_function_call(parent),
+        Expr::Index { base, index } => {
+            expr_has_function_call(base) || expr_has_function_call(index)
+        }
+        Expr::Slice { base, lo, hi } => {
+            expr_has_function_call(base)
+                || lo.as_deref().is_some_and(expr_has_function_call)
+                || hi.as_deref().is_some_and(expr_has_function_call)
+        }
+        Expr::Case {
+            operand,
+            when_clauses,
+            else_clause,
+        } => {
+            operand.as_deref().is_some_and(expr_has_function_call)
+                || when_clauses
+                    .iter()
+                    .any(|(c, r)| expr_has_function_call(c) || expr_has_function_call(r))
+                || else_clause.as_deref().is_some_and(expr_has_function_call)
+        }
+        Expr::Wildcard | Expr::WildcardModified { .. } | Expr::Identifier(_) | Expr::Literal(_) => {
+            false
+        }
+    }
+}
+
+/// Return `true` when `expr` calls `payload(...)`, the only stdlib accessor
+/// that reads `RuleContext.payload_raw`. Avoids JSON-serializing every
+/// record on the `GROUP BY` path when no `payload()` call is present.
+fn expr_calls_payload(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { name, args } => {
+            name.eq_ignore_ascii_case("payload") || args.iter().any(expr_calls_payload)
+        }
+        Expr::Over {
+            call, partition_by, ..
+        } => expr_calls_payload(call) || partition_by.as_deref().is_some_and(expr_calls_payload),
+        Expr::BinaryOp { left, right, .. } => expr_calls_payload(left) || expr_calls_payload(right),
+        Expr::UnaryOp { expr, .. } | Expr::IsNull { expr, .. } => expr_calls_payload(expr),
+        Expr::Between {
+            expr, low, high, ..
+        } => expr_calls_payload(expr) || expr_calls_payload(low) || expr_calls_payload(high),
+        Expr::InList { expr, list, .. } => {
+            expr_calls_payload(expr) || list.iter().any(expr_calls_payload)
+        }
+        Expr::FieldAccess { parent, .. } => expr_calls_payload(parent),
+        Expr::Index { base, index } => expr_calls_payload(base) || expr_calls_payload(index),
+        Expr::Slice { base, lo, hi } => {
+            expr_calls_payload(base)
+                || lo.as_deref().is_some_and(expr_calls_payload)
+                || hi.as_deref().is_some_and(expr_calls_payload)
+        }
+        Expr::Case {
+            operand,
+            when_clauses,
+            else_clause,
+        } => {
+            operand.as_deref().is_some_and(expr_calls_payload)
+                || when_clauses
+                    .iter()
+                    .any(|(c, r)| expr_calls_payload(c) || expr_calls_payload(r))
+                || else_clause.as_deref().is_some_and(expr_calls_payload)
+        }
+        Expr::Wildcard | Expr::WildcardModified { .. } | Expr::Identifier(_) | Expr::Literal(_) => {
+            false
+        }
+    }
+}
+
 // Keep each partition's first-record metadata with its result. Wildcard
 // cleanup must retain payload keys that shadow metadata in that partition.
 fn aggregate_partitioned_with_metadata<M: Clone>(
     stmt: &SelectStmt,
     records: Vec<AggregateRecord<M>>,
     rule_id: &str,
-    tenant: &str,
+    tenant: &RuleTenant,
     dry_run: bool,
 ) -> Vec<AggregateRecord<M>> {
     if records.is_empty() {
         return Vec::new();
     }
     stdlib::ensure_stdlib_registered();
-    let canonical_tenant = broker_config::canonical_rule_tenant(tenant);
+    let tenant_name = tenant.as_str();
     // Build the evaluation context for one partition: the partition's
     // topic plus its first record, so context accessors resolve. Dry-run
     // partitions inherit the probe flag and tenant so state-mutating UDFs
@@ -4976,7 +5095,7 @@ fn aggregate_partitioned_with_metadata<M: Clone>(
             record: first.clone(),
             payload_raw: serde_json::to_string(first).ok(),
             rule_id: rule_id.to_string(),
-            tenant: canonical_tenant.clone(),
+            tenant: tenant_name.to_string(),
             dry_run,
             ..Default::default()
         };
@@ -4991,10 +5110,30 @@ fn aggregate_partitioned_with_metadata<M: Clone>(
             .map(|row| vec![(topic, row.into_iter().collect(), metadata)])
             .unwrap_or_default();
     }
+    let needs_group_ctx = stmt.group_by.iter().any(expr_has_function_call);
+    let needs_group_payload_raw = needs_group_ctx && stmt.group_by.iter().any(expr_calls_payload);
     let mut order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, AggregateGroup<M>> = HashMap::new();
     for (topic, map, metadata) in records {
-        let key = group_key(&stmt.group_by, &map);
+        let key = if needs_group_ctx {
+            let ctx = stdlib::RuleContext {
+                topic: Some(topic.as_str().to_string()),
+                record: map.clone(),
+                payload_raw: if needs_group_payload_raw {
+                    serde_json::to_string(&map).ok()
+                } else {
+                    None
+                },
+                rule_id: rule_id.to_string(),
+                tenant: tenant_name.to_string(),
+                dry_run,
+                ..Default::default()
+            };
+            let _guard = stdlib::RuleContextGuard::enter(ctx);
+            group_key(&stmt.group_by, &map)
+        } else {
+            group_key(&stmt.group_by, &map)
+        };
         let entry = groups.entry(key.clone()).or_insert_with(|| {
             order.push(key);
             (topic, Vec::new(), metadata)
@@ -5833,11 +5972,13 @@ pub fn try_evaluate_in_tenant(
             match stmt {
                 None => Ok((true, Some(payload.clone()))),
                 Some(stmt) => {
+                    let eval_tenant = RuleTenant::new(&canonical_tenant)
+                        .ok_or_else(|| "empty rule tenant".to_string())?;
                     let rows: Vec<serde_json::Value> = aggregate_partitioned_with_metadata(
                         &stmt,
                         records,
                         "dry-run",
-                        &canonical_tenant,
+                        &eval_tenant,
                         true,
                     )
                     .into_iter()

@@ -19,7 +19,7 @@
 //! connector throttling and the broker sink stay exactly the engine's.
 
 use broker_protocol::Topic;
-use broker_rules::{aggregate_partitioned, Rule, RuleEngine, RuleTier, WindowExecutor};
+use broker_rules::{aggregate_partitioned, Rule, RuleEngine, RuleTenant, RuleTier, WindowExecutor};
 use bytes::Bytes;
 use parking_lot::RwLock;
 use rekuiper_sql::{Evaluator, SelectStmt, TimeUnit, WindowDef};
@@ -160,7 +160,20 @@ impl WindowExecutor for EnterpriseWindowExecutor {
                 _ => return,
             };
         let passes = match stmt.where_clause.as_ref() {
-            Some(condition) => Evaluator::eval_bool(condition, &record),
+            Some(condition) => {
+                broker_rules::stdlib::ensure_stdlib_registered();
+                let ctx = broker_rules::stdlib::RuleContext {
+                    topic: Some(topic.as_str().to_string()),
+                    record: record.clone(),
+                    payload_raw: std::str::from_utf8(payload).ok().map(str::to_string),
+                    payload_bytes: Some(payload.clone()),
+                    rule_id: rule.id.clone(),
+                    tenant: rule.tenant.clone(),
+                    ..Default::default()
+                };
+                let _guard = broker_rules::stdlib::RuleContextGuard::enter(ctx);
+                Evaluator::eval_bool(condition, &record)
+            }
             None => true,
         };
         if !passes {
@@ -222,6 +235,7 @@ impl WindowExecutor for EnterpriseWindowExecutor {
             tx,
             handle: runtime.spawn(window_worker_loop(
                 rule.id.clone(),
+                rule.tenant.clone(),
                 stmt,
                 engine,
                 rx,
@@ -257,6 +271,7 @@ impl WindowExecutor for EnterpriseWindowExecutor {
 /// aggregate on every arrival. An empty window never dispatches.
 async fn window_worker_loop(
     rule_id: String,
+    tenant: String,
     stmt: SelectStmt,
     engine: Weak<RuleEngine>,
     mut rx: mpsc::Receiver<TimedRecord>,
@@ -274,7 +289,7 @@ async fn window_worker_loop(
                     _ = ticker.tick() => {
                         let end = now_ms();
                         let batch = std::mem::take(&mut buffer);
-                        flush_window(&rule_id, &stmt, batch, window_start, end, &engine).await;
+                        flush_window(&rule_id, &tenant, &stmt, batch, window_start, end, &engine).await;
                         window_start = end;
                     }
                     rec = rx.recv() => {
@@ -305,7 +320,7 @@ async fn window_worker_loop(
                         std::mem::take(&mut buffer)
                     };
                     let start = batch.first().map(|r| r.arrived_ms).unwrap_or(end);
-                    flush_window(&rule_id, &stmt, batch, start, end, &engine).await;
+                    flush_window(&rule_id, &tenant, &stmt, batch, start, end, &engine).await;
                     since_flush = 0;
                 }
                 // Sliding retention cap: never hold more than one window.
@@ -336,6 +351,7 @@ async fn window_worker_loop(
                         let batch: Vec<TimedRecord> = buffer.iter().cloned().collect();
                         flush_window(
                             &rule_id,
+                            &tenant,
                             &stmt,
                             batch,
                             cutoff,
@@ -369,7 +385,7 @@ async fn window_worker_loop(
                 }
                 // Aggregate the trailing window on every arrival.
                 let batch: Vec<TimedRecord> = buffer.iter().cloned().collect();
-                flush_window(&rule_id, &stmt, batch, cutoff, end, &engine).await;
+                flush_window(&rule_id, &tenant, &stmt, batch, cutoff, end, &engine).await;
             }
         }
         WindowDef::Session {
@@ -395,7 +411,7 @@ async fn window_worker_loop(
                         let end = now_ms();
                         let start = session_start.unwrap_or(end);
                         let batch = std::mem::take(&mut buffer);
-                        flush_window(&rule_id, &stmt, batch, start, end, &engine).await;
+                        flush_window(&rule_id, &tenant, &stmt, batch, start, end, &engine).await;
                         session_start = None;
                         last_arrival = None;
                     }
@@ -414,7 +430,7 @@ async fn window_worker_loop(
                                 last_arrival = Some(now);
                                 if now.saturating_sub(start) >= max_duration_ms {
                                     let batch = std::mem::take(&mut buffer);
-                                    flush_window(&rule_id, &stmt, batch, start, now, &engine).await;
+                                    flush_window(&rule_id, &tenant, &stmt, batch, start, now, &engine).await;
                                     session_start = None;
                                     last_arrival = None;
                                 }
@@ -439,6 +455,7 @@ async fn window_worker_loop(
 /// possible while shutting down) drops the batch.
 async fn flush_window(
     rule_id: &str,
+    tenant: &str,
     stmt: &SelectStmt,
     batch: Vec<TimedRecord>,
     window_start_ms: u64,
@@ -474,7 +491,11 @@ async fn flush_window(
             (timed.topic, map)
         })
         .collect();
-    for (topic, row) in aggregate_partitioned(stmt, records, rule_id, false) {
+    let Some(eval_tenant) = RuleTenant::new(tenant) else {
+        tracing::error!(rule_id = %rule_id, "enterprise window flush missing tenant; dropping");
+        return;
+    };
+    for (topic, row) in aggregate_partitioned(stmt, records, rule_id, &eval_tenant, false) {
         let object = row;
         let bytes = match serde_json::to_vec(&serde_json::Value::Object(object)) {
             Ok(bytes) => Bytes::from(bytes),

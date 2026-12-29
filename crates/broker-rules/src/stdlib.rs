@@ -129,8 +129,7 @@ pub struct RuleContextGuard {
 
 impl RuleContextGuard {
     pub fn enter(ctx: RuleContext) -> Self {
-        let prev = CURRENT_CTX.with(|c| c.borrow().clone());
-        CURRENT_CTX.with(|c| *c.borrow_mut() = ctx);
+        let prev = CURRENT_CTX.with(|c| std::mem::replace(&mut *c.borrow_mut(), ctx));
         Self { prev }
     }
 }
