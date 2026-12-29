@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+broker-observability = { workspace = true }
 broker-protocol = { workspace = true }
 broker-storage = { workspace = true }
 bytes = { workspace = true }

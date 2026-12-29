@@ -882,6 +882,7 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     state.tenant_quotas.remove(tenant);
+    state.metrics.remove_tenant_counters(tenant);
     state.namespaces.remove(tenant)?;
     Ok(())
 }

@@ -331,6 +331,8 @@ pub struct Session {
     /// plus one bounded copy. Reason: single-tenant installs only ever
     /// carry the default value, so their publish path stays flat.
     pub tenant_is_default: AtomicBool,
+    /// Lock-free cached handle to this session's per-tenant atomic counters (WT-05).
+    tenant_counters: std::sync::OnceLock<Arc<broker_observability::TenantCounters>>,
     /// Peer IP literal the edge saw on the client socket, if forwarded
     /// in the bind. Maintained by the kernel at bind time (only
     /// overwritten when a peer address arrives); drives `peerhost` and
@@ -1088,6 +1090,7 @@ impl Session {
             pending_will_deadline_ms: RwLock::new(None),
             tenant_id: RwLock::new(crate::tenant::DEFAULT_TENANT_ID.to_string()),
             tenant_is_default: AtomicBool::new(true),
+            tenant_counters: std::sync::OnceLock::new(),
             username: RwLock::new(None),
             verified_username: RwLock::new(None),
             verified_is_superuser: AtomicBool::new(false),
@@ -1127,6 +1130,16 @@ impl Session {
         let is_default = tenant_id == tenant::DEFAULT_TENANT_ID;
         *self.tenant_id.write() = tenant_id;
         self.tenant_is_default.store(is_default, Ordering::Relaxed);
+    }
+
+    /// Cache the session's per-tenant atomic counters at bind time (WT-05).
+    pub fn set_tenant_counters(&self, counters: Arc<broker_observability::TenantCounters>) {
+        let _ = self.tenant_counters.set(counters);
+    }
+
+    /// Lock-free read of the cached per-tenant atomic counters (WT-05).
+    pub fn tenant_counters(&self) -> Option<&Arc<broker_observability::TenantCounters>> {
+        self.tenant_counters.get()
     }
 
     /// Record the verified identity at bind. Single writer (bind),

@@ -2604,6 +2604,9 @@ async fn apply_bind_request_inner(
                     req.pending_acls.clone(),
                 );
             drop(reconnect_gate);
+            if let Some(counters) = shared.metrics.tenant_counters(&tenant_for_bind) {
+                session.set_tenant_counters(counters);
+            }
             session.set_request_problem_info(req.protocol_version != 5 || req.request_problem_info);
             if present {
                 prune_revoked_subscriptions(shared, &session, &tenant_for_bind).await;
@@ -4281,20 +4284,149 @@ fn fire_delivery_dropped_on_route_fail(
 /// short queue lock, no allocation) so the whole-path time includes time
 /// spent queued. Shed messages stay counted as dropped inside
 /// `ConnTable::route` and are never recorded as slow themselves.
+/// Borrowed or owned handle to a tenant's atomic counters (WT-05).
+///
+/// The hot path returns `Borrowed` (zero lock, zero allocation, zero Arc
+/// refcount bump) for both `"default"` and any bound non-default session.
+pub(crate) enum TenantCounterRef<'a> {
+    Borrowed(&'a broker_observability::TenantCounters),
+    Owned(Arc<broker_observability::TenantCounters>),
+}
+
+impl std::ops::Deref for TenantCounterRef<'_> {
+    type Target = broker_observability::TenantCounters;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(r) => r,
+            Self::Owned(a) => a,
+        }
+    }
+}
+
+/// Lock-free resolution of a session's per-tenant atomic counters (WT-05).
+pub(crate) fn resolve_session_tenant_counters<'a>(
+    metrics: &'a Metrics,
+    session: Option<&'a broker_session::Session>,
+) -> Option<TenantCounterRef<'a>> {
+    let Some(session) = session else {
+        return Some(TenantCounterRef::Borrowed(
+            metrics.default_tenant_counters(),
+        ));
+    };
+    if session.tenant_is_default.load(Ordering::Relaxed) {
+        return Some(TenantCounterRef::Borrowed(
+            metrics.default_tenant_counters(),
+        ));
+    }
+    if let Some(cached) = session.tenant_counters() {
+        return Some(TenantCounterRef::Borrowed(cached));
+    }
+    let tenant = session.tenant_id.read().clone();
+    let counters = metrics.tenant_counters(&tenant)?;
+    session.set_tenant_counters(Arc::clone(&counters));
+    Some(TenantCounterRef::Owned(counters))
+}
+
+/// Resolve tenant counters for a connection id (used by control/will/publish
+/// paths that only hold `conn_id`).
+pub(crate) fn resolve_conn_tenant_counters(
+    shared: &Shared,
+    conn_id: u64,
+) -> Option<Arc<broker_observability::TenantCounters>> {
+    let Some(session) = shared.sessions.session_for_conn(conn_id) else {
+        return Some(Arc::clone(shared.metrics.default_tenant_counters()));
+    };
+    if session.tenant_is_default.load(Ordering::Relaxed) {
+        return Some(Arc::clone(shared.metrics.default_tenant_counters()));
+    }
+    if let Some(cached) = session.tenant_counters() {
+        return Some(Arc::clone(cached));
+    }
+    let tenant = session.tenant_id.read().clone();
+    let counters = shared.metrics.tenant_counters(&tenant)?;
+    session.set_tenant_counters(Arc::clone(&counters));
+    Some(counters)
+}
+
+/// Exact customer data-use bytes (`topic.len() + encoded MQTT properties len +
+/// payload.len()`) for an outbound `PublishOut` frame (WT-04).
+///
+/// Fast path: when the frame carries no v5 property tail, returns in O(1)
+/// without touching `shared.sessions`.
+#[inline]
+pub(crate) fn publish_out_bytes_for_conn(
+    shared: &Shared,
+    conn_id: u64,
+    frame: &BrokerFrame,
+) -> u64 {
+    if !v5_props::publish_out_has_v5_props(frame) {
+        return v5_props::publish_out_data_bytes(frame, false);
+    }
+    let is_v5 = shared
+        .sessions
+        .session_for_conn(conn_id)
+        .is_none_or(|s| s.protocol_version() == 5);
+    v5_props::publish_out_data_bytes(frame, is_v5)
+}
+
+/// Route outbound `PublishOut` frames and record both server totals and tenant
+/// data-use counters through the single combined helper (WT-05).
+pub(crate) fn route_deliveries_counted(
+    shared: &Shared,
+    deliveries: Vec<(u64, BrokerFrame)>,
+    tenant: Option<&broker_observability::TenantCounters>,
+    count_forwarded: bool,
+) {
+    let mut enqueued = 0u64;
+    let mut enqueued_bytes = 0u64;
+    let mut tenant_bytes = 0u64;
+    for (conn_id, routed) in deliveries {
+        let len = routed.total_frame_len() as u64;
+        let data_len = publish_out_bytes_for_conn(shared, conn_id, &routed);
+        if shared.conns.route(conn_id, routed) {
+            enqueued += 1;
+            enqueued_bytes += len;
+            tenant_bytes += data_len;
+        }
+    }
+    shared.metrics.record_publish_sent(
+        tenant,
+        enqueued,
+        enqueued_bytes,
+        tenant_bytes,
+        count_forwarded,
+    );
+}
+
 fn route_publish_out_deliveries(
     shared: &Shared,
     publish_in: &BrokerFrame,
     deliveries: Vec<(u64, BrokerFrame)>,
 ) {
+    let tc = if shared
+        .sessions
+        .session_for_conn(publish_in.header.conn_id)
+        .is_some()
+    {
+        resolve_conn_tenant_counters(shared, publish_in.header.conn_id)
+    } else if let Some((first_conn, _)) = deliveries.first() {
+        resolve_conn_tenant_counters(shared, *first_conn)
+    } else {
+        Some(Arc::clone(shared.metrics.default_tenant_counters()))
+    };
+
     // F1-03: disabled fast path routes exactly as before
     // the hook existed, plus one relaxed atomic load for the enable flag.
     if !shared.slow_subs_settings.is_enabled() {
         let mut enqueued = 0u64;
         let mut enqueued_bytes = 0u64;
+        let mut tenant_bytes = 0u64;
         // One aggregate event load per fan-out; no clone when no rule.
         let want_drop_event = shared.engine.has_any_event_selected();
         for (conn_id, routed) in deliveries {
             let len = routed.total_frame_len() as u64;
+            let data_len = publish_out_bytes_for_conn(shared, conn_id, &routed);
             let meta = if want_drop_event {
                 Some(routed.metadata.clone())
             } else {
@@ -4305,6 +4437,7 @@ fn route_publish_out_deliveries(
             if shared.conns.route(conn_id, routed) {
                 enqueued += 1;
                 enqueued_bytes += len;
+                tenant_bytes += data_len;
             } else if let Some(meta) = meta
                 .as_ref()
                 .and_then(|m| decode_publish_meta(m).map(|(t, _, q, _, _, _, _)| (t, q)))
@@ -4320,10 +4453,13 @@ fn route_publish_out_deliveries(
                 );
             }
         }
-        shared.metrics.inc_messages_forwarded_by(enqueued);
-        shared.metrics.inc_publish_sent_by(enqueued);
-        shared.metrics.inc_delivered_by(enqueued);
-        shared.metrics.inc_bytes_sent_by(enqueued_bytes);
+        shared.metrics.record_publish_sent(
+            tc.as_deref(),
+            enqueued,
+            enqueued_bytes,
+            tenant_bytes,
+            true,
+        );
         return;
     }
     // FX-03 enabled path: snapshot the QoS 0 shed counter around the
@@ -4340,6 +4476,7 @@ fn route_publish_out_deliveries(
     let route_start = std::time::Instant::now();
     let mut enqueued = 0u64;
     let mut enqueued_bytes = 0u64;
+    let mut tenant_bytes = 0u64;
     let mut first_conn_id = 0u64;
     let mut have_first = false;
     let mut first_is_qos0 = false;
@@ -4352,6 +4489,7 @@ fn route_publish_out_deliveries(
             have_first = true;
         }
         let len = routed.total_frame_len() as u64;
+        let data_len = publish_out_bytes_for_conn(shared, conn_id, &routed);
         let meta = if want_drop_event {
             Some(routed.metadata.clone())
         } else {
@@ -4362,6 +4500,7 @@ fn route_publish_out_deliveries(
         if shared.conns.route(conn_id, routed) {
             enqueued += 1;
             enqueued_bytes += len;
+            tenant_bytes += data_len;
         } else if let Some((decoded_topic, decoded_qos)) = meta
             .as_ref()
             .and_then(|m| decode_publish_meta(m).map(|(t, _, q, _, _, _, _)| (t, q)))
@@ -4378,10 +4517,9 @@ fn route_publish_out_deliveries(
         }
     }
     let delivery_ms = route_start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-    shared.metrics.inc_messages_forwarded_by(enqueued);
-    shared.metrics.inc_publish_sent_by(enqueued);
-    shared.metrics.inc_delivered_by(enqueued);
-    shared.metrics.inc_bytes_sent_by(enqueued_bytes);
+    shared
+        .metrics
+        .record_publish_sent(tc.as_deref(), enqueued, enqueued_bytes, tenant_bytes, true);
     // FX-03: hand a slow record off asynchronously on shed or backlog.
     // Fast path (no shed, depth <= 1) is integer comparisons; the slow
     // path decodes the topic (one small clone) and `try_send`s at most
@@ -5186,19 +5324,8 @@ async fn deliver_delayed_entry(shared: &Shared, entry: DelayedEntry) {
         &v5_props,
     )
     .await;
-    let mut enqueued = 0u64;
-    let mut enqueued_bytes = 0u64;
-    for (conn_id, routed) in deliveries {
-        let len = routed.total_frame_len() as u64;
-        if shared.conns.route(conn_id, routed) {
-            enqueued += 1;
-            enqueued_bytes += len;
-        }
-    }
-    shared.metrics.inc_messages_forwarded_by(enqueued);
-    shared.metrics.inc_publish_sent_by(enqueued);
-    shared.metrics.inc_delivered_by(enqueued);
-    shared.metrics.inc_bytes_sent_by(enqueued_bytes);
+    let tc = shared.metrics.tenant_counters(&entry.publisher_tenant);
+    route_deliveries_counted(shared, deliveries, tc.as_deref(), true);
     forward_cluster(shared, &topic, qos, &payload, &entry.publisher_tenant).await;
     shared.delayed.note_delivered();
 }
@@ -6044,11 +6171,22 @@ impl InMemoryBrokerSink {
         // them here as well would double-count the same loss.
         let mut enqueued = 0u64;
         let mut enqueued_bytes = 0u64;
+        let mut tenant_bytes = 0u64;
         for (conn_id, frame) in deliveries {
             let len = frame.total_frame_len() as u64;
+            let data_len = if !v5_props::publish_out_has_v5_props(&frame) {
+                v5_props::publish_out_data_bytes(&frame, false)
+            } else {
+                let is_v5 = self
+                    .sessions
+                    .session_for_conn(conn_id)
+                    .is_none_or(|s| s.protocol_version() == 5);
+                v5_props::publish_out_data_bytes(&frame, is_v5)
+            };
             if self.conns.route(conn_id, frame) {
                 enqueued += 1;
                 enqueued_bytes += len;
+                tenant_bytes += data_len;
             } else {
                 // Fire $events/delivery_dropped (RQ-04) for dead/unknown conn.
                 fire_delivery_dropped_on_route_fail(
@@ -6061,13 +6199,14 @@ impl InMemoryBrokerSink {
                 );
             }
         }
-        self.metrics.inc_messages_forwarded_by(enqueued);
-        self.metrics.inc_publish_sent_by(enqueued);
-        self.metrics.inc_delivered_by(enqueued);
-        self.metrics.inc_bytes_sent_by(enqueued_bytes);
-        self.metrics
-            .inc_tenant_bytes_sent_by(tenant, enqueued_bytes);
-        self.metrics.inc_tenant_messages_sent_by(tenant, enqueued);
+        let tc = self.metrics.tenant_counters(tenant);
+        self.metrics.record_publish_sent(
+            tc.as_deref(),
+            enqueued,
+            enqueued_bytes,
+            tenant_bytes,
+            true,
+        );
         Ok(())
     }
 }
@@ -6414,17 +6553,29 @@ where
                         return Err(err.into());
                     }
                 }
-                shared
-                    .metrics
-                    .inc_messages_forwarded_by(retained.len() as u64);
-                shared.metrics.inc_publish_sent_by(retained.len() as u64);
-                shared.metrics.inc_delivered_by(retained.len() as u64);
-                shared.metrics.inc_bytes_sent_by(
-                    retained
+                if !retained.is_empty() {
+                    let sub_session = shared.sessions.session_for_conn(frame.header.conn_id);
+                    let is_v5 = sub_session
+                        .as_ref()
+                        .is_none_or(|s| s.protocol_version() == 5);
+                    let tc =
+                        resolve_session_tenant_counters(&shared.metrics, sub_session.as_deref());
+                    let server_bytes: u64 = retained
                         .iter()
                         .map(|held| held.total_frame_len() as u64)
-                        .sum(),
-                );
+                        .sum();
+                    let tenant_bytes: u64 = retained
+                        .iter()
+                        .map(|held| v5_props::publish_out_data_bytes(held, is_v5))
+                        .sum();
+                    shared.metrics.record_publish_sent(
+                        tc.as_deref(),
+                        retained.len() as u64,
+                        server_bytes,
+                        tenant_bytes,
+                        true,
+                    );
+                }
             }
             (None, _) => {
                 warn!(
@@ -6468,23 +6619,12 @@ where
         }
         OpCode::PubRelIn => {
             // D1-01 inbound second phase: route once, reply PUBCOMP.
+            let tc = resolve_conn_tenant_counters(shared, frame.header.conn_id);
             let (comp, deliveries) = apply_qos2_pubrel(&frame, shared).await;
             if let Some(comp) = comp {
                 transport.send(comp).await?;
             }
-            let mut enqueued = 0u64;
-            let mut enqueued_bytes = 0u64;
-            for (conn_id, routed) in deliveries {
-                let len = routed.total_frame_len() as u64;
-                if shared.conns.route(conn_id, routed) {
-                    enqueued += 1;
-                    enqueued_bytes += len;
-                }
-            }
-            shared.metrics.inc_messages_forwarded_by(enqueued);
-            shared.metrics.inc_publish_sent_by(enqueued);
-            shared.metrics.inc_delivered_by(enqueued);
-            shared.metrics.inc_bytes_sent_by(enqueued_bytes);
+            route_deliveries_counted(shared, deliveries, tc.as_deref(), true);
         }
         OpCode::PubRecIn => {
             // D1-01 outbound second phase: the subscriber answered our
@@ -6502,20 +6642,9 @@ where
             // once (no-op when the client registered none, or when a
             // racing unbind already consumed it). Routed exactly like a
             // normal publish fan-out below.
+            let tc = resolve_conn_tenant_counters(shared, frame.header.conn_id);
             let deliveries = apply_disconnect(&frame, shared).await;
-            let mut enqueued = 0u64;
-            let mut enqueued_bytes = 0u64;
-            for (conn_id, routed) in deliveries {
-                let len = routed.total_frame_len() as u64;
-                if shared.conns.route(conn_id, routed) {
-                    enqueued += 1;
-                    enqueued_bytes += len;
-                }
-            }
-            shared.metrics.inc_messages_forwarded_by(enqueued);
-            shared.metrics.inc_publish_sent_by(enqueued);
-            shared.metrics.inc_delivered_by(enqueued);
-            shared.metrics.inc_bytes_sent_by(enqueued_bytes);
+            route_deliveries_counted(shared, deliveries, tc.as_deref(), true);
             // Forget this transport's identities for the connection so a
             // long-lived shard never accumulates one entry per bind ever.
             // Each forgotten entry balances its bind's `inc_connections`
@@ -6538,20 +6667,9 @@ where
             // trailing unbind byte; absent means version-4.
             if unbind_expiry::decode_unbind_reason(&frame.metadata) == Some(V5_DISCONNECT_WITH_WILL)
             {
+                let tc = resolve_conn_tenant_counters(shared, frame.header.conn_id);
                 let deliveries = apply_disconnect_with_unbind_meta(&frame, shared).await;
-                let mut enqueued = 0u64;
-                let mut enqueued_bytes = 0u64;
-                for (conn_id, routed) in deliveries {
-                    let len = routed.total_frame_len() as u64;
-                    if shared.conns.route(conn_id, routed) {
-                        enqueued += 1;
-                        enqueued_bytes += len;
-                    }
-                }
-                shared.metrics.inc_messages_forwarded_by(enqueued);
-                shared.metrics.inc_publish_sent_by(enqueued);
-                shared.metrics.inc_delivered_by(enqueued);
-                shared.metrics.inc_bytes_sent_by(enqueued_bytes);
+                route_deliveries_counted(shared, deliveries, tc.as_deref(), true);
             } else {
                 apply_unbind(&frame, shared);
             }
@@ -7669,14 +7787,24 @@ async fn replay_offline_client(frame: &BrokerFrame, client_id: &str, shared: &Sh
             }
         }
     }
-    let (resumed, resumed_bytes) =
+    if replayed > 0 {
+        shared.metrics.inc_publish_sent_by(replayed as u64);
+        shared.metrics.inc_delivered_by(replayed as u64);
+        shared.metrics.inc_bytes_sent_by(replayed_bytes);
+    }
+    let (resumed, resumed_bytes, resumed_tenant_bytes) =
         resume_replay_locked(shared, &session, frame.header.conn_id, expected_conn_id);
-    replayed += resumed;
-    replayed_bytes += resumed_bytes;
-    shared.metrics.inc_publish_sent_by(replayed as u64);
-    shared.metrics.inc_delivered_by(replayed as u64);
-    shared.metrics.inc_bytes_sent_by(replayed_bytes);
-    replayed
+    if resumed > 0 {
+        let tc = resolve_session_tenant_counters(&shared.metrics, Some(session.as_ref()));
+        shared.metrics.record_publish_sent(
+            tc.as_deref(),
+            resumed as u64,
+            resumed_bytes,
+            resumed_tenant_bytes,
+            false,
+        );
+    }
+    replayed + resumed
 }
 
 /// Resume deferred retransmissions first, then drain queued offline messages,
@@ -7712,9 +7840,11 @@ fn resume_replay_locked(
     session: &Arc<broker_session::Session>,
     conn_id: u64,
     expected_conn_id: Option<u64>,
-) -> (usize, u64) {
+) -> (usize, u64, u64) {
+    let is_v5 = session.protocol_version() == 5;
     let mut replayed = 0usize;
     let mut replayed_bytes = 0u64;
+    let mut replayed_tenant_bytes = 0u64;
     loop {
         if expected_conn_id.is_some_and(|cid| *session.conn_id.read() != Some(cid)) {
             break;
@@ -7759,6 +7889,7 @@ fn resume_replay_locked(
             continue;
         }
         let len = routed.total_frame_len() as u64;
+        let data_len = v5_props::publish_out_data_bytes(&routed, is_v5);
         if shared.conns.route(conn_id, routed) {
             if matches!(
                 item,
@@ -7767,6 +7898,7 @@ fn resume_replay_locked(
                 shared.metrics.inc_inflight_spill_replayed();
             }
             replayed_bytes += len;
+            replayed_tenant_bytes += data_len;
             replayed += 1;
         } else {
             session.push_front_pending_replay(&item);
@@ -7774,16 +7906,18 @@ fn resume_replay_locked(
         }
     }
 
-    let (ret_replayed, ret_bytes) =
+    let (ret_replayed, ret_bytes, ret_tenant_bytes) =
         resume_pending_retained_locked(shared, session, conn_id, expected_conn_id);
     replayed += ret_replayed;
     replayed_bytes += ret_bytes;
+    replayed_tenant_bytes += ret_tenant_bytes;
 
-    let (queued_replayed, queued_bytes) =
+    let (queued_replayed, queued_bytes, queued_tenant_bytes) =
         replay_queued_offline_locked(shared, session, conn_id, expected_conn_id);
     replayed += queued_replayed;
     replayed_bytes += queued_bytes;
-    (replayed, replayed_bytes)
+    replayed_tenant_bytes += queued_tenant_bytes;
+    (replayed, replayed_bytes, replayed_tenant_bytes)
 }
 
 /// Drain deferred retained matches for the current connection while holding
@@ -7794,9 +7928,11 @@ fn resume_pending_retained_locked(
     session: &Arc<broker_session::Session>,
     conn_id: u64,
     expected_conn_id: Option<u64>,
-) -> (usize, u64) {
+) -> (usize, u64, u64) {
+    let is_v5 = session.protocol_version() == 5;
     let mut replayed = 0usize;
     let mut replayed_bytes = 0u64;
+    let mut replayed_tenant_bytes = 0u64;
     while let Some(item) = session.pop_next_pending_retained() {
         if expected_conn_id.is_some_and(|cid| *session.conn_id.read() != Some(cid)) {
             session.push_front_pending_retained(item);
@@ -7872,11 +8008,13 @@ fn resume_pending_retained_locked(
             continue;
         }
         let len = routed.total_frame_len() as u64;
+        let data_len = v5_props::publish_out_data_bytes(&routed, is_v5);
         if shared.conns.route(conn_id, routed) {
             if tracked_qos1_spilled {
                 shared.metrics.inc_inflight_spilled();
             }
             replayed_bytes += len;
+            replayed_tenant_bytes += data_len;
             replayed += 1;
         } else {
             if effective == 1 {
@@ -7888,7 +8026,7 @@ fn resume_pending_retained_locked(
             break;
         }
     }
-    (replayed, replayed_bytes)
+    (replayed, replayed_bytes, replayed_tenant_bytes)
 }
 
 /// Drain and route queued offline messages for `session` while the caller
@@ -7900,9 +8038,11 @@ fn replay_queued_offline_locked(
     session: &Arc<broker_session::Session>,
     conn_id: u64,
     expected_conn_id: Option<u64>,
-) -> (usize, u64) {
+) -> (usize, u64, u64) {
+    let is_v5 = session.protocol_version() == 5;
     let mut replayed = 0usize;
     let mut replayed_bytes = 0u64;
+    let mut replayed_tenant_bytes = 0u64;
     let mut retained = session.take_offline_retained().into_iter();
     let mut unrouted: Vec<QueuedMessage> = Vec::new();
     while let Some(queued) = retained.next() {
@@ -8008,11 +8148,13 @@ fn replay_queued_offline_locked(
             continue;
         }
         let len = routed.total_frame_len() as u64;
+        let data_len = v5_props::publish_out_data_bytes(&routed, is_v5);
         if shared.conns.route(conn_id, routed) {
             if tracked_qos1_spilled {
                 shared.metrics.inc_inflight_spilled();
             }
             replayed_bytes += len;
+            replayed_tenant_bytes += data_len;
             replayed += 1;
         } else {
             if queued.qos == QoS::AtLeastOnce && downlink_id != 0 {
@@ -8026,7 +8168,7 @@ fn replay_queued_offline_locked(
     shared
         .sessions
         .confirm_offline_consumed_if_current(session, expected_conn_id, unrouted);
-    (replayed, replayed_bytes)
+    (replayed, replayed_bytes, replayed_tenant_bytes)
 }
 
 /// Route one `PublishIn` frame: an optional `PubAckOut` for the publisher
@@ -8102,6 +8244,7 @@ async fn apply_publish(
     // QoS 2 carries 0x94 through the 3-byte PubRecOut meta
     // (`PacketId:16be | RC:8`) built by `qos2_reply_with_reason`; the
     // pre-alias 2-byte form still decodes as reason 0.
+    let wire_topic_len = raw_topic_str.len();
     let raw_topic_str = if !alias_present {
         raw_topic_str
     } else {
@@ -8221,12 +8364,15 @@ async fn apply_publish(
     let tenant: &str = tenant_buf
         .as_deref()
         .unwrap_or(broker_session::tenant::DEFAULT_TENANT_ID);
-    // Per-tenant ingress metering (PV-10): attribute bytes and messages
-    // to the publisher's namespace at receive time.
+    // Per-tenant ingress metering (WT-04 / WT-05): attribute exact PUBLISH
+    // data use (`topic + encoded MQTT properties + payload`) via the session's
+    // cached atomic counter handle (zero global lock, zero string allocation).
+    let inbound_props_len = v5_props.encoded_mqtt_len(if alias_present { alias } else { 0 }, &[]);
+    let inbound_data_bytes = (wire_topic_len + inbound_props_len + frame.payload.len()) as u64;
+    let inbound_tc = resolve_session_tenant_counters(&shared.metrics, publisher_session.as_deref());
     shared
         .metrics
-        .inc_tenant_bytes_received_by(tenant, frame.total_frame_len() as u64);
-    shared.metrics.inc_tenant_messages_received(tenant);
+        .record_publish_received(inbound_tc.as_deref(), 1, inbound_data_bytes);
     // A `$delayed/<secs>/<topic>` publish is authorised on the inner
     // target topic: the rules, the databases and the webhook decide on the
     // topic that the message reaches, never on the marker name. The
@@ -9123,11 +9269,17 @@ fn maybe_resume_replay_on_ack(
     }
     let _replay_guard = session.lock_replay();
     let expected_conn_id = (*session.conn_id.read()).map(|_| conn_id);
-    let (resumed, resumed_bytes) = resume_replay_locked(shared, session, conn_id, expected_conn_id);
+    let (resumed, resumed_bytes, resumed_tenant_bytes) =
+        resume_replay_locked(shared, session, conn_id, expected_conn_id);
     if resumed > 0 {
-        shared.metrics.inc_publish_sent_by(resumed as u64);
-        shared.metrics.inc_delivered_by(resumed as u64);
-        shared.metrics.inc_bytes_sent_by(resumed_bytes);
+        let tc = resolve_session_tenant_counters(&shared.metrics, Some(session.as_ref()));
+        shared.metrics.record_publish_sent(
+            tc.as_deref(),
+            resumed as u64,
+            resumed_bytes,
+            resumed_tenant_bytes,
+            false,
+        );
     }
 }
 

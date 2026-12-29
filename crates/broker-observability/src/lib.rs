@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::Arc;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 pub fn init_tracing() {
@@ -29,6 +30,91 @@ pub const MAX_TENANT_NAMESPACES: usize = 10_000;
 
 /// Hard cap on distinct `(kx_group, pqc)` entries in `tls_handshakes`.
 pub const MAX_TLS_KX_GROUPS: usize = 10_000;
+
+/// Per-tenant atomic data-use counters (WT-04 / WT-05).
+///
+/// One instance lives in [`Metrics`] per active tenant namespace and is
+/// cached as `Arc<TenantCounters>` on each session so hot-path increments
+/// perform relaxed atomic adds with zero global lock and zero allocation.
+#[derive(Debug, Default)]
+pub struct TenantCounters {
+    bytes_received: AtomicU64,
+    bytes_sent: AtomicU64,
+    messages_received: AtomicU64,
+    messages_sent: AtomicU64,
+}
+
+impl TenantCounters {
+    pub fn inc_bytes_received_by(&self, n: u64) -> u64 {
+        self.bytes_received.fetch_add(n, Ordering::Relaxed) + n
+    }
+
+    pub fn inc_bytes_sent_by(&self, n: u64) -> u64 {
+        self.bytes_sent.fetch_add(n, Ordering::Relaxed) + n
+    }
+
+    pub fn inc_messages_received_by(&self, n: u64) -> u64 {
+        self.messages_received.fetch_add(n, Ordering::Relaxed) + n
+    }
+
+    pub fn inc_messages_sent_by(&self, n: u64) -> u64 {
+        self.messages_sent.fetch_add(n, Ordering::Relaxed) + n
+    }
+
+    pub fn record_received(&self, messages: u64, bytes: u64) {
+        if messages > 0 {
+            self.messages_received
+                .fetch_add(messages, Ordering::Relaxed);
+        }
+        if bytes > 0 {
+            self.bytes_received.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    pub fn record_sent(&self, messages: u64, bytes: u64) {
+        if messages > 0 {
+            self.messages_sent.fetch_add(messages, Ordering::Relaxed);
+        }
+        if bytes > 0 {
+            self.bytes_sent.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    pub fn bytes_received(&self) -> u64 {
+        self.bytes_received.load(Ordering::Relaxed)
+    }
+
+    pub fn bytes_sent(&self) -> u64 {
+        self.bytes_sent.load(Ordering::Relaxed)
+    }
+
+    pub fn messages_received(&self) -> u64 {
+        self.messages_received.load(Ordering::Relaxed)
+    }
+
+    pub fn messages_sent(&self) -> u64 {
+        self.messages_sent.load(Ordering::Relaxed)
+    }
+}
+
+/// Process start timestamp captured once when [`Metrics`] is constructed (WT-06).
+#[derive(Debug, Clone, Copy)]
+struct ProcessStartTime {
+    secs: u64,
+    micros: u32,
+}
+
+impl Default for ProcessStartTime {
+    fn default() -> Self {
+        let dur = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        Self {
+            secs: dur.as_secs(),
+            micros: dur.subsec_micros(),
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct Metrics {
@@ -130,16 +216,15 @@ pub struct Metrics {
     qos0_shed_by_client: std::sync::RwLock<HashMap<String, u64>>,
     puback_deferred: AtomicU64,
     puback_deferred_released: AtomicU64,
-    // Per-tenant byte and message counters (PV-10). Bounded to 10,000
-    // namespaces: recording a brand-new namespace when the map is already at
-    // the cap is refused and counted in `tenant_namespace_refusals`.
-    // Guarded by a plain mutex: bumps happen only on message ingress/egress,
-    // reads clone the map.
-    tenant_bytes_received: std::sync::RwLock<HashMap<String, AtomicU64>>,
-    tenant_bytes_sent: std::sync::RwLock<HashMap<String, AtomicU64>>,
-    tenant_messages_received: std::sync::RwLock<HashMap<String, AtomicU64>>,
-    tenant_messages_sent: std::sync::RwLock<HashMap<String, AtomicU64>>,
+    // Per-tenant atomic counter structs (WT-05). Bounded to
+    // `MAX_TENANT_NAMESPACES` non-default namespaces: recording a brand-new
+    // namespace when the map is already at the cap is refused and counted in
+    // `tenant_namespace_refusals`. Sessions cache `Arc<TenantCounters>` at
+    // bind time so hot-path increments take no lock and allocate no string.
+    tenant_counters: std::sync::RwLock<HashMap<String, Arc<TenantCounters>>>,
+    default_tenant_counters: Arc<TenantCounters>,
     tenant_namespace_refusals: AtomicU64,
+    start_time: ProcessStartTime,
     /// Completed TLS handshakes keyed by `(kx_group, pqc)` (PQC-01).
     /// Bounded to `MAX_TLS_KX_GROUPS` distinct entries.
     tls_handshakes: std::sync::RwLock<std::collections::BTreeMap<(String, bool), u64>>,
@@ -834,40 +919,125 @@ impl Metrics {
         self.puback_deferred_released.load(Ordering::Relaxed)
     }
 
-    /// One ingress byte received for tenant `ns`.
-    pub fn inc_tenant_bytes_received_by(&self, ns: &str, n: u64) -> u64 {
-        if let Ok(mut map) = self.tenant_bytes_received.write() {
-            if map.len() >= MAX_TENANT_NAMESPACES && !map.contains_key(ns) {
+    /// Process start time formatted as Prometheus `process_start_time_seconds`
+    /// with microsecond precision so every broker restart yields a distinct value.
+    pub fn start_time_seconds_string(&self) -> String {
+        format!("{}.{:06}", self.start_time.secs, self.start_time.micros)
+    }
+
+    /// Fast-path reference to the `"default"` tenant's atomic counters.
+    pub fn default_tenant_counters(&self) -> &Arc<TenantCounters> {
+        &self.default_tenant_counters
+    }
+
+    /// Return (creating if needed) the atomic counter object for tenant `ns`.
+    ///
+    /// `"default"` (or empty) returns the pre-allocated default handle with no
+    /// lock. Existing non-default tenants take only a read lock and allocate no
+    /// string. Only a brand-new namespace acquires the write lock, subject to
+    /// `MAX_TENANT_NAMESPACES`.
+    pub fn tenant_counters(&self, ns: &str) -> Option<Arc<TenantCounters>> {
+        if ns.is_empty() || ns == "default" {
+            return Some(Arc::clone(&self.default_tenant_counters));
+        }
+        if let Ok(map) = self.tenant_counters.read() {
+            if let Some(existing) = map.get(ns) {
+                return Some(Arc::clone(existing));
+            }
+        }
+        if let Ok(mut map) = self.tenant_counters.write() {
+            if let Some(existing) = map.get(ns) {
+                return Some(Arc::clone(existing));
+            }
+            if map.len() >= MAX_TENANT_NAMESPACES {
                 self.tenant_namespace_refusals
                     .fetch_add(1, Ordering::Relaxed);
-                return 0;
+                return None;
             }
-            let total = map
-                .entry(ns.to_string())
-                .or_insert(AtomicU64::new(0))
-                .fetch_add(n, Ordering::Relaxed)
-                + n;
-            return total;
+            let entry = Arc::new(TenantCounters::default());
+            map.insert(ns.to_string(), Arc::clone(&entry));
+            return Some(entry);
         }
-        0
+        None
+    }
+
+    /// Look up existing counters for tenant `ns` without inserting a new entry.
+    fn lookup_tenant_counters(&self, ns: &str) -> Option<Arc<TenantCounters>> {
+        if ns.is_empty() || ns == "default" {
+            return Some(Arc::clone(&self.default_tenant_counters));
+        }
+        self.tenant_counters
+            .read()
+            .ok()
+            .and_then(|map| map.get(ns).cloned())
+    }
+
+    /// Remove a deleted tenant's counter entry so a recreated tenant starts at
+    /// zero and deleted tenants never exhaust `MAX_TENANT_NAMESPACES` (WT-05).
+    pub fn remove_tenant_counters(&self, ns: &str) -> bool {
+        if ns.is_empty() || ns == "default" {
+            return false;
+        }
+        self.tenant_counters
+            .write()
+            .ok()
+            .and_then(|mut map| map.remove(ns))
+            .is_some()
+    }
+
+    /// Record outbound PUBLISH deliveries in both the server totals and the
+    /// receiving tenant's data-use counters in one call (WT-05).
+    ///
+    /// `server_bytes` keeps the existing server-total meaning (BrokerLink frame
+    /// bytes). `tenant_bytes` is the exact customer data-use size
+    /// (`topic + encoded MQTT properties + payload`).
+    pub fn record_publish_sent(
+        &self,
+        tenant: Option<&TenantCounters>,
+        messages: u64,
+        server_bytes: u64,
+        tenant_bytes: u64,
+        count_forwarded: bool,
+    ) {
+        if count_forwarded && messages > 0 {
+            self.inc_messages_forwarded_by(messages);
+        }
+        if messages > 0 {
+            self.inc_publish_sent_by(messages);
+            self.inc_delivered_by(messages);
+        }
+        if server_bytes > 0 {
+            self.inc_bytes_sent_by(server_bytes);
+        }
+        if let Some(counters) = tenant {
+            counters.record_sent(messages, tenant_bytes);
+        }
+    }
+
+    /// Record inbound PUBLISH data use for the publishing tenant (WT-04 / WT-05).
+    pub fn record_publish_received(
+        &self,
+        tenant: Option<&TenantCounters>,
+        messages: u64,
+        tenant_bytes: u64,
+    ) {
+        if let Some(counters) = tenant {
+            counters.record_received(messages, tenant_bytes);
+        }
+    }
+
+    /// One ingress byte received for tenant `ns`.
+    pub fn inc_tenant_bytes_received_by(&self, ns: &str, n: u64) -> u64 {
+        self.tenant_counters(ns)
+            .map(|c| c.inc_bytes_received_by(n))
+            .unwrap_or(0)
     }
 
     /// One egress byte sent for tenant `ns`.
     pub fn inc_tenant_bytes_sent_by(&self, ns: &str, n: u64) -> u64 {
-        if let Ok(mut map) = self.tenant_bytes_sent.write() {
-            if map.len() >= MAX_TENANT_NAMESPACES && !map.contains_key(ns) {
-                self.tenant_namespace_refusals
-                    .fetch_add(1, Ordering::Relaxed);
-                return 0;
-            }
-            let total = map
-                .entry(ns.to_string())
-                .or_insert(AtomicU64::new(0))
-                .fetch_add(n, Ordering::Relaxed)
-                + n;
-            return total;
-        }
-        0
+        self.tenant_counters(ns)
+            .map(|c| c.inc_bytes_sent_by(n))
+            .unwrap_or(0)
     }
 
     /// One ingress message received for tenant `ns`.
@@ -876,20 +1046,9 @@ impl Metrics {
     }
 
     pub fn inc_tenant_messages_received_by(&self, ns: &str, n: u64) -> u64 {
-        if let Ok(mut map) = self.tenant_messages_received.write() {
-            if map.len() >= MAX_TENANT_NAMESPACES && !map.contains_key(ns) {
-                self.tenant_namespace_refusals
-                    .fetch_add(1, Ordering::Relaxed);
-                return 0;
-            }
-            let total = map
-                .entry(ns.to_string())
-                .or_insert(AtomicU64::new(0))
-                .fetch_add(n, Ordering::Relaxed)
-                + n;
-            return total;
-        }
-        0
+        self.tenant_counters(ns)
+            .map(|c| c.inc_messages_received_by(n))
+            .unwrap_or(0)
     }
 
     /// One egress message sent for tenant `ns`.
@@ -898,52 +1057,54 @@ impl Metrics {
     }
 
     pub fn inc_tenant_messages_sent_by(&self, ns: &str, n: u64) -> u64 {
-        if let Ok(mut map) = self.tenant_messages_sent.write() {
-            if map.len() >= MAX_TENANT_NAMESPACES && !map.contains_key(ns) {
-                self.tenant_namespace_refusals
-                    .fetch_add(1, Ordering::Relaxed);
-                return 0;
-            }
-            let total = map
-                .entry(ns.to_string())
-                .or_insert(AtomicU64::new(0))
-                .fetch_add(n, Ordering::Relaxed)
-                + n;
-            return total;
-        }
-        0
+        self.tenant_counters(ns)
+            .map(|c| c.inc_messages_sent_by(n))
+            .unwrap_or(0)
     }
 
     /// Ingress bytes received for tenant `ns`.
     pub fn tenant_bytes_received(&self, ns: &str) -> u64 {
-        self.tenant_bytes_received
-            .read()
-            .map(|map| map.get(ns).map(|a| a.load(Ordering::Relaxed)).unwrap_or(0))
+        self.lookup_tenant_counters(ns)
+            .map(|c| c.bytes_received())
             .unwrap_or(0)
     }
 
     /// Egress bytes sent for tenant `ns`.
     pub fn tenant_bytes_sent(&self, ns: &str) -> u64 {
-        self.tenant_bytes_sent
-            .read()
-            .map(|map| map.get(ns).map(|a| a.load(Ordering::Relaxed)).unwrap_or(0))
+        self.lookup_tenant_counters(ns)
+            .map(|c| c.bytes_sent())
             .unwrap_or(0)
     }
 
     /// Ingress messages received for tenant `ns`.
     pub fn tenant_messages_received(&self, ns: &str) -> u64 {
-        self.tenant_messages_received
-            .read()
-            .map(|map| map.get(ns).map(|a| a.load(Ordering::Relaxed)).unwrap_or(0))
+        self.lookup_tenant_counters(ns)
+            .map(|c| c.messages_received())
             .unwrap_or(0)
     }
 
     /// Egress messages sent for tenant `ns`.
     pub fn tenant_messages_sent(&self, ns: &str) -> u64 {
-        self.tenant_messages_sent
-            .read()
-            .map(|map| map.get(ns).map(|a| a.load(Ordering::Relaxed)).unwrap_or(0))
+        self.lookup_tenant_counters(ns)
+            .map(|c| c.messages_sent())
             .unwrap_or(0)
+    }
+
+    fn snapshot_tenant_map(&self, read: fn(&TenantCounters) -> u64) -> HashMap<String, u64> {
+        let mut out = self
+            .tenant_counters
+            .read()
+            .map(|map| {
+                map.iter()
+                    .map(|(k, v)| (k.clone(), read(v)))
+                    .collect::<HashMap<String, u64>>()
+            })
+            .unwrap_or_default();
+        let default_val = read(&self.default_tenant_counters);
+        if default_val > 0 {
+            out.insert("default".to_string(), default_val);
+        }
+        out
     }
 
     /// Copy every counter in one call for API handlers.
@@ -998,42 +1159,10 @@ impl Metrics {
             egress_qos0_shed: self.egress_qos0_shed(),
             puback_deferred: self.puback_deferred(),
             puback_deferred_released: self.puback_deferred_released(),
-            tenant_bytes_received: self
-                .tenant_bytes_received
-                .read()
-                .map(|map| {
-                    map.iter()
-                        .map(|(k, v)| (k.clone(), v.load(Ordering::Relaxed)))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            tenant_bytes_sent: self
-                .tenant_bytes_sent
-                .read()
-                .map(|map| {
-                    map.iter()
-                        .map(|(k, v)| (k.clone(), v.load(Ordering::Relaxed)))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            tenant_messages_received: self
-                .tenant_messages_received
-                .read()
-                .map(|map| {
-                    map.iter()
-                        .map(|(k, v)| (k.clone(), v.load(Ordering::Relaxed)))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            tenant_messages_sent: self
-                .tenant_messages_sent
-                .read()
-                .map(|map| {
-                    map.iter()
-                        .map(|(k, v)| (k.clone(), v.load(Ordering::Relaxed)))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            tenant_bytes_received: self.snapshot_tenant_map(TenantCounters::bytes_received),
+            tenant_bytes_sent: self.snapshot_tenant_map(TenantCounters::bytes_sent),
+            tenant_messages_received: self.snapshot_tenant_map(TenantCounters::messages_received),
+            tenant_messages_sent: self.snapshot_tenant_map(TenantCounters::messages_sent),
             tenant_namespace_refusals: self.tenant_namespace_refusals.load(Ordering::Relaxed),
         }
     }
@@ -1823,5 +1952,44 @@ mod tests {
             snapshot_rows += 1;
         }
         assert!(snapshot_rows >= 1, "page lists snapshot fields");
+    }
+
+    #[test]
+    fn tenant_counters_remove_resets_and_frees_capacity() {
+        let metrics = Metrics::new();
+        let c1 = metrics.tenant_counters("ephemeral").expect("create tenant");
+        metrics.record_publish_received(Some(&c1), 2, 100);
+        metrics.record_publish_sent(Some(&c1), 3, 240, 150, true);
+        assert_eq!(metrics.tenant_messages_received("ephemeral"), 2);
+        assert_eq!(metrics.tenant_bytes_received("ephemeral"), 100);
+        assert_eq!(metrics.tenant_messages_sent("ephemeral"), 3);
+        assert_eq!(metrics.tenant_bytes_sent("ephemeral"), 150);
+        assert_eq!(metrics.messages_forwarded(), 3);
+        assert_eq!(metrics.publish_sent(), 3);
+        assert_eq!(metrics.delivered(), 3);
+        assert_eq!(metrics.bytes_sent(), 240);
+
+        assert!(metrics.remove_tenant_counters("ephemeral"));
+        assert!(!metrics.remove_tenant_counters("ephemeral"));
+        assert!(!metrics.remove_tenant_counters("default"));
+
+        assert_eq!(metrics.tenant_messages_received("ephemeral"), 0);
+        assert_eq!(metrics.tenant_bytes_received("ephemeral"), 0);
+        assert_eq!(metrics.tenant_messages_sent("ephemeral"), 0);
+        assert_eq!(metrics.tenant_bytes_sent("ephemeral"), 0);
+
+        let c2 = metrics
+            .tenant_counters("ephemeral")
+            .expect("recreate tenant");
+        assert_eq!(c2.bytes_received(), 0);
+        assert_eq!(c2.bytes_sent(), 0);
+    }
+
+    #[test]
+    fn start_time_seconds_string_is_positive_float() {
+        let metrics = Metrics::new();
+        let s = metrics.start_time_seconds_string();
+        let v: f64 = s.parse().expect("valid float");
+        assert!(v > 1_700_000_000.0, "unexpected start time {s}");
     }
 }

@@ -207,19 +207,15 @@ pub(crate) async fn publish_pending(shared: &Shared, entry: PendingWill) {
         entry.will,
     )
     .await;
-    let mut enqueued = 0u64;
-    let mut enqueued_bytes = 0u64;
-    for (conn_id, routed) in deliveries {
-        let len = routed.total_frame_len() as u64;
-        if shared.conns.route(conn_id, routed) {
-            enqueued += 1;
-            enqueued_bytes += len;
-        }
-    }
-    shared.metrics.inc_messages_forwarded_by(enqueued);
-    shared.metrics.inc_publish_sent_by(enqueued);
-    shared.metrics.inc_delivered_by(enqueued);
-    shared.metrics.inc_bytes_sent_by(enqueued_bytes);
+    let tc = crate::resolve_session_tenant_counters(&shared.metrics, Some(&entry.session)).or_else(
+        || {
+            shared
+                .metrics
+                .tenant_counters(&entry.tenant)
+                .map(crate::TenantCounterRef::Owned)
+        },
+    );
+    crate::route_deliveries_counted(shared, deliveries, tc.as_deref(), true);
 }
 
 /// Arms the delayed-will timer when `effective_delay > 0`, or returns

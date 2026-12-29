@@ -584,6 +584,12 @@ pub async fn apply_coap_publish_with_options(
         expiry: opts.message_expiry_secs,
         ..Default::default()
     };
+    let inbound_data_bytes =
+        (topic.as_str().len() + v5_props.encoded_mqtt_len(0, &[]) + payload.len()) as u64;
+    let tc = shared.metrics.tenant_counters(tenant);
+    shared
+        .metrics
+        .record_publish_received(tc.as_deref(), 1, inbound_data_bytes);
     let deliveries = crate::ingress_pipeline_with_publisher_and_props(
         shared,
         &topic,
@@ -706,19 +712,8 @@ pub async fn run_coap_gateway(shared: Shared, socket: Arc<tokio::net::UdpSocket>
                     .await;
                     continue;
                 };
-                let mut enqueued = 0u64;
-                let mut enqueued_bytes = 0u64;
-                for (conn_id, routed) in deliveries {
-                    let len = routed.total_frame_len() as u64;
-                    if shared.conns.route(conn_id, routed) {
-                        enqueued += 1;
-                        enqueued_bytes += len;
-                    }
-                }
-                shared.metrics.inc_messages_forwarded_by(enqueued);
-                shared.metrics.inc_publish_sent_by(enqueued);
-                shared.metrics.inc_delivered_by(enqueued);
-                shared.metrics.inc_bytes_sent_by(enqueued_bytes);
+                let tc = Some(shared.metrics.default_tenant_counters().as_ref());
+                crate::route_deliveries_counted(&shared, deliveries, tc, true);
                 send_reply(
                     &socket,
                     peer,

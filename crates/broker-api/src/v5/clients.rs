@@ -531,7 +531,7 @@ async fn fire_kicked_will(state: &ApiState, will: broker_session::StoredWill) {
         &will.payload,
         &will.tenant,
     );
-    route_publish_frames(state, frames);
+    route_publish_frames(state, &will.tenant, frames);
 }
 
 /// Maximum subscriptions returned by one per-client listing. The read
@@ -1666,20 +1666,39 @@ fn encode_publish_out_frame(
 
 /// Route already-built frames, counting only live mailbox arrivals as
 /// forwarded/sent/delivered (drops are counted inside `ConnTable::route`).
-fn route_publish_frames(state: &ApiState, frames: Vec<(u64, brokerlink::BrokerFrame)>) -> u64 {
+/// Exact customer data-use bytes (`topic.len() + payload.len()`) for an API
+/// outbound `PublishOut` frame (no MQTT 5.0 properties are attached on API
+/// publish frames).
+fn publish_out_data_bytes(frame: &brokerlink::BrokerFrame) -> u64 {
+    let topic_len = if frame.metadata.len() >= 2 {
+        usize::from(u16::from_be_bytes([frame.metadata[0], frame.metadata[1]]))
+    } else {
+        0
+    };
+    (topic_len + frame.payload.len()) as u64
+}
+
+fn route_publish_frames(
+    state: &ApiState,
+    tenant: &str,
+    frames: Vec<(u64, brokerlink::BrokerFrame)>,
+) -> u64 {
     let mut enqueued = 0u64;
     let mut enqueued_bytes = 0u64;
+    let mut tenant_bytes = 0u64;
     for (conn_id, frame) in frames {
         let len = frame.total_frame_len() as u64;
+        let data_len = publish_out_data_bytes(&frame);
         if state.conns.route(conn_id, frame) {
             enqueued += 1;
             enqueued_bytes += len;
+            tenant_bytes += data_len;
         }
     }
-    state.metrics.inc_messages_forwarded_by(enqueued);
-    state.metrics.inc_publish_sent_by(enqueued);
-    state.metrics.inc_delivered_by(enqueued);
-    state.metrics.inc_bytes_sent_by(enqueued_bytes);
+    let tc = state.metrics.tenant_counters(tenant);
+    state
+        .metrics
+        .record_publish_sent(tc.as_deref(), enqueued, enqueued_bytes, tenant_bytes, true);
     enqueued
 }
 
@@ -1922,17 +1941,24 @@ impl broker_rules::BrokerSink for ApiBrokerSink {
         }
         let mut enqueued = 0u64;
         let mut enqueued_bytes = 0u64;
+        let mut tenant_bytes = 0u64;
         for (conn_id, frame) in frames {
             let len = frame.total_frame_len() as u64;
+            let data_len = publish_out_data_bytes(&frame);
             if self.conns.route(conn_id, frame) {
                 enqueued += 1;
                 enqueued_bytes += len;
+                tenant_bytes += data_len;
             }
         }
-        self.metrics.inc_messages_forwarded_by(enqueued);
-        self.metrics.inc_publish_sent_by(enqueued);
-        self.metrics.inc_delivered_by(enqueued);
-        self.metrics.inc_bytes_sent_by(enqueued_bytes);
+        let tc = self.metrics.tenant_counters(tenant);
+        self.metrics.record_publish_sent(
+            tc.as_deref(),
+            enqueued,
+            enqueued_bytes,
+            tenant_bytes,
+            true,
+        );
         // Fail closed like the kernel publish path: a detached durable
         // buffer that lost its stable copy reports failure so the rule
         // counters mark the republish failed (and an MQTT ingress caller
@@ -2130,7 +2156,7 @@ async fn do_mgmt_publish(
     // Management-plane index only, no work on fan-out or fan-in.
     state.router.record_topic(topic.as_str());
     let (frames, offline, matched) = build_publish_deliveries(state, topic, qos, retain, payload);
-    let enqueued = route_publish_frames(state, frames);
+    let enqueued = route_publish_frames(state, broker_storage::DEFAULT_TENANT_ID, frames);
     (matched, enqueued, offline)
 }
 

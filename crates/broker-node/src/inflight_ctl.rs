@@ -420,19 +420,8 @@ pub(crate) fn redispatch_shared_on_disconnect(
         }
     }
     if !deliveries.is_empty() {
-        let mut enqueued = 0u64;
-        let mut enqueued_bytes = 0u64;
-        for (conn_id, routed) in deliveries {
-            let len = routed.total_frame_len() as u64;
-            if shared.conns.route(conn_id, routed) {
-                enqueued += 1;
-                enqueued_bytes += len;
-            }
-        }
-        shared.metrics.inc_messages_forwarded_by(enqueued);
-        shared.metrics.inc_publish_sent_by(enqueued);
-        shared.metrics.inc_delivered_by(enqueued);
-        shared.metrics.inc_bytes_sent_by(enqueued_bytes);
+        let tc = shared.metrics.tenant_counters(tenant);
+        crate::route_deliveries_counted(shared, deliveries, tc.as_deref(), true);
     }
 }
 
@@ -473,6 +462,10 @@ pub(crate) fn spawn(shared: Shared) {
                 if !expired.is_empty() {
                     maybe_resume_replay_on_ack(&shared, &session, conn_id);
                 }
+                let is_v5 = session.protocol_version() == 5;
+                let mut retry_count = 0u64;
+                let mut retry_server_bytes = 0u64;
+                let mut retry_tenant_bytes = 0u64;
                 for msg in due_qos1 {
                     let props = v5_props::PublishV5Props::from_stored(
                         &msg.v5_props,
@@ -490,7 +483,13 @@ pub(crate) fn spawn(shared: Shared) {
                         &msg.payload,
                         &props,
                     ) {
-                        let _ = shared.conns.route(conn_id, frame);
+                        let server_len = frame.total_frame_len() as u64;
+                        let data_len = v5_props::publish_out_data_bytes(&frame, is_v5);
+                        if shared.conns.route(conn_id, frame) {
+                            retry_count += 1;
+                            retry_server_bytes += server_len;
+                            retry_tenant_bytes += data_len;
+                        }
                     }
                 }
                 for msg in due_qos2_pub {
@@ -510,8 +509,27 @@ pub(crate) fn spawn(shared: Shared) {
                         &msg.payload,
                         &props,
                     ) {
-                        let _ = shared.conns.route(conn_id, frame);
+                        let server_len = frame.total_frame_len() as u64;
+                        let data_len = v5_props::publish_out_data_bytes(&frame, is_v5);
+                        if shared.conns.route(conn_id, frame) {
+                            retry_count += 1;
+                            retry_server_bytes += server_len;
+                            retry_tenant_bytes += data_len;
+                        }
                     }
+                }
+                if retry_count > 0 {
+                    let tc = crate::resolve_session_tenant_counters(
+                        &shared.metrics,
+                        Some(session.as_ref()),
+                    );
+                    shared.metrics.record_publish_sent(
+                        tc.as_deref(),
+                        retry_count,
+                        retry_server_bytes,
+                        retry_tenant_bytes,
+                        false,
+                    );
                 }
                 for pid in due_qos2_rel {
                     if let Some(frame) = encode_pubrel_out(conn_id, pid) {

@@ -42,6 +42,20 @@ Scrape Prometheus metrics at `/api/v1/metrics`. It needs credentials. Tune the e
 curl -sf -H "Authorization: Bearer $API_KEY" http://127.0.0.1:18083/api/v1/metrics | head -5
 ```
 
+## Per-tenant data counters and restart marker
+
+Scrape per-tenant counters at `GET /api/v1/prometheus/namespaced_stats` or read one tenant as JSON at `GET /api/v1/mt/ns/{ns}/metrics`.
+
+Each tenant tracks four monotonic counters: `indramqtt_bytes_received_total`, `indramqtt_bytes_sent_total`, `indramqtt_messages_received_total`, and `indramqtt_messages_sent_total`.
+
+- **Byte definition:** Data use equals `topic length + encoded MQTT properties length + payload length` for each `PUBLISH` packet received from a client and each `PUBLISH` packet sent to a client.
+- **Fan-out:** One `PUBLISH` delivered to 10 subscribers counts 1 time in received and 10 times in sent.
+- **Retries and replays:** Repeated deliveries (QoS 1 and QoS 2 retries, offline queue replays, and retained deliveries) count each time the broker sends them.
+- **Not counted:** Dropped messages, keep-alive packets (`PINGREQ` and `PINGRESP`), TLS and TCP framing overhead, and data sent by rules to external connectors are not counted.
+- **Server totals:** Node-wide totals on `/api/v1/metrics` and `/api/v1/prometheus/stats` keep their existing frame-byte meaning.
+- **Tenant deletion:** `DELETE /api/v1/mt/ns/{ns}` removes that tenant's counters. A new tenant with the same name starts at zero.
+- **Restart marker:** `GET /api/v1/prometheus/namespaced_stats` emits `process_start_time_seconds` (gauge, Unix seconds). The value changes on every broker start so external collectors detect counter resets. Tenant-scoped callers receive `process_start_time_seconds` and only their own namespace series.
+
 ## Alarms
 
 Set each alarm on a measured signal. Start with these four.

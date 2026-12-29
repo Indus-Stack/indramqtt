@@ -559,7 +559,7 @@ async fn deferred_retained_respects_max_packet_size_on_resume() {
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
     shared.conns.register(109, tx);
     let _guard = sess.lock_replay();
-    let (sent, _) = resume_pending_retained_locked(&shared, &sess, 109, Some(109));
+    let (sent, _, _) = resume_pending_retained_locked(&shared, &sess, 109, Some(109));
     assert_eq!(sent, 1);
     let f = rx.try_recv().expect("small retained delivered");
     assert_eq!(f.payload, Bytes::from_static(b"ok"));
@@ -835,7 +835,7 @@ async fn deferred_retained_rejects_exact_encoded_packet_size_over_limit() {
     let (tx, mut rx) = unbounded_channel::<BrokerFrame>();
     shared.conns.register(111, tx);
     let _guard = sess.lock_replay();
-    let (sent, _) = resume_pending_retained_locked(&shared, &sess, 111, Some(111));
+    let (sent, _, _) = resume_pending_retained_locked(&shared, &sess, 111, Some(111));
     assert_eq!(sent, 0);
     assert!(rx.try_recv().is_err());
     assert_eq!(sess.unacked_on_conn_len(), 0);
