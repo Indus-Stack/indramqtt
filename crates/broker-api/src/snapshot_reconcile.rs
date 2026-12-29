@@ -341,11 +341,13 @@ pub(crate) async fn stage_pre_commit<'a>(
         namespaces_reconciled: false,
     };
 
-    if let Err(err) = state.auth.apply_snapshot_conf(&candidate.mqtt_users) {
-        guard.rollback_pre_commit(state);
-        return Err(format!("mqtt_users backend refused: {err}"));
+    if candidate.mqtt_users != previous.mqtt_users {
+        if let Err(err) = state.auth.apply_snapshot_conf(&candidate.mqtt_users) {
+            guard.rollback_pre_commit(state);
+            return Err(format!("mqtt_users backend refused: {err}"));
+        }
+        guard.mqtt_users_applied = true;
     }
-    guard.mqtt_users_applied = true;
 
     if let Err(err) = broker_rules::validate_snapshot_rule_tenants(
         &candidate.rules,

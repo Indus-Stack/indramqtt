@@ -273,7 +273,7 @@ impl NamespaceStore {
                 namespaces: entries,
                 default_quota,
             })
-            .and_then(|()| registry.save());
+            .and_then(|()| registry.save_state_only());
         if let Err(error) = saved {
             if let Err(rollback) = registry.commit_namespaces(previous) {
                 tracing::warn!("mt persist: rollback failed: {rollback}");
@@ -449,7 +449,11 @@ pub(crate) fn parse_quota_object(
     qmap: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(broker_session::tenant_limits::TenantQuota, Option<u64>), String> {
     for qkey in qmap.keys() {
-        if qkey != "max_connections" && qkey != "max_msg_rate" && qkey != "version" {
+        if qkey != "max_connections"
+            && qkey != "max_msg_rate"
+            && qkey != "max_rules"
+            && qkey != "version"
+        {
             return Err(format!("unknown field `quota.{qkey}`"));
         }
     }
@@ -473,9 +477,25 @@ pub(crate) fn parse_quota_object(
                 .ok_or_else(|| "field `quota.version` must be an integer or null".to_string())?,
         ),
     };
+    let max_rules = match qmap.get("max_rules") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .ok_or_else(|| "field `quota.max_rules` must be an integer or null".to_string())?;
+            let n = u32::try_from(n).map_err(|_| {
+                format!(
+                    "field `quota.max_rules` holds {n}, at most {}",
+                    broker_session::tenant_limits::MAX_TENANT_QUOTA_RULES
+                )
+            })?;
+            Some(n)
+        }
+    };
     let quota = broker_session::tenant_limits::TenantQuota {
         max_connections: max_c,
         max_msg_rate: max_r,
+        max_rules,
     };
     quota.validate()?;
     Ok((quota, version))
@@ -848,6 +868,10 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
             .map_err(|error| format!("cannot persist connectors for tenant {tenant:?}: {error}"))?;
     }
     broker_rules::tenant_kv::clear_tenant(tenant);
+    state
+        .bans
+        .clear_tenant(tenant)
+        .map_err(|error| format!("cannot drop bans of tenant {tenant:?}: {error}"))?;
     state
         .retained
         .clear_tenant(tenant)

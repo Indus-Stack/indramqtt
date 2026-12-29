@@ -268,8 +268,13 @@ pub const MAX_TENANT_QUOTA_CONNECTIONS: u64 = 1_000_000;
 /// Reason: bounds per-tenant publish rate to 10M messages/second.
 pub const MAX_TENANT_QUOTA_MSG_RATE: u64 = 10_000_000;
 
-/// Per-tenant connection and publish-rate quota (`0` means block all / fail closed).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Upper bound for `TenantQuota::max_rules`.
+///
+/// Reason: matches `broker_config::MAX_RULES` (1024).
+pub const MAX_TENANT_QUOTA_RULES: u32 = 1024;
+
+/// Per-tenant connection, publish-rate, and rule quota (`0` means block all / fail closed).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TenantQuota {
     /// Maximum concurrent connections allowed for this tenant (`None` falls back to
     /// `QuotaStore::default_max_connections()`, default `10,000`; `0` in config enables
@@ -277,6 +282,9 @@ pub struct TenantQuota {
     pub max_connections: Option<u64>,
     /// Maximum publish messages per second allowed for this tenant (`None` = unlimited, `Some(0)` blocks all).
     pub max_msg_rate: Option<u64>,
+    /// Maximum rules allowed for this tenant (`None` = unlimited/global cap, `Some(0)` blocks rule creation).
+    #[serde(default)]
+    pub max_rules: Option<u32>,
 }
 
 impl TenantQuota {
@@ -293,6 +301,13 @@ impl TenantQuota {
             if max_rate > MAX_TENANT_QUOTA_MSG_RATE {
                 return Err(format!(
                     "field `max_msg_rate` holds {max_rate}, at most {MAX_TENANT_QUOTA_MSG_RATE}"
+                ));
+            }
+        }
+        if let Some(max_rules) = self.max_rules {
+            if max_rules > MAX_TENANT_QUOTA_RULES {
+                return Err(format!(
+                    "field `max_rules` holds {max_rules}, at most {MAX_TENANT_QUOTA_RULES}"
                 ));
             }
         }
@@ -660,6 +675,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(0),
                     max_msg_rate: Some(0),
+                    max_rules: None,
                 },
             )
             .expect("zero quota stores");
@@ -683,6 +699,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(5),
                     max_msg_rate: Some(100),
+                    max_rules: None,
                 },
             )
             .expect("quota stores");
@@ -725,6 +742,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(10),
                     max_msg_rate: Some(3),
+                    max_rules: None,
                 },
             )
             .expect("quota stores");
@@ -734,6 +752,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(10),
                     max_msg_rate: Some(10),
+                    max_rules: None,
                 },
             )
             .expect("quota stores");
@@ -751,6 +770,7 @@ mod tests {
         let quota = TenantQuota {
             max_connections: Some(1),
             max_msg_rate: Some(1),
+            max_rules: None,
         };
         for idx in 0..MAX_TENANT_QUOTA_ENTRIES {
             store
@@ -768,6 +788,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(2),
                     max_msg_rate: Some(2),
+                    max_rules: None,
                 },
             )
             .expect("existing entry updates");
@@ -781,6 +802,7 @@ mod tests {
                 TenantQuota {
                     max_connections: None,
                     max_msg_rate: None,
+                    max_rules: None,
                 },
             )
             .unwrap();
@@ -795,6 +817,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(1),
                     max_msg_rate: None,
+                    max_rules: None,
                 },
             )
             .unwrap();
@@ -814,10 +837,12 @@ mod tests {
         let q1 = TenantQuota {
             max_connections: Some(5),
             max_msg_rate: Some(10),
+            max_rules: None,
         };
         let q2 = TenantQuota {
             max_connections: Some(1),
             max_msg_rate: Some(2),
+            max_rules: None,
         };
         store.set_quota_versioned("acme", q1, Some(1)).unwrap();
         store.set_quota_versioned("acme", q2, Some(2)).unwrap();
@@ -835,5 +860,27 @@ mod tests {
         // Recreating after delete starts clean with version 1 allowed.
         store.set_quota_versioned("acme", q1, Some(1)).unwrap();
         assert_eq!(store.get_quota("acme"), Some(q1));
+    }
+
+    #[test]
+    fn tenant_quota_max_rules_bounds() {
+        let ok_quota = TenantQuota {
+            max_connections: None,
+            max_msg_rate: None,
+            max_rules: Some(MAX_TENANT_QUOTA_RULES),
+        };
+        assert_eq!(MAX_TENANT_QUOTA_RULES, 1024);
+        assert!(ok_quota.validate().is_ok());
+
+        let over_quota = TenantQuota {
+            max_connections: None,
+            max_msg_rate: None,
+            max_rules: Some(MAX_TENANT_QUOTA_RULES + 1),
+        };
+        let err = over_quota
+            .validate()
+            .expect_err("1025 must fail validation");
+        assert!(err.contains("max_rules"), "err: {err}");
+        assert!(err.contains("1024"), "err: {err}");
     }
 }

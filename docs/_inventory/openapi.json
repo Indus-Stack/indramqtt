@@ -20199,6 +20199,16 @@
               }
             },
             "description": "Insufficient permissions or password change required"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Too many concurrent rule tests"
           }
         },
         "summary": "Test rule SQL against sample payload",
@@ -21046,6 +21056,16 @@
               }
             },
             "description": "Requested resource was not found"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Too many concurrent rule tests"
           }
         },
         "summary": "Test stored rule by ID",
@@ -24979,6 +24999,15 @@
                         "null"
                       ]
                     },
+                    "max_rules": {
+                      "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
+                      "maximum": 1024,
+                      "minimum": 0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
                     "namespace": {
                       "type": "string"
                     },
@@ -24994,7 +25023,8 @@
                     "namespace",
                     "max_connections",
                     "max_msg_rate",
-                    "version"
+                    "version",
+                    "max_rules"
                   ],
                   "type": "object"
                 }
@@ -25074,6 +25104,15 @@
                       "null"
                     ]
                   },
+                  "max_rules": {
+                    "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
+                    "maximum": 1024,
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "version": {
                     "description": "Optional monotonic quota version; a value lower than the current version fails with 409.",
                     "minimum": 0,
@@ -25108,6 +25147,15 @@
                     "max_msg_rate": {
                       "description": "Maximum publish messages per second; null is unlimited and 0 blocks all publishes.",
                       "maximum": 10000000,
+                      "minimum": 0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "max_rules": {
+                      "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
+                      "maximum": 1024,
                       "minimum": 0,
                       "type": [
                         "integer",

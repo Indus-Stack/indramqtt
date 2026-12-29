@@ -22,6 +22,8 @@ struct PutTenantLimitsRequest {
     #[serde(default)]
     max_msg_rate: Option<u64>,
     #[serde(default)]
+    max_rules: Option<u32>,
+    #[serde(default)]
     version: Option<u64>,
 }
 
@@ -30,6 +32,7 @@ struct PutTenantLimitsResponse {
     namespace: String,
     max_connections: Option<u64>,
     max_msg_rate: Option<u64>,
+    max_rules: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<u64>,
 }
@@ -39,6 +42,7 @@ struct GetTenantLimitsResponse {
     namespace: String,
     max_connections: Option<u64>,
     max_msg_rate: Option<u64>,
+    max_rules: Option<u32>,
     version: Option<u64>,
 }
 
@@ -52,6 +56,9 @@ fn quota_to_json(quota: TenantQuota, version: Option<u64>) -> serde_json::Value 
         "max_msg_rate".to_string(),
         serde_json::json!(quota.max_msg_rate),
     );
+    if let Some(max_rules) = quota.max_rules {
+        obj.insert("max_rules".to_string(), serde_json::json!(max_rules));
+    }
     if let Some(v) = version {
         obj.insert("version".to_string(), serde_json::json!(v));
     }
@@ -462,10 +469,15 @@ pub async fn get_tenant_limits(
         return ApiError::NotFound(format!("tenant namespace '{namespace}' not found"))
             .into_response();
     }
-    let (max_connections, max_msg_rate, version) =
+    let (max_connections, max_msg_rate, max_rules, version) =
         match state.tenant_quotas.get_entry_snapshot(&namespace) {
-            Some((quota, version)) => (quota.max_connections, quota.max_msg_rate, version),
-            None => (None, None, None),
+            Some((quota, version)) => (
+                quota.max_connections,
+                quota.max_msg_rate,
+                quota.max_rules,
+                version,
+            ),
+            None => (None, None, None, None),
         };
     (
         StatusCode::OK,
@@ -473,6 +485,7 @@ pub async fn get_tenant_limits(
             namespace,
             max_connections,
             max_msg_rate,
+            max_rules,
             version,
         }),
     )
@@ -502,6 +515,7 @@ pub async fn put_tenant_limits(
     let quota = TenantQuota {
         max_connections: req.max_connections,
         max_msg_rate: req.max_msg_rate,
+        max_rules: req.max_rules,
     };
     let _quota_tx = state
         .quota_tx_lock
@@ -535,6 +549,7 @@ pub async fn put_tenant_limits(
                     namespace,
                     max_connections: quota.max_connections,
                     max_msg_rate: quota.max_msg_rate,
+                    max_rules: quota.max_rules,
                     version: effective_version,
                 }),
             )
@@ -722,6 +737,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(10),
                     max_msg_rate: Some(20),
+                    max_rules: None,
                 },
                 None,
             ))
@@ -807,6 +823,7 @@ mod tests {
             Some(TenantQuota {
                 max_connections: Some(15),
                 max_msg_rate: Some(50),
+                max_rules: None,
             })
         );
     }
@@ -892,6 +909,7 @@ mod tests {
             TenantQuota {
                 max_connections: Some(1),
                 max_msg_rate: None,
+                max_rules: None,
             },
             Some(100),
         )
@@ -946,6 +964,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(0),
                     max_msg_rate: Some(10),
+                    max_rules: None,
                 },
                 Some(10),
             )
@@ -956,6 +975,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(50),
                     max_msg_rate: None,
+                    max_rules: None,
                 },
                 Some(5),
             )
@@ -1051,6 +1071,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(2),
                     max_msg_rate: None,
+                    max_rules: None,
                 },
                 Some(10),
             ))
@@ -1061,6 +1082,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(25),
                     max_msg_rate: None,
+                    max_rules: None,
                 },
                 Some(5),
             ))
@@ -1099,6 +1121,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(0),
                     max_msg_rate: None,
+                    max_rules: None,
                 },
                 Some(10),
             )
@@ -1200,6 +1223,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(0),
                     max_msg_rate: None,
+                    max_rules: None,
                 },
                 Some(10),
             )),
@@ -1240,6 +1264,7 @@ mod tests {
                 "namespace": "acme",
                 "max_connections": 12,
                 "max_msg_rate": 34,
+                "max_rules": null,
                 "version": 7,
             })
         );
@@ -1343,6 +1368,7 @@ mod tests {
                 "namespace": "acme",
                 "max_connections": null,
                 "max_msg_rate": null,
+                "max_rules": null,
             })
         );
         let (stored_null, _) = state
@@ -1366,6 +1392,7 @@ mod tests {
                 "namespace": "acme",
                 "max_connections": 20000,
                 "max_msg_rate": null,
+                "max_rules": null,
             })
         );
         let (stored_explicit, _) = state

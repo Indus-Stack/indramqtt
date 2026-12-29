@@ -2281,13 +2281,7 @@ impl RuleEngine {
         enabled: bool,
         actions: Vec<RuleAction>,
     ) -> Result<Rule, RuleEngineError> {
-        let tenant = broker_config::canonical_rule_tenant(&tenant);
-        if !broker_config::is_valid_rule_tenant(&tenant) {
-            return Err(RuleEngineError::InvalidRule(format!(
-                "tenant {tenant:?} is not valid (field `tenant`)"
-            )));
-        }
-        let rule = self.insert_rule_with_id_in_tenant(
+        self.create_rule_with_id_in_tenant_with_limit(
             id,
             tenant,
             name,
@@ -2297,6 +2291,47 @@ impl RuleEngine {
             sql_query,
             enabled,
             actions,
+            || None,
+        )
+    }
+
+    /// Build and store a rule under a caller-chosen id in one tenant while
+    /// checking the caller-supplied tenant rule quota inside the same write
+    /// lock as insertion. Prevents concurrent requests from exceeding `max_rules`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_rule_with_id_in_tenant_with_limit<F>(
+        &self,
+        id: String,
+        tenant: String,
+        name: String,
+        description: String,
+        metadata: serde_json::Value,
+        topic_filter: TopicFilter,
+        sql_query: Option<String>,
+        enabled: bool,
+        actions: Vec<RuleAction>,
+        max_tenant_rules: F,
+    ) -> Result<Rule, RuleEngineError>
+    where
+        F: FnOnce() -> Option<usize>,
+    {
+        let tenant = broker_config::canonical_rule_tenant(&tenant);
+        if !broker_config::is_valid_rule_tenant(&tenant) {
+            return Err(RuleEngineError::InvalidRule(format!(
+                "tenant {tenant:?} is not valid (field `tenant`)"
+            )));
+        }
+        let rule = self.insert_rule_with_id_in_tenant_checked(
+            id,
+            tenant,
+            name,
+            description,
+            metadata,
+            topic_filter,
+            sql_query,
+            enabled,
+            actions,
+            Some(Box::new(max_tenant_rules)),
         )?;
         self.persist()?;
         Ok(rule)
@@ -2328,7 +2363,35 @@ impl RuleEngine {
         topic_filter: TopicFilter,
         sql_query: Option<String>,
         enabled: bool,
+        actions: Vec<RuleAction>,
+    ) -> Result<Rule, RuleEngineError> {
+        self.insert_rule_with_id_in_tenant_checked(
+            id,
+            tenant,
+            name,
+            description,
+            metadata,
+            topic_filter,
+            sql_query,
+            enabled,
+            actions,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_rule_with_id_in_tenant_checked<'a>(
+        &self,
+        id: String,
+        tenant: String,
+        name: String,
+        description: String,
+        metadata: serde_json::Value,
+        topic_filter: TopicFilter,
+        sql_query: Option<String>,
+        enabled: bool,
         mut actions: Vec<RuleAction>,
+        max_tenant_rules: Option<Box<dyn FnOnce() -> Option<usize> + 'a>>,
     ) -> Result<Rule, RuleEngineError> {
         // The upstream parser only accepts bare-word stream names after
         // FROM, while MQTT rules naturally reference quoted topic filters
@@ -2373,50 +2436,23 @@ impl RuleEngine {
                 ));
             }
         }
-        if self.rules.read().contains_key(&id) {
-            return Err(RuleEngineError::InvalidRule(format!(
-                "duplicate rule id: {id}"
-            )));
-        }
-        // Rule cap (management-plane bound): a full store fails loudly
-        // instead of growing without limit. Reason: the list handler
-        // clones the whole snapshot once per request, so the catalogue
-        // must stay small and bounded. Checked after SQL compilation
-        // (a broken rule is rejected as invalid either way) and after
-        // the duplicate check (mirroring the action directory: duplicate
-        // before full), so a duplicate id on a full store still reports
-        // the duplicate.
-        {
-            let live = self.rules.read().len();
-            if live >= broker_config::MAX_RULES {
-                return Err(RuleEngineError::InvalidRule(format!(
-                    "rule store holds {live} entries, at most {}",
-                    broker_config::MAX_RULES
-                )));
-            }
-        }
-        if let Some(suffix) = id.strip_prefix("rule-") {
-            if let Ok(n) = suffix.parse::<u64>() {
-                self.next_id.fetch_max(n + 1, Ordering::SeqCst);
-            }
-        }
-        let tier = match &parsed_query {
-            Some(stmt) if stmt.window.is_some() => RuleTier::Enterprise,
-            _ => RuleTier::Community,
-        };
         let tenant = broker_config::canonical_rule_tenant(&tenant);
         if !broker_config::is_valid_rule_tenant(&tenant) {
             return Err(RuleEngineError::InvalidRule(format!(
                 "tenant {tenant:?} is not valid (field `tenant`)"
             )));
         }
+        let tier = match &parsed_query {
+            Some(stmt) if stmt.window.is_some() => RuleTier::Enterprise,
+            _ => RuleTier::Community,
+        };
         let std_topic_filters = compile_std_topic_filters(&std_sources);
         let rule = Rule {
             id: id.clone(),
             name,
             description,
             metadata,
-            tenant,
+            tenant: tenant.clone(),
             topic_filter,
             sql_query,
             parsed_query,
@@ -2439,7 +2475,40 @@ impl RuleEngine {
             actions_discarded_cnt: Arc::new(AtomicU64::new(0)),
         };
         let rule_arc = Arc::new(rule);
-        self.rules.write().insert(id.clone(), rule_arc.clone());
+        // Perform duplicate check, global cap check, tenant quota check, and
+        // insertion under a single write lock so concurrent creates cannot race
+        // past `MAX_RULES` or `max_rules`.
+        {
+            let mut rules = self.rules.write();
+            if rules.contains_key(&id) {
+                return Err(RuleEngineError::InvalidRule(format!(
+                    "duplicate rule id: {id}"
+                )));
+            }
+            let live = rules.len();
+            if live >= broker_config::MAX_RULES {
+                return Err(RuleEngineError::InvalidRule(format!(
+                    "rule store holds {live} entries, at most {}",
+                    broker_config::MAX_RULES
+                )));
+            }
+            if let Some(limit_fn) = max_tenant_rules {
+                if let Some(max_rules) = limit_fn() {
+                    let tenant_live = rules.values().filter(|r| r.tenant == tenant).count();
+                    if tenant_live >= max_rules {
+                        return Err(RuleEngineError::InvalidRule(format!(
+                            "tenant '{tenant}' rule quota exceeded: {tenant_live}/{max_rules}"
+                        )));
+                    }
+                }
+            }
+            if let Some(suffix) = id.strip_prefix("rule-") {
+                if let Ok(n) = suffix.parse::<u64>() {
+                    self.next_id.fetch_max(n + 1, Ordering::SeqCst);
+                }
+            }
+            rules.insert(id.clone(), rule_arc.clone());
+        }
         // Keep event flags in sync (RQ-04): recompute from all rules.
         self.refresh_event_flags();
         // Eager task start when a runtime is available and the rule is
@@ -4803,7 +4872,7 @@ async fn flush_rule_window(
         .collect();
     let mut rows_out = 0usize;
     for (topic, mut row, injected) in
-        aggregate_partitioned_with_metadata(stmt, agg_input, rule_id, false)
+        aggregate_partitioned_with_metadata(stmt, agg_input, rule_id, "", false)
     {
         std_eval::strip_injected_keys(
             &mut row,
@@ -4872,6 +4941,7 @@ pub fn aggregate_partitioned(
             .map(|(topic, row)| (topic, row, ()))
             .collect(),
         rule_id,
+        "",
         dry_run,
     )
     .into_iter()
@@ -4888,22 +4958,25 @@ fn aggregate_partitioned_with_metadata<M: Clone>(
     stmt: &SelectStmt,
     records: Vec<AggregateRecord<M>>,
     rule_id: &str,
+    tenant: &str,
     dry_run: bool,
 ) -> Vec<AggregateRecord<M>> {
     if records.is_empty() {
         return Vec::new();
     }
     stdlib::ensure_stdlib_registered();
+    let canonical_tenant = broker_config::canonical_rule_tenant(tenant);
     // Build the evaluation context for one partition: the partition's
     // topic plus its first record, so context accessors resolve. Dry-run
-    // partitions inherit the probe flag so state-mutating UDFs fail closed
-    // instead of touching production state.
+    // partitions inherit the probe flag and tenant so state-mutating UDFs
+    // fail closed and KV reads stay scoped to the caller tenant.
     let partition_ctx =
         |topic: &Topic, first: &serde_json::Map<String, serde_json::Value>| stdlib::RuleContext {
             topic: Some(topic.as_str().to_string()),
             record: first.clone(),
             payload_raw: serde_json::to_string(first).ok(),
             rule_id: rule_id.to_string(),
+            tenant: canonical_tenant.clone(),
             dry_run,
             ..Default::default()
         };
@@ -5674,6 +5747,19 @@ pub fn try_evaluate(
     topic: &str,
     payload: &serde_json::Value,
 ) -> Result<(bool, Option<serde_json::Value>), String> {
+    try_evaluate_in_tenant("default", sql, topic_filter, topic, payload)
+}
+
+/// Dry-run SQL evaluation bound to `tenant` so tenant-scoped UDFs
+/// (such as `kv_store_get`) cannot read another tenant's live store.
+pub fn try_evaluate_in_tenant(
+    tenant: &str,
+    sql: Option<&str>,
+    topic_filter: Option<&str>,
+    topic: &str,
+    payload: &serde_json::Value,
+) -> Result<(bool, Option<serde_json::Value>), String> {
+    let canonical_tenant = broker_config::canonical_rule_tenant(tenant);
     let probe = Topic::new(topic).map_err(|e| e.to_string())?;
     if let Some(filter) = topic_filter {
         if !filter.trim().is_empty() {
@@ -5709,6 +5795,7 @@ pub fn try_evaluate(
             record: base.clone(),
             payload_raw: raw_payload,
             rule_id: "dry-run".to_string(),
+            tenant: canonical_tenant.clone(),
             dry_run: true,
             ..Default::default()
         };
@@ -5746,22 +5833,27 @@ pub fn try_evaluate(
             match stmt {
                 None => Ok((true, Some(payload.clone()))),
                 Some(stmt) => {
-                    let rows: Vec<serde_json::Value> =
-                        aggregate_partitioned_with_metadata(&stmt, records, "dry-run", true)
-                            .into_iter()
-                            .map(|(_, mut row, injected)| {
-                                if is_std {
-                                    std_eval::strip_injected_keys(
-                                        &mut row,
-                                        has_wildcard,
-                                        &explicit_keys,
-                                        &injected,
-                                        false,
-                                    );
-                                }
-                                serde_json::Value::Object(row)
-                            })
-                            .collect();
+                    let rows: Vec<serde_json::Value> = aggregate_partitioned_with_metadata(
+                        &stmt,
+                        records,
+                        "dry-run",
+                        &canonical_tenant,
+                        true,
+                    )
+                    .into_iter()
+                    .map(|(_, mut row, injected)| {
+                        if is_std {
+                            std_eval::strip_injected_keys(
+                                &mut row,
+                                has_wildcard,
+                                &explicit_keys,
+                                &injected,
+                                false,
+                            );
+                        }
+                        serde_json::Value::Object(row)
+                    })
+                    .collect();
                     if rows.is_empty() {
                         Ok((false, None))
                     } else {
@@ -5791,6 +5883,7 @@ pub fn try_evaluate(
                             .clone()
                             .or_else(|| serde_json::to_string(&payload).ok()),
                         rule_id: "dry-run".to_string(),
+                        tenant: canonical_tenant.clone(),
                         dry_run: true,
                         ..Default::default()
                     };

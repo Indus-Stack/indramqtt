@@ -2002,6 +2002,7 @@ mod tests {
                 broker_session::tenant_limits::TenantQuota {
                     max_connections: Some(0),
                     max_msg_rate: None,
+                    max_rules: None,
                 },
                 Some(10),
             )
@@ -2012,6 +2013,7 @@ mod tests {
             broker_session::tenant_limits::TenantQuota {
                 max_connections: Some(0),
                 max_msg_rate: None,
+                max_rules: None,
             },
             Some(10),
         )
@@ -2089,6 +2091,7 @@ mod tests {
                 broker_session::tenant_limits::TenantQuota {
                     max_connections: Some(4),
                     max_msg_rate: None,
+                    max_rules: None,
                 },
                 Some(1),
             ))
@@ -2213,6 +2216,7 @@ mod tests {
             broker_session::tenant_limits::TenantQuota {
                 max_connections: Some(0),
                 max_msg_rate: None,
+                max_rules: None,
             },
             Some(10),
         ));

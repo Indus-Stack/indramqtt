@@ -3318,6 +3318,7 @@ fn default_ssrf_deny_cidrs() -> Vec<String> {
         "0.0.0.0/32",
         "224.0.0.0/4",
         "ff00::/8",
+        "100.64.0.0/10",
         "100.100.100.200/32",
         "169.254.0.0/16",
     ]
@@ -4764,20 +4765,16 @@ impl ConfigRegistry {
 
     /// Commits a validated MQTT-users root.
     ///
-    /// Records a version in the history (actor `api`, naming the root) so
-    /// every applied change is versioned, and persists the history file
-    /// alongside `state.toml`.
+    /// Tenant-scoped credential mutations do not push full snapshots into
+    /// `config-history.json` so high-churn tenant onboarding cannot evict
+    /// operator configuration history.
     pub fn commit_mqtt_users(&self, conf: MqttUsersConf) -> Result<(), ConfigError> {
         conf.validate()?;
-        let old = self.snapshot();
         self.current.rcu(|snapshot| {
             let mut next = (**snapshot).clone();
             next.mqtt_users = conf.clone();
             next
         });
-        let next = self.snapshot();
-        self.history.record("api", "commit mqtt_users", &old, &next);
-        self.save_history_file()?;
         Ok(())
     }
 
@@ -5292,13 +5289,21 @@ impl ConfigRegistry {
     /// directory, fsynced, then renamed over `state.toml`, so readers
     /// never observe a half-written file and no temp file is left behind.
     pub fn save(&self) -> Result<(), ConfigError> {
+        self.save_state_only()?;
+        self.save_history_file()
+    }
+
+    /// Serialises the current snapshot to `state.toml` without rewriting
+    /// `config-history.json`. Used by tenant-scoped mutations (namespaces,
+    /// MQTT users, access rules, limits, API keys) so they persist across
+    /// restarts without churning or evicting operator config history.
+    pub fn save_state_only(&self) -> Result<(), ConfigError> {
         let file = state_path(&self.dir);
         let text = toml::to_string(&*self.snapshot()).map_err(|err| ConfigError::Save {
             file: file.display().to_string(),
             reason: format!("cannot serialise snapshot: {err}"),
         })?;
-        self.write_atomic(&file, text.as_bytes())?;
-        self.save_history_file()
+        self.write_atomic(&file, text.as_bytes())
     }
 
     fn write_atomic(&self, file: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
@@ -6028,7 +6033,11 @@ mod tests {
         assert_eq!(defaults.jq_implementation_module, "jq_nif");
         assert!(defaults.ssrf.enable);
         assert!(defaults.ssrf.allow_cidrs.is_empty());
-        assert_eq!(defaults.ssrf.deny_cidrs.len(), 12);
+        assert_eq!(defaults.ssrf.deny_cidrs.len(), 13);
+        assert!(defaults
+            .ssrf
+            .deny_cidrs
+            .contains(&"100.64.0.0/10".to_string()));
         assert!(defaults
             .ssrf
             .deny_cidrs
@@ -7328,5 +7337,59 @@ exit 1
             "expected max_inflight_messages error, got: {err}"
         );
         let _ = std::fs::remove_dir_all(&dir_s);
+    }
+
+    #[test]
+    fn brk1_tenant_mutations_do_not_evict_operator_history_and_ssrf_blocks_cgnat() {
+        assert!(
+            default_ssrf_deny_cidrs()
+                .iter()
+                .any(|c| c == "100.64.0.0/10"),
+            "default SSRF deny list must include 100.64.0.0/10"
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "indramqtt-brk1-cfg-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg = ConfigRegistry::load_for_boot(&dir).expect("boot registry");
+        let mut re = reg.snapshot().rule_engine.clone();
+        re.ignore_sys_message = false;
+        reg.commit_rule_engine(re).expect("operator commit");
+        reg.save().expect("operator save");
+        let before_len = reg.history_list().len();
+        assert!(before_len >= 1);
+
+        // Simulate >64 tenant-scoped mutations saved with save_state_only().
+        for i in 0..70 {
+            let mut users = MqttUsersConf::default();
+            users.users.push(MqttUser {
+                username: format!("u{i}"),
+                password_hash: "deadbeef".to_string(),
+                max_connections: None,
+                max_publish_rate: None,
+                max_publish_burst: None,
+            });
+            reg.commit_mqtt_users(users).expect("commit mqtt_users");
+            reg.save_state_only().expect("save_state_only");
+        }
+        assert_eq!(
+            reg.history_list().len(),
+            before_len,
+            "tenant mutations must not push into config-history.json"
+        );
+
+        // Reload and verify latest tenant mutation persisted in state.toml
+        // and operator history is untouched.
+        let reloaded = ConfigRegistry::load_for_boot(&dir).expect("reload");
+        assert_eq!(reloaded.snapshot().mqtt_users.users.len(), 1);
+        assert_eq!(reloaded.snapshot().mqtt_users.users[0].username, "u69");
+        assert_eq!(reloaded.history_list().len(), before_len);
+        assert!(!reloaded.snapshot().rule_engine.ignore_sys_message);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

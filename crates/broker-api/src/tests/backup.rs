@@ -820,10 +820,14 @@ async fn reload_and_restore_reconcile_all_roots_and_global_zone_live() {
         .await;
     assert_eq!(status, 200, "restore baseline version must succeed: {body}");
 
-    let (status, _) = server
+    // History restore preserves live namespaces while rolling back operator roots.
+    let (status, ns_cfg) = server
         .get_auth("/api/v1/mt/ns/ns-reload/config", &token)
         .await;
-    assert_eq!(status, 404, "restored snapshot drops reloaded namespace");
+    assert_eq!(
+        status, 200,
+        "history restore preserves live namespace: {ns_cfg}"
+    );
 
     let (status, authz) = server
         .get_auth("/api/v1/authorization/settings", &token)

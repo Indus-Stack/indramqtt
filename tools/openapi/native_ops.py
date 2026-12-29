@@ -68,12 +68,18 @@ def register_paths(paths: dict[str, Any]) -> None:
                         "Current tenant quotas",
                         {
                             "type": "object",
-                            "required": ["namespace", "max_connections", "max_msg_rate", "version"],
+                            "required": ["namespace", "max_connections", "max_msg_rate", "version", "max_rules"],
                             "properties": {
                                 "namespace": _STR,
                                 "max_connections": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000000},
                                 "max_msg_rate": {"type": ["integer", "null"], "minimum": 0, "maximum": 10000000},
                                 "version": {"type": ["integer", "null"], "minimum": 0},
+                                "max_rules": {
+                                    "type": ["integer", "null"],
+                                    "minimum": 0,
+                                    "maximum": 1024,
+                                    "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
+                                },
                             },
                         },
                     ),
@@ -115,6 +121,12 @@ def register_paths(paths: dict[str, Any]) -> None:
                                 "minimum": 0,
                                 "description": "Optional monotonic quota version; a value lower than the current version fails with 409.",
                             },
+                            "max_rules": {
+                                "type": ["integer", "null"],
+                                "minimum": 0,
+                                "maximum": 1024,
+                                "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
+                            },
                         },
                     }
                 ),
@@ -147,6 +159,12 @@ def register_paths(paths: dict[str, Any]) -> None:
                                     "type": ["integer", "null"],
                                     "minimum": 0,
                                     "description": "Optional monotonic quota version.",
+                                },
+                                "max_rules": {
+                                    "type": ["integer", "null"],
+                                    "minimum": 0,
+                                    "maximum": 1024,
+                                    "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
                                 },
                             },
                         },

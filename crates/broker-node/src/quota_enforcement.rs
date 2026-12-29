@@ -311,6 +311,7 @@ mod tests {
                 TenantQuota {
                     max_connections: None,
                     max_msg_rate: None,
+                    max_rules: None,
                 },
             )
             .expect("set tenant quota");
@@ -339,6 +340,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(0),
                     max_msg_rate: None,
+                    max_rules: None,
                 },
             )
             .expect("set tenant quota");
@@ -369,6 +371,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(5),
                     max_msg_rate: None,
+                    max_rules: None,
                 },
             )
             .expect("set tenant quota");
@@ -422,6 +425,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(5),
                     max_msg_rate: None,
+                    max_rules: None,
                 },
             )
             .expect("set tenant quota");
@@ -466,6 +470,7 @@ mod tests {
                 TenantQuota {
                     max_connections: None,
                     max_msg_rate: None,
+                    max_rules: None,
                 },
             )
             .expect("set tenant quota");
@@ -495,6 +500,7 @@ mod tests {
                 TenantQuota {
                     max_connections: Some(0),
                     max_msg_rate: None,
+                    max_rules: None,
                 },
             )
             .expect("set tenant quota");

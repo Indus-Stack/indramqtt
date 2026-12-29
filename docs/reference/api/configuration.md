@@ -1474,6 +1474,10 @@ Media type `application/json`:
 
 Notes:
 
+- Restores operator configuration from the selected history version, including rules, actions, connectors, sources, authorization settings, rule engine settings, global zone, retainer, quotas, and dashboard administrators.
+
+- Keeps the current live values of `mqtt_users`, `api_keys`, and `namespaces` (including tenant MQTT users, ACL rules, API keys, and tenant limits). Use `POST /api/v1/config/reload` to replace those roots.
+
 - An unknown id fails with 404.
 
 - Related calls sit on the same tag page.

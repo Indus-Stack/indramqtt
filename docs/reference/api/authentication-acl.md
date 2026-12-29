@@ -9256,6 +9256,15 @@ Media type `application/json`:
         "null"
       ]
     },
+    "max_rules": {
+      "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
+      "maximum": 1024,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "namespace": {
       "type": "string"
     },
@@ -9271,7 +9280,8 @@ Media type `application/json`:
     "namespace",
     "max_connections",
     "max_msg_rate",
-    "version"
+    "version",
+    "max_rules"
   ],
   "type": "object"
 }
@@ -9349,6 +9359,7 @@ Media type `application/json`:
 |---|---|---|
 | `max_connections` | integer \| null | Maximum concurrent connections; null uses the broker default (10,000 by default; 0 in config enables unlimited). Raising a tenant above 10,000 requires an explicit integer value (for example 20000). 0 blocks new connections. |
 | `max_msg_rate` | integer \| null | Maximum publish messages per second; null is unlimited and 0 blocks all publishes. |
+| `max_rules` | integer \| null | Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules. |
 | `version` | integer \| null | Optional monotonic quota version; a value lower than the current version fails with 409. |
 
 
@@ -9382,6 +9393,15 @@ Media type `application/json`:
     "max_msg_rate": {
       "description": "Maximum publish messages per second; null is unlimited and 0 blocks all publishes.",
       "maximum": 10000000,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "max_rules": {
+      "description": "Maximum rules allowed for the tenant; null uses the global broker limit (1024). 0 blocks new rules.",
+      "maximum": 1024,
       "minimum": 0,
       "type": [
         "integer",
@@ -9462,11 +9482,13 @@ Media type `application/json`:
 
 Notes:
 
-- `max_connections`, `max_msg_rate`, and `version` are optional and nullable.
+- `max_connections`, `max_msg_rate`, `max_rules`, and `version` are optional and nullable.
 
 - `max_connections: null` uses the broker default (10,000 by default; 0 in config enables unlimited). Raising a tenant above 10,000 requires an explicit integer value (for example `20000`). `0` blocks new connections.
 
 - `max_msg_rate: null` is unlimited. `0` blocks all publishes.
+
+- `max_rules: null` uses the global broker limit (1024). `0` blocks new rules.
 
 - Unscoped administrators, global administrators with the `system` scope, and administrator API keys with the `system` scope can call this endpoint.
 
@@ -9489,6 +9511,7 @@ curl -s -X PUT 'http://127.0.0.1:18083/api/v1/tenants/1/limits' \
   -d '{
   "max_connections": 1,
   "max_msg_rate": 1,
+  "max_rules": 1,
   "version": 1
 }'
 ```

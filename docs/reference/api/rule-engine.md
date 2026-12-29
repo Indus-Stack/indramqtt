@@ -670,6 +670,7 @@ Responses:
 | 400 | Invalid request parameter or payload |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
+| 429 | Too many concurrent rule tests |
 
 Response `200` body:
 
@@ -702,6 +703,16 @@ Media type `application/json`:
 ```
 
 Response `403` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `429` body:
 
 Media type `application/json`:
 
@@ -1638,6 +1649,7 @@ Responses:
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
 | 404 | Requested resource was not found |
+| 429 | Too many concurrent rule tests |
 
 Response `200` body:
 
@@ -1680,6 +1692,16 @@ Media type `application/json`:
 ```
 
 Response `404` body:
+
+Media type `application/json`:
+
+```json
+{
+  "$ref": "#/components/schemas/ApiError"
+}
+```
+
+Response `429` body:
 
 Media type `application/json`:
 

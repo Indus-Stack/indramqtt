@@ -235,9 +235,9 @@ _Step 4: Save AuthZ settings and verify the green confirmation banner._
 - **Example and error behavior:** Example: `sensor-*`. Empty patterns return a `400` validation error.
 
 - **Option label and key:** **Topic pattern** (`topic_pattern`).
-- **What it does:** Matches MQTT topics for a tenant ACL using wildcard filters.
-- **Default and allowed values:** Default is empty. Required valid MQTT topic pattern string.
-- **Example and error behavior:** Example: `telemetry/#`. Empty topic patterns return a `400` validation error.
+- **What it does:** Matches MQTT topics for a tenant ACL using wildcard filters and optional placeholders.
+- **Default and allowed values:** Default is empty. Required valid MQTT topic pattern string. Supports `+` and `#` wildcards plus `%u` (local username with any `<tenant>/` prefix removed), `%c` (client ID), and `%%` (literal `%`). Unknown `%x` sequences stay literal. If `%u` or `%c` is empty or contains `+`, `#`, `/`, or a null byte, an **allow** rule is skipped. In that case, a **deny** rule treats the placeholder as `+` so a later `allow #` cannot bypass it.
+- **Example and error behavior:** Example: `devices/%u/%c/telemetry`. Empty topic patterns return a `400` validation error.
 
 - **Option label and key:** **Import users JSON** (`import_users_json`).
 - **What it does:** Accepts a JSON array of built-in user objects for bulk import via **Import users**.

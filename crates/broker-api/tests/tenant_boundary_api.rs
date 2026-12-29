@@ -217,14 +217,44 @@ async fn tenant_roles_cannot_read_or_mutate_global_management_state() {
         (Method::PUT, "/api/v1/listeners/tcp:default"),
         (Method::GET, "/api/v1/configs"),
         (Method::DELETE, "/api/v1/users/global/mfa"),
-        (Method::GET, "/api/v1/rules/global-rule/metrics"),
-        (Method::PUT, "/api/v1/actions/global-action/enable/false"),
-        (Method::POST, "/api/v1/actions/global-action/start"),
     ] {
         for bearer in [&admin, &viewer] {
             let status = call(&base, bearer, method.clone(), path, None).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
         }
+    }
+    // Tenant-scoped rule metrics return 404 for global/other-tenant IDs to avoid enumeration.
+    for bearer in [&admin, &viewer] {
+        let status = call(
+            &base,
+            bearer,
+            Method::GET,
+            "/api/v1/rules/global-rule/metrics",
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "GET /api/v1/rules/global-rule/metrics"
+        );
+    }
+    // Tenant-scoped action mutations return 404 for tenant admins on global IDs
+    // (anti-enumeration) and 403 for read-only tenant viewers.
+    for (method, path) in [
+        (Method::PUT, "/api/v1/actions/global-action/enable/false"),
+        (Method::POST, "/api/v1/actions/global-action/start"),
+    ] {
+        assert_eq!(
+            call(&base, &admin, method.clone(), path, None).await,
+            StatusCode::NOT_FOUND,
+            "admin {method} {path}"
+        );
+        assert_eq!(
+            call(&base, &viewer, method.clone(), path, None).await,
+            StatusCode::FORBIDDEN,
+            "viewer {method} {path}"
+        );
     }
     assert_ne!(
         call(&base, &admin, Method::GET, "/api/v1/rules", None).await,

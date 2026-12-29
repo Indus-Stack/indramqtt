@@ -353,15 +353,27 @@ fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> boo
         ["sso", "mfa", "setup" | "setup_info" | "verify"] => true,
         ["users"] | ["users", _] | ["users", _, "change_pwd"] => true,
         ["api_key"] | ["api_key", _] => true,
-        // Native global rule helper routes remain super-admin only.
-        ["rules", "test" | "functions" | "sources"] => false,
+        // Rule engine read-only catalogue & SQL tester (bounded by spawn_blocking + semaphores).
+        ["rule_engine"] => get,
+        ["rule_events"] => get,
+        ["rule_test"] => *method == axum::http::Method::POST,
+        ["rules", "functions" | "sources"] => get,
+        // Legacy global rule test remains super-admin only.
+        ["rules", "test"] => false,
         ["rules"] | ["rules", _] => true,
+        ["rules", _, "test"] => *method == axum::http::Method::POST,
+        ["rules", _, "metrics"] => get,
+        ["rules", _, "metrics", "reset"] => *method == axum::http::Method::PUT,
         ["connectors"]
         | ["connectors", _]
         | ["connectors", _, "enable", _]
         | ["connectors", _, _] => true,
         ["nodes", _, "connectors", _, _] => true,
         ["actions"] | ["actions", _] | ["actions_summary"] => true,
+        ["actions", _, "enable", _] => *method == axum::http::Method::PUT,
+        ["actions", _, "metrics"] => get,
+        ["actions", _, "metrics", "reset"] => *method == axum::http::Method::PUT,
+        ["actions", _, _] => *method == axum::http::Method::POST,
         ["audit"] => get,
         ["banned"] => get || *method == axum::http::Method::POST,
         ["banned", _, _] => delete,
@@ -923,12 +935,14 @@ mod tests {
     fn tenant_may_call_normalizes_prefixes_and_guards_native_routes() {
         let get = axum::http::Method::GET;
         let post = axum::http::Method::POST;
+        let put = axum::http::Method::PUT;
         for path in [
-            "/api/v1/rules/functions",
-            "/api/v1/rules/sources",
             "/api/v1/rules/test",
             "/api/v1/prometheus/node",
             "/api/v1/direct/connectors",
+            "/api/v1/sources",
+            "/api/v1/transformations",
+            "/api/v1/schemas",
         ] {
             assert!(
                 !tenant_may_call("t1", &get, path),
@@ -936,14 +950,21 @@ mod tests {
             );
         }
         assert!(!tenant_may_call("t1", &post, "/api/v1/rules/test"));
+        assert!(!tenant_may_call("t1", &put, "/api/v1/rule_engine"));
 
         for path in [
             "/api/v1/rules",
             "/api/v1/rules/r1",
+            "/api/v1/rules/r1/metrics",
+            "/api/v1/rules/functions",
+            "/api/v1/rules/sources",
+            "/api/v1/rule_events",
+            "/api/v1/rule_engine",
             "/api/v1/connectors",
             "/api/v1/mt/ns/t1/config",
             "/api/v1/certs/ns/t1/list",
             "/api/v1/actions",
+            "/api/v1/actions/a1/metrics",
             "/api/v1/users",
             "/api/v1/api_key",
             "/api/v1/prometheus/namespaced_stats",
@@ -954,6 +975,24 @@ mod tests {
             );
         }
         assert!(tenant_may_call("t1", &post, "/api/v1/rules"));
+        assert!(tenant_may_call("t1", &post, "/api/v1/rule_test"));
+        assert!(tenant_may_call("t1", &post, "/api/v1/rules/r1/test"));
+        assert!(tenant_may_call(
+            "t1",
+            &put,
+            "/api/v1/rules/r1/metrics/reset"
+        ));
+        assert!(tenant_may_call(
+            "t1",
+            &put,
+            "/api/v1/actions/a1/enable/true"
+        ));
+        assert!(tenant_may_call(
+            "t1",
+            &put,
+            "/api/v1/actions/a1/metrics/reset"
+        ));
+        assert!(tenant_may_call("t1", &post, "/api/v1/actions/a1/start"));
         assert!(tenant_may_call("t1", &post, "/api/v1/connectors"));
     }
 
