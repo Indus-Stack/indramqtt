@@ -1172,3 +1172,87 @@ async fn broker_restart_changes_start_time_and_tenant_caller_scoped() {
     assert_ne!(t1_str, t2_str, "restart marker must change on restart");
     assert!(t2 > t1, "restart marker must advance: t1={t1}, t2={t2}");
 }
+
+#[tokio::test]
+async fn mqtt5_explicit_zero_pfi_vs_absent_properties_exact_ingress_bytes() {
+    let k = boot_kernel("pfi0").await;
+    let client = reqwest::Client::new();
+    create_namespace(&client, k.api_port, "pfi-zero").await;
+    create_namespace(&client, k.api_port, "pfi-absent").await;
+
+    // 1. MQTT 5.0 QoS 0 PUBLISH with topic "t", empty payload, and explicit PFI = 0 ([0x01, 0x00]).
+    let mut sub_zero = mqtt5_connect(
+        k.mqtt_port,
+        "sub-pfi-zero",
+        Some("pfi-zero"),
+        true,
+        None,
+        None,
+    )
+    .await;
+    mqtt5_subscribe(&mut sub_zero, 1, "t", 0).await;
+    let mut pub_zero = mqtt5_connect(
+        k.mqtt_port,
+        "pub-pfi-zero",
+        Some("pfi-zero"),
+        true,
+        None,
+        None,
+    )
+    .await;
+    pub_zero
+        .write_all(&build_publish_5("t", b"", 0, false, 0, &[0x01, 0x00]))
+        .await
+        .expect("pub explicit PFI=0");
+    assert_eq!(read_mqtt_packet(&mut sub_zero).await.0 & 0xF0, 0x30);
+
+    let m_zero = get_ns_metrics(&client, k.api_port, "pfi-zero").await;
+    assert_eq!(
+        m_zero["messages.received"].as_u64(),
+        Some(1),
+        "m_zero={m_zero}"
+    );
+    assert_eq!(
+        m_zero["bytes.received"].as_u64(),
+        Some(3),
+        "explicit PFI=0 must meter topic(1) + props(2) + payload(0) = 3: m_zero={m_zero}"
+    );
+
+    // 2. Control: MQTT 5.0 QoS 0 PUBLISH with topic "t", empty payload, and NO properties ([0x00]).
+    let mut sub_absent = mqtt5_connect(
+        k.mqtt_port,
+        "sub-pfi-absent",
+        Some("pfi-absent"),
+        true,
+        None,
+        None,
+    )
+    .await;
+    mqtt5_subscribe(&mut sub_absent, 2, "t", 0).await;
+    let mut pub_absent = mqtt5_connect(
+        k.mqtt_port,
+        "pub-pfi-absent",
+        Some("pfi-absent"),
+        true,
+        None,
+        None,
+    )
+    .await;
+    pub_absent
+        .write_all(&build_publish_5("t", b"", 0, false, 0, &[]))
+        .await
+        .expect("pub absent props");
+    assert_eq!(read_mqtt_packet(&mut sub_absent).await.0 & 0xF0, 0x30);
+
+    let m_absent = get_ns_metrics(&client, k.api_port, "pfi-absent").await;
+    assert_eq!(
+        m_absent["messages.received"].as_u64(),
+        Some(1),
+        "m_absent={m_absent}"
+    );
+    assert_eq!(
+        m_absent["bytes.received"].as_u64(),
+        Some(1),
+        "absent properties must meter topic(1) + props(0) + payload(0) = 1: m_absent={m_absent}"
+    );
+}

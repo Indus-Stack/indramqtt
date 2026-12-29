@@ -4440,7 +4440,7 @@ fn route_publish_out_deliveries(
                 tenant_bytes += data_len;
             } else if let Some(meta) = meta
                 .as_ref()
-                .and_then(|m| decode_publish_meta(m).map(|(t, _, q, _, _, _, _)| (t, q)))
+                .and_then(|m| decode_publish_meta(m).map(|(t, _, q, _, _, _, _, _)| (t, q)))
             {
                 // Fire $events/delivery_dropped for dead/unknown conn.
                 fire_delivery_dropped_on_route_fail(
@@ -4503,7 +4503,7 @@ fn route_publish_out_deliveries(
             tenant_bytes += data_len;
         } else if let Some((decoded_topic, decoded_qos)) = meta
             .as_ref()
-            .and_then(|m| decode_publish_meta(m).map(|(t, _, q, _, _, _, _)| (t, q)))
+            .and_then(|m| decode_publish_meta(m).map(|(t, _, q, _, _, _, _, _)| (t, q)))
         {
             // Fire $events/delivery_dropped for dead/unknown conn.
             fire_delivery_dropped_on_route_fail(
@@ -8200,34 +8200,36 @@ async fn apply_publish(
                 .min(v5_props::MAX_PUBLISH_V5_SECTION_LEN)
         }
     };
-    let (raw_topic_str, packet_id, qos_raw, retain, alias, alias_present, v5_props) =
-        match v5_props::decode_publish_meta_with_limit(&frame.metadata, max_v5_section) {
-            Ok(parts) => parts,
-            Err(v5_props::V5PropsDecodeError::Overflow) => {
-                let ack =
-                    v5_props::publish_meta_head(&frame.metadata).and_then(|(pid, q)| match q {
-                        1 => pub_ack_reply(frame, pid, V5_RC_PACKET_TOO_LARGE),
-                        2 => qos2_reply_with_reason(
-                            OpCode::PubRecOut,
-                            frame,
-                            pid,
-                            V5_RC_PACKET_TOO_LARGE,
-                        ),
-                        _ => None,
-                    });
-                if let Ok(close) = BrokerFrame::new(
-                    OpCode::ConnClose,
-                    frame.header.conn_id,
-                    0,
-                    Bytes::from(vec![V5_RC_PACKET_TOO_LARGE]),
-                    Bytes::new(),
-                ) {
-                    let _ = shared.conns.order_close(frame.header.conn_id, close);
-                }
-                return (ack, Vec::new());
+    let (
+        raw_topic_str,
+        packet_id,
+        qos_raw,
+        retain,
+        alias,
+        alias_present,
+        v5_props,
+        inbound_format_present,
+    ) = match v5_props::decode_publish_meta_with_limit(&frame.metadata, max_v5_section) {
+        Ok(parts) => parts,
+        Err(v5_props::V5PropsDecodeError::Overflow) => {
+            let ack = v5_props::publish_meta_head(&frame.metadata).and_then(|(pid, q)| match q {
+                1 => pub_ack_reply(frame, pid, V5_RC_PACKET_TOO_LARGE),
+                2 => qos2_reply_with_reason(OpCode::PubRecOut, frame, pid, V5_RC_PACKET_TOO_LARGE),
+                _ => None,
+            });
+            if let Ok(close) = BrokerFrame::new(
+                OpCode::ConnClose,
+                frame.header.conn_id,
+                0,
+                Bytes::from(vec![V5_RC_PACKET_TOO_LARGE]),
+                Bytes::new(),
+            ) {
+                let _ = shared.conns.order_close(frame.header.conn_id, close);
             }
-            Err(v5_props::V5PropsDecodeError::Malformed) => return (None, Vec::new()),
-        };
+            return (ack, Vec::new());
+        }
+        Err(v5_props::V5PropsDecodeError::Malformed) => return (None, Vec::new()),
+    };
     // B4-05 inbound topic aliases: resolve the effective topic before any
     // other stage observes it. No alias section on the wire is the fast
     // path (no lock, no table touch). Otherwise the kernel inbound table
@@ -8367,7 +8369,12 @@ async fn apply_publish(
     // Per-tenant ingress metering (WT-04 / WT-05): attribute exact PUBLISH
     // data use (`topic + encoded MQTT properties + payload`) via the session's
     // cached atomic counter handle (zero global lock, zero string allocation).
-    let inbound_props_len = v5_props.encoded_mqtt_len(if alias_present { alias } else { 0 }, &[]);
+    let inbound_props_len = v5_props.encoded_mqtt_len(if alias_present { alias } else { 0 }, &[])
+        + if inbound_format_present && v5_props.format == 0 {
+            2
+        } else {
+            0
+        };
     let inbound_data_bytes = (wire_topic_len + inbound_props_len + frame.payload.len()) as u64;
     let inbound_tc = resolve_session_tenant_counters(&shared.metrics, publisher_session.as_deref());
     shared

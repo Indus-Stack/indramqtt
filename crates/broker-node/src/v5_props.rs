@@ -948,11 +948,20 @@ pub(crate) fn decode_publish_v5_section(
 /// Expiry:32be | UserCount:16be | pairs | [ContentType | ResponseTopic |
 /// CorrelationData]`) after the fixed publish head, failing explicitly on
 /// section overflow rather than silently stripping properties.
+#[cfg(test)]
 pub(crate) fn decode_publish_v5_section_with_limit(
     meta: &[u8],
     topic_len: usize,
     max_section_len: usize,
 ) -> Result<PublishV5Props, V5PropsDecodeError> {
+    decode_publish_v5_section_inner(meta, topic_len, max_section_len).map(|(v5, _)| v5)
+}
+
+fn decode_publish_v5_section_inner(
+    meta: &[u8],
+    topic_len: usize,
+    max_section_len: usize,
+) -> Result<(PublishV5Props, bool), V5PropsDecodeError> {
     let old_len = 2 + topic_len + 2 + 3;
     if meta.len() < old_len + 2 + 1 + 4 + 2 {
         return Err(V5PropsDecodeError::Malformed);
@@ -963,11 +972,12 @@ pub(crate) fn decode_publish_v5_section_with_limit(
     }
     let base = 2 + topic_len;
     let format_byte = meta[base + 7];
-    if format_byte & !0x03 != 0 {
+    if format_byte & !0x07 != 0 {
         return Err(V5PropsDecodeError::Malformed);
     }
     let format = format_byte & 0x01;
     let expiry_present = (format_byte & 0x02) != 0;
+    let format_present = (format_byte & 0x04) != 0 || format != 0;
     let raw_expiry = u32::from_be_bytes([
         meta[base + 8],
         meta[base + 9],
@@ -1068,18 +1078,22 @@ pub(crate) fn decode_publish_v5_section_with_limit(
     if cursor != meta.len() {
         return Err(V5PropsDecodeError::Malformed);
     }
-    Ok(PublishV5Props::from_parts(
-        format,
-        expiry,
-        content_type,
-        response_topic,
-        correlation_data,
-        users,
+    Ok((
+        PublishV5Props::from_parts(
+            format,
+            expiry,
+            content_type,
+            response_topic,
+            correlation_data,
+            users,
+        ),
+        format_present,
     ))
 }
 
-/// Decoded inbound `PublishIn` metadata head plus MQTT 5.0 properties.
-pub(crate) type DecodedPublishMeta = (String, u16, u8, bool, u16, bool, PublishV5Props);
+/// Decoded inbound `PublishIn` metadata head plus MQTT 5.0 properties
+/// and whether Payload Format Indicator was explicitly present on the wire.
+pub(crate) type DecodedPublishMeta = (String, u16, u8, bool, u16, bool, PublishV5Props, bool);
 
 /// Decode `PublishIn` metadata using the default BrokerLink section limit.
 pub(crate) fn decode_publish_meta(meta: &[u8]) -> Option<DecodedPublishMeta> {
@@ -1098,12 +1112,12 @@ pub(crate) fn decode_publish_meta_with_limit(
     let topic_len = u16::from_be_bytes([meta[0], meta[1]]) as usize;
     let old_len = 2 + topic_len + 2 + 3;
     let new_len = old_len + 2;
-    let v5 = if meta.len() > new_len {
-        decode_publish_v5_section_with_limit(meta, topic_len, max_section_len)?
+    let (v5, format_present) = if meta.len() > new_len {
+        decode_publish_v5_section_inner(meta, topic_len, max_section_len)?
     } else if meta.len() != old_len && meta.len() != new_len {
         return Err(V5PropsDecodeError::Malformed);
     } else {
-        PublishV5Props::default()
+        (PublishV5Props::default(), false)
     };
     if meta.len() < old_len {
         return Err(V5PropsDecodeError::Malformed);
@@ -1141,7 +1155,16 @@ pub(crate) fn decode_publish_meta_with_limit(
     if topic_len == 0 && !alias_present {
         return Err(V5PropsDecodeError::Malformed);
     }
-    Ok((topic, packet_id, qos, retain, alias, alias_present, v5))
+    Ok((
+        topic,
+        packet_id,
+        qos,
+        retain,
+        alias,
+        alias_present,
+        v5,
+        format_present,
+    ))
 }
 
 /// Extract `(packet_id, qos)` from the fixed head of a `PublishIn` frame so an

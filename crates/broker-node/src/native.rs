@@ -3031,6 +3031,7 @@ fn publish_in_meta(publish: &wire::Publish<'_>, level: u8) -> Vec<u8> {
         || publish.response_topic.is_some()
         || publish.correlation_data.is_some();
     let has_props = publish.payload_format != 0
+        || publish.payload_format_present
         || publish.message_expiry != 0
         || publish.message_expiry_present
         || has_ext
@@ -3047,6 +3048,11 @@ fn publish_in_meta(publish: &wire::Publish<'_>, level: u8) -> Vec<u8> {
         let format_byte = (publish.payload_format & 0x01)
             | if publish.message_expiry_present {
                 0x02
+            } else {
+                0
+            }
+            | if publish.payload_format_present {
+                0x04
             } else {
                 0
             };
