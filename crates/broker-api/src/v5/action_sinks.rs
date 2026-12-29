@@ -271,6 +271,12 @@ pub(crate) struct ActionResourceOpts {
     pub health_check_interval: Duration,
     pub health_check_interval_jitter: Duration,
     pub health_check_timeout: Option<Duration>,
+    /// Bounded RAM limit for the 3-tier outage buffer (server-clamped `<= 4 MiB`).
+    pub buffer_memory_limit: usize,
+    /// Bounded disk limit for the 3-tier outage buffer (server-clamped `<= 32 MiB`).
+    pub buffer_disk_limit: usize,
+    /// Background resend worker interval in ms (server-clamped `>= 500`).
+    pub resend_interval_ms: u64,
 }
 
 impl Default for ActionResourceOpts {
@@ -287,6 +293,9 @@ impl Default for ActionResourceOpts {
             health_check_interval: DEFAULT_HEALTH_CHECK_INTERVAL,
             health_check_interval_jitter: Duration::ZERO,
             health_check_timeout: Some(DEFAULT_HEALTH_CHECK_TIMEOUT),
+            buffer_memory_limit: outage_buffer::MAX_MEMORY_BYTES,
+            buffer_disk_limit: outage_buffer::MAX_DISK_BYTES,
+            resend_interval_ms: outage_buffer::DEFAULT_RESEND_INTERVAL_MS,
         }
     }
 }
@@ -383,6 +392,18 @@ impl ActionResourceOpts {
                 "health_check_timeout" => {
                     opts.health_check_timeout = parse_duration(id, key, value)?
                 }
+                "buffer_memory_limit" => {
+                    let bytes = parse_bytes(id, key, value)?;
+                    opts.buffer_memory_limit = bytes.clamp(1, outage_buffer::MAX_MEMORY_BYTES);
+                }
+                "buffer_disk_limit" => {
+                    let bytes = parse_bytes(id, key, value)?;
+                    opts.buffer_disk_limit = bytes.min(outage_buffer::MAX_DISK_BYTES);
+                }
+                "resend_interval_ms" => {
+                    let ms = parse_millis(id, key, value)?.as_millis() as u64;
+                    opts.resend_interval_ms = ms.max(outage_buffer::MIN_RESEND_INTERVAL_MS);
+                }
                 // TODO(parity): the reference may add action resource
                 // fields after 6.3.0. The rulebook does not decide. Refuse
                 // an unknown field instead of ignoring it.
@@ -438,6 +459,12 @@ impl ActionResourceOpts {
             Some("health_check_interval")
         } else if self.health_check_interval_jitter != Duration::ZERO {
             Some("health_check_interval_jitter")
+        } else if self.buffer_memory_limit != outage_buffer::MAX_MEMORY_BYTES {
+            Some("buffer_memory_limit")
+        } else if self.buffer_disk_limit != outage_buffer::MAX_DISK_BYTES {
+            Some("buffer_disk_limit")
+        } else if self.resend_interval_ms != outage_buffer::DEFAULT_RESEND_INTERVAL_MS {
+            Some("resend_interval_ms")
         } else {
             None
         }
@@ -845,6 +872,7 @@ struct ActionRuntimeState {
     health_target: Option<String>,
     health_timeout: Option<Duration>,
     ssrf_reader: Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync>,
+    outage: Option<Arc<outage_buffer::OutageBufferHandle>>,
 }
 
 /// Action-owned runtime sink. It applies `resource_opts` for one action:
@@ -873,6 +901,7 @@ impl ActionRuntimeSink {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn with_ssrf_reader(
         inner: Arc<dyn Sink>,
         opts: ActionResourceOpts,
@@ -880,9 +909,38 @@ impl ActionRuntimeSink {
         health_target: Option<String>,
         ssrf_reader: Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync>,
     ) -> Self {
+        Self::with_outage_context(inner, opts, metrics, health_target, ssrf_reader, None)
+    }
+
+    pub(crate) fn with_outage_context(
+        inner: Arc<dyn Sink>,
+        opts: ActionResourceOpts,
+        metrics: Arc<ActionMetrics>,
+        health_target: Option<String>,
+        ssrf_reader: Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync>,
+        outage_ctx: Option<(&std::path::Path, &str, &str)>,
+    ) -> Self {
         let batch_time = opts.batch_time;
         let health_interval = opts.health_check_interval;
         let health_timeout = opts.health_check_timeout;
+        let outage = outage_ctx.map(|(data_dir, tenant, action_id)| {
+            let cfg = outage_buffer::OutageBufferConfig::from_clamped_opts(
+                opts.buffer_memory_limit,
+                opts.buffer_disk_limit,
+                opts.resend_interval_ms,
+            );
+            let dir = outage_buffer::action_cache_dir(data_dir, tenant, action_id);
+            let quota = outage_buffer::global_tenant_disk_quotas().tracker_for(tenant);
+            outage_buffer::OutageBufferHandle::spawn(
+                cfg,
+                tenant.to_string(),
+                action_id.to_string(),
+                dir,
+                Arc::clone(&inner),
+                Arc::clone(&metrics),
+                quota,
+            )
+        });
         let state = Arc::new(ActionRuntimeState {
             inner,
             inflight: Arc::new(tokio::sync::Semaphore::new(opts.inflight_window)),
@@ -893,6 +951,7 @@ impl ActionRuntimeSink {
             health_target: health_target.clone(),
             health_timeout,
             ssrf_reader,
+            outage,
         });
         let (wake, receiver) = tokio::sync::mpsc::channel(1);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -1184,16 +1243,33 @@ impl ActionRuntimeState {
                 state.metrics.inflight.fetch_add(rows, Ordering::Relaxed);
                 let outcome = state
                     .deferred()
-                    .send_and_settle(
+                    .send_and_settle_or_retry(
                         state.inner.as_ref(),
                         &live,
                         live_counters,
                         state.opts.batch_size > 1,
                         &state.metrics,
+                        state.outage.is_some(),
                     )
                     .await;
                 sub_saturating(&state.metrics.inflight, rows);
-                outcome.err()
+                match outcome {
+                    Ok(()) => None,
+                    Err((err, Some(retry_counters))) => {
+                        if let Some(outage) = &state.outage {
+                            for (item, counter) in live.iter().zip(retry_counters) {
+                                outage.enqueue_failed(
+                                    &item.topic,
+                                    &item.payload,
+                                    item.qos,
+                                    counter,
+                                );
+                            }
+                        }
+                        Some(err)
+                    }
+                    Err((err, None)) => Some(err),
+                }
             });
         }
         let mut first_error = None;
@@ -1241,6 +1317,9 @@ impl Drop for ActionRuntimeState {
                 .fetch_add(count, Ordering::Relaxed);
         }
         deferred.drop_remaining(&self.metrics);
+        if let Some(outage) = &self.outage {
+            outage.signal_shutdown();
+        }
     }
 }
 
@@ -1377,6 +1456,12 @@ impl Sink for ActionRuntimeSink {
         self.state.discard_buffered();
     }
 
+    async fn shutdown_outage_buffer(&self, purge_cache: bool) {
+        if let Some(outage) = &self.state.outage {
+            outage.shutdown(purge_cache).await;
+        }
+    }
+
     fn health(&self) -> Option<SinkHealth> {
         Some(self.state.health.snapshot())
     }
@@ -1404,17 +1489,19 @@ pub(crate) fn wrap_action_runtime(
     sink: Arc<dyn Sink>,
     opts: ActionResourceOpts,
     health_target: Option<String>,
+    outage_ctx: Option<(&std::path::Path, &str, &str)>,
 ) -> Arc<dyn Sink> {
     engine.ensure_action_metrics(key);
     let metrics = engine
         .action_metrics_record(key)
         .unwrap_or_else(|| Arc::new(ActionMetrics::new()));
-    Arc::new(ActionRuntimeSink::with_ssrf_reader(
+    Arc::new(ActionRuntimeSink::with_outage_context(
         sink,
         opts,
         metrics,
         health_target,
         engine.ssrf_reader(),
+        outage_ctx,
     ))
 }
 
@@ -8151,12 +8238,14 @@ fn rebuild_action_sinks(
             ActionWiring::Live => {
                 // Live wiring always carries its sink by construction.
                 if let Some(sink) = stage.sink {
+                    let data_dir = connectors.data_dir();
                     let sink = wrap_action_runtime(
                         engine,
                         &key,
                         sink,
                         stage.resource_opts,
                         stage.health_target,
+                        Some((&data_dir, &record.tenant, &record.id)),
                     );
                     // A console action shares its captured output with
                     // the connector read path. Register the same runtime
@@ -8220,6 +8309,8 @@ fn set_failed_wiring(
         }),
     );
 }
+
+pub(crate) mod outage_buffer;
 
 #[cfg(test)]
 mod tests;

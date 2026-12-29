@@ -891,13 +891,18 @@ pub async fn create_action(
             let wiring = staged.wiring;
             let probe_on_create = staged.probe_on_create;
             let previous = state.engine.connectors().get(&key);
+            if let Some(old) = &previous {
+                old.shutdown_outage_buffer(false).await;
+            }
             if let Some(sink) = staged.sink {
+                let data_dir = state.connectors.data_dir();
                 let sink = crate::v5::action_sinks::wrap_action_runtime(
                     &state.engine,
                     &key,
                     sink,
                     staged.resource_opts,
                     staged.health_target,
+                    Some((&data_dir, &entry.tenant, &entry.id)),
                 );
                 state
                     .engine
@@ -1067,7 +1072,13 @@ pub async fn delete_action(
     }
     if let Some(old) = previous {
         let _ = old.flush().await;
+        old.shutdown_outage_buffer(true).await;
     }
+    crate::v5::action_sinks::outage_buffer::purge_action_cache_dir(
+        &state.connectors.data_dir(),
+        &stored.tenant,
+        &bare,
+    );
     // W3-04: drop the id from the dispatch snapshot so a later re-create
     // with the same id starts enabled.
     state.engine.remove_action(&key);
@@ -1255,14 +1266,21 @@ pub async fn update_action(
     let new_console_bare =
         crate::v5::action_sinks::canonical_action_kind(entry.action_type.as_str()) == "console"
             && !new_bare.is_empty();
+    if let Some(old) = &previous {
+        // Stop prior resend worker before spawning replacement (or purging on kind drop)
+        // so two workers never drain the same cache directory concurrently.
+        old.shutdown_outage_buffer(staged.sink.is_none()).await;
+    }
     match &staged.sink {
         Some(sink) => {
+            let data_dir = state.connectors.data_dir();
             let sink = crate::v5::action_sinks::wrap_action_runtime(
                 &state.engine,
                 &key,
                 Arc::clone(sink),
                 staged.resource_opts.clone(),
                 staged.health_target.clone(),
+                Some((&data_dir, &entry.tenant, &bare)),
             );
             // A down server is stored and reports `disconnected` from
             // this real connection attempt; the sink retries. Probe
@@ -1476,6 +1494,7 @@ pub async fn get_action_metrics(
                 "dropped.other": metrics.dropped_other,
                 "queuing": metrics.queuing,
                 "inflight": metrics.inflight,
+                "retried": metrics.retried,
             },
         })),
     )

@@ -8444,12 +8444,17 @@ pub async fn update_connector(
                 // runtime, as create, update and boot do. A raw sink
                 // would stop applying the action options after this
                 // connector update.
+                if let Some(old) = state.engine.connectors().get(&key) {
+                    old.shutdown_outage_buffer(false).await;
+                }
+                let data_dir = state.connectors.data_dir();
                 let sink = crate::v5::action_sinks::wrap_action_runtime(
                     &state.engine,
                     &key,
                     sink,
                     opts,
                     extract_target_host_port(&body),
+                    Some((&data_dir, &record.tenant, &record.id)),
                 );
                 state.engine.connectors().register(key, sink);
                 staged_ids.push(record.id.clone());

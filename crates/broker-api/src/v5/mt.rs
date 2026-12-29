@@ -836,7 +836,11 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
     for action in state.actions.snapshot() {
         if action.tenant == tenant {
             let key = broker_config::v5_action_sink_key(&action.id);
+            let previous = state.engine.connectors().get(&key);
             state.engine.connectors().unregister(&key);
+            if let Some(old) = previous {
+                old.shutdown_outage_buffer(true).await;
+            }
             state
                 .actions
                 .set_wiring(&action.id, super::actions::ActionWiring::None);
@@ -845,6 +849,7 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
             }
         }
     }
+    super::action_sinks::outage_buffer::purge_tenant_cache(&state.connectors.data_dir(), tenant);
     if actions_changed {
         state
             .actions

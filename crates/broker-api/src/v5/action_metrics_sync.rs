@@ -192,14 +192,26 @@ impl DeferredInnerCounters {
     }
 
     /// Send one batch through `inner` and settle deferred and live counters.
-    pub(crate) async fn send_and_settle(
+    ///
+    /// When `defer_retryable` is true and `inner.send_batch` fails with a retryable
+    /// error (and no inner-buffered deferred rows are pending), the live counters are
+    /// returned unsettled inside `Err((error, Some(live_counters)))` so the caller can
+    /// enqueue the batch into the outage buffer without crediting `failed`.
+    pub(crate) async fn send_and_settle_or_retry(
         &self,
         inner: &dyn Sink,
         live: &[SinkBatchItem],
         live_counters: Vec<Option<RuleActionCounters>>,
         action_batch_enabled: bool,
         metrics: &ActionMetrics,
-    ) -> broker_connectors::Result<()> {
+        defer_retryable: bool,
+    ) -> Result<
+        (),
+        (
+            broker_connectors::ConnectorError,
+            Option<Vec<Option<RuleActionCounters>>>,
+        ),
+    > {
         let (_exclusive, _shared) = if Self::inner_buffers_batches(inner, action_batch_enabled)
             || inner.pending_rows() > 0
             || self.has_deferred()
@@ -210,8 +222,22 @@ impl DeferredInnerCounters {
         };
         let outcome = inner.send_batch(live).await;
         let pending_after = inner.pending_rows();
-        self.settle_send_outcome(outcome.is_ok(), pending_after, live_counters, metrics);
-        outcome
+        match outcome {
+            Ok(()) => {
+                self.settle_send_outcome(true, pending_after, live_counters, metrics);
+                Ok(())
+            }
+            Err(err) => {
+                if defer_retryable
+                    && !self.has_deferred()
+                    && super::action_sinks::outage_buffer::is_retryable_error(&err)
+                {
+                    return Err((err, Some(live_counters)));
+                }
+                self.settle_send_outcome(false, pending_after, live_counters, metrics);
+                Err((err, None))
+            }
+        }
     }
 
     /// Flush `inner` unconditionally and settle deferred counters.

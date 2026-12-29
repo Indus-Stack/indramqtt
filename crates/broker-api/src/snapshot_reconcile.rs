@@ -294,6 +294,40 @@ impl<'a> ReconcileGuard<'a> {
         // 21. Retainer settings.
         state.retainer_config.seed_from_registry(&state.config);
 
+        // Stop active outage resend workers for prior action generations before
+        // rebuilding or removing cache directories so no worker races with import replacement.
+        {
+            let data_dir = state.connectors.data_dir();
+            let mut old_tenants = std::collections::BTreeSet::new();
+            let mut new_tenants = std::collections::BTreeSet::new();
+            for rec in &candidate.actions.actions {
+                new_tenants.insert(rec.tenant.clone());
+            }
+            let purge_old = candidate.actions != previous.actions;
+            for rec in &previous.actions.actions {
+                old_tenants.insert(rec.tenant.clone());
+                let key = broker_config::v5_action_sink_key(&rec.id);
+                if let Some(old) = state.engine.connectors().get(&key) {
+                    old.shutdown_outage_buffer(purge_old).await;
+                }
+                if purge_old {
+                    crate::v5::action_sinks::outage_buffer::purge_action_cache_dir(
+                        &data_dir,
+                        &rec.tenant,
+                        &rec.id,
+                    );
+                }
+            }
+            if purge_old {
+                for tenant in old_tenants {
+                    if !new_tenants.contains(&tenant) {
+                        crate::v5::action_sinks::outage_buffer::purge_tenant_cache(
+                            &data_dir, &tenant,
+                        );
+                    }
+                }
+            }
+        }
         // Rebuild and probe every stored action's owned sink from the
         // committed connectors + actions, then drain replaced generations.
         let replaced = crate::v5::action_sinks::rebuild_all_action_sinks(
