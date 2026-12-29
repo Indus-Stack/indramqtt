@@ -391,9 +391,11 @@ pub async fn test_rule_offline(
     let filter_owned = topic_filter.clone();
     let topic_owned = topic.clone();
     let payload_owned = payload.clone();
+    let eval_tenant = caller_tenant.unwrap_or("default").to_string();
     let (matched, projected) =
         match run_bounded_rule_eval(caller_tenant, RULE_TEST_TIMEOUT, move || {
-            broker_rules::try_evaluate(
+            broker_rules::try_evaluate_in_tenant(
+                &eval_tenant,
                 Some(sql_owned.as_str()),
                 filter_owned.as_deref(),
                 topic_owned.as_str(),
@@ -539,9 +541,11 @@ pub async fn test_stored_rule(
     // The stated [`RULE_TEST_TIMEOUT`] bounds one synchronous in-memory
     // evaluation per request via `tokio::time::timeout`, the same bound
     // as the stateless probe.
+    let eval_tenant = rule.tenant.clone();
     let (matched, projected) =
         match run_bounded_rule_eval(caller_tenant, RULE_TEST_TIMEOUT, move || {
-            broker_rules::try_evaluate(
+            broker_rules::try_evaluate_in_tenant(
+                &eval_tenant,
                 stored_sql.as_deref(),
                 Some(stored_filter.as_str()),
                 topic.as_str(),
@@ -981,22 +985,178 @@ mod tests {
     #[tokio::test]
     async fn brk1_timed_out_eval_keeps_permit_until_blocking_task_finishes() {
         let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let gate_bg = std::sync::Arc::clone(&gate);
-        let err = run_bounded_rule_eval(
+        let started2 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate1 = std::sync::Arc::clone(&gate);
+        let err1 = run_bounded_rule_eval(
             Some("timeout-tenant"),
             std::time::Duration::from_millis(30),
             move || {
-                while !gate_bg.load(std::sync::atomic::Ordering::Acquire) {
+                while !gate1.load(std::sync::atomic::Ordering::Acquire) {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
                 Ok((true, Some(serde_json::json!({}))))
             },
         )
         .await
-        .expect_err("must time out");
-        assert_eq!(err.status(), StatusCode::REQUEST_TIMEOUT);
-        // Release the background task so it frees its permits cleanly.
+        .expect_err("first eval must time out");
+        assert_eq!(err1.status(), StatusCode::REQUEST_TIMEOUT);
+
+        // First permit must still be held: fill the second slot with a gated task.
+        let gate2 = std::sync::Arc::clone(&gate);
+        let started2_bg = std::sync::Arc::clone(&started2);
+        let handle2 = tokio::spawn(async move {
+            run_bounded_rule_eval(
+                Some("timeout-tenant"),
+                std::time::Duration::from_secs(5),
+                move || {
+                    started2_bg.store(true, std::sync::atomic::Ordering::Release);
+                    while !gate2.load(std::sync::atomic::Ordering::Acquire) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Ok((true, Some(serde_json::json!({"slot": 2}))))
+                },
+            )
+            .await
+        });
+        while !started2.load(std::sync::atomic::Ordering::Acquire) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        // Third request must get 429 while gate is closed because both permits are held.
+        let err3 = run_bounded_rule_eval(
+            Some("timeout-tenant"),
+            std::time::Duration::from_secs(1),
+            || Ok((true, Some(serde_json::json!({"slot": 3})))),
+        )
+        .await
+        .expect_err("third eval must be rejected with 429 while timed-out permit is held");
+        assert_eq!(err3.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        // Open the gate so both tasks finish and release their permits.
         gate.store(true, std::sync::atomic::Ordering::Release);
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        assert!(handle2.await.expect("join").is_ok());
+
+        // Wait briefly for the first timed-out background task to drop its permit.
+        let mut recovered = false;
+        for _ in 0..40 {
+            if run_bounded_rule_eval(
+                Some("timeout-tenant"),
+                std::time::Duration::from_secs(1),
+                || Ok((true, Some(serde_json::json!({"slot": 4})))),
+            )
+            .await
+            .is_ok()
+            {
+                recovered = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            recovered,
+            "permit must be released after background task finishes"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn brk1_slow_sql_eval_does_not_delay_other_tenant_publish() {
+        struct CountSink(std::sync::atomic::AtomicUsize);
+        #[async_trait::async_trait]
+        impl broker_rules::BrokerSink for CountSink {
+            async fn publish(
+                &self,
+                _topic: broker_protocol::Topic,
+                _payload: Bytes,
+                _qos: broker_protocol::QoS,
+                _retain: bool,
+            ) -> Result<(), broker_rules::RuleEngineError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut slow_handles = Vec::new();
+        for _ in 0..MAX_CONCURRENT_RULE_TESTS_PER_TENANT {
+            let g = std::sync::Arc::clone(&gate);
+            let s = std::sync::Arc::clone(&started);
+            slow_handles.push(tokio::spawn(async move {
+                // Retry briefly if sibling unit tests temporarily hold the shared global limiter.
+                loop {
+                    let g_inner = std::sync::Arc::clone(&g);
+                    let s_inner = std::sync::Arc::clone(&s);
+                    let res = run_bounded_rule_eval(
+                        Some("slow-tenant"),
+                        std::time::Duration::from_secs(5),
+                        move || {
+                            s_inner.fetch_add(1, std::sync::atomic::Ordering::Release);
+                            while !g_inner.load(std::sync::atomic::Ordering::Acquire) {
+                                std::thread::sleep(std::time::Duration::from_millis(5));
+                            }
+                            Ok((true, Some(serde_json::json!({}))))
+                        },
+                    )
+                    .await;
+                    if matches!(&res, Err(resp) if resp.status() == StatusCode::TOO_MANY_REQUESTS) {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                        continue;
+                    }
+                    return res;
+                }
+            }));
+        }
+        while started.load(std::sync::atomic::Ordering::Acquire)
+            < MAX_CONCURRENT_RULE_TESTS_PER_TENANT
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        let engine =
+            broker_rules::RuleEngine::new(16, broker_rules::BackpressurePolicy::DropOldest);
+        engine
+            .create_rule_in_tenant(
+                "tenant-b".to_string(),
+                "tenant-b-forward".to_string(),
+                broker_protocol::TopicFilter::new("tenant-b/sensors/#").expect("filter"),
+                Some("SELECT payload FROM \"tenant-b/sensors/#\"".to_string()),
+                true,
+                vec![broker_rules::RuleAction::Republish {
+                    topic: broker_protocol::Topic::new("tenant-b/out").expect("out topic"),
+                    qos: broker_protocol::QoS::AtMostOnce,
+                }],
+            )
+            .expect("create tenant-b rule");
+        let sink = std::sync::Arc::new(CountSink(std::sync::atomic::AtomicUsize::new(0)));
+        let sink_dyn: std::sync::Arc<dyn broker_rules::BrokerSink> = sink.clone();
+        let topic = broker_protocol::Topic::new("tenant-b/sensors/1").expect("topic");
+        let payload = Bytes::from_static(br#"{"v":1}"#);
+
+        let started = std::time::Instant::now();
+        let matched = engine
+            .dispatch_ingress_in_tenant(
+                "tenant-b",
+                &topic,
+                &payload,
+                broker_protocol::QoS::AtMostOnce,
+                &sink_dyn,
+            )
+            .await;
+        let elapsed = started.elapsed();
+        assert_eq!(matched, 1, "tenant-b publish must match immediately");
+        assert_eq!(
+            sink.0.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "tenant-b republish sink must fire immediately"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(100),
+            "slow SQL eval on slow-tenant must not stall tenant-b publish (took {elapsed:?})"
+        );
+
+        gate.store(true, std::sync::atomic::Ordering::Release);
+        for h in slow_handles {
+            assert!(h.await.expect("join").is_ok());
+        }
     }
 }

@@ -693,45 +693,11 @@ pub async fn create_rule(
         return response;
     }
 
-    // Rule-cap bound (management-plane, fail closed): the engine re-checks
-    // the same bound after SQL compilation, but this early reject wires the
-    // local [`MAX_RULES`] cap and [`broker_rules::RuleEngine::rule_count`]
-    // so an obviously full store fails without a needless insert attempt.
-    // Duplicate ids still report duplicate (mirroring the engine ordering:
-    // duplicate before full), and a broken-SQL body on a full store stays
-    // a 400 either way.
-    {
-        let live = state.engine.rule_count();
-        let is_duplicate = state.engine.get_rule(&rule_id).is_some();
-        if !is_duplicate && live >= MAX_RULES {
-            return ApiError::BadRequest(format!(
-                "rule store holds {live} entries, at most {MAX_RULES}"
-            ))
-            .into_response();
-        }
-        if !is_duplicate {
-            if let Some(max_rules) = state
-                .tenant_quotas
-                .get_quota(&tenant)
-                .and_then(|q| q.max_rules)
-            {
-                let tenant_live = state
-                    .engine
-                    .list_rules()
-                    .iter()
-                    .filter(|r| r.tenant == tenant)
-                    .count();
-                if tenant_live >= max_rules as usize {
-                    return ApiError::BadRequest(format!(
-                        "tenant '{tenant}' rule quota exceeded: {tenant_live}/{max_rules}"
-                    ))
-                    .into_response();
-                }
-            }
-        }
-    }
-
-    let rule = state.engine.create_rule_with_id_in_tenant(
+    // Duplicate id, global MAX_RULES, and per-tenant max_rules are checked
+    // inside the same write lock as insertion in the engine so concurrent
+    // creates cannot race past the quota.
+    let tenant_for_quota = tenant.clone();
+    let rule = state.engine.create_rule_with_id_in_tenant_with_limit(
         rule_id,
         tenant,
         name,
@@ -741,6 +707,12 @@ pub async fn create_rule(
         Some(sql),
         enable,
         actions,
+        || {
+            state
+                .tenant_quotas
+                .get_quota(&tenant_for_quota)
+                .and_then(|q| q.max_rules.map(|n| n as usize))
+        },
     );
 
     match rule {

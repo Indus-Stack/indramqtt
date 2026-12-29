@@ -335,3 +335,146 @@ async fn live_max_rules_enforced_and_persisted_without_restart() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn sql_tester_cannot_read_default_or_other_tenant_kv_store() {
+    let harness = Ma1Harness::new();
+    let key = "brk1-kv-isolation-secret";
+
+    // Seed live KV entries in both "default" and tenant "b".
+    broker_rules::stdlib::ensure_stdlib_registered();
+    {
+        let ctx = broker_rules::stdlib::RuleContext {
+            tenant: "default".to_string(),
+            dry_run: false,
+            ..Default::default()
+        };
+        let _guard = broker_rules::stdlib::RuleContextGuard::enter(ctx);
+        let res = broker_rules::tenant_kv::kv_store_put(&[
+            serde_json::Value::String(key.to_string()),
+            serde_json::Value::String("default-secret".to_string()),
+        ]);
+        assert!(!res.is_null(), "seed default kv");
+    }
+    {
+        let ctx = broker_rules::stdlib::RuleContext {
+            tenant: "b".to_string(),
+            dry_run: false,
+            ..Default::default()
+        };
+        let _guard = broker_rules::stdlib::RuleContextGuard::enter(ctx);
+        let res = broker_rules::tenant_kv::kv_store_put(&[
+            serde_json::Value::String(key.to_string()),
+            serde_json::Value::String("beta-secret".to_string()),
+        ]);
+        assert!(!res.is_null(), "seed tenant b kv");
+    }
+
+    let sql = format!("SELECT kv_store_get('{key}') AS v FROM \"a/t\"");
+
+    // 1. Stateless POST /rule_test as tenant "a" must return null.
+    let (status, body) = harness
+        .post(
+            "/api/v1/rule_test",
+            &harness.tenant_a_token,
+            json!({
+                "sql": sql,
+                "topic": "a/t",
+                "payload": {}
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "rule_test failed: {body}");
+    assert!(
+        body["projected"]["v"].is_null(),
+        "tenant a leaked kv value via /rule_test: {body}"
+    );
+
+    // 2. Stored POST /rules/:id/test as tenant "a" must also return null.
+    let (status, created) = harness
+        .post(
+            "/api/v1/rules",
+            &harness.tenant_a_token,
+            json!({
+                "id": "alpha-kv-rule",
+                "sql": sql,
+                "actions": []
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "create rule failed: {created}");
+
+    let (status, body) = harness
+        .post(
+            "/api/v1/rules/alpha-kv-rule/test",
+            &harness.tenant_a_token,
+            json!({
+                "topic": "a/t",
+                "payload": {}
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "stored rule test failed: {body}");
+    assert!(
+        body["projected"]["v"].is_null(),
+        "tenant a leaked kv value via /rules/:id/test: {body}"
+    );
+
+    broker_rules::tenant_kv::clear_tenant("default");
+    broker_rules::tenant_kv::clear_tenant("b");
+    broker_rules::tenant_kv::clear_tenant("a");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_rule_creates_cannot_exceed_max_rules() {
+    let harness = Arc::new(Ma1Harness::new());
+
+    let (status, body) = harness
+        .put(
+            "/api/v1/tenants/a/limits",
+            &harness.admin_token,
+            json!({ "max_rules": 1 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "set max_rules failed: {body}");
+
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let h = Arc::clone(&harness);
+        handles.push(tokio::spawn(async move {
+            h.post(
+                "/api/v1/rules",
+                &h.tenant_a_token,
+                json!({
+                    "id": format!("race-rule-{i}"),
+                    "sql": format!("SELECT payload FROM \"a/{i}\""),
+                    "actions": []
+                }),
+            )
+            .await
+        }));
+    }
+
+    let mut created = 0usize;
+    let mut rejected = 0usize;
+    for handle in handles {
+        let (status, body) = handle.await.expect("join");
+        if status == StatusCode::CREATED {
+            created += 1;
+        } else if status == StatusCode::BAD_REQUEST
+            && body.to_string().contains("rule quota exceeded")
+        {
+            rejected += 1;
+        } else {
+            panic!("unexpected response {status}: {body}");
+        }
+    }
+    assert_eq!(
+        created, 1,
+        "exactly one parallel create may succeed with max_rules=1"
+    );
+    assert_eq!(
+        rejected, 3,
+        "other parallel creates must hit rule quota exceeded"
+    );
+}

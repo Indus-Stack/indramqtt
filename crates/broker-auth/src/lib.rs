@@ -269,7 +269,8 @@ impl AclRule {
     /// - Unknown `%x` sequences and a trailing lone `%` stay literal.
     /// - When `%u` or `%c` is missing, empty, or contains `+`, `#`, `/`, or `\0`:
     ///   - allow rules return `None` (fail closed, rule skipped);
-    ///   - deny rules substitute `+` so a later `allow #` cannot let it through.
+    ///   - deny rules replace the entire topic level with `+` so embedded
+    ///     placeholders like `dev-%c` stay valid MQTT filters and fail closed.
     pub fn expand_topic_pattern<'a>(
         &'a self,
         local_username: Option<&str>,
@@ -279,33 +280,54 @@ impl AclRule {
             return Some(std::borrow::Cow::Borrowed(self.topic_pattern.as_str()));
         }
         let mut out = String::with_capacity(self.topic_pattern.len() + 16);
-        let mut chars = self.topic_pattern.chars();
-        while let Some(ch) = chars.next() {
-            if ch != '%' {
-                out.push(ch);
+        let mut level_buf = String::new();
+        for (idx, level) in self.topic_pattern.split('/').enumerate() {
+            if idx > 0 {
+                out.push('/');
+            }
+            if !level.contains('%') {
+                out.push_str(level);
                 continue;
             }
-            match chars.next() {
-                Some('%') => out.push('%'),
-                Some('u') => match local_username {
-                    Some(u) if is_safe_placeholder_value(u) => out.push_str(u),
-                    _ if self.allow => return None,
-                    _ => out.push('+'),
-                },
-                Some('c') => {
-                    if is_safe_placeholder_value(client_id) {
-                        out.push_str(client_id);
-                    } else if self.allow {
-                        return None;
-                    } else {
-                        out.push('+');
+            level_buf.clear();
+            let mut unsafe_level = false;
+            let mut chars = level.chars();
+            while let Some(ch) = chars.next() {
+                if ch != '%' {
+                    level_buf.push(ch);
+                    continue;
+                }
+                match chars.next() {
+                    Some('%') => level_buf.push('%'),
+                    Some('u') => match local_username {
+                        Some(u) if is_safe_placeholder_value(u) => level_buf.push_str(u),
+                        _ if self.allow => return None,
+                        _ => {
+                            unsafe_level = true;
+                            break;
+                        }
+                    },
+                    Some('c') => {
+                        if is_safe_placeholder_value(client_id) {
+                            level_buf.push_str(client_id);
+                        } else if self.allow {
+                            return None;
+                        } else {
+                            unsafe_level = true;
+                            break;
+                        }
                     }
+                    Some(other) => {
+                        level_buf.push('%');
+                        level_buf.push(other);
+                    }
+                    None => level_buf.push('%'),
                 }
-                Some(other) => {
-                    out.push('%');
-                    out.push(other);
-                }
-                None => out.push('%'),
+            }
+            if unsafe_level {
+                out.push('+');
+            } else {
+                out.push_str(&level_buf);
             }
         }
         Some(std::borrow::Cow::Owned(out))
@@ -321,9 +343,11 @@ impl AclRule {
         let Some(expanded) = self.expand_topic_pattern(local_username, client_id) else {
             return false;
         };
-        TopicFilter::new(expanded.as_ref())
-            .map(|filter| filter.matches(topic))
-            .unwrap_or(false)
+        match TopicFilter::new(expanded.as_ref()) {
+            Ok(filter) => filter.matches(topic),
+            // Fail closed: an invalid expanded deny pattern matches (denies).
+            Err(_) => !self.allow,
+        }
     }
 
     /// Match a subscription filter with `%u`/`%c` placeholders expanded.
@@ -336,6 +360,9 @@ impl AclRule {
         let Some(expanded) = self.expand_topic_pattern(local_username, client_id) else {
             return false;
         };
+        if !self.allow && TopicFilter::new(expanded.as_ref()).is_err() {
+            return true;
+        }
         if self.allow {
             filter_covered_by(expanded.as_ref(), filter.as_str())
         } else {
@@ -5907,5 +5934,60 @@ mod tests {
         assert!(auth
             .authorize_subscribe_in_tenant_as_sync("t1", "dev1", Some("t1/alice"), &bad_filter)
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn embedded_partial_level_placeholder_deny_fails_closed() {
+        for pattern in [
+            "secrets/dev-%c/cmd",
+            "secrets/%c-x/cmd",
+            "secrets/%c-%u/cmd",
+        ] {
+            let auth = MemoryAuth::with_policy(PasswordHashPolicy::for_tests());
+            auth.add_rule_in_tenant("t1", AclRule::new("*", AclAction::All, pattern, false))
+                .expect("deny rule");
+            auth.add_rule_in_tenant("t1", AclRule::new("*", AclAction::All, "#", true))
+                .expect("allow rule");
+
+            // Unsafe client IDs must expand the full topic level to `+`, keeping the
+            // deny filter valid so the later `allow #` cannot bypass it.
+            for bad_cid in ["a/b", "a+b", "a#b", ""] {
+                let deny_rule = AclRule::new("*", AclAction::All, pattern, false);
+                assert_eq!(
+                    deny_rule
+                        .expand_topic_pattern(Some("alice"), bad_cid)
+                        .as_deref(),
+                    Some("secrets/+/cmd"),
+                    "pattern={pattern} bad_cid={bad_cid:?}"
+                );
+                let target = topic("secrets/victim/cmd");
+                assert!(
+                    auth.authorize_publish_in_tenant_as("t1", bad_cid, Some("t1/alice"), &target)
+                        .await
+                        .is_err(),
+                    "publish must be denied for pattern={pattern} bad_cid={bad_cid:?}"
+                );
+                let sub = TopicFilter::new("secrets/victim/cmd").unwrap();
+                assert!(
+                    auth.authorize_subscribe_in_tenant_as("t1", bad_cid, Some("t1/alice"), &sub)
+                        .await
+                        .is_err(),
+                    "subscribe must be denied for pattern={pattern} bad_cid={bad_cid:?}"
+                );
+                // Unrelated topic still passes the later `allow #`.
+                let unrelated = topic("telemetry/room1");
+                assert!(
+                    auth.authorize_publish_in_tenant_as(
+                        "t1",
+                        bad_cid,
+                        Some("t1/alice"),
+                        &unrelated
+                    )
+                    .await
+                    .is_ok(),
+                    "unrelated publish must pass for pattern={pattern} bad_cid={bad_cid:?}"
+                );
+            }
+        }
     }
 }

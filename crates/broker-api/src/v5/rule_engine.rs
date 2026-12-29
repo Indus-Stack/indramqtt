@@ -26,7 +26,7 @@
 // (full replace) until the checker pins it.
 
 use axum::{
-    extract::{Query, State},
+    extract::{Extension, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -47,10 +47,18 @@ pub use broker_rules::{EngineConfigStore, EngineConfigSubscriber, EngineConfigUp
 pub async fn get_rule_engine(
     State(state): State<ApiState>,
     Query(_ignored): Query<std::collections::HashMap<String, String>>,
+    caller: Option<Extension<crate::v5::auth::TokenInfo>>,
 ) -> Response {
     let snapshot = state.rule_engine_config.snapshot();
     match serde_json::to_value(&*snapshot) {
-        Ok(body) => (StatusCode::OK, axum::Json(body)).into_response(),
+        Ok(mut body) => {
+            if super::connectors::caller_tenant(caller.as_ref()).is_some() {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.remove("ssrf");
+                }
+            }
+            (StatusCode::OK, axum::Json(body)).into_response()
+        }
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             axum::Json(serde_json::json!({
@@ -175,9 +183,10 @@ mod tests {
     #[tokio::test]
     async fn settings_read_returns_documented_defaults() {
         let state = standalone_state();
-        let (status, before) =
-            response_parts(get_rule_engine(State(state.clone()), Query(Default::default())).await)
-                .await;
+        let (status, before) = response_parts(
+            get_rule_engine(State(state.clone()), Query(Default::default()), None).await,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(before["ignore_sys_message"], serde_json::json!(true));
         assert_eq!(
@@ -198,9 +207,10 @@ mod tests {
     #[tokio::test]
     async fn settings_round_trip_read_write_read() {
         let state = standalone_state();
-        let (status, _) =
-            response_parts(get_rule_engine(State(state.clone()), Query(Default::default())).await)
-                .await;
+        let (status, _) = response_parts(
+            get_rule_engine(State(state.clone()), Query(Default::default()), None).await,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
 
         // Full replace with every field set.
@@ -229,9 +239,10 @@ mod tests {
         );
         assert_eq!(applied["ssrf"]["enable"], serde_json::json!(true));
 
-        let (status, reread) =
-            response_parts(get_rule_engine(State(state.clone()), Query(Default::default())).await)
-                .await;
+        let (status, reread) = response_parts(
+            get_rule_engine(State(state.clone()), Query(Default::default()), None).await,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(reread, applied);
 
@@ -273,9 +284,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let (status, reread) =
-            response_parts(get_rule_engine(State(state.clone()), Query(Default::default())).await)
-                .await;
+        let (status, reread) = response_parts(
+            get_rule_engine(State(state.clone()), Query(Default::default()), None).await,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(reread["ignore_sys_message"], serde_json::json!(true));
         assert_eq!(
@@ -292,9 +304,10 @@ mod tests {
     #[tokio::test]
     async fn invalid_update_is_rejected_without_applying() {
         let state = standalone_state();
-        let (status, before) =
-            response_parts(get_rule_engine(State(state.clone()), Query(Default::default())).await)
-                .await;
+        let (status, before) = response_parts(
+            get_rule_engine(State(state.clone()), Query(Default::default()), None).await,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
 
         for bad in [
@@ -340,11 +353,48 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(err["code"], serde_json::json!("BAD_REQUEST"));
 
-        let (status, reread) =
-            response_parts(get_rule_engine(State(state.clone()), Query(Default::default())).await)
-                .await;
+        let (status, reread) = response_parts(
+            get_rule_engine(State(state.clone()), Query(Default::default()), None).await,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(reread, before, "failed writes must not apply");
+    }
+
+    #[tokio::test]
+    async fn tenant_caller_does_not_receive_ssrf_config() {
+        let state = standalone_state();
+        let (status, admin_body) = response_parts(
+            get_rule_engine(State(state.clone()), Query(Default::default()), None).await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            admin_body.get("ssrf").is_some(),
+            "operator sees ssrf config"
+        );
+
+        let tenant_token = crate::v5::auth::TokenInfo {
+            username: "alpha_user".to_string(),
+            role: crate::admin_users::AdminRole::TenantAdministrator("alpha".to_string()),
+            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            must_change_password: false,
+            scopes: Some(vec!["rules:read".to_string()]),
+        };
+        let (status, tenant_body) = response_parts(
+            get_rule_engine(
+                State(state.clone()),
+                Query(Default::default()),
+                Some(Extension(tenant_token)),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            tenant_body.get("ssrf").is_none(),
+            "tenant caller must not receive operator ssrf config: {tenant_body}"
+        );
     }
 
     #[test]

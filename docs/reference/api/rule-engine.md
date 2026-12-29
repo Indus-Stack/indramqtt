@@ -670,6 +670,7 @@ Responses:
 | 400 | Invalid request parameter or payload |
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
+| 429 | Too many concurrent rule tests |
 
 Response `200` body:
 
@@ -1638,6 +1639,7 @@ Responses:
 | 401 | Missing or invalid credentials |
 | 403 | Insufficient permissions or password change required |
 | 404 | Requested resource was not found |
+| 429 | Too many concurrent rule tests |
 
 Response `200` body:
 

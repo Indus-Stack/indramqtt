@@ -121,9 +121,10 @@ struct BanStoreInner {
 /// short read lock, look up only the caller's tenant bucket, and do not mutate.
 pub struct BanStore {
     inner: RwLock<BanStoreInner>,
-    /// Serializes disk writes to `banned.json` after releasing `inner` so
-    /// connect/publish read checks are never blocked by disk I/O while write
-    /// ordering stays deterministic.
+    /// Outer sequencing lock acquired *before* `inner` for every mutation
+    /// and held until disk persistence (and any rollback) finishes. `inner`
+    /// is released during disk I/O so connect/publish read checks are never
+    /// blocked by the filesystem while snapshot write order stays exact.
     write_lock: std::sync::Mutex<()>,
 }
 
@@ -328,6 +329,10 @@ impl BanStore {
         entry: BanEntry,
         per_tenant_cap: Option<usize>,
     ) -> Result<BanEntry, BanInsertError> {
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = now_epoch_secs();
         let mut inner = self
             .inner
@@ -358,12 +363,7 @@ impl BanStore {
         let snap = snapshot_for_persist(&inner);
         drop(inner);
         if let Some((path, entries)) = snap {
-            let _write_guard = self
-                .write_lock
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if write_ban_snapshot(&path, &entries).is_err() {
-                drop(_write_guard);
                 let mut inner = self
                     .inner
                     .write()
@@ -382,6 +382,10 @@ impl BanStore {
 
     /// Remove every entry.
     pub fn clear(&self) {
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut inner = self
             .inner
             .write()
@@ -390,10 +394,6 @@ impl BanStore {
         let snap = snapshot_for_persist(&inner);
         drop(inner);
         if let Some((path, entries)) = snap {
-            let _write_guard = self
-                .write_lock
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Err(error) = write_ban_snapshot(&path, &entries) {
                 tracing::warn!(%error, "cannot persist cleared ban store");
             }
@@ -401,24 +401,34 @@ impl BanStore {
     }
 
     /// Remove all bans belonging to `tenant` and persist `banned.json`.
+    /// Restores the tenant bucket in memory if persistence fails.
     pub fn clear_tenant(&self, tenant: &str) -> Result<(), std::io::Error> {
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut inner = self
             .inner
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let removed = inner.map.remove(tenant).is_some();
-        let snap = if removed {
+        let removed_bucket = inner.map.remove(tenant);
+        let snap = if removed_bucket.is_some() {
             snapshot_for_persist(&inner)
         } else {
             None
         };
         drop(inner);
         if let Some((path, entries)) = snap {
-            let _write_guard = self
-                .write_lock
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            write_ban_snapshot(&path, &entries)?;
+            if let Err(error) = write_ban_snapshot(&path, &entries) {
+                if let Some(bucket) = removed_bucket {
+                    let mut inner = self
+                        .inner
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    inner.map.insert(tenant.to_string(), bucket);
+                }
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -447,6 +457,10 @@ impl BanStore {
             next.entry(entry.tenant).or_default().insert(key, stored);
             count += 1;
         }
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut inner = self
             .inner
             .write()
@@ -455,12 +469,7 @@ impl BanStore {
         let snap = snapshot_for_persist(&inner);
         drop(inner);
         if let Some((path, entries)) = snap {
-            let _write_guard = self
-                .write_lock
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if write_ban_snapshot(&path, &entries).is_err() {
-                drop(_write_guard);
                 let mut inner = self
                     .inner
                     .write()
@@ -477,6 +486,10 @@ impl BanStore {
     /// true when a live entry was removed, false when nothing was
     /// stored under the pair.
     pub fn remove(&self, as_type: &str, who: &str) -> bool {
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = now_epoch_secs();
         let mut inner = self
             .inner
@@ -496,10 +509,6 @@ impl BanStore {
         };
         drop(inner);
         if let Some((path, entries)) = snap {
-            let _write_guard = self
-                .write_lock
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Err(error) = write_ban_snapshot(&path, &entries) {
                 tracing::warn!(%error, "cannot persist ban removal");
             }
@@ -508,7 +517,12 @@ impl BanStore {
     }
 
     /// Drop the (`as`, `who`) entries in every tenant and propagate persist errors.
+    /// Restores removed entries in memory if persistence fails.
     pub fn remove_checked(&self, as_type: &str, who: &str) -> Result<bool, std::io::Error> {
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = now_epoch_secs();
         let mut inner = self
             .inner
@@ -516,11 +530,14 @@ impl BanStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         sweep_expired_locked(&mut inner.map, now);
         let key = (as_type.to_string(), who.to_string());
-        let mut removed = false;
-        for bucket in inner.map.values_mut() {
-            removed |= bucket.remove(&key).is_some();
+        let mut removed_entries: Vec<(String, StoredBan)> = Vec::new();
+        for (tenant, bucket) in inner.map.iter_mut() {
+            if let Some(stored) = bucket.remove(&key) {
+                removed_entries.push((tenant.clone(), stored));
+            }
         }
         inner.map.retain(|_, bucket| !bucket.is_empty());
+        let removed = !removed_entries.is_empty();
         let snap = if removed {
             snapshot_for_persist(&inner)
         } else {
@@ -528,11 +545,20 @@ impl BanStore {
         };
         drop(inner);
         if let Some((path, entries)) = snap {
-            let _write_guard = self
-                .write_lock
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            write_ban_snapshot(&path, &entries)?;
+            if let Err(error) = write_ban_snapshot(&path, &entries) {
+                let mut inner = self
+                    .inner
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                for (tenant, stored) in removed_entries {
+                    inner
+                        .map
+                        .entry(tenant)
+                        .or_default()
+                        .insert(key.clone(), stored);
+                }
+                return Err(error);
+            }
         }
         Ok(removed)
     }
@@ -550,27 +576,32 @@ impl BanStore {
     }
 
     /// Drop the (`tenant`, `as`, `who`) entry and propagate persist errors.
+    /// Restores the removed entry in memory if persistence fails.
     pub fn remove_in_tenant_checked(
         &self,
         tenant: &str,
         as_type: &str,
         who: &str,
     ) -> Result<bool, std::io::Error> {
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = now_epoch_secs();
         let mut inner = self
             .inner
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         sweep_expired_locked(&mut inner.map, now);
+        let key = (as_type.to_string(), who.to_string());
         let Some(bucket) = inner.map.get_mut(tenant) else {
             return Ok(false);
         };
-        let removed = bucket
-            .remove(&(as_type.to_string(), who.to_string()))
-            .is_some();
+        let removed_entry = bucket.remove(&key);
         if bucket.is_empty() {
             inner.map.remove(tenant);
         }
+        let removed = removed_entry.is_some();
         let snap = if removed {
             snapshot_for_persist(&inner)
         } else {
@@ -578,11 +609,20 @@ impl BanStore {
         };
         drop(inner);
         if let Some((path, entries)) = snap {
-            let _write_guard = self
-                .write_lock
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            write_ban_snapshot(&path, &entries)?;
+            if let Err(error) = write_ban_snapshot(&path, &entries) {
+                if let Some(stored) = removed_entry {
+                    let mut inner = self
+                        .inner
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    inner
+                        .map
+                        .entry(tenant.to_string())
+                        .or_default()
+                        .insert(key, stored);
+                }
+                return Err(error);
+            }
         }
         Ok(removed)
     }
@@ -1500,6 +1540,109 @@ mod ban_match_tests {
         assert!(!reloaded.is_banned_in_tenant("tenant-a", "c1", None, None));
         assert!(reloaded.is_banned_in_tenant("tenant-b", "c1", None, None));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_persist_rolls_back_remove_and_clear_tenant() {
+        let dir = std::env::temp_dir().join(format!(
+            "indra-ban-rollback-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = BanStore::new();
+        store.load_from_dir(&dir);
+        store
+            .insert(BanEntry {
+                as_type: "clientid".to_string(),
+                who: "c-roll".to_string(),
+                by: "test".to_string(),
+                reason: "".to_string(),
+                at: epoch_to_rfc3339(now_epoch_secs()),
+                until: "infinity".to_string(),
+                tenant: "tenant-a".to_string(),
+            })
+            .expect("insert");
+
+        // Replace banned.json with a directory so atomic rename fails with an I/O error.
+        let file_path = dir.join("banned.json");
+        let _ = std::fs::remove_file(&file_path);
+        std::fs::create_dir_all(&file_path).unwrap();
+
+        assert!(store
+            .remove_in_tenant_checked("tenant-a", "clientid", "c-roll")
+            .is_err());
+        assert!(store.is_banned_in_tenant("tenant-a", "c-roll", None, None));
+
+        assert!(store.remove_checked("clientid", "c-roll").is_err());
+        assert!(store.is_banned_in_tenant("tenant-a", "c-roll", None, None));
+
+        assert!(store.clear_tenant("tenant-a").is_err());
+        assert!(store.is_banned_in_tenant("tenant-a", "c-roll", None, None));
+
+        // Restore writable path -> second remove succeeds and persists.
+        std::fs::remove_dir_all(&file_path).unwrap();
+        assert!(store
+            .remove_in_tenant_checked("tenant-a", "clientid", "c-roll")
+            .expect("second remove succeeds"));
+        assert!(!store.is_banned_in_tenant("tenant-a", "c-roll", None, None));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_inserts_persist_all_entries() {
+        let dir = std::env::temp_dir().join(format!(
+            "indra-ban-order-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = std::sync::Arc::new(BanStore::new());
+        store.load_from_dir(&dir);
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for idx in 0..2 {
+            let s = std::sync::Arc::clone(&store);
+            let b = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                for n in 0..10 {
+                    s.insert(BanEntry {
+                        as_type: "clientid".to_string(),
+                        who: format!("c-{idx}-{n}"),
+                        by: "test".to_string(),
+                        reason: "".to_string(),
+                        at: epoch_to_rfc3339(now_epoch_secs()),
+                        until: "infinity".to_string(),
+                        tenant: "tenant-a".to_string(),
+                    })
+                    .expect("insert");
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let reloaded = BanStore::new();
+        reloaded.load_from_dir(&dir);
+        for idx in 0..2 {
+            for n in 0..10 {
+                assert!(
+                    reloaded.is_banned_in_tenant("tenant-a", &format!("c-{idx}-{n}"), None, None),
+                    "missing c-{idx}-{n} after reload"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

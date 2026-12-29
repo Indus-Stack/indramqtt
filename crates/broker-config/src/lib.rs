@@ -6033,7 +6033,11 @@ mod tests {
         assert_eq!(defaults.jq_implementation_module, "jq_nif");
         assert!(defaults.ssrf.enable);
         assert!(defaults.ssrf.allow_cidrs.is_empty());
-        assert_eq!(defaults.ssrf.deny_cidrs.len(), 12);
+        assert_eq!(defaults.ssrf.deny_cidrs.len(), 13);
+        assert!(defaults
+            .ssrf
+            .deny_cidrs
+            .contains(&"100.64.0.0/10".to_string()));
         assert!(defaults
             .ssrf
             .deny_cidrs
