@@ -550,6 +550,12 @@ OPERATION_NOTES = {
         "Raw secrets in configuration history still require an unscoped full administrator.",
         "Related calls sit on the same tag page.",
     ],
+    "restoreConfigHistoryVersion": [
+        "Restores operator configuration from the selected history version, including rules, actions, connectors, sources, authorization settings, rule engine settings, global zone, retainer, quotas, and dashboard administrators.",
+        "Keeps the current live values of `mqtt_users`, `api_keys`, and `namespaces` (including tenant MQTT users, ACL rules, API keys, and tenant limits). Use `POST /api/v1/config/reload` to replace those roots.",
+        "An unknown id fails with 404.",
+        "Related calls sit on the same tag page.",
+    ],
     "putTenantLimits": [
         "`max_connections`, `max_msg_rate`, `max_rules`, and `version` are optional and nullable.",
         "`max_connections: null` uses the broker default (10,000 by default; 0 in config enables unlimited). Raising a tenant above 10,000 requires an explicit integer value (for example `20000`). `0` blocks new connections.",

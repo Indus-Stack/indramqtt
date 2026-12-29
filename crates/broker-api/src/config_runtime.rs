@@ -294,10 +294,12 @@ async fn apply_candidate(
     }
 }
 
-/// Restore one recorded version end to end through the same validate-whole
-/// path as a reload (validate, live apply, version, persist). The registry
-/// commit goes through [`broker_config::ConfigRegistry::history_restore`]
-/// so the restore path stays on the versioned history API.
+/// Restore one recorded version end to end through the validate-whole
+/// path (validate, live apply, version, persist).
+///
+/// Tenant/state-only roots (`mqtt_users`, `api_keys`, `namespaces`) are not
+/// recorded in `config-history.json` on mutation, so restore preserves their
+/// live values immediately before committing.
 async fn apply_restore(
     state: &ApiState,
     id: u64,
@@ -312,22 +314,20 @@ async fn apply_restore(
             ))))
         }
     };
-    let candidate = version.snapshot.clone();
+    let previous = state.config.snapshot();
+    let mut candidate = version.snapshot.clone();
+    // Preserve live tenant/state-only roots so restoring an operator snapshot
+    // does not delete MQTT users, ACL rules, API keys, or namespaces.
+    candidate.mqtt_users = previous.mqtt_users.clone();
+    candidate.api_keys = previous.api_keys.clone();
+    candidate.namespaces = previous.namespaces.clone();
+
     if let Err(err) = state.config.validate_whole_snapshot(&candidate) {
         return Err(Box::new(bad_request(err.to_string())));
     }
     if let Err(err) = validate_connector_io_settings(&candidate) {
         return Err(Box::new(bad_request(err)));
     }
-    let mut quota_check = candidate.namespaces.clone();
-    if let Err(err) =
-        crate::v5::tenants::prepare_snapshot_quotas(&mut quota_check, &state.tenant_quotas)
-    {
-        return Err(Box::new(crate::v5::tenants::snapshot_quota_error_response(
-            err,
-        )));
-    }
-    let previous = state.config.snapshot();
     if !is_full_admin
         && crate::v5::backup::admin_user_rights_change(
             &candidate.admin_users,
@@ -349,23 +349,35 @@ async fn apply_restore(
                 return Err(Box::new(apply_failed(err)));
             }
         };
-    let mut prepared_namespaces = candidate.namespaces.clone();
-    match crate::snapshot_reconcile::commit_namespaces_and_quotas_locked(
-        state,
-        &mut prepared_namespaces,
-        |namespaces| {
-            let mut to_commit = candidate.clone();
-            to_commit.namespaces = namespaces.clone();
-            state
-                .config
-                .commit_whole(to_commit, actor, &format!("restore version {id}"))
-        },
-    ) {
-        Ok(version) => {
+
+    // Re-read the preserved roots from live state immediately before commit
+    // under `quota_tx_lock` so changes made during restore staging are kept.
+    let commit_result = {
+        let _quota_tx = state
+            .quota_tx_lock
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let live = state.config.snapshot();
+        let mut to_commit = candidate.clone();
+        to_commit.mqtt_users = live.mqtt_users.clone();
+        to_commit.api_keys = live.api_keys.clone();
+        to_commit.namespaces = live.namespaces.clone();
+        state
+            .config
+            .commit_whole(to_commit.clone(), actor, &format!("restore version {id}"))
+            .map(|version| (version, to_commit))
+    };
+
+    match commit_result {
+        Ok((version, committed)) => {
             guard.mark_namespaces_reconciled();
-            let mut committed = candidate.clone();
-            committed.namespaces = prepared_namespaces;
-            let pending_live = guard.finish_post_commit(state, &committed).await;
+            let mut post_commit_candidate = committed.clone();
+            post_commit_candidate.mqtt_users = previous.mqtt_users.clone();
+            post_commit_candidate.api_keys = previous.api_keys.clone();
+            post_commit_candidate.namespaces = previous.namespaces.clone();
+            let pending_live = guard
+                .finish_post_commit(state, &post_commit_candidate)
+                .await;
             state.sessions.quota().configure(
                 committed.quotas.default_max_connections,
                 committed.quotas.default_max_publish_rate,
@@ -378,14 +390,7 @@ async fn apply_restore(
                 pending_live,
             })
         }
-        Err(crate::snapshot_reconcile::CommitWithQuotasError::Quota(err)) => {
-            guard.rollback_pre_commit(state);
-            let _ = ensure_history_truncated(&state.config, history_len_before);
-            Err(Box::new(crate::v5::tenants::snapshot_quota_error_response(
-                err,
-            )))
-        }
-        Err(crate::snapshot_reconcile::CommitWithQuotasError::Commit(err)) => {
+        Err(err) => {
             guard.rollback_pre_commit(state);
             let _ = ensure_history_truncated(&state.config, history_len_before);
             Err(Box::new(apply_failed(format!(
@@ -1672,11 +1677,12 @@ mod tests {
         let token = harness.login_as_admin().await;
 
         let mut snap_a = (*harness.state.config.snapshot()).clone();
+        snap_a.global_zone.max_awaiting_rel = 111;
         snap_a.mqtt_users.users.push(mqtt_user("u1", b"pw1"));
         let (status, body) = harness
             .post_auth(
                 "/api/v1/config/reload",
-                json!({"snapshot": snap_a, "actor": "op-a", "summary": "add u1"}),
+                json!({"snapshot": snap_a, "actor": "op-a", "summary": "set 111 and u1"}),
                 &token,
             )
             .await;
@@ -1684,11 +1690,12 @@ mod tests {
         let version_a = body["version"].as_u64().expect("version");
 
         let mut snap_b = (*harness.state.config.snapshot()).clone();
+        snap_b.global_zone.max_awaiting_rel = 222;
         snap_b.mqtt_users.users.push(mqtt_user("u2", b"pw2"));
         let (status, body) = harness
             .post_auth(
                 "/api/v1/config/reload",
-                json!({"snapshot": snap_b, "actor": "op-b", "summary": "add u2"}),
+                json!({"snapshot": snap_b, "actor": "op-b", "summary": "set 222 and u2"}),
                 &token,
             )
             .await;
@@ -1711,7 +1718,8 @@ mod tests {
             "history records what changed: {changes:?}"
         );
 
-        // Restore the older version: u2 vanishes from auth and snapshot.
+        // Restore the older version: operator setting rolls back while live
+        // mqtt_users (u1 and u2) are preserved.
         let (status, body) = harness
             .post_auth(
                 &format!("/api/v1/config/history/{version_a}/restore"),
@@ -1720,8 +1728,14 @@ mod tests {
             )
             .await;
         assert_eq!(status, 200, "restore applies: {body}");
-        assert_eq!(harness.state.auth.usernames(), vec!["u1".to_string()]);
-        assert_eq!(harness.state.config.snapshot().mqtt_users.users.len(), 1);
+        assert_eq!(
+            harness.state.config.snapshot().global_zone.max_awaiting_rel,
+            111
+        );
+        let mut names = harness.state.auth.usernames();
+        names.sort();
+        assert_eq!(names, vec!["u1".to_string(), "u2".to_string()]);
+        assert_eq!(harness.state.config.snapshot().mqtt_users.users.len(), 2);
 
         // Unknown versions are 404, not 500.
         let (status, _) = harness
@@ -2919,7 +2933,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restore_validates_fences_and_preserves_quota_version() {
+    async fn restore_preserves_live_namespaces_and_quota_fence() {
         let harness = Harness::start().await;
         let token = harness.login_as_admin().await;
 
@@ -2928,8 +2942,9 @@ mod tests {
             .await;
         assert_eq!(status, 204);
 
-        // Record a history version with omitted quota version.
+        // Record a history version with omitted quota version and operator setting 111.
         let mut v1_snap = (*harness.state.config.snapshot()).clone();
+        v1_snap.global_zone.max_awaiting_rel = 111;
         v1_snap
             .namespaces
             .namespaces
@@ -2947,8 +2962,9 @@ mod tests {
         assert_eq!(status, 200, "seed v1: {body}");
         let v1_id = body["version"].as_u64().expect("version id");
 
-        // Record a history version with explicit stale version 1.
+        // Record a history version with explicit stale version 1 and operator setting 222.
         let mut stale_v_snap = (*harness.state.config.snapshot()).clone();
+        stale_v_snap.global_zone.max_awaiting_rel = 222;
         stale_v_snap
             .namespaces
             .namespaces
@@ -2977,9 +2993,8 @@ mod tests {
             .await;
         assert_eq!(status, 200);
 
-        let history_len = harness.state.config.history_list().len();
-
-        // Restoring the stale version must return 409 and leave state unchanged.
+        // Restoring the stale version succeeds and preserves live namespaces
+        // and quota policy (version 10) instead of overwriting them.
         let (status, body) = harness
             .post_auth(
                 &format!("/api/v1/config/history/{stale_id}/restore"),
@@ -2987,8 +3002,10 @@ mod tests {
                 &token,
             )
             .await;
-        assert_eq!(status, 409, "stale restore must fail: {body}");
-        assert_eq!(harness.state.config.history_list().len(), history_len);
+        assert_eq!(
+            status, 200,
+            "restore preserving live namespaces must succeed: {body}"
+        );
         assert_eq!(
             harness.state.tenant_quotas.get_entry_snapshot("acme"),
             Some((
@@ -3001,7 +3018,8 @@ mod tests {
             ))
         );
 
-        // Restoring the omitted-version snapshot succeeds and persists fence version 10.
+        // Restoring the older version rolls back operator settings while
+        // keeping live namespace quota (max_connections 0, version 10).
         let (status, body) = harness
             .post_auth(
                 &format!("/api/v1/config/history/{v1_id}/restore"),
@@ -3009,12 +3027,16 @@ mod tests {
                 &token,
             )
             .await;
-        assert_eq!(status, 200, "omitted-version restore succeeds: {body}");
+        assert_eq!(status, 200, "older version restore succeeds: {body}");
+        assert_eq!(
+            harness.state.config.snapshot().global_zone.max_awaiting_rel,
+            111
+        );
         assert_eq!(
             harness.state.tenant_quotas.get_entry_snapshot("acme"),
             Some((
                 broker_session::tenant_limits::TenantQuota {
-                    max_connections: Some(3),
+                    max_connections: Some(0),
                     max_msg_rate: None,
                     max_rules: None,
                 },
@@ -3033,6 +3055,7 @@ mod tests {
             .config_json
             .clone();
         let parsed: Value = serde_json::from_str(&persisted_acme).expect("valid json");
+        assert_eq!(parsed["quota"]["max_connections"], 0);
         assert_eq!(parsed["quota"]["version"], 10);
 
         let (status, _) = harness
@@ -3043,7 +3066,7 @@ mod tests {
                 Some(&token),
             )
             .await;
-        assert_eq!(status, 409, "restored fence rejects older PUT");
+        assert_eq!(status, 409, "preserved fence rejects older PUT");
     }
 
     #[tokio::test]
