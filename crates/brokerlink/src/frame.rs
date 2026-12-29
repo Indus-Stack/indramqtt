@@ -10,6 +10,8 @@ pub struct BrokerFrame {
     pub header: FrameHeader,
     pub metadata: Bytes,
     pub payload: Bytes,
+    #[cfg(feature = "latency-hist")]
+    pub enqueue_ns: u64,
 }
 
 impl BrokerFrame {
@@ -62,6 +64,8 @@ impl BrokerFrame {
             header,
             metadata: meta_bytes,
             payload: payload_bytes,
+            #[cfg(feature = "latency-hist")]
+            enqueue_ns: 0,
         })
     }
 

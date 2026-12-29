@@ -7571,6 +7571,14 @@ Notes:
 
 - An unknown id fails with 404.
 
+- Unscoped administrators, global administrators with the `system` scope, and administrator API keys with the `system` scope can call this endpoint.
+
+- A tenant-scoped administrator or API key can read its own namespace and gets `403` for other namespaces.
+
+- Viewers, publishers, and scoped administrators without the `system` scope get `403`.
+
+- Raw secrets in configuration history still require an unscoped full administrator.
+
 - Related calls sit on the same tag page.
 
 Example:
@@ -7760,6 +7768,14 @@ Media type `application/json`:
 Notes:
 
 - An unknown id fails with 404.
+
+- Unscoped administrators, global administrators with the `system` scope, and administrator API keys with the `system` scope can call this endpoint.
+
+- A tenant-scoped administrator or API key can read its own namespace and gets `403` for other namespaces.
+
+- Viewers, publishers, and scoped administrators without the `system` scope get `403`.
+
+- Raw secrets in configuration history still require an unscoped full administrator.
 
 - Related calls sit on the same tag page.
 
@@ -8121,6 +8137,12 @@ Media type `application/json`:
 
 
 Notes:
+
+- Unscoped administrators, global administrators with the `system` scope, and administrator API keys with the `system` scope can call `/api/v1/mt/*`.
+
+- Tenant-scoped keys, viewers, publishers, and scoped administrators without the `system` scope get `403`.
+
+- Raw secrets in configuration history still require an unscoped full administrator.
 
 - Related calls sit on the same tag page.
 
@@ -9300,6 +9322,12 @@ Notes:
 
 - An unknown id fails with 404.
 
+- Unscoped administrators, global administrators with the `system` scope, and administrator API keys with the `system` scope can call this endpoint.
+
+- Tenant-scoped keys, viewers, publishers, and scoped administrators without the `system` scope get `403`.
+
+- Raw secrets in configuration history still require an unscoped full administrator.
+
 - Related calls sit on the same tag page.
 
 Example:
@@ -9462,7 +9490,13 @@ Notes:
 
 - `max_rules: null` uses the global broker limit (1024). `0` blocks new rules.
 
-- `403` rejects non-admin or tenant-scoped keys. `404` reports an unknown namespace. `409` reports a quota version conflict.
+- Unscoped administrators, global administrators with the `system` scope, and administrator API keys with the `system` scope can call this endpoint.
+
+- Tenant-scoped keys, viewers, publishers, and scoped administrators without the `system` scope get `403`.
+
+- Raw secrets in configuration history still require an unscoped full administrator.
+
+- `404` reports an unknown namespace. `409` reports a quota version conflict.
 
 - Related calls sit on the same tag page.
 
