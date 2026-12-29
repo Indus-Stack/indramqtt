@@ -961,6 +961,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rule_test_group_by_kv_store_put_is_dry_run() {
+        let tenant = "wt01-http-rule-test-a";
+        let key = "wt01-http-gb-key";
+        broker_rules::tenant_kv::clear_tenant(tenant);
+        let caller = Extension(crate::v5::auth::TokenInfo {
+            username: format!("tenant:{tenant}"),
+            role: crate::admin_users::AdminRole::TenantAdministrator(tenant.to_string()),
+            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            must_change_password: false,
+            scopes: None,
+        });
+        let payload_body = body_of(serde_json::json!({
+            "sql": format!(
+                "SELECT count(*) AS c FROM \"sensors/+\" GROUP BY kv_store_put('{key}', 'mutated')"
+            ),
+            "topic": "sensors/1",
+            "payload": [{"v": 1}, {"v": 2}],
+        }));
+        let mut status = StatusCode::TOO_MANY_REQUESTS;
+        let mut body = serde_json::Value::Null;
+        for _ in 0..40 {
+            let (s, b) =
+                response_parts(test_rule_offline(Some(caller.clone()), payload_body.clone()).await)
+                    .await;
+            status = s;
+            body = b;
+            if status != StatusCode::TOO_MANY_REQUESTS {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(status, StatusCode::OK, "body: {body}");
+        assert_eq!(body["matched"], serde_json::json!(true));
+        let check = |t: &str| {
+            let _guard =
+                broker_rules::stdlib::RuleContextGuard::enter(broker_rules::stdlib::RuleContext {
+                    tenant: t.to_string(),
+                    ..Default::default()
+                });
+            broker_rules::tenant_kv::kv_store_get(&[serde_json::Value::String(key.to_string())])
+        };
+        assert_eq!(
+            check(tenant),
+            serde_json::Value::Null,
+            "HTTP /rule_test GROUP BY kv_store_put must not mutate caller tenant store"
+        );
+        assert_eq!(
+            check("default"),
+            serde_json::Value::Null,
+            "HTTP /rule_test GROUP BY kv_store_put must not mutate default store"
+        );
+        broker_rules::tenant_kv::clear_tenant(tenant);
+    }
+
+    #[tokio::test]
     async fn brk1_rule_test_limiter_enforces_per_tenant_and_global_bounds() {
         let limiter = RuleTestLimiter::new();
         let a1 = limiter.try_acquire(Some("t1")).expect("t1 slot 1");

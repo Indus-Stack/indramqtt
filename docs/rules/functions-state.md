@@ -23,7 +23,7 @@ flowchart LR
     Sel -- "republish action" --> Out["out/topic"]
 ```
 
-The `proc_dict` map is rule-local. The `kv_store` map is per-tenant (isolated per tenant namespace, capped at 10 000 entries and 16 MiB per tenant, 64 KiB per value, and 128 MiB globally, default namespace `"default"`). The test entry never writes: a put or a delete through it returns null and keeps the old state. A wrong argument count reads as null. A null value never stops the rule.
+The `proc_dict` map is rule-local. Each tenant has its own `kv_store` map, including in window rules and `GROUP BY` expressions. Each tenant map holds up to 10 000 entries and 16 MiB, with 64 KiB per value and 128 MiB globally (default namespace `"default"`). The test entry never writes: a put or a delete through it returns null and keeps the old state. A wrong argument count reads as null. A null value never stops the rule.
 
 ## Before you start
 
