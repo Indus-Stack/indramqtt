@@ -9970,6 +9970,17 @@ pub async fn probe_connector(
         if !has_server {
             return probe_failed("missing required field: server for connector type pgsql");
         }
+        if let Some(target) = extract_target_host_port(&body) {
+            if let Some(r) = check_probe_ssrf(&state, &target) {
+                return r;
+            }
+        }
+        return match broker_connectors::postgres::probe_postgres_doc(&body, CONNECTOR_PROBE_TIMEOUT)
+            .await
+        {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(err) => probe_failed(err),
+        };
     }
     // Document kinds fail without their required fields, never read
     // connected on a bare port.

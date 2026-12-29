@@ -63,11 +63,6 @@ impl MySqlSinkConfig {
                 "mysql sql_template must not be empty".to_string(),
             ));
         }
-        if count_placeholders(&self.sql_template) == 0 {
-            return Err(ConnectorError::Dispatch(
-                "mysql sql_template needs at least one ? marker".to_string(),
-            ));
-        }
         if self.pool_size == 0 {
             return Err(ConnectorError::Dispatch(
                 "mysql pool_size must be >= 1".to_string(),
@@ -78,13 +73,23 @@ impl MySqlSinkConfig {
                 "mysql batch_size must be >= 1".to_string(),
             ));
         }
-        // The sink always binds exactly three values (topic, QoS,
-        // payload), so the template must carry exactly three markers.
-        if count_placeholders(&self.sql_template) != 3 {
-            return Err(ConnectorError::Dispatch(
-                "mysql sql_template must carry exactly 3 ? markers (topic, qos, payload)"
-                    .to_string(),
-            ));
+        let compiled = crate::postgres::compile_emqx_sql(
+            &self.sql_template,
+            crate::postgres::SqlPlaceholderStyle::Question,
+        );
+        if compiled.params.is_empty() {
+            if count_placeholders(&self.sql_template) == 0 {
+                return Err(ConnectorError::Dispatch(
+                    "mysql sql_template needs at least one ? marker".to_string(),
+                ));
+            }
+            // Legacy positional mode always binds (topic, QoS, payload).
+            if count_placeholders(&self.sql_template) != 3 {
+                return Err(ConnectorError::Dispatch(
+                    "mysql sql_template must carry exactly 3 ? markers (topic, qos, payload)"
+                        .to_string(),
+                ));
+            }
         }
         Ok(())
     }
@@ -163,11 +168,12 @@ pub fn count_placeholders(template: &str) -> usize {
     count
 }
 
-/// One flushed batch: the statement plus one 3-column row per event.
+/// One flushed batch: the statement plus one row per event.
 #[derive(Debug, Clone, Default)]
 pub struct MySqlBatch {
     pub sql: String,
     pub rows: Vec<Vec<Vec<u8>>>,
+    pub row_params: Option<Vec<Vec<crate::postgres::SqlParam>>>,
 }
 
 /// Outcome of one batch execution: `processed` counts the prefix of
@@ -418,16 +424,30 @@ impl MySqlTransport for DriverMySqlTransport {
                 }
             };
         for (index, row) in batch.rows.iter().enumerate() {
-            // The sink always buffers exactly three values (topic, QoS,
-            // payload) and `validate` enforces exactly three `?` markers,
-            // so a short row here is unreachable through the sink; the
-            // empty default keeps a hand-built batch total instead of
-            // panicking.
-            let params = (
-                row.first().cloned().unwrap_or_default(),
-                row.get(1).cloned().unwrap_or_default(),
-                row.get(2).cloned().unwrap_or_default(),
-            );
+            let params =
+                if let Some(emqx_row) = batch.row_params.as_ref().and_then(|r| r.get(index)) {
+                    let values: Vec<mysql_async::Value> = emqx_row
+                        .iter()
+                        .map(|p| match p {
+                            crate::postgres::SqlParam::Null => mysql_async::Value::NULL,
+                            crate::postgres::SqlParam::Bool(b) => {
+                                mysql_async::Value::Int(i64::from(*b))
+                            }
+                            crate::postgres::SqlParam::Int(i) => mysql_async::Value::Int(*i),
+                            crate::postgres::SqlParam::Float(f) => mysql_async::Value::Double(*f),
+                            crate::postgres::SqlParam::Text(s) => {
+                                mysql_async::Value::Bytes(s.as_bytes().to_vec())
+                            }
+                        })
+                        .collect();
+                    mysql_async::Params::Positional(values)
+                } else {
+                    mysql_async::Params::Positional(vec![
+                        mysql_async::Value::Bytes(row.first().cloned().unwrap_or_default()),
+                        mysql_async::Value::Bytes(row.get(1).cloned().unwrap_or_default()),
+                        mysql_async::Value::Bytes(row.get(2).cloned().unwrap_or_default()),
+                    ])
+                };
             match tokio::time::timeout(DRIVER_STATEMENT_TIMEOUT, conn.exec_drop(&stmt, params))
                 .await
             {
@@ -483,10 +503,13 @@ pub struct MySqlSink {
 
 /// Shared sink state; the linger-flush task holds only a weak reference
 /// to it, so dropping the sink stops the task.
+type BufferedMySqlRow = (Vec<Vec<u8>>, Option<Vec<crate::postgres::SqlParam>>);
+
 struct MySqlSinkCore {
     config: MySqlSinkConfig,
+    compiled_emqx: Option<crate::postgres::CompiledEmqxSql>,
     transport: Arc<dyn MySqlTransport>,
-    buffer: parking_lot::Mutex<super::BatchQueue<Vec<Vec<u8>>>>,
+    buffer: parking_lot::Mutex<super::BatchQueue<BufferedMySqlRow>>,
     backoff: parking_lot::Mutex<super::BackoffState>,
     sent_batches: AtomicU64,
     inserted_rows: AtomicU64,
@@ -502,21 +525,36 @@ struct MySqlSinkCore {
 impl MySqlSinkCore {
     async fn flush(&self) -> Result<()> {
         self.backoff.lock().check()?;
-        let (rows, oldest) = self.buffer.lock().take_batch();
-        if rows.is_empty() {
+        let (entries, oldest) = self.buffer.lock().take_batch();
+        if entries.is_empty() {
             return Ok(());
         }
-        let mut guard = super::BatchGuard::new(rows, {
+        let mut guard = super::BatchGuard::new(entries, {
             let buffer = &self.buffer;
             let linger_notify = &self.linger_notify;
-            move |rows| {
-                buffer.lock().restore(rows, oldest);
+            move |entries| {
+                buffer.lock().restore(entries, oldest);
                 linger_notify.notify_one();
             }
         });
+        let rows: Vec<Vec<Vec<u8>>> = guard.rows().iter().map(|(r, _)| r.clone()).collect();
+        let row_params: Option<Vec<Vec<crate::postgres::SqlParam>>> =
+            self.compiled_emqx.as_ref().map(|_| {
+                guard
+                    .rows()
+                    .iter()
+                    .map(|(_, p)| p.clone().unwrap_or_default())
+                    .collect()
+            });
+        let sql = self
+            .compiled_emqx
+            .as_ref()
+            .map(|c| c.sql.clone())
+            .unwrap_or_else(|| self.config.sql_template.clone());
         let batch = MySqlBatch {
-            sql: self.config.sql_template.clone(),
-            rows: guard.to_vec(),
+            sql,
+            rows,
+            row_params,
         };
         let outcome = self.transport.execute_batch(&batch).await;
         let inserted = outcome.processed.saturating_sub(outcome.rejected.len()) as u64;
@@ -534,7 +572,12 @@ impl MySqlSinkCore {
                 // Only rows that never reached a final state go back
                 // into the buffer, in their original order; inserted or
                 // rejected rows are never sent again.
-                let remaining: Vec<_> = batch.rows.into_iter().skip(outcome.processed).collect();
+                let remaining: Vec<BufferedMySqlRow> = guard
+                    .rows()
+                    .iter()
+                    .skip(outcome.processed)
+                    .cloned()
+                    .collect();
                 guard.update_rows(remaining);
                 self.backoff.lock().failure();
                 Err(e)
@@ -547,9 +590,19 @@ impl MySqlSink {
     pub fn new(config: MySqlSinkConfig, transport: Arc<dyn MySqlTransport>) -> Result<Self> {
         config.validate()?;
         let linger = Duration::from_millis(config.batch_timeout_ms);
+        let compiled = crate::postgres::compile_emqx_sql(
+            &config.sql_template,
+            crate::postgres::SqlPlaceholderStyle::Question,
+        );
+        let compiled_emqx = if compiled.params.is_empty() {
+            None
+        } else {
+            Some(compiled)
+        };
         let core = Arc::new(MySqlSinkCore {
             buffer: parking_lot::Mutex::new(super::BatchQueue::new(config.batch_size, linger)),
             config,
+            compiled_emqx,
             transport,
             backoff: parking_lot::Mutex::new(super::BackoffState::default()),
             sent_batches: AtomicU64::new(0),
@@ -592,12 +645,29 @@ impl MySqlSink {
     }
 
     fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> bool {
-        let was_empty = self.core.buffer.lock().is_empty();
-        let should_flush = self.core.buffer.lock().push(vec![
-            topic.as_str().as_bytes().to_vec(),
-            u8::from(qos).to_string().into_bytes(),
-            payload.to_vec(),
-        ]);
+        let entry: BufferedMySqlRow = if let Some(compiled) = self.core.compiled_emqx.as_ref() {
+            let params = crate::postgres::resolve_sql_params(&compiled.params, topic, qos, payload);
+            let row_bytes = params
+                .iter()
+                .map(crate::postgres::SqlParam::to_lossy_bytes)
+                .collect();
+            (row_bytes, Some(params))
+        } else {
+            (
+                vec![
+                    topic.as_str().as_bytes().to_vec(),
+                    u8::from(qos).to_string().into_bytes(),
+                    payload.to_vec(),
+                ],
+                None,
+            )
+        };
+        let (was_empty, should_flush) = {
+            let mut queue = self.core.buffer.lock();
+            let was_empty = queue.is_empty();
+            let should_flush = queue.push(entry);
+            (was_empty, should_flush)
+        };
         if was_empty {
             self.core.linger_notify.notify_one();
         }
@@ -1514,6 +1584,7 @@ mod tests {
                     b"1".to_vec(),
                     vec![b'x'; 200],
                 ]],
+                row_params: None,
             };
             let outcome: MySqlBatchOutcome = transport.execute_batch(&batch).await;
             assert!(
@@ -1606,6 +1677,7 @@ mod tests {
                 b"1".to_vec(),
                 br#"{"seq":0}"#.to_vec(),
             ]],
+            row_params: None,
         };
         let bad_outcome = bad_transport.execute_batch(&bad_batch).await;
         assert_eq!(
@@ -1643,6 +1715,41 @@ mod tests {
         eprintln!(
             "qual done: rows={} table={table} cleaned table",
             2 * ROWS_PER_PLUGIN
+        );
+    }
+
+    #[tokio::test]
+    async fn cn04_emqx_sql_compiles_to_question_binds() {
+        let transport = Arc::new(MemoryMySqlTransport::new());
+        let mut config = test_config();
+        config.batch_size = 1;
+        config.batch_timeout_ms = 0;
+        config.sql_template =
+            "INSERT INTO telemetry(clientid, temp, note, missing) VALUES (${clientid}, ${temp}, '${note}', ${missing})"
+                .to_string();
+        assert!(config.validate().is_ok());
+        let sink = MySqlSink::new(config, transport.clone()).expect("valid emqx sink");
+        let topic = Topic::new("sensors/temp").unwrap();
+        let payload =
+            Bytes::from(r#"{"clientid":"m-1","temp":20.5,"note":"'; DROP TABLE telemetry; --"}"#);
+        sink.send(&topic, &payload, QoS::AtLeastOnce)
+            .await
+            .expect("send succeeds");
+        let batches = transport.batches();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            batches[0].sql,
+            "INSERT INTO telemetry(clientid, temp, note, missing) VALUES (?, ?, ?, ?)"
+        );
+        let params = batches[0].row_params.as_ref().expect("row_params");
+        assert_eq!(
+            params[0],
+            vec![
+                crate::postgres::SqlParam::Text("m-1".to_string()),
+                crate::postgres::SqlParam::Float(20.5),
+                crate::postgres::SqlParam::Text("'; DROP TABLE telemetry; --".to_string()),
+                crate::postgres::SqlParam::Null,
+            ]
         );
     }
 }
