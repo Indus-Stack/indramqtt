@@ -2765,11 +2765,12 @@ pub(crate) fn connector_live_view(
     // without a probe falls back to registration presence unless the
     // stored boot/write-time status is `"disconnected"`. Never assume
     // a webhook target is reachable because it is registered.
+    let stored_status = body.get("status").and_then(|v| v.as_str());
     let live = match &health {
         Some(result) => result.healthy,
         None => {
-            registered.is_some()
-                && body.get("status").and_then(|v| v.as_str()) != Some("disconnected")
+            stored_status == Some("connected")
+                || (registered.is_some() && stored_status != Some("disconnected"))
         }
     };
     // KC-00/D2: a stored record whose kind is removed or not `ready` is
@@ -8184,11 +8185,25 @@ pub async fn create_connector(
     for old in replaced {
         let _ = old.flush().await;
     }
-    if let Some(sink) = conn_sink {
-        let ok = matches!(
-            tokio::time::timeout(crate::v5::action_sinks::PROBE_TIMEOUT, sink.probe()).await,
-            Ok(Ok(()))
-        );
+    {
+        let ok = if let Some(sink) = conn_sink {
+            matches!(
+                tokio::time::timeout(crate::v5::action_sinks::PROBE_TIMEOUT, sink.probe()).await,
+                Ok(Ok(()))
+            )
+        } else {
+            matches!(
+                tokio::time::timeout(
+                    crate::v5::action_sinks::PROBE_TIMEOUT,
+                    crate::v5::action_validation::probe_connector_reachable_with_ssrf(
+                        &body,
+                        &settings.ssrf,
+                    ),
+                )
+                .await,
+                Ok(true)
+            )
+        };
         let status = if ok { "connected" } else { "disconnected" };
         let _recheck_guard = state.action_sink_locks.lock_tenant(&tenant).await;
         let _ = state
@@ -8723,11 +8738,25 @@ pub async fn update_connector(
     for old in replaced {
         let _ = old.flush().await;
     }
-    if let Some(sink) = conn_sink {
-        let ok = matches!(
-            tokio::time::timeout(crate::v5::action_sinks::PROBE_TIMEOUT, sink.probe()).await,
-            Ok(Ok(()))
-        );
+    {
+        let ok = if let Some(sink) = conn_sink {
+            matches!(
+                tokio::time::timeout(crate::v5::action_sinks::PROBE_TIMEOUT, sink.probe()).await,
+                Ok(Ok(()))
+            )
+        } else {
+            matches!(
+                tokio::time::timeout(
+                    crate::v5::action_sinks::PROBE_TIMEOUT,
+                    crate::v5::action_validation::probe_connector_reachable_with_ssrf(
+                        &body,
+                        &settings.ssrf,
+                    ),
+                )
+                .await,
+                Ok(true)
+            )
+        };
         let status = if ok { "connected" } else { "disconnected" };
         let _recheck_guard = state.action_sink_locks.lock_tenant(&updated_tenant).await;
         let _ = state.connectors.update_status_if_generation(
@@ -9156,11 +9185,25 @@ async fn apply_connector_operation(state: &ApiState, id: &str, operation: &str) 
     if !enable {
         flush_dependent_actions(state, &bare).await;
     }
-    if let Some(sink) = conn_sink {
-        let ok = matches!(
-            tokio::time::timeout(crate::v5::action_sinks::PROBE_TIMEOUT, sink.probe()).await,
-            Ok(Ok(()))
-        );
+    if operation == "restart" {
+        let ok = if let Some(sink) = conn_sink {
+            matches!(
+                tokio::time::timeout(crate::v5::action_sinks::PROBE_TIMEOUT, sink.probe()).await,
+                Ok(Ok(()))
+            )
+        } else if let Some(doc) = state.connectors.get(&bare) {
+            let ssrf = state.rule_engine_config.get().ssrf;
+            matches!(
+                tokio::time::timeout(
+                    crate::v5::action_sinks::PROBE_TIMEOUT,
+                    crate::v5::action_validation::probe_connector_reachable_with_ssrf(&doc, &ssrf,),
+                )
+                .await,
+                Ok(true)
+            )
+        } else {
+            false
+        };
         let status = if ok { "connected" } else { "disconnected" };
         let _recheck_guard = state.action_sink_locks.lock_tenant(&op_tenant).await;
         let _ =
@@ -9313,6 +9356,25 @@ pub(crate) fn extract_target_host_port(body: &serde_json::Value) -> Option<Strin
                 .next()
                 .unwrap_or(clean);
             if !host_port.is_empty() {
+                let has_port = if let Some((_, rest)) = host_port.rsplit_once(']') {
+                    rest.starts_with(':')
+                } else {
+                    host_port.contains(':')
+                };
+                if !has_port {
+                    let port = body
+                        .get("port")
+                        .or_else(|| body.get("parameters").and_then(|p| p.get("port")))
+                        .and_then(|v| {
+                            v.as_u64()
+                                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                        })
+                        .and_then(|p| u16::try_from(p).ok())
+                        .filter(|&p| p > 0);
+                    if let Some(port) = port {
+                        return Some(format!("{host_port}:{port}"));
+                    }
+                }
                 return Some(host_port.to_string());
             }
         }
@@ -10409,3 +10471,45 @@ mod connector_feature_tests;
 
 #[cfg(test)]
 mod boot_replay_tests;
+
+#[cfg(test)]
+mod cn_batch1_msg_tests {
+    use super::*;
+
+    #[test]
+    fn cn_b7_live_view_respects_probed_connected_status_without_conn_sink() {
+        let engine =
+            broker_rules::RuleEngine::new(16, broker_rules::BackpressurePolicy::DropOldest);
+        let connected_doc = serde_json::json!({
+            "id": "kafka:k1",
+            "name": "k1",
+            "type": "kafka",
+            "status": "connected"
+        });
+        let view = connector_live_view(&connected_doc, &engine);
+        assert_eq!(view["status"], "connected");
+
+        let disconnected_doc = serde_json::json!({
+            "id": "kafka:k1",
+            "name": "k1",
+            "type": "kafka",
+            "status": "disconnected"
+        });
+        let view = connector_live_view(&disconnected_doc, &engine);
+        assert_eq!(view["status"], "disconnected");
+    }
+
+    #[test]
+    fn cn10_extract_target_host_port_combines_separate_port() {
+        let separate = serde_json::json!({"server": "127.0.0.1", "port": 15672});
+        assert_eq!(
+            extract_target_host_port(&separate).as_deref(),
+            Some("127.0.0.1:15672")
+        );
+        let combined = serde_json::json!({"server": "127.0.0.1:5672", "port": 15672});
+        assert_eq!(
+            extract_target_host_port(&combined).as_deref(),
+            Some("127.0.0.1:5672")
+        );
+    }
+}

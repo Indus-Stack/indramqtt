@@ -1394,3 +1394,53 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
 
     let _ = std::fs::remove_file(&tmp_ca);
 }
+
+#[cfg(feature = "rabbitmq")]
+#[test]
+fn cn10_rabbitmq_accepts_separate_and_combined_port() {
+    let rec = mv02d_record(
+        "rmq-act",
+        "rabbitmq",
+        "rabbitmq:rmq1",
+        serde_json::json!({"routing_key": "telemetry"}),
+    );
+    let separate = serde_json::json!({
+        "server": "127.0.0.1",
+        "port": 15672,
+        "username": "u",
+        "password": "p",
+        "virtual_host": "/"
+    });
+    let cfg = rabbitmq_sink_config(&rec, &separate).expect("separate server + port succeeds");
+    assert!(
+        cfg.endpoint.contains("@127.0.0.1:15672/"),
+        "{}",
+        cfg.endpoint
+    );
+
+    let combined = serde_json::json!({
+        "server": "127.0.0.1:15672",
+        "port": 15672,
+        "username": "u",
+        "password": "p",
+        "virtual_host": "/"
+    });
+    let cfg = rabbitmq_sink_config(&rec, &combined).expect("combined server:port + port succeeds");
+    assert!(
+        cfg.endpoint.contains("@127.0.0.1:15672/"),
+        "{}",
+        cfg.endpoint
+    );
+    assert!(!cfg.endpoint.contains("15672:15672"), "{}", cfg.endpoint);
+
+    let bad_port = serde_json::json!({
+        "server": "127.0.0.1",
+        "port": 0,
+        "username": "u",
+        "password": "p"
+    });
+    let err = rabbitmq_sink_config(&rec, &bad_port)
+        .err()
+        .expect("port 0 must fail");
+    assert!(err.contains("port"), "{err}");
+}

@@ -299,6 +299,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                 "username": str_prop(""),
                 "password": pwd_prop(),
                 "auth_source": str_prop(""),
+                "ssl": ssl_prop(),
                 "parameters": json!({
                     "type": "object",
                     "description": "Reference-shaped parameters: single needs server, rs and sharded need servers.",
@@ -313,7 +314,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                     }
                 })
             }),
-            &["name", "database", "parameters"],
+            &["name", "server", "database"],
         ),
     );
 
@@ -387,9 +388,10 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                 "bucket": str_prop("my-bucket"),
                 "region": str_prop("us-east-1"),
                 "access_key_id": str_prop(""),
-                "secret_access_key": pwd_prop()
+                "secret_access_key": pwd_prop(),
+                "ssl": ssl_prop()
             }),
-            &["name", "bucket"],
+            &["name", "access_key_id", "secret_access_key"],
         ),
     );
 
@@ -560,7 +562,8 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                         "username": str_prop(""),
                         "password": pwd_prop()
                     }
-                })
+                }),
+                "ssl": ssl_prop()
             }),
             &["name", "server"],
         ),
