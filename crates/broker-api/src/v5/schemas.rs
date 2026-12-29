@@ -263,7 +263,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                 "username": str_prop("default"),
                 "password": pwd_prop()
             }),
-            &["name", "url", "database", "table"],
+            &["name", "url", "database"],
         ),
     );
 
@@ -419,7 +419,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                 "token": pwd_prop(),
                 "measurement": str_prop("")
             }),
-            &["name", "server", "bucket", "org", "token", "measurement"],
+            &["name", "server", "bucket", "org", "token"],
         ),
     );
 
@@ -1108,7 +1108,8 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
             "clickhouse",
             json!({
                 "connector": str_prop(""),
-                "table": str_prop("")
+                "table": str_prop(""),
+                "sql": str_prop("")
             }),
             &["name", "connector"],
         ),
@@ -1134,9 +1135,12 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
             "influxdb",
             json!({
                 "connector": str_prop(""),
-                "measurement": str_prop("")
+                "measurement": str_prop(""),
+                "write_syntax": str_prop(""),
+                "fields": json!({ "type": "object", "default": {} }),
+                "tags": json!({ "type": "object", "default": {} })
             }),
-            &["name", "connector"],
+            &["name", "connector", "measurement"],
         ),
     );
 

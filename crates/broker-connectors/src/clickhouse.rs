@@ -190,6 +190,83 @@ fn render_row(row: &ClickHouseRow) -> String {
     .to_string()
 }
 
+fn escape_clickhouse_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Render an EMQX ClickHouse SQL template preserving numeric JSON types
+/// (`20.5` stays `20.5`, never coerced to `0`), escaping strings safely,
+/// resolving `${payload}` to the preserved raw payload, and emitting `NULL`
+/// for missing or null optional fields.
+pub fn render_clickhouse_sql(
+    template: &str,
+    topic: &Topic,
+    qos: QoS,
+    payload: &Bytes,
+) -> Result<String> {
+    let compiled =
+        crate::postgres::compile_emqx_sql(template, crate::postgres::SqlPlaceholderStyle::Question);
+    if compiled.params.is_empty() {
+        return Ok(template.to_string());
+    }
+    let values = crate::postgres::resolve_sql_params(&compiled.params, topic, qos, payload);
+    let mut out = String::with_capacity(template.len() + 32);
+    let mut param_idx = 0usize;
+    let bytes = compiled.sql.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\'' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\'' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out.push_str(&compiled.sql[start..i]);
+            continue;
+        }
+        if b == b'?' && param_idx < values.len() {
+            match &values[param_idx] {
+                crate::postgres::SqlParam::Null => out.push_str("NULL"),
+                crate::postgres::SqlParam::Bool(v) => {
+                    out.push_str(if *v { "true" } else { "false" })
+                }
+                crate::postgres::SqlParam::Int(v) => out.push_str(&v.to_string()),
+                crate::postgres::SqlParam::Float(v) => out.push_str(&v.to_string()),
+                crate::postgres::SqlParam::Text(s) => out.push_str(&escape_clickhouse_string(s)),
+            }
+            param_idx += 1;
+            i += 1;
+            continue;
+        }
+        let ch = compiled.sql[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Ok(out)
+}
+
 fn map_driver_error(err: clickhouse::error::Error) -> ConnectorError {
     // TODO(parity): driver does not expose retryable vs terminal kinds;
     // treat every driver failure as transient (fail closed, retry) until
@@ -282,6 +359,7 @@ pub struct HttpClickHouseTransport {
     config: ClickHouseSinkConfig,
     client: reqwest::Client,
     ssrf: broker_config::SsrfConf,
+    sql_template: Option<String>,
 }
 
 impl HttpClickHouseTransport {
@@ -310,7 +388,16 @@ impl HttpClickHouseTransport {
             config: config.clone(),
             client,
             ssrf,
+            sql_template: None,
         })
+    }
+
+    /// Configure an optional action-level EMQX SQL template (e.g.
+    /// `INSERT INTO telemetry(clientid, temp, note) VALUES (${clientid}, ${temp}, ${note})`).
+    pub fn with_sql_template(mut self, sql: impl Into<String>) -> Self {
+        let s = sql.into();
+        self.sql_template = if s.trim().is_empty() { None } else { Some(s) };
+        self
     }
 }
 
@@ -320,15 +407,57 @@ impl ClickHouseTransport for HttpClickHouseTransport {
         if rows.is_empty() {
             return Ok(0);
         }
+        let url = format!("{}/", self.config.endpoint.trim_end_matches('/'));
+        crate::http_ssrf::validate_http_url(&url, &self.ssrf).map_err(|reason| {
+            ConnectorError::Connection(format!("clickhouse post failed: {reason}"))
+        })?;
+        if let Some(sql_tpl) = self.sql_template.as_deref() {
+            for row in rows {
+                let topic = Topic::new(row.topic.clone()).map_err(|e| {
+                    ConnectorError::Dispatch(format!("clickhouse invalid topic: {e}"))
+                })?;
+                let qos = QoS::try_from(row.qos).unwrap_or(QoS::AtMostOnce);
+                let payload = Bytes::from(row.payload.clone());
+                let rendered_sql = render_clickhouse_sql(sql_tpl, &topic, qos, &payload)?;
+                let mut request = self
+                    .client
+                    .post(&url)
+                    .query(&[
+                        ("database", self.config.database.as_str()),
+                        ("query", rendered_sql.as_str()),
+                    ])
+                    .header(reqwest::header::CONTENT_TYPE, "text/plain")
+                    .timeout(self.config.request_timeout());
+                if !self.config.username.is_empty() {
+                    request = request.basic_auth(
+                        self.config.username.clone(),
+                        Some(self.config.password.clone()),
+                    );
+                }
+                let response = request.send().await.map_err(|e| {
+                    ConnectorError::Connection(format!("clickhouse post failed: {e}"))
+                })?;
+                if !response.status().is_success() {
+                    let status = response.status();
+                    if status.as_u16() == 429 || status.as_u16() == 503 {
+                        return Err(ConnectorError::Connection(format!(
+                            "clickhouse {} throttled with {status}",
+                            self.config.endpoint
+                        )));
+                    }
+                    return Err(ConnectorError::Dispatch(format!(
+                        "clickhouse {} answered {status}",
+                        self.config.endpoint
+                    )));
+                }
+            }
+            return Ok(rows.len() as u64);
+        }
         let mut body = String::new();
         for row in rows {
             body.push_str(&render_row(row));
             body.push('\n');
         }
-        let url = format!("{}/", self.config.endpoint.trim_end_matches('/'));
-        crate::http_ssrf::validate_http_url(&url, &self.ssrf).map_err(|reason| {
-            ConnectorError::Connection(format!("clickhouse post failed: {reason}"))
-        })?;
         let mut request = self
             .client
             .post(&url)
@@ -1044,5 +1173,53 @@ mod tests {
         let drop_sql = format!("DROP TABLE IF EXISTS {qualified}");
         client.query(&drop_sql).execute().await.expect("qual drop");
         eprintln!("qual cleanup: dropped table {qualified}");
+    }
+
+    #[test]
+    fn cn07_render_clickhouse_sql_preserves_float_and_payload() {
+        let topic = Topic::new("sensors/t1").unwrap();
+        let payload = Bytes::from(r#"{"clientid":"c-1","temp":20.5,"note":"O'Reilly"}"#);
+        let sql = render_clickhouse_sql(
+            "INSERT INTO telemetry(clientid, temp, note, raw, opt) VALUES (${clientid}, ${temp}, '${note}', ${payload}, ${opt})",
+            &topic,
+            QoS::AtLeastOnce,
+            &payload,
+        )
+        .expect("sql renders");
+        assert!(sql.contains("'c-1'"), "missing clientid: {sql}");
+        assert!(sql.contains(", 20.5,"), "float coerced: {sql}");
+        assert!(sql.contains(r"'O'Reilly'"), "apostrophe not escaped: {sql}");
+        assert!(sql.contains("NULL"), "missing optional must be NULL: {sql}");
+    }
+
+    #[tokio::test]
+    async fn cn07_http_transport_sends_rendered_sql_with_float() {
+        let captured = Arc::new(Captured::default());
+        let port = serve_captured(captured.clone()).await;
+        let config = test_config(&format!("http://127.0.0.1:{port}"));
+        let loopback_ssrf = broker_config::SsrfConf {
+            allow_cidrs: vec!["127.0.0.1/32".to_string()],
+            ..broker_config::SsrfConf::default()
+        };
+        let transport = HttpClickHouseTransport::with_client_and_ssrf(
+            &config,
+            test_client(),
+            loopback_ssrf,
+        )
+        .unwrap()
+        .with_sql_template(
+            "INSERT INTO telemetry(clientid, temp, note) VALUES (${clientid}, ${temp}, ${note})",
+        );
+        let count = transport
+            .insert_rows(&[ClickHouseRow {
+                topic: "sensors/t1".to_string(),
+                qos: 1,
+                payload: r#"{"clientid":"ch-1","temp":20.5,"note":"O'Reilly"}"#.to_string(),
+            }])
+            .await
+            .expect("insert succeeds");
+        assert_eq!(count, 1);
+        let query = captured.query.lock().unwrap().clone();
+        assert!(query.contains("20.5"), "float missing in query: {query}");
     }
 }

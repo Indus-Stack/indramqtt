@@ -3941,13 +3941,18 @@ pub(crate) fn build_clickhouse_sink(
         .unwrap_or_else(|| "default".to_string());
     // A `file:` or `env:` password is resolved here; its text is never sent.
     let password = connector_password(&record.id, &connector, connector_doc)?;
-    let table = merged_field(
+    let sql_template = param_string(record, "sql");
+    let table = match merged_field(
         record,
         connector_doc,
         "table",
         &["table", "table_template"],
         "table",
-    )?;
+    ) {
+        Ok(t) => t,
+        Err(_) if sql_template.is_some() => "_".to_string(),
+        Err(e) => return Err(e),
+    };
     let format = param_string(record, "format").unwrap_or_else(|| "JSONEachRow".to_string());
     let config = broker_connectors::clickhouse::ClickHouseSinkConfig {
         endpoint: http_endpoint(&raw_url),
@@ -3960,15 +3965,19 @@ pub(crate) fn build_clickhouse_sink(
         password,
         request_timeout_ms: connector_timeout_ms(connector_doc),
     };
-    let transport: std::sync::Arc<dyn broker_connectors::ClickHouseTransport> = std::sync::Arc::new(
+    let mut http_transport =
         broker_connectors::clickhouse::HttpClickHouseTransport::new_with_ssrf(&config, ssrf)
             .map_err(|error| {
                 format!(
                     "action {:?} cannot build its clickhouse transport: {error}",
                     record.id
                 )
-            })?,
-    );
+            })?;
+    if let Some(sql) = sql_template {
+        http_transport = http_transport.with_sql_template(sql);
+    }
+    let transport: std::sync::Arc<dyn broker_connectors::ClickHouseTransport> =
+        std::sync::Arc::new(http_transport);
     let sink =
         broker_connectors::clickhouse::ClickHouseSink::new(config, transport).map_err(|error| {
             format!(
@@ -4048,12 +4057,16 @@ pub(crate) fn build_influxdb_sink(
         batch_timeout_ms: 10,
         request_timeout_ms: connector_timeout_ms(connector_doc),
     };
-    let sink = broker_connectors::InfluxDbSink::new_with_ssrf(config, ssrf).map_err(|error| {
-        format!(
-            "action {:?} cannot build its influxdb sink: {error}",
-            record.id
-        )
-    })?;
+    let mut sink =
+        broker_connectors::InfluxDbSink::new_with_ssrf(config, ssrf).map_err(|error| {
+            format!(
+                "action {:?} cannot build its influxdb sink: {error}",
+                record.id
+            )
+        })?;
+    if let Some(write_syntax) = param_string(record, "write_syntax") {
+        sink = sink.with_write_syntax(write_syntax);
+    }
     Ok(Arc::new(sink))
 }
 
