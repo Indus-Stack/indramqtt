@@ -501,35 +501,8 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
             ],
         ),
     );
-    // The driver speaks the REST API only; the thrift forms
-    // below document the reference shape. A thrift-shaped
-    // connector body is refused naming its fields: the builder
-    // needs the REST `endpoint`, `device`, `measurements` and
-    // `types`, which thrift bodies do not carry.
-    schemas.insert(
-        "iotdb.post_thrift".to_string(),
-        obj_schema_with_type(
-            "iotdb",
-            json!({
-                "server": str_prop("127.0.0.1:6667"),
-                "username": str_prop("root"),
-                "password": pwd_prop()
-            }),
-            &["name", "server"],
-        ),
-    );
-    schemas.insert(
-        "iotdb.put_thrift".to_string(),
-        obj_schema_with_type(
-            "iotdb",
-            json!({
-                "server": str_prop("127.0.0.1:6667"),
-                "username": str_prop("root"),
-                "password": pwd_prop()
-            }),
-            &["server"],
-        ),
-    );
+    // The driver speaks the REST API only; `iotdb.post_restapi` is
+    // the sole canonical IoTDB connector schema (Thrift is unsupported).
 
     // 20. GreptimeDB
     schemas.insert(
@@ -1784,5 +1757,23 @@ mod tests {
         const {
             assert!(4 <= MAX_DASHBOARD_OBJECTS);
         }
+    }
+
+    #[test]
+    fn iotdb_exposes_restapi_only_and_opentsdb_is_canonical() {
+        let connectors = &CONNECTORS_SCHEMA["components"]["schemas"];
+        assert!(connectors.get("iotdb.post_restapi").is_some());
+        assert!(connectors.get("iotdb.post_thrift").is_none());
+        assert!(connectors.get("iotdb.put_thrift").is_none());
+
+        assert_eq!(
+            connectors["opents_connector.post"]["properties"]["type"]["default"],
+            serde_json::json!("opentsdb")
+        );
+        let actions = &super::ACTIONS_SCHEMA["components"]["schemas"];
+        assert_eq!(
+            actions["bridge_opents.post_bridge_v2"]["properties"]["type"]["default"],
+            serde_json::json!("opentsdb")
+        );
     }
 }

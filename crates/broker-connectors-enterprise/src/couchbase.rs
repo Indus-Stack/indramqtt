@@ -276,7 +276,8 @@ impl CouchbaseSinkConfig {
         }
         vec![
             ("topic".to_string(), topic.to_string()),
-            ("client_id".to_string(), client_id),
+            ("client_id".to_string(), client_id.clone()),
+            ("clientid".to_string(), client_id),
             ("qos".to_string(), u8::from(qos).to_string()),
             ("timestamp".to_string(), millis.to_string()),
             ("seq".to_string(), seq.to_string()),
@@ -378,7 +379,10 @@ impl CouchbaseSinkConfig {
         if client_id.is_empty() {
             client_id = field("device_id");
         }
-        if self.doc_id_template.contains("${client_id}") && client_id.is_empty() {
+        if (self.doc_id_template.contains("${client_id}")
+            || self.doc_id_template.contains("${clientid}"))
+            && client_id.is_empty()
+        {
             return Err(ConnectorError::Dispatch(
                 "couchbase doc id needs a non-empty client_id".to_string(),
             ));
@@ -2073,5 +2077,64 @@ mod tests {
         let transport = Arc::new(MockCouchbaseTransport::default());
         let sink = CouchbaseSink::new(config, transport).unwrap();
         assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
+    }
+
+    #[test]
+    fn test_couchbase_clientid_alias_in_sql_template() {
+        let mut config = test_config();
+        config.sql_template = Some(
+            r#"UPSERT INTO `b` (KEY, VALUE) VALUES ("${clientid}", {"c": "${clientid}"})"#
+                .to_string(),
+        );
+        config
+            .validate()
+            .expect("clientid alias must pass validation");
+        let (sql, vars) = config
+            .render_sql(
+                "sensors/temp",
+                br#"{"client_id":"cb-edge-1"}"#,
+                QoS::AtLeastOnce,
+                1_700_000_000_000,
+                1,
+            )
+            .expect("clientid alias must render");
+        assert!(sql.contains("$clientid"), "got sql: {sql}");
+        let got = vars
+            .iter()
+            .find(|(k, _)| k == "clientid")
+            .map(|(_, v)| v.as_str());
+        assert_eq!(got, Some("cb-edge-1"));
+    }
+
+    #[test]
+    fn test_couchbase_doc_id_rejects_empty_clientid_alias() {
+        let mut config = test_config();
+        config.doc_id_template = "${clientid}::${timestamp}".to_string();
+        let err = config
+            .resolve_doc_id(
+                "sensors/temp",
+                br#"{}"#,
+                QoS::AtLeastOnce,
+                1_700_000_000_000,
+                1,
+            )
+            .expect_err("missing client id with ${clientid} template must be rejected");
+        assert!(
+            err.to_string().contains("non-empty client_id"),
+            "unexpected error: {err}"
+        );
+        let err_empty = config
+            .resolve_doc_id(
+                "sensors/temp",
+                br#"{"client_id":""}"#,
+                QoS::AtLeastOnce,
+                1_700_000_000_000,
+                1,
+            )
+            .expect_err("empty client_id with ${clientid} template must be rejected");
+        assert!(
+            err_empty.to_string().contains("non-empty client_id"),
+            "unexpected error: {err_empty}"
+        );
     }
 }

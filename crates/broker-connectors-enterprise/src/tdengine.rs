@@ -347,7 +347,8 @@ impl TdengineSinkConfig {
         };
         let mut vars = vec![
             ("topic".to_string(), topic.to_string()),
-            ("client_id".to_string(), client_id),
+            ("client_id".to_string(), client_id.clone()),
+            ("clientid".to_string(), client_id),
             ("qos".to_string(), u8::from(qos).to_string()),
             ("timestamp".to_string(), millis.to_string()),
         ];
@@ -407,7 +408,8 @@ impl TdengineSinkConfig {
         };
         vec![
             ("topic".to_string(), topic.to_string()),
-            ("client_id".to_string(), client_id),
+            ("client_id".to_string(), client_id.clone()),
+            ("clientid".to_string(), client_id),
             ("qos".to_string(), u8::from(qos).to_string()),
             ("timestamp".to_string(), millis.to_string()),
         ]
@@ -1708,5 +1710,32 @@ mod tests {
         let transport = Arc::new(MockTdengineTransport::default());
         let sink = TdengineSink::new(config, transport).unwrap();
         assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
+    }
+
+    #[test]
+    fn test_tdengine_clientid_alias_template() {
+        let mut config = test_config();
+        config.subtable_template = "d_${clientid}".to_string();
+        config.tags_template =
+            std::collections::HashMap::from([("device".to_string(), "${clientid}".to_string())]);
+        let subtable = config
+            .resolve_subtable(
+                "sensors/temp",
+                br#"{"client_id":"sensor7","current":1.5,"voltage":220.0}"#,
+                QoS::AtLeastOnce,
+                1_700_000_000_000,
+            )
+            .expect("clientid alias must resolve in subtable");
+        assert_eq!(subtable, "d_sensor7");
+        let tag = config
+            .event_vars(
+                "sensors/temp",
+                br#"{"client_id":"sensor7","current":1.5,"voltage":220.0}"#,
+                QoS::AtLeastOnce,
+                1_700_000_000_000,
+                "${clientid}",
+            )
+            .expect("clientid alias must resolve in tags");
+        assert_eq!(tag, "sensor7");
     }
 }
