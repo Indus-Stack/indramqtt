@@ -8587,6 +8587,14 @@ pub async fn update_connector(
     // action dispatch keys below, after the stored update and its
     // persist.
     let mut staged_ids: Vec<String> = Vec::new();
+    struct StagedActionBuild {
+        key: String,
+        sink: Arc<dyn broker_connectors::Sink>,
+        opts: crate::v5::action_sinks::ActionResourceOpts,
+        tenant: String,
+        action_id: String,
+    }
+    let mut staged_action_builds: Vec<StagedActionBuild> = Vec::new();
     for record in state.actions.snapshot() {
         if !crate::v5::action_sinks::action_targets_connector(&state.connectors, &record, &bare) {
             continue;
@@ -8617,23 +8625,13 @@ pub async fn update_connector(
         ) {
             Ok(Some(sink)) => {
                 let key = broker_config::v5_action_sink_key(&record.id);
-                // R2-04: wrap the rebuilt sink in its resource-option
-                // runtime, as create, update and boot do. A raw sink
-                // would stop applying the action options after this
-                // connector update.
-                if let Some(old) = state.engine.connectors().get(&key) {
-                    old.shutdown_outage_buffer(false).await;
-                }
-                let data_dir = state.connectors.data_dir();
-                let sink = crate::v5::action_sinks::wrap_action_runtime(
-                    &state.engine,
-                    &key,
+                staged_action_builds.push(StagedActionBuild {
+                    key,
                     sink,
                     opts,
-                    extract_target_host_port(&body),
-                    Some((&data_dir, &record.tenant, &record.id)),
-                );
-                state.engine.connectors().register(key, sink);
+                    tenant: record.tenant.clone(),
+                    action_id: record.id.clone(),
+                });
                 staged_ids.push(record.id.clone());
             }
             Ok(None) => {
@@ -8701,14 +8699,32 @@ pub async fn update_connector(
         mirror_dependent_actions(&state, &bare);
         return connector_persist_error(error);
     }
-    // Publish the new generation in one step (staged build, persist,
-    // swap, in that order). Drain the waiting rows of each replaced
-    // sink with no loss. A
-    // registration that the new
-    // kind no longer claims is removed too, so a kind change leaves
-    // no stale alias.
-    // The actions that staged nothing keep their state (they never
-    // owned a sink for this connector's new shape).
+    // Publish the new generation only after persist() succeeds: persist each
+    // replaced action's outage buffer before wrapping and registering the new
+    // runtime on the same directory.
+    let data_dir = state.connectors.data_dir();
+    let health_target = extract_target_host_port(&body);
+    for StagedActionBuild {
+        key,
+        sink,
+        opts,
+        tenant,
+        action_id,
+    } in staged_action_builds
+    {
+        if let Some(old) = state.engine.connectors().get(&key) {
+            old.shutdown_outage_buffer(false).await;
+        }
+        let wrapped = crate::v5::action_sinks::wrap_action_runtime(
+            &state.engine,
+            &key,
+            sink,
+            opts,
+            health_target.clone(),
+            Some((&data_dir, &tenant, &action_id)),
+        );
+        state.engine.connectors().register(key, wrapped);
+    }
     claim_guard.commit();
     let mut replaced = state.engine.connectors().commit_stage();
     for (registered, old) in old_connector_sinks {

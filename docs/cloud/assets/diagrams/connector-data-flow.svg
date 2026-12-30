@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 320" width="1060" height="320" role="img" aria-label="Data integration flow from MQTT Device through Broker, Rule SQL, Action with Outage Buffer, and Connector with Health Probe to External Target">
+  <defs>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F6E56" />
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748B" />
+    </marker>
+  </defs>
+
+  <!-- Canvas and outer card -->
+  <rect width="1060" height="320" fill="#F8F9F7" rx="12" />
+  <rect x="16" y="16" width="1028" height="288" fill="#FFFFFF" stroke="#D7DDD8" stroke-width="1.5" rx="8" />
+
+  <!-- Title -->
+  <text x="36" y="46" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="15" font-weight="700" fill="#18221D">Decoupled Data Integration Pipeline: Connector, Action, and Rule Flow</text>
+  <text x="36" y="65" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11.5" fill="#64748B">Rules filter MQTT traffic, Actions buffer and format payloads, and Connectors manage pooled TLS connections.</text>
+
+  <!-- Stage 1: MQTT Device -->
+  <rect x="36" y="88" width="136" height="104" fill="#F8F9F7" stroke="#CBD5E1" stroke-width="1.5" rx="6" />
+  <text x="104" y="112" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12.5" font-weight="700" fill="#18221D">MQTT Device</text>
+  <text x="104" y="134" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="10.5" fill="#475569">PUBLISH QoS 0/1</text>
+  <text x="104" y="152" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="10" fill="#64748B">sensors/+/temp</text>
+  <rect x="54" y="164" width="100" height="18" fill="#EEF2F6" rx="4" />
+  <text x="104" y="176" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="9.5" font-weight="600" fill="#475569">Telemetry Input</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="172" y1="140" x2="198" y2="140" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 2: Broker -->
+  <rect x="202" y="88" width="132" height="104" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" rx="6" />
+  <text x="268" y="112" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12.5" font-weight="700" fill="#0F6E56">Broker</text>
+  <text x="268" y="134" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5" fill="#475569">Auth &amp; Topic Tree</text>
+  <text x="268" y="152" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#64748B">Ingress Dispatch</text>
+  <rect x="220" y="164" width="96" height="18" fill="#ECFDF5" rx="4" />
+  <text x="268" y="176" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="9.5" font-weight="600" fill="#0F6E56">MQTT 3.1.1 / 5.0</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="334" y1="140" x2="360" y2="140" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 3: Rule SQL -->
+  <rect x="364" y="88" width="144" height="104" fill="#FFFFFF" stroke="#0F6E56" stroke-width="1.5" rx="6" />
+  <text x="436" y="112" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12.5" font-weight="700" fill="#0F6E56">Rule SQL</text>
+  <text x="436" y="134" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="10" fill="#18221D">SELECT payload</text>
+  <text x="436" y="150" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="10" fill="#475569">FROM "sensors/#"</text>
+  <rect x="382" y="164" width="108" height="18" fill="#ECFDF5" rx="4" />
+  <text x="436" y="176" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="9.5" font-weight="600" fill="#0F6E56">Filter &amp; Enrich</text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="508" y1="140" x2="534" y2="140" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 4: Action / Sink (Outage Buffer) -->
+  <rect x="538" y="88" width="166" height="104" fill="#F0FDF4" stroke="#0F6E56" stroke-width="1.75" rx="6" />
+  <text x="621" y="112" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12.5" font-weight="700" fill="#0F6E56">Action / Sink</text>
+  <text x="621" y="132" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5" fill="#18221D">Template &amp; Batching</text>
+  <text x="621" y="149" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#475569">3-Tier Outage Buffer</text>
+  <rect x="554" y="162" width="134" height="20" fill="#FFFFFF" stroke="#86EFAC" stroke-width="1" rx="4" />
+  <text x="621" y="175" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="9.5" font-weight="600" fill="#0F6E56">RAM -&gt; Disk -&gt; Drain</text>
+
+  <!-- Arrow 4 -> 5 -->
+  <line x1="704" y1="140" x2="730" y2="140" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 5: Connector (Health Probe) -->
+  <rect x="734" y="88" width="160" height="104" fill="#F0FDF4" stroke="#0F6E56" stroke-width="1.75" rx="6" />
+  <text x="814" y="112" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12.5" font-weight="700" fill="#0F6E56">Connector</text>
+  <text x="814" y="132" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10.5" fill="#18221D">Shared Pool &amp; TLS</text>
+  <text x="814" y="149" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#475569">Live Health Probe</text>
+  <rect x="748" y="162" width="132" height="20" fill="#FFFFFF" stroke="#86EFAC" stroke-width="1" rx="4" />
+  <text x="814" y="175" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="9" font-weight="600" fill="#0F6E56">connected / reconnect</text>
+
+  <!-- Arrow 5 -> 6 -->
+  <line x1="894" y1="140" x2="920" y2="140" stroke="#0F6E56" stroke-width="2" marker-end="url(#arrow-teal)" />
+
+  <!-- Stage 6: External Target -->
+  <rect x="924" y="88" width="100" height="104" fill="#F8F9F7" stroke="#CBD5E1" stroke-width="1.5" rx="6" />
+  <text x="974" y="112" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12" font-weight="700" fill="#18221D">External</text>
+  <text x="974" y="127" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12" font-weight="700" fill="#18221D">Target</text>
+  <text x="974" y="148" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="9.5" fill="#475569">HTTP / Kafka</text>
+  <text x="974" y="163" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="9.5" fill="#475569">SQL / S3</text>
+  <text x="974" y="178" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="9.5" fill="#64748B">Redis / AMQP</text>
+
+  <!-- Bottom Control Plane & Recovery Strip -->
+  <rect x="36" y="216" width="472" height="68" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2" rx="6" />
+  <text x="52" y="238" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11.5" font-weight="700" fill="#18221D">Schema-Driven Console &amp; Probe API</text>
+  <text x="52" y="256" font-family="ui-monospace, Consolas, monospace" font-size="10" fill="#475569">GET /api/v1/schemas/connectors  |  POST /api/v1/connectors_probe</text>
+  <text x="52" y="273" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#64748B">Dynamic form fields, inline PEM TLS paste, and pre-save connectivity checks.</text>
+
+  <rect x="538" y="216" width="486" height="68" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2" rx="6" />
+  <text x="554" y="238" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11.5" font-weight="700" fill="#18221D">Outage Recovery &amp; Dependency Safety</text>
+  <text x="554" y="256" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#475569">1. Disconnected target -&gt; Action buffers in RAM, then spills to disk.</text>
+  <text x="554" y="273" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#475569">2. Target recovers -&gt; FIFO drain resumes. Delete returns 409 if actions reference it.</text>
+
+  <!-- Control plane connectors up to Action & Connector -->
+  <line x1="621" y1="216" x2="621" y2="196" stroke="#64748B" stroke-width="1.3" stroke-dasharray="3,3" marker-end="url(#arrow-slate)" />
+  <line x1="814" y1="216" x2="814" y2="196" stroke="#64748B" stroke-width="1.3" stroke-dasharray="3,3" marker-end="url(#arrow-slate)" />
+</svg>

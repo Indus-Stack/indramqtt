@@ -407,6 +407,7 @@ async fn runtime_closed_inflight_subtracts_each_batch_row_from_queuing_once() {
             topic: topic.clone(),
             payload: Bytes::from_static(b"{}"),
             qos: QoS::AtMostOnce,
+            raw_payload: None,
             enqueued: Instant::now(),
             rule_counters: None,
         })

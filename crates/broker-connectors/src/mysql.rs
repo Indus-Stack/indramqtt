@@ -73,7 +73,7 @@ impl MySqlSinkConfig {
                 "mysql batch_size must be >= 1".to_string(),
             ));
         }
-        let compiled = crate::postgres::compile_emqx_sql(
+        let compiled = crate::postgres::compile_template_sql(
             &self.sql_template,
             crate::postgres::SqlPlaceholderStyle::Question,
         );
@@ -507,7 +507,7 @@ type BufferedMySqlRow = (Vec<Vec<u8>>, Option<Vec<crate::postgres::SqlParam>>);
 
 struct MySqlSinkCore {
     config: MySqlSinkConfig,
-    compiled_emqx: Option<crate::postgres::CompiledEmqxSql>,
+    compiled_template: Option<crate::postgres::CompiledTemplateSql>,
     transport: Arc<dyn MySqlTransport>,
     buffer: parking_lot::Mutex<super::BatchQueue<BufferedMySqlRow>>,
     backoff: parking_lot::Mutex<super::BackoffState>,
@@ -539,7 +539,7 @@ impl MySqlSinkCore {
         });
         let rows: Vec<Vec<Vec<u8>>> = guard.rows().iter().map(|(r, _)| r.clone()).collect();
         let row_params: Option<Vec<Vec<crate::postgres::SqlParam>>> =
-            self.compiled_emqx.as_ref().map(|_| {
+            self.compiled_template.as_ref().map(|_| {
                 guard
                     .rows()
                     .iter()
@@ -547,7 +547,7 @@ impl MySqlSinkCore {
                     .collect()
             });
         let sql = self
-            .compiled_emqx
+            .compiled_template
             .as_ref()
             .map(|c| c.sql.clone())
             .unwrap_or_else(|| self.config.sql_template.clone());
@@ -590,11 +590,11 @@ impl MySqlSink {
     pub fn new(config: MySqlSinkConfig, transport: Arc<dyn MySqlTransport>) -> Result<Self> {
         config.validate()?;
         let linger = Duration::from_millis(config.batch_timeout_ms);
-        let compiled = crate::postgres::compile_emqx_sql(
+        let compiled = crate::postgres::compile_template_sql(
             &config.sql_template,
             crate::postgres::SqlPlaceholderStyle::Question,
         );
-        let compiled_emqx = if compiled.params.is_empty() {
+        let compiled_template = if compiled.params.is_empty() {
             None
         } else {
             Some(compiled)
@@ -602,7 +602,7 @@ impl MySqlSink {
         let core = Arc::new(MySqlSinkCore {
             buffer: parking_lot::Mutex::new(super::BatchQueue::new(config.batch_size, linger)),
             config,
-            compiled_emqx,
+            compiled_template,
             transport,
             backoff: parking_lot::Mutex::new(super::BackoffState::default()),
             sent_batches: AtomicU64::new(0),
@@ -645,7 +645,7 @@ impl MySqlSink {
     }
 
     fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> bool {
-        let entry: BufferedMySqlRow = if let Some(compiled) = self.core.compiled_emqx.as_ref() {
+        let entry: BufferedMySqlRow = if let Some(compiled) = self.core.compiled_template.as_ref() {
             let params = crate::postgres::resolve_sql_params(&compiled.params, topic, qos, payload);
             let row_bytes = params
                 .iter()

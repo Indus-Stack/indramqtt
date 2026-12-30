@@ -749,6 +749,7 @@ pub(super) struct QueuedMessage {
     pub(super) topic: Topic,
     pub(super) payload: Bytes,
     pub(super) qos: QoS,
+    pub(super) raw_payload: Option<Bytes>,
     enqueued: Instant,
     pub(super) rule_counters: Option<broker_rules::action_counters::RuleActionCounters>,
 }
@@ -929,7 +930,8 @@ impl ActionRuntimeSink {
                 opts.buffer_memory_limit,
                 opts.buffer_disk_limit,
                 opts.resend_interval_ms,
-            );
+            )
+            .with_request_ttl(opts.request_ttl);
             let dir = outage_buffer::action_cache_dir(data_dir, tenant, action_id);
             let quota = outage_buffer::global_tenant_disk_quotas().tracker_for(tenant);
             outage_buffer::OutageBufferHandle::spawn(
@@ -1236,33 +1238,55 @@ impl ActionRuntimeState {
                     continue;
                 }
             }
-            let (live, live_counters) = super::action_metrics_sync::split_batch(live);
+            let (live, live_counters, live_raw_payloads) =
+                super::action_metrics_sync::split_batch(live);
             let state = Arc::clone(self);
             tasks.spawn(async move {
                 let _permit = permit;
                 let rows = live.len() as u64;
                 state.metrics.inflight.fetch_add(rows, Ordering::Relaxed);
-                let outcome = state
-                    .deferred()
-                    .send_and_settle_or_retry(
-                        state.inner.as_ref(),
-                        &live,
-                        live_counters,
-                        state.opts.batch_size > 1,
-                        &state.metrics,
-                        state.outage.is_some(),
+                let raw_for_send = live_raw_payloads.first().cloned().flatten();
+                let outcome = if let Some(raw) = raw_for_send {
+                    broker_connectors::with_raw_payload(
+                        raw,
+                        state.deferred().send_and_settle_or_retry(
+                            state.inner.as_ref(),
+                            &live,
+                            live_counters,
+                            state.opts.batch_size > 1,
+                            &state.metrics,
+                            state.outage.is_some(),
+                        ),
                     )
-                    .await;
+                    .await
+                } else {
+                    state
+                        .deferred()
+                        .send_and_settle_or_retry(
+                            state.inner.as_ref(),
+                            &live,
+                            live_counters,
+                            state.opts.batch_size > 1,
+                            &state.metrics,
+                            state.outage.is_some(),
+                        )
+                        .await
+                };
                 sub_saturating(&state.metrics.inflight, rows);
                 match outcome {
                     Ok(()) => None,
                     Err((err, Some(retry_counters))) => {
                         if let Some(outage) = &state.outage {
-                            for (item, counter) in live.iter().zip(retry_counters) {
+                            for ((item, counter), raw_payload) in live
+                                .iter()
+                                .zip(retry_counters)
+                                .zip(live_raw_payloads.iter())
+                            {
                                 outage.enqueue_failed(
                                     &item.topic,
                                     &item.payload,
                                     item.qos,
+                                    raw_payload.as_ref(),
                                     counter,
                                 );
                             }
@@ -1408,6 +1432,7 @@ impl Sink for ActionRuntimeSink {
                 topic: topic.clone(),
                 payload: payload.clone(),
                 qos,
+                raw_payload: broker_connectors::current_raw_payload(),
                 enqueued: now,
                 rule_counters: rule_counters.clone(),
             });

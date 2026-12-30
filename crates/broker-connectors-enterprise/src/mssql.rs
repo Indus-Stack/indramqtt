@@ -274,7 +274,7 @@ impl MssqlSinkConfig {
         }
         if let MssqlQueryMode::CustomUpsert { sql_template } = &self.query_mode {
             validate_mssql_sql_template(sql_template)?;
-            let compiled = broker_connectors::postgres::compile_emqx_sql(
+            let compiled = broker_connectors::postgres::compile_template_sql(
                 sql_template,
                 broker_connectors::postgres::SqlPlaceholderStyle::AtP,
             );
@@ -1198,7 +1198,7 @@ impl MssqlTransport for DriverMssqlTransport {
             ),
             MssqlQueryMode::CustomUpsert { sql_template } => sql_template.clone(),
         };
-        let compiled = broker_connectors::postgres::compile_emqx_sql(
+        let compiled = broker_connectors::postgres::compile_template_sql(
             &template,
             broker_connectors::postgres::SqlPlaceholderStyle::AtP,
         );
@@ -2427,7 +2427,7 @@ mod tests {
                     .to_string(),
         };
         assert!(cfg.validate().is_ok());
-        let compiled = broker_connectors::postgres::compile_emqx_sql(
+        let compiled = broker_connectors::postgres::compile_template_sql(
             "INSERT INTO t(clientid, topic, temp, payload) VALUES (${clientid}, ${topic}, ${temp}, ${payload})",
             broker_connectors::postgres::SqlPlaceholderStyle::AtP,
         );

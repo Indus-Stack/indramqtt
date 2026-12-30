@@ -925,6 +925,19 @@ impl ConnectorManager {
         futures::future::join_all(futures).await;
     }
 
+    /// Stop all outage resend workers concurrently and either persist (`false`)
+    /// or purge (`true`) their buffered records.
+    pub async fn shutdown_all_outage_buffers(&self, purge_cache: bool) {
+        let sinks: Vec<Arc<dyn Sink>> = {
+            let live = self.connectors.read();
+            live.values().map(|entry| Arc::clone(&entry.sink)).collect()
+        };
+        let futures = sinks
+            .into_iter()
+            .map(|sink| async move { sink.shutdown_outage_buffer(purge_cache).await });
+        futures::future::join_all(futures).await;
+    }
+
     /// Add unsent rows to the manager total and log one warning per sink.
     pub fn report_unsent(&self) -> usize {
         let entries: Vec<(String, usize)> = {

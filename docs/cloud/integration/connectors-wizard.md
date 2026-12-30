@@ -1,258 +1,136 @@
 ---
 title: "Connectors wizard"
-description: "Configure outbound connectors using the guided wizard."
+description: "Create, test, and manage reusable connectors with schema-driven forms, inline TLS, live health status, and outage buffering."
 ---
 
 # Connectors wizard
 
 Use this guide to create, test, and manage external **Connectors** in the broker console.
 
-A **Connector** stores a reusable connection pool to an external database, queue, or web endpoint.
+## How Connectors, Actions, and Rules work together
 
-![External systems connected through the Source and Connector pool to the MQTT Broker](../assets/svg/connectors-and-sources.svg)
+The integration pipeline separates connectivity, delivery, and routing into three decoupled layers:
 
-_Overview: Connectors manage shared external connections, while Sources bind to a Connector ID to ingest data._
+- **Connector:** Stores reusable network addresses, credentials, pool limits, and TLS certificates for one external system.
+- **Action (Sink):** Binds to a connector and defines payload formatting, batching, retries, and outage buffering.
+- **Rule:** Runs SQL queries on incoming MQTT topics and forwards matched messages to one or more actions.
 
-## Steps
+Multiple actions can share one connector pool without duplicating credentials or TLS certificates.
+
+![Data integration pipeline from MQTT Device through Broker, Rule SQL, Action with Outage Buffer, and Connector to External Target](../assets/diagrams/connector-data-flow.svg)
+
+_Overview: Rules match MQTT traffic, Actions buffer and format payloads, and Connectors manage pooled connections to external targets._
+
+## Create a connector
+
+The wizard renders each form dynamically from the broker schema API (`/api/v1/schemas/connectors`).
 
 1. In the left navigation sidebar, click **Integration**, then click **Connectors**.
-2. Click **New connector** to clear the form for a new connection.
-3. Select a `Ready` backend from the **Connector type** dropdown.
-4. Enter a unique identifier in **Connector ID** if you want a custom ID.
-5. Enter a readable title in **Connector name**.
-6. Enter a short summary in **Description**.
-7. Keep **Enable connector** checked to activate the connector immediately after saving.
-8. For a `tablestore` connector, select a value in **Tablestore storage model**.
-9. For a `pulsar` connector, select an option in **Pulsar authentication**.
-10. For a `pulsar` connector using `token`, enter the secret in **Pulsar token**.
-11. For a `rabbitmq` connector, enter the connection count in **RabbitMQ pool size**.
-12. For a `rabbitmq` connector, enter JSON headers in **RabbitMQ properties template**.
-13. For an `s3` connector, enter the record count in **NDJSON batch size**.
-14. For an `s3` connector, enter the flush interval in **NDJSON batch interval (ms)**.
-15. For an `azure_blob` connector, enter the record count in **NDJSON batch size**.
-16. For an `azure_blob` connector, enter the flush interval in **NDJSON batch interval (ms)**.
-17. Click **Advanced parameters** to expand the connection pool and **SSL / TLS settings** fields.
-18. Enter the target address in **Endpoint URL or host** inside **Advanced parameters**.
-19. Click **Test connection** to run the **SSRF** probe before saving.
-20. Click **Create connector** to save the connector on the broker.
+2. Click **New connector** to reset the form.
+3. Select a backend from the **Connector type** catalog.
+4. Wait for the form to load the required fields for that backend.
+5. Enter a unique identifier in **Connector ID**, or leave it empty to auto-generate one.
+6. Enter a clear display title in **Connector name**.
+7. Enter an optional summary in **Description**.
+8. Fill in the schema-driven connection fields for your selected backend.
+9. Keep **Enable connector** checked to start the connection pool immediately after saving.
+10. Click **Test connection** to verify reachability before saving.
+11. Click **Create connector** to save the connector on the broker.
 
-![Connectors wizard page showing Registered connectors and Create connector form](../assets/screenshots/s07c/connectors-wizard-step-01.png)
+## Configure inline PEM TLS
 
-_Step 1: Open Connectors from the Integration section in the left navigation sidebar._
+You can paste PEM certificates directly into the console without uploading files to the broker host.
 
-![Create connector form filled with Connector type, Connector ID, Connector name, and Description](../assets/screenshots/s07c/connectors-wizard-step-02.png)
+1. Expand **SSL / TLS settings** in the connector form.
+2. Check **Enable TLS** to encrypt traffic to the external target.
+3. Select `verify_peer` in **Peer verification** to validate the server certificate against a trusted CA.
+4. Select `verify_none` only when testing self-signed certificates in non-production environments.
+5. Paste the PEM-encoded CA bundle text into **CA certificate**.
+6. For mutual TLS, paste the PEM-encoded client certificate into **Client certificate**.
+7. Paste the matching PEM-encoded private key text into **Client private key**.
+8. Enter the expected TLS hostname in **SNI hostname** when the target requires SNI.
 
-_Step 2: Choose a Ready connector type and fill in the guided fields._
+The broker validates the PEM syntax during **Test connection** and on save.
 
-![Expanded Advanced parameters showing pool, retry, and SSL / TLS settings](../assets/screenshots/s07c/connectors-wizard-step-03.png)
+## Test connection before saving
 
-_Step 3: Expand Advanced parameters to configure timeouts, pool type, and TLS certificates._
+Click **Test connection** to run a live reachability probe through `/api/v1/connectors_probe`.
 
-![Saved connector row in Registered connectors with Connectivity probe succeeded banner](../assets/screenshots/s07c/connectors-wizard-step-04.png)
+The broker checks the target address, opens a network socket, and runs the TLS handshake.
 
-_Step 4: Verify the saved connector in Registered connectors and the Connectivity probe succeeded. banner._
+After the probe finishes, the banner displays one of these results:
 
-## Check the result
+- **Success** (HTTP `200`): Displays `Connectivity probe succeeded.` and confirms the target is reachable.
+- **Validation or network error** (HTTP `400`): Rejects unreachable hosts, bad credentials, TLS errors, or blocked private addresses.
 
-After you click **Test connection**, the banner displays one of these outcomes:
+Fix any reported error and run **Test connection** again before you click **Create connector**.
 
-- **Success** (HTTP `200`): Displays `Connectivity probe succeeded.`.
-- **SSRF block** (HTTP `400`): Rejects loopback, link-local metadata CIDRs (`169.254.0.0/16`, `fe80::/10`), and 3xx redirects.
-- **Tenant restriction** (HTTP `403`): Displays `Mode A tenant scope: /connectors_probe returned HTTP 403; connector CRUD remains available.`.
+## Monitor live status and reconnect
 
-After you click **Create connector**, the new row appears in **Registered connectors** with status **Enabled** or **Disabled**.
+The **Registered connectors** table shows the live connection state for every saved connector.
 
-Click a row name in **Registered connectors** to edit it and reveal **Node lifecycle target**, **Node start**, and **Node stop**.
+| Status | Meaning | Next step |
+| --- | --- | --- |
+| `connected` | The connection pool is healthy and passes periodic health probes. | No action needed. |
+| `connecting` | The broker is opening the pool or retrying after a disconnect. | Wait a few seconds and click **Refresh**. |
+| `disconnected` | The target is unreachable or rejected the latest health probe. | Check the target service, then click **Reconnect**. |
 
-On Mode A tenants, node-scoped actions display `Mode A tenant scope: node-scoped connector operation returned HTTP 403.`.
+Use the row controls in **Registered connectors** to manage active pools:
 
-## Every option on this screen
+- **Reconnect:** Resets the connection pool and triggers an immediate health probe.
+- **Disable / Enable:** Pauses or resumes the connector without deleting its configuration.
+- **Edit:** Click a connector name to open its dynamic form and click **Update connector** after edits.
 
-### Main settings
+## Outage buffering and automatic recovery
 
-- **Tenant filter** (`tenant`)
-  - **What it does:** Filters the **Registered connectors** list and all connector operations to one tenant namespace.
-  - **Default and allowed values:** Empty string `""` (all accessible namespaces); any valid tenant namespace string.
-  - **Example and error behavior:** `acme-prod`. An invalid namespace returns an HTTP `400` or `403` error alert.
+When a connector becomes `disconnected`, attached actions protect in-flight messages with a three-tier FIFO outage buffer.
 
-- **Refresh** (`refresh`)
-  - **What it does:** Reloads **Registered connectors** from the broker.
-  - **Default and allowed values:** Action button; triggers a live list fetch (`page=1`, `limit=25`).
-  - **Example and error behavior:** Click **Refresh** after external updates. Displays a red error banner if the broker is unreachable.
+1. **Tier 1 (Memory queue):** Buffers incoming records in RAM for fast recovery during short network blips.
+2. **Tier 2 (Disk spill):** Writes overflow records to local durable storage when the memory tier reaches its limit.
+3. **Tier 3 (Overflow drop):** Drops the oldest records first when both memory and disk reach their limits.
 
-- **New connector** (`new_connector`)
-  - **What it does:** Clears the current row selection and resets the form to default values.
-  - **Default and allowed values:** Action button; resets `type` to `"http"`, `enable` to `true`, and clears notices.
-  - **Example and error behavior:** Click **New connector** before creating a second connector. No network error occurs.
+During a clean broker stop, the broker writes in-memory outage records to disk for replay after restart.
 
-- **Connector type** (`type`)
-  - **What it does:** Selects the external system driver from the `Ready` connector list in the OpenAPI schema.
-  - **Default and allowed values:** `"http"`; 41 `Ready` types including `http`, `kafka`, `pulsar`, `rabbitmq`, `s3`, `azure_blob`, `tablestore`, `pgsql`, `mysql`, `redis`, and `webhook`.
-  - **Example and error behavior:** `http` or `pulsar`. Unsupported experimental types are excluded from the dropdown.
+A hard crash (for example, `SIGKILL` or power loss) can lose records that are still in the memory tier and not yet written to disk.
 
-- **Connector ID** (`id`)
-  - **What it does:** Sets the unique identifier for the connector. Locked when editing an existing connector.
-  - **Default and allowed values:** Empty string `""` (auto-generated if omitted); non-empty identifier string.
-  - **Example and error behavior:** `http-orders-sink`. Duplicate IDs return an HTTP `409` conflict alert.
+When the connector returns to `connected`, the broker automatically drains buffered records in FIFO order.
 
-- **Connector name** (`name`)
-  - **What it does:** Sets the required human-readable display name shown in **Registered connectors**.
-  - **Default and allowed values:** Empty string `""`; required non-empty string.
-  - **Example and error behavior:** `Orders HTTP Sink`. Leaving this empty disables **Create connector** and **Update connector**.
+Live traffic resumes after the queued backlog finishes draining.
 
-- **Description** (`description`)
-  - **What it does:** Stores an optional plain-text note explaining what the connector reaches.
-  - **Default and allowed values:** Empty string `""`; optional string.
-  - **Example and error behavior:** `Forwards order events to billing API`. Invalid UTF-8 or oversized text returns HTTP `400`.
+Open [Actions and transformations](./actions-and-transformations.md) to inspect **Action metrics** cards for buffered, delivered, and dropped counts.
 
-- **Enable connector** (`enable`)
-  - **What it does:** Controls whether the broker starts the connection pool immediately after saving.
-  - **Default and allowed values:** Checked (`true`); boolean `true` or `false`.
-  - **Example and error behavior:** Checked (`true`). Unchecking saves the connector in **Disabled** state.
+## Pagination and delete dependency checks
 
-- **Tablestore storage model** (`storage_model_type`)
-  - **What it does:** Chooses the Alibaba Cloud Tablestore data layout when **Connector type** is `tablestore`.
-  - **Default and allowed values:** `"timeseries"`; allowed values are `timeseries` and `wide_column`.
-  - **Example and error behavior:** `timeseries`. Only sent when **Connector type** is `tablestore`.
+Large deployments paginate the **Registered connectors** table using `page` and `limit` query parameters.
 
-- **Pulsar authentication** (`authentication.type`)
-  - **What it does:** Chooses the authentication mode when **Connector type** is `pulsar`.
-  - **Default and allowed values:** `"none"`; allowed values are `none` and `token`.
-  - **Example and error behavior:** `token`. Selecting `token` reveals the **Pulsar token** password input.
+1. Use **Previous** and **Next** below the table to move across pages.
+2. Click **Refresh** to reload the current page and live status from `/api/v1/connectors`.
+3. Click **Delete** on a row to remove a connector permanently.
 
-- **Pulsar token** (`authentication.token`)
-  - **What it does:** Supplies the bearer secret for Apache Pulsar when **Pulsar authentication** is `token`.
-  - **Default and allowed values:** Empty string `""`; masked password string.
-  - **Example and error behavior:** `eyJhbGciOi...`. An invalid or expired token fails **Test connection** with an authentication error.
+Before deleting a connector, the broker checks for dependent actions and sources.
 
-- **RabbitMQ pool size** (`pool_size`)
-  - **What it does:** Sets the number of pooled AMQP connections when **Connector type** is `rabbitmq`.
-  - **Default and allowed values:** `8`; integer from `1` to `64`.
-  - **Example and error behavior:** `16`. Values outside `1..64` are clamped automatically in the input.
+If any action or source still references the connector ID, deletion fails with HTTP `409`.
 
-- **RabbitMQ properties template** (`parameters.properties_template`)
-  - **What it does:** Defines a template string for AMQP message properties when **Connector type** is `rabbitmq`.
-  - **Default and allowed values:** Empty string `""`; template string.
-  - **Example and error behavior:** `{"content_type":"application/json"}`. Malformed templates return a validation error on save.
+Delete or reassign those dependent actions first, then delete the connector.
 
-- **NDJSON batch size** (`parameters.batch_size`)
-  - **What it does:** Sets how many newline-delimited JSON records group into one object upload for `s3` or `azure_blob`.
-  - **Default and allowed values:** `100`; integer `>= 1` (automatically sets `format` to `"ndjson"`).
-  - **Example and error behavior:** `500`. Values below `1` are clamped to `1`.
+## Next steps
 
-- **NDJSON batch interval (ms)** (`parameters.batch_interval_ms`)
-  - **What it does:** Sets the maximum wait in milliseconds before flushing a partial NDJSON batch for `s3` or `azure_blob`.
-  - **Default and allowed values:** `1000`; integer `>= 50` (automatically sets `format` to `"ndjson"`).
-  - **Example and error behavior:** `2000`. Values below `50` are clamped to `50`.
+After your connector shows `connected`, complete the pipeline:
 
-- **Test connection** (`test_connection`)
-  - **What it does:** Probes the external target through the broker **SSRF** guard before saving.
-  - **Default and allowed values:** Action button; sends the current form payload to the probe endpoint.
-  - **Example and error behavior:** Click **Test connection**. Loopback or link-local metadata targets return HTTP `400`; Mode A returns HTTP `403`.
+1. Create a sink action in [Actions and transformations](./actions-and-transformations.md) and bind it to your connector.
+2. Attach the action to a SQL query in [SQL rules and live tester](./sql-rules-and-live-tester.md).
 
-- **Create connector / Update connector** (`save_connector`)
-  - **What it does:** Saves a new connector or updates the selected connector on the broker.
-  - **Default and allowed values:** Action button; disabled when **Connector name** is empty or a save is running.
-  - **Example and error behavior:** Click **Create connector**. Missing required backend parameters return an HTTP `400` error alert.
+## Broker API reference
 
-- **Enable / Disable** (`toggle_enable`)
-  - **What it does:** Turns a saved connector on or off from its row in **Registered connectors**.
-  - **Default and allowed values:** Row action button labeled **Disable** when active or **Enable** when inactive.
-  - **Example and error behavior:** Click **Disable**. Displays an error alert if the toggle request fails.
+The console uses these v1 endpoints to drive the connector and action workflow:
 
-- **Restart** (`restart`)
-  - **What it does:** Restarts the connector pool across all cluster nodes.
-  - **Default and allowed values:** Row action button; triggers cluster-wide restart.
-  - **Example and error behavior:** Click **Restart**. Displays `Cluster restart triggered for <id>.` or an error alert.
-
-- **Delete** (`delete`)
-  - **What it does:** Permanently removes the connector from the broker.
-  - **Default and allowed values:** Row action button; deletes the selected row immediately.
-  - **Example and error behavior:** Click **Delete**. Returns an HTTP `409` alert if an active action or source still references it.
-
-- **Node lifecycle target** (`node`)
-  - **What it does:** Names the specific cluster node for **Node start** and **Node stop** when a row is selected.
-  - **Default and allowed values:** `"node1@cluster.local"`; valid Erlang node name string.
-  - **Example and error behavior:** `node2@cluster.local`. Unknown nodes return an error alert; Mode A returns HTTP `403`.
-
-- **Node start / Node stop** (`node_start`, `node_stop`)
-  - **What it does:** Starts or stops the selected connector on the single node named in **Node lifecycle target**.
-  - **Default and allowed values:** Action buttons visible when a connector row is selected.
-  - **Example and error behavior:** Click **Node start**. Displays `Node <node> start triggered for <id>.` or Mode A HTTP `403` notice.
-
-### Advanced parameters
-
-- **Endpoint URL or host** (`endpoint`)
-  - **What it does:** Sets the HTTP URL or hostname of the external service.
-  - **Default and allowed values:** Empty; string validated against **SSRF** rules.
-  - **Example and error behavior:** `https://api.example.com/ingest`. Loopback or `169.254.0.0/16` addresses are rejected.
-
-- **Topic filter** (`topic`)
-  - **What it does:** Sets the **MQTT** topic filter subscribed or bridged by the integration.
-  - **Default and allowed values:** Empty; valid **MQTT** topic filter string supporting `+` and `#`.
-  - **Example and error behavior:** `sensors/+/telemetry`. Missing required topic filters return HTTP `400` on save.
-
-- **Bootstrap servers** (`servers`)
-  - **What it does:** Lists comma-separated broker addresses for streaming connectors such as `kafka` or `pulsar`.
-  - **Default and allowed values:** Empty; string of `host:port` pairs.
-  - **Example and error behavior:** `kafka-1.example.com:9092,kafka-2.example.com:9092`. Unreachable hosts fail **Test connection**.
-
-- **Bucket or container** (`bucket`)
-  - **What it does:** Names the object storage bucket (`s3`) or blob container (`azure_blob`).
-  - **Default and allowed values:** Empty; storage bucket name string.
-  - **Example and error behavior:** `mqtt-telemetry-archive`. Missing or inaccessible buckets fail **Test connection**.
-
-- **Request timeout (ms)** (`request_timeout_ms`)
-  - **What it does:** Sets how long the connector waits for a single external response in milliseconds.
-  - **Default and allowed values:** `5000`; integer from `100` to `300000`.
-  - **Example and error behavior:** `10000`. Values outside `100..300000` fail schema validation.
-
-- **Max retries** (`max_retries`)
-  - **What it does:** Sets how many times the connector retries a failed request before dropping or queuing it.
-  - **Default and allowed values:** `3`; integer from `0` to `20`.
-  - **Example and error behavior:** `5`. Values outside `0..20` fail schema validation.
-
-- **Retry interval (ms)** (`retry_interval_ms`)
-  - **What it does:** Sets the wait time in milliseconds between consecutive retry attempts.
-  - **Default and allowed values:** `1000`; integer from `50` to `60000`.
-  - **Example and error behavior:** `2000`. Values outside `50..60000` fail schema validation.
-
-- **Pool type** (`pool_type`)
-  - **What it does:** Chooses how requests distribute across pooled worker connections.
-  - **Default and allowed values:** `"random"`; allowed values are `random` and `hash`.
-  - **Example and error behavior:** `hash`. `hash` keeps ordered delivery per key; `random` balances load evenly.
-
-- **Health check interval (ms)** (`health_check_interval_ms`)
-  - **What it does:** Sets how often in milliseconds the broker checks whether the external endpoint is alive.
-  - **Default and allowed values:** `15000`; integer from `500` to `300000`.
-  - **Example and error behavior:** `30000`. Values outside `500..300000` fail schema validation.
-
-- **Enable TLS** (`ssl.enable`)
-  - **What it does:** Enables encrypted Transport Layer Security (**TLS**) for the connector connection.
-  - **Default and allowed values:** Unchecked (`false`); boolean `true` or `false`.
-  - **Example and error behavior:** Checked (`true`). Enabling **TLS** without a trusted CA fails verification when `verify_peer` is set.
-
-- **Peer verification** (`ssl.verify`)
-  - **What it does:** Controls whether the connector verifies the external server certificate against a trusted Certificate Authority (**CA**).
-  - **Default and allowed values:** Unset; allowed values are `verify_peer` and `verify_none`.
-  - **Example and error behavior:** `verify_peer`. Self-signed certificates fail with a TLS handshake error unless `cacertfile` is provided.
-
-- **CA certificate path** (`ssl.cacertfile`)
-  - **What it does:** Sets the broker file path to the PEM Certificate Authority bundle used to verify the server.
-  - **Default and allowed values:** Empty; server file path string.
-  - **Example and error behavior:** `/etc/indramqtt/certs/ca.pem`. Missing file paths fail on **Test connection** or **Create connector**.
-
-- **Client certificate path** (`ssl.certfile`)
-  - **What it does:** Sets the broker file path to the client PEM certificate for mutual **TLS** (**mTLS**).
-  - **Default and allowed values:** Empty; server file path string.
-  - **Example and error behavior:** `/etc/indramqtt/certs/client.pem`. Invalid certificate files fail the TLS handshake.
-
-- **Client private key path** (`ssl.keyfile`)
-  - **What it does:** Sets the broker file path to the private key matching **Client certificate path**.
-  - **Default and allowed values:** Empty; server file path string.
-  - **Example and error behavior:** `/etc/indramqtt/certs/client.key`. Mismatched keys fail TLS initialization.
-
-- **SNI hostname** (`ssl.server_name_indication`)
-  - **What it does:** Sets the Server Name Indication (**SNI**) hostname sent during the **TLS** handshake.
-  - **Default and allowed values:** Empty; DNS hostname string.
-  - **Example and error behavior:** `api.example.com`. An SNI mismatch against the server certificate fails `verify_peer`.
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/v1/schemas/connectors` | Returns dynamic field schemas for all connector types. |
+| `GET /api/v1/connectors` | Lists paginated connectors with live health status. |
+| `POST /api/v1/connectors` | Creates a new connector. |
+| `POST /api/v1/connectors_probe` | Runs a pre-save connectivity and TLS probe. |
+| `GET /api/v1/schemas/actions` | Returns dynamic field schemas for all action types. |
+| `GET /api/v1/action_types` | Lists supported action drivers. |
+| `POST /api/v1/actions` | Creates an action linked to a connector. |
+| `POST /api/v1/actions_probe` | Probes an action configuration before saving. |
