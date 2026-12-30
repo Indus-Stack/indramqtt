@@ -1056,12 +1056,13 @@ async fn mv02a_oracle_down_server_counts_failure_and_keeps_state() {
             serde_json::Value::Null,
         )
         .await;
-        if body["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
+        let m = &body["metrics"];
+        if m["queuing"].as_u64().unwrap_or(0) >= 1 && m["retried"].as_u64().unwrap_or(0) >= 1 {
             break;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the dead-target fire failed in time: {body}"
+            "the dead-target fire queued and retried in time: {body}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
@@ -1073,16 +1074,23 @@ async fn mv02a_oracle_down_server_counts_failure_and_keeps_state() {
     )
     .await;
     assert_eq!(status, 200, "metrics: {body}");
-    assert_eq!(
-        body["metrics"]["success"],
-        serde_json::json!(0),
-        "success stays zero: {body}"
+    let m = &body["metrics"];
+    let matched = m["matched"].as_u64().unwrap_or(0);
+    let success = m["success"].as_u64().unwrap_or(0);
+    let failed = m["failed"].as_u64().unwrap_or(0);
+    let dropped = m["dropped"].as_u64().unwrap_or(0);
+    let queuing = m["queuing"].as_u64().unwrap_or(0);
+    let retried = m["retried"].as_u64().expect("retried counter present");
+    assert_eq!(matched, 1, "one fire matched: {body}");
+    assert_eq!(success, 0, "success stays zero: {body}");
+    assert_eq!(failed, 0, "buffered instead of failed: {body}");
+    assert_eq!(dropped, 0, "no drop on dead-target buffer: {body}");
+    assert_eq!(queuing, 1, "one fire queued for retry: {body}");
+    assert!(
+        retried >= 1,
+        "dead-target fire retried at least once: {body}"
     );
-    assert_eq!(
-        body["metrics"]["failed"],
-        serde_json::json!(1),
-        "one fire counts one failed: {body}"
-    );
+    assert_eq!(success + failed + dropped + queuing, matched, "{body}");
     kernel.finish().await;
 }
 
@@ -1215,12 +1223,19 @@ async fn mv02a_relational_dead_server_counts_failed_for_all_kinds() {
                 serde_json::Value::Null,
             )
             .await;
-            if body["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
+            let m = &body["metrics"];
+            let self_buffered = matches!(*kind, "mysql" | "alloydb" | "cockroachdb" | "redshift");
+            let settled = if self_buffered {
+                m["failed"].as_u64().unwrap_or(0) >= 1
+            } else {
+                m["queuing"].as_u64().unwrap_or(0) >= 1 && m["retried"].as_u64().unwrap_or(0) >= 1
+            };
+            if settled {
                 break;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "{kind} dead-target fire failed in time: {body}"
+                "{kind} dead-target fire settled in time: {body}"
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
@@ -1232,10 +1247,30 @@ async fn mv02a_relational_dead_server_counts_failed_for_all_kinds() {
         )
         .await;
         assert_eq!(status, 200, "{kind} metrics: {body}");
+        let m = &body["metrics"];
+        let matched = m["matched"].as_u64().unwrap_or(0);
+        let success = m["success"].as_u64().unwrap_or(0);
+        let failed = m["failed"].as_u64().unwrap_or(0);
+        let dropped = m["dropped"].as_u64().unwrap_or(0);
+        let queuing = m["queuing"].as_u64().unwrap_or(0);
+        let retried = m["retried"].as_u64().expect("retried counter present");
+        let self_buffered = matches!(*kind, "mysql" | "alloydb" | "cockroachdb" | "redshift");
+        assert_eq!(matched, 1, "{kind} one fire matched: {body}");
+        assert_eq!(success, 0, "{kind} success stays zero: {body}");
+        assert_eq!(dropped, 0, "{kind} no drop on dead-target: {body}");
+        if self_buffered {
+            assert_eq!(failed, 1, "{kind} self-buffered sink counts failed: {body}");
+            assert_eq!(queuing, 0, "{kind} not duplicated in outage buffer: {body}");
+            assert_eq!(retried, 0, "{kind} not retried by outage buffer: {body}");
+        } else {
+            assert_eq!(failed, 0, "{kind} buffered instead of failed: {body}");
+            assert_eq!(queuing, 1, "{kind} one fire queued for retry: {body}");
+            assert!(retried >= 1, "{kind} dead-target fire retried: {body}");
+        }
         assert_eq!(
-            body["metrics"]["failed"],
-            serde_json::json!(1),
-            "{kind} one fire counts one failed: {body}"
+            success + failed + dropped + queuing,
+            matched,
+            "{kind} {body}"
         );
         kernel.finish().await;
     }
@@ -1377,12 +1412,36 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
                 serde_json::Value::Null,
             )
             .await;
-            if body["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
+            let m = &body["metrics"];
+            let self_buffered = matches!(*kind, "mysql" | "alloydb" | "cockroachdb" | "redshift");
+            let settled = if self_buffered {
+                m["failed"].as_u64().unwrap_or(0) >= 1
+            } else {
+                m["matched"].as_u64().unwrap_or(0) >= 1
+                    && m["queuing"].as_u64().unwrap_or(0) >= 1
+                    && m["inflight"].as_u64().unwrap_or(0) == 0
+                    && m["retried"].as_u64().unwrap_or(0) >= 1
+            };
+            if settled {
+                let matched = m["matched"].as_u64().unwrap_or(0);
+                let success = m["success"].as_u64().unwrap_or(0);
+                let failed = m["failed"].as_u64().unwrap_or(0);
+                let dropped = m["dropped"].as_u64().unwrap_or(0);
+                let queuing = m["queuing"].as_u64().unwrap_or(0);
+                assert!(
+                    m.get("retried").and_then(|v| v.as_u64()).is_some(),
+                    "{kind} {body}"
+                );
+                assert_eq!(
+                    success + failed + dropped + queuing,
+                    matched,
+                    "{kind} {body}"
+                );
                 break;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "{kind} first fire failed in time: {body}"
+                "{kind} first fire settled in time: {body}"
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
@@ -1426,12 +1485,36 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
                 serde_json::Value::Null,
             )
             .await;
-            if body["metrics"]["failed"].as_u64().unwrap_or(0) >= 2 {
+            let m = &body["metrics"];
+            let self_buffered = matches!(*kind, "mysql" | "alloydb" | "cockroachdb" | "redshift");
+            let settled = if self_buffered {
+                m["failed"].as_u64().unwrap_or(0) >= 2
+            } else {
+                m["matched"].as_u64().unwrap_or(0) >= 2
+                    && m["queuing"].as_u64().unwrap_or(0) >= 2
+                    && m["inflight"].as_u64().unwrap_or(0) == 0
+                    && m["retried"].as_u64().unwrap_or(0) >= 1
+            };
+            if settled {
+                let matched = m["matched"].as_u64().unwrap_or(0);
+                let success = m["success"].as_u64().unwrap_or(0);
+                let failed = m["failed"].as_u64().unwrap_or(0);
+                let dropped = m["dropped"].as_u64().unwrap_or(0);
+                let queuing = m["queuing"].as_u64().unwrap_or(0);
+                assert!(
+                    m.get("retried").and_then(|v| v.as_u64()).is_some(),
+                    "{kind} {body}"
+                );
+                assert_eq!(
+                    success + failed + dropped + queuing,
+                    matched,
+                    "{kind} {body}"
+                );
                 break;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "{kind} updated fire failed in time: {body}"
+                "{kind} updated fire settled in time: {body}"
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
@@ -1470,7 +1553,31 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
                 serde_json::Value::Null,
             )
             .await;
-            if body["metrics"]["failed"].as_u64().unwrap_or(0) >= 3 {
+            let m = &body["metrics"];
+            let self_buffered = matches!(*kind, "mysql" | "alloydb" | "cockroachdb" | "redshift");
+            let settled = if self_buffered {
+                m["failed"].as_u64().unwrap_or(0) >= 3
+            } else {
+                m["matched"].as_u64().unwrap_or(0) >= 3
+                    && m["queuing"].as_u64().unwrap_or(0) >= 3
+                    && m["inflight"].as_u64().unwrap_or(0) == 0
+                    && m["retried"].as_u64().unwrap_or(0) >= 1
+            };
+            if settled {
+                let matched = m["matched"].as_u64().unwrap_or(0);
+                let success = m["success"].as_u64().unwrap_or(0);
+                let failed = m["failed"].as_u64().unwrap_or(0);
+                let dropped = m["dropped"].as_u64().unwrap_or(0);
+                let queuing = m["queuing"].as_u64().unwrap_or(0);
+                assert!(
+                    m.get("retried").and_then(|v| v.as_u64()).is_some(),
+                    "{kind} {body}"
+                );
+                assert_eq!(
+                    success + failed + dropped + queuing,
+                    matched,
+                    "{kind} {body}"
+                );
                 break;
             }
             assert!(
@@ -1508,12 +1615,45 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
                 serde_json::Value::Null,
             )
             .await;
-            if body["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
+            let m = &body["metrics"];
+            let self_buffered = matches!(*kind, "mysql" | "alloydb" | "cockroachdb" | "redshift");
+            let settled = if self_buffered {
+                m["failed"].as_u64().unwrap_or(0) >= 1
+            } else {
+                m["matched"].as_u64().unwrap_or(0) >= 1
+                    && m["queuing"].as_u64().unwrap_or(0) >= 1
+                    && m["inflight"].as_u64().unwrap_or(0) == 0
+                    && m["retried"].as_u64().unwrap_or(0) >= 1
+            };
+            if settled {
+                let matched = m["matched"].as_u64().unwrap_or(0);
+                let success = m["success"].as_u64().unwrap_or(0);
+                let failed = m["failed"].as_u64().unwrap_or(0);
+                let dropped = m["dropped"].as_u64().unwrap_or(0);
+                let queuing = m["queuing"].as_u64().unwrap_or(0);
+                assert!(
+                    m.get("retried").and_then(|v| v.as_u64()).is_some(),
+                    "{kind} {body}"
+                );
+                if self_buffered {
+                    assert_eq!(
+                        success + failed + dropped + queuing,
+                        matched,
+                        "{kind} post-restart counters: {body}"
+                    );
+                } else {
+                    // After restart, recovered outage-buffer entries populate `queuing`
+                    // while `matched` counts post-restart fires.
+                    assert!(
+                        success == 0 && failed == 0 && dropped == 0 && queuing >= matched,
+                        "{kind} post-restart counters: {body}"
+                    );
+                }
                 break;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "{kind} post-restart fire failed in time: {body}"
+                "{kind} post-restart fire settled in time: {body}"
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }

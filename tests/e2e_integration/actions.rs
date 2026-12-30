@@ -1252,8 +1252,8 @@ async fn mv01_down_webhook_server_stores_the_action_and_delivers_when_up() {
         &sy02_publish311("mv01/in/down", 0, 0, false, br#"{"down":1}"#),
     )
     .await;
-    // Wait for that failed fire to finish before the server starts, so the
-    // first message cannot arrive at the receiver below.
+    // Under CN0-03 outage buffering, the failed fire is queued and retried
+    // until the server starts.
     let deadline = std::time::Instant::now() + STEP;
     loop {
         let (_, body) = mv00_api(
@@ -1263,12 +1263,23 @@ async fn mv01_down_webhook_server_stores_the_action_and_delivers_when_up() {
             serde_json::Value::Null,
         )
         .await;
-        if body["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
+        let m = &body["metrics"];
+        if m["queuing"].as_u64().unwrap_or(0) >= 1 && m["retried"].as_u64().unwrap_or(0) >= 1 {
+            let matched = m["matched"].as_u64().unwrap_or(0);
+            let success = m["success"].as_u64().unwrap_or(0);
+            let failed = m["failed"].as_u64().unwrap_or(0);
+            let dropped = m["dropped"].as_u64().unwrap_or(0);
+            let queuing = m["queuing"].as_u64().unwrap_or(0);
+            assert_eq!(matched, 1, "one matched while down: {body}");
+            assert_eq!(success, 0, "no success while down: {body}");
+            assert_eq!(failed, 0, "buffered instead of failed while down: {body}");
+            assert_eq!(dropped, 0, "no drop while down: {body}");
+            assert_eq!(success + failed + dropped + queuing, matched, "{body}");
             break;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the down-target fire failed in time: {body}"
+            "the down-target fire queued and retried in time: {body}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
@@ -1277,7 +1288,7 @@ async fn mv01_down_webhook_server_stores_the_action_and_delivers_when_up() {
             .await
             .expect("the server starts on the reserved port"),
     );
-    let receiver = mv01_spawn_http_receiver(Arc::clone(&listener), 1);
+    let receiver = mv01_spawn_http_receiver(Arc::clone(&listener), 2);
     send_mqtt(
         &mut publisher,
         &sy02_publish311("mv01/in/down", 0, 0, false, br#"{"down":2}"#),
@@ -1287,8 +1298,20 @@ async fn mv01_down_webhook_server_stores_the_action_and_delivers_when_up() {
         .await
         .expect("HTTP delivery in time")
         .expect("HTTP receiver task");
-    assert_eq!(received[0].0, "/down");
-    assert_eq!(received[0].1.as_slice(), &br#"{"down":2}"#[..]);
+    assert_eq!(
+        received.len(),
+        2,
+        "both buffered and live deliveries arrive"
+    );
+    assert!(
+        received.iter().all(|(path, _)| path == "/down"),
+        "{received:?}"
+    );
+    let payloads: Vec<&[u8]> = received.iter().map(|(_, p)| p.as_slice()).collect();
+    assert!(
+        payloads.contains(&&br#"{"down":1}"#[..]) && payloads.contains(&&br#"{"down":2}"#[..]),
+        "expected both buffered down=1 and live down=2: {received:?}"
+    );
     kernel.finish().await;
 }
 
@@ -1714,7 +1737,22 @@ async fn mv01_action_request_ttl_bounds_the_http_request() {
         )
         .await;
         assert_eq!(status, 200, "metrics: {body}");
-        if body["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
+        let m = &body["metrics"];
+        let timed_out = m["failed"].as_u64().unwrap_or(0) >= 1
+            || m["dropped"].as_u64().unwrap_or(0) >= 1
+            || m["retried"].as_u64().unwrap_or(0) >= 1;
+        if timed_out {
+            let matched = m["matched"].as_u64().unwrap_or(0);
+            let success = m["success"].as_u64().unwrap_or(0);
+            let failed = m["failed"].as_u64().unwrap_or(0);
+            let dropped = m["dropped"].as_u64().unwrap_or(0);
+            let queuing = m["queuing"].as_u64().unwrap_or(0);
+            assert!(
+                m.get("retried").and_then(|v| v.as_u64()).is_some(),
+                "{body}"
+            );
+            assert_eq!(success, 0, "timed out request did not succeed: {body}");
+            assert_eq!(success + failed + dropped + queuing, matched, "{body}");
             break;
         }
         assert!(

@@ -103,9 +103,9 @@ async fn ro01_action_runtime_applies_options_through_publish_and_restart() {
         "counters start at zero: {body}"
     );
     assert_eq!(body["metrics"]["success"], 0, "{body}");
-    assert!(
-        body["metrics"].get("retried").is_none(),
-        "the invented retried counter is gone: {body}"
+    assert_eq!(
+        body["metrics"]["retried"], 0,
+        "retried counter starts at zero: {body}"
     );
     let mut publisher = mv00_connect(&kernel, "ro01-restart-pub").await;
     let mut first = mv01_spawn_http_receiver(Arc::clone(&listener), 1);
@@ -169,6 +169,7 @@ async fn ro01_action_runtime_applies_options_through_publish_and_restart() {
         "dropped.other",
         "queuing",
         "inflight",
+        "retried",
     ] {
         assert_eq!(
             body["metrics"][counter], 0,

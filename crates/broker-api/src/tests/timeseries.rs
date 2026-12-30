@@ -254,7 +254,7 @@ async fn mv02b_influxdb_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/influx", "{\"temp\": 24.5}").await;
-    mv03a_wait_queued(&server, &token, "mv02b-influx-act", 1).await;
+    mv03a_wait_failed(&server, &token, "mv02b-influx-act", 1).await;
     drop(server);
     drop(registry);
 
@@ -511,7 +511,7 @@ async fn mv02b_greptimedb_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/greptime", "{\"temp\": 24.5}").await;
-    mv03a_wait_queued(&server, &token, "mv02b-greptime-act", 1).await;
+    mv03a_wait_failed(&server, &token, "mv02b-greptime-act", 1).await;
     drop(server);
     drop(registry);
 
@@ -683,7 +683,7 @@ async fn mv02b_opentsdb_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/opents", "{\"temp\": 24.5}").await;
-    mv03a_wait_queued(&server, &token, "mv02b-opents-act", 1).await;
+    mv03a_wait_failed(&server, &token, "mv02b-opents-act", 1).await;
     drop(server);
     drop(registry);
 
@@ -1022,7 +1022,7 @@ async fn mv02b_iotdb_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/iot", "{\"temperature\": 24.5}").await;
-    mv03a_wait_queued(&server, &token, "mv02b-iot-act", 1).await;
+    mv03a_wait_failed(&server, &token, "mv02b-iot-act", 1).await;
     drop(server);
     drop(registry);
 
@@ -1141,7 +1141,7 @@ async fn mv02b_doris_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/doris", "{\"temp\": 24.5}").await;
-    mv03a_wait_queued(&server, &token, "mv02b-doris-act", 1).await;
+    mv03a_wait_failed(&server, &token, "mv02b-doris-act", 1).await;
     drop(server);
     drop(registry);
 
@@ -1274,7 +1274,7 @@ async fn mv02b_datalayers_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/dl", "{\"temp\": 24.5}").await;
-    mv03a_wait_queued(&server, &token, "mv02b-dl-act", 1).await;
+    mv03a_wait_failed(&server, &token, "mv02b-dl-act", 1).await;
     drop(server);
     drop(registry);
 
@@ -1440,7 +1440,7 @@ async fn mv02b_timestream_delivers_updates_and_recovers_through_the_broker() {
     // The server dies: the forward counts one failure.
     drop(fake);
     mv02b_publish(&server, &token, "mv02b/ts", "{\"temperature\": 24.5}").await;
-    mv03a_wait_queued(&server, &token, "mv02b-ts-act", 1).await;
+    mv03a_wait_failed(&server, &token, "mv02b-ts-act", 1).await;
     drop(server);
     drop(registry);
 

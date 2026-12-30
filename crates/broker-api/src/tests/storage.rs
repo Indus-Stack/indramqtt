@@ -649,7 +649,7 @@ async fn mv02d_snowflake_delivers_updates_and_recovers_through_the_broker() {
     );
     drop(fake);
     mv02b_publish(&server, &token, "mv02d/sf", "{\"v\":4}").await;
-    mv03a_wait_queued(&server, &token, "mv02d-sf-act", 1).await;
+    mv03a_wait_failed(&server, &token, "mv02d-sf-act", 1).await;
     let fake = Mv02bFake::start_on(port, 200, r#"{"next_continuation_token":"mv02d-tok-2"}"#).await;
     // Backoff blocks sends for 2 s after the failure. Wait past it.
     // Then republish. Keep the backoff check.
@@ -764,7 +764,7 @@ async fn mv02d_tablestore_delivers_updates_and_recovers_through_the_broker() {
     );
     drop(fake);
     mv02b_publish(&server, &token, "mv02d/ots", "{\"temp\":24}").await;
-    mv03a_wait_queued(&server, &token, "mv02d-ots-act", 1).await;
+    mv03a_wait_failed(&server, &token, "mv02d-ots-act", 1).await;
     let fake = Mv02bFake::start_on(port, 200, "").await;
     // Backoff blocks sends for 2 s after the failure. Wait past it.
     // Then republish. Keep the backoff check.
