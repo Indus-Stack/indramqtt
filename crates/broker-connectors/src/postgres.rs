@@ -988,123 +988,6 @@ pub async fn probe_postgres_target(
     }
 }
 
-/// Probe a PostgreSQL connector document by opening a real authenticated
-/// connection and executing `SELECT 1` so wrong passwords or missing
-/// databases never report connected.
-pub async fn probe_postgres_doc(
-    body: &serde_json::Value,
-    timeout: Duration,
-) -> std::result::Result<(), String> {
-    let field = |keys: &[&str]| -> Option<String> {
-        keys.iter().find_map(|k| {
-            body.get(*k)
-                .or_else(|| body.get("parameters").and_then(|p| p.get(*k)))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })
-    };
-    let raw_server = field(&["server", "host", "servers"])
-        .ok_or_else(|| "missing required field: server for connector type pgsql".to_string())?;
-    let database = field(&["database"])
-        .ok_or_else(|| "missing required field: database for connector type pgsql".to_string())?;
-    let user = field(&["username", "user"])
-        .ok_or_else(|| "missing required field: username for connector type pgsql".to_string())?;
-    let raw_password = field(&["password"]).unwrap_or_default();
-    let password = crate::resolve_field_secret(&raw_password);
-
-    let cleaned = raw_server
-        .strip_prefix("postgres://")
-        .or_else(|| raw_server.strip_prefix("postgresql://"))
-        .unwrap_or(&raw_server)
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or(&raw_server)
-        .trim();
-    let (host, port) = match cleaned.rsplit_once(':') {
-        Some((h, p)) if p.parse::<u16>().is_ok() => (
-            h.trim().trim_matches(&['[', ']'][..]).to_string(),
-            p.parse::<u16>()
-                .map_err(|_| "invalid server port".to_string())?,
-        ),
-        _ => (cleaned.to_string(), 5432),
-    };
-    if host.is_empty() {
-        return Err("missing required field: server for connector type pgsql".to_string());
-    }
-    let use_tls = body
-        .get("ssl")
-        .and_then(|s| s.get("enable"))
-        .and_then(|v| v.as_bool())
-        == Some(true)
-        || body
-            .get("parameters")
-            .and_then(|p| p.get("ssl"))
-            .and_then(|s| s.get("enable"))
-            .and_then(|v| v.as_bool())
-            == Some(true);
-    let effective_timeout = timeout.min(PG_DRIVER_CONNECT_TIMEOUT);
-    let mut cfg = pg_connect_config(&host, port, &user, &password, &database);
-    cfg.connect_timeout(effective_timeout);
-
-    if use_tls {
-        let tls = pg_tls_connector(None).map_err(|e| format!("postgres probe tls error: {e}"))?;
-        let (client, connection) = tokio::time::timeout(effective_timeout, cfg.connect(tls))
-            .await
-            .map_err(|_| {
-                format!(
-                    "postgres probe timed out after {}s",
-                    effective_timeout.as_secs()
-                )
-            })?
-            .map_err(|e| format!("postgres probe failed: {}", map_pg_driver_error(&e)))?;
-        let conn_task = tokio::spawn(async move {
-            let _ = connection.await;
-        });
-        let res = tokio::time::timeout(effective_timeout, client.simple_query("SELECT 1"))
-            .await
-            .map_err(|_| {
-                format!(
-                    "postgres probe query timed out after {}s",
-                    effective_timeout.as_secs()
-                )
-            })?
-            .map(|_| ())
-            .map_err(|e| format!("postgres probe query failed: {}", map_pg_driver_error(&e)));
-        drop(client);
-        conn_task.abort();
-        res
-    } else {
-        let (client, connection) =
-            tokio::time::timeout(effective_timeout, cfg.connect(tokio_postgres::NoTls))
-                .await
-                .map_err(|_| {
-                    format!(
-                        "postgres probe timed out after {}s",
-                        effective_timeout.as_secs()
-                    )
-                })?
-                .map_err(|e| format!("postgres probe failed: {}", map_pg_driver_error(&e)))?;
-        let conn_task = tokio::spawn(async move {
-            let _ = connection.await;
-        });
-        let res = tokio::time::timeout(effective_timeout, client.simple_query("SELECT 1"))
-            .await
-            .map_err(|_| {
-                format!(
-                    "postgres probe query timed out after {}s",
-                    effective_timeout.as_secs()
-                )
-            })?
-            .map(|_| ())
-            .map_err(|e| format!("postgres probe query failed: {}", map_pg_driver_error(&e)));
-        drop(client);
-        conn_task.abort();
-        res
-    }
-}
-
 /// One flushed batch: the statement plus one row per event.
 #[derive(Debug, Clone, Default)]
 pub struct PgBatch {
@@ -3147,22 +3030,126 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cn03_probe_rejects_missing_database_or_username() {
-        let err = probe_postgres_doc(
-            &serde_json::json!({"server": "127.0.0.1:5432", "username": "postgres"}),
-            Duration::from_secs(1),
-        )
-        .await
-        .expect_err("missing database must fail");
-        assert!(err.contains("database"), "unexpected error: {err}");
+    async fn pg_tls_probe_verifies_dns_sni_when_connecting_by_ip() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio_rustls::TlsAcceptor;
 
-        let err = probe_postgres_doc(
-            &serde_json::json!({"server": "127.0.0.1:5432", "database": "telemetry"}),
-            Duration::from_secs(1),
+        install_pg_tls_provider();
+        let certified = rcgen::generate_simple_self_signed(vec!["pg.probe.test".to_string()])
+            .expect("generate DNS-only self-signed cert");
+        let cert_pem = certified.cert.pem();
+        let cert_der = certified.cert.der().clone();
+        let key_der =
+            rustls::pki_types::PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der());
+        let server_cfg = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der.into())
+            .expect("server tls config");
+        let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut tcp, _)) = listener.accept().await else {
+                    break;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    // SSLRequest: 8 bytes (len=8, code=80877103)
+                    let mut ssl_req = [0u8; 8];
+                    if tcp.read_exact(&mut ssl_req).await.is_err() {
+                        return;
+                    }
+                    if tcp.write_all(b"S").await.is_err() {
+                        return;
+                    }
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    // StartupMessage
+                    let mut len_buf = [0u8; 4];
+                    if tls.read_exact(&mut len_buf).await.is_err() {
+                        return;
+                    }
+                    let slen = u32::from_be_bytes(len_buf) as usize;
+                    let mut startup = vec![0u8; slen.saturating_sub(4)];
+                    if tls.read_exact(&mut startup).await.is_err() {
+                        return;
+                    }
+                    let mut ready = Vec::new();
+                    ready.extend_from_slice(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0]);
+                    ready.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+                    if tls.write_all(&ready).await.is_err() {
+                        return;
+                    }
+                    // SimpleQuery ("SELECT 1")
+                    let mut qtag = [0u8; 1];
+                    if tls.read_exact(&mut qtag).await.is_err() {
+                        return;
+                    }
+                    let mut qlen = [0u8; 4];
+                    if tls.read_exact(&mut qlen).await.is_err() {
+                        return;
+                    }
+                    let ql = u32::from_be_bytes(qlen) as usize;
+                    let mut qbody = vec![0u8; ql.saturating_sub(4)];
+                    let _ = tls.read_exact(&mut qbody).await;
+                    let tag = b"SELECT 1\0";
+                    let mut cc = vec![b'C'];
+                    cc.extend_from_slice(&((tag.len() + 4) as u32).to_be_bytes());
+                    cc.extend_from_slice(tag);
+                    cc.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+                    let _ = tls.write_all(&cc).await;
+                });
+            }
+        });
+
+        let ca_path =
+            std::env::temp_dir().join(format!("indra_pg_probe_ca_{}.pem", std::process::id()));
+        std::fs::write(&ca_path, &cert_pem).expect("write ca pem");
+        let tls_opts = crate::cloud_tls::TlsClientOptions {
+            enable: true,
+            verify_peer: true,
+            ca_cert_file: Some(ca_path.clone()),
+            ..Default::default()
+        };
+        let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        let ok = probe_postgres_target(
+            "pg.probe.test",
+            ip,
+            port,
+            "postgres",
+            "",
+            "postgres",
+            Some(&tls_opts),
+            Duration::from_secs(3),
+        )
+        .await;
+        assert!(ok.is_ok(), "matching DNS SNI must pass TLS probe: {ok:?}");
+
+        let err = probe_postgres_target(
+            "wrong.probe.test",
+            ip,
+            port,
+            "postgres",
+            "",
+            "postgres",
+            Some(&tls_opts),
+            Duration::from_secs(3),
         )
         .await
-        .expect_err("missing username must fail");
-        assert!(err.contains("username"), "unexpected error: {err}");
+        .expect_err("wrong DNS SNI must fail TLS probe");
+        assert!(
+            err.to_lowercase().contains("tls")
+                || err.to_lowercase().contains("cert")
+                || err.to_lowercase().contains("invalid")
+                || err.to_lowercase().contains("name"),
+            "unexpected error for wrong SNI: {err}"
+        );
+        let _ = std::fs::remove_file(&ca_path);
+        server.abort();
     }
 
     async fn spawn_partial_failure_mock_pg(

@@ -8,6 +8,13 @@
 //! each test starts its container and removes it on drop (including on panic).
 //! When `E2E_EXTERNAL_CONTAINERS=1` is set, tests connect to pre-started containers
 //! reachable at `E2E_TARGET_HOST` (default `127.0.0.1`).
+//!
+//! All tests in this target are `#[ignore]`d by default so offline CI stays fast.
+//! Run them sequentially with all connector features enabled:
+//!
+//! ```text
+//! cargo test -p broker-node --features full --test connector_docker_e2e -- --ignored --test-threads=1
+//! ```
 
 #[path = "connector_docker_e2e/support.rs"]
 mod support;

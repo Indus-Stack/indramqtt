@@ -230,6 +230,9 @@ test = "kafka_forward_through_broker"
 [items."kafka.key_template"]
 test = "kafka_forward_through_broker"
 
+[items."kafka.value_template"]
+test = "kafka_value_template_sends_rendered_payload"
+
 [items."kafka.partitions"]
 test = "kafka_forward_through_broker"
 

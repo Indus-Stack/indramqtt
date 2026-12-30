@@ -192,3 +192,25 @@ fn rdkafka_client_config_emits_all_compression_variants() {
         assert_eq!(client.get("compression.type"), Some(expected));
     }
 }
+
+#[tokio::test]
+async fn kafka_value_template_sends_rendered_payload() {
+    let mut cfg = base_config();
+    cfg.value_template = Some(r#"{"device":"${clientid}","temp":${temp}}"#.to_string());
+    cfg.batch_max_records = 1;
+    let transport = Arc::new(MemoryKafkaTransport::new());
+    let sink = KafkaSink::new(cfg, transport.clone()).expect("valid sink");
+    let topic = Topic::new("sensors/t1").expect("valid topic");
+    let payload = Bytes::from_static(br#"{"clientid":"dev-1","temp":20.5}"#);
+    sink.send(&topic, &payload, QoS::AtLeastOnce)
+        .await
+        .expect("send succeeds");
+    sink.flush().await.expect("flush succeeds");
+
+    let records: Vec<KafkaRecord> = transport.records_flat();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].value.as_ref(),
+        br#"{"device":"dev-1","temp":20.5}"#
+    );
+}

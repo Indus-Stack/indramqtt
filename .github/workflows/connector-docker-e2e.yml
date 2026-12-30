@@ -1,0 +1,19 @@
+name: Connector Docker E2E
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 0"
+
+jobs:
+  connector-docker-e2e:
+    name: Connector Docker E2E (Core 12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run live container connector E2E tests
+        run: cargo test -p broker-node --features full --test connector_docker_e2e -- --ignored --test-threads=1

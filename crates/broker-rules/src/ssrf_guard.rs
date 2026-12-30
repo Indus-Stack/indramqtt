@@ -438,4 +438,14 @@ mod tests {
         assert!(validate_probe_target("10.0.0.1:1883", &conf).is_err());
         assert!(validate_probe_target("1.2.3.4:443", &conf).is_ok());
     }
+
+    #[test]
+    fn resolve_probe_target_preserves_bare_ipv6_address() {
+        let conf = ssrf(false);
+        let ip = resolve_and_validate_probe_target("2001:db8::1", &conf).expect("ipv6 resolves");
+        assert_eq!(
+            ip,
+            std::net::IpAddr::V6("2001:db8::1".parse().expect("valid ipv6"))
+        );
+    }
 }

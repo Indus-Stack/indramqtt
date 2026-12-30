@@ -10284,13 +10284,11 @@ pub async fn probe_connector(
                 Err(err) => return probe_failed(err),
             };
         let ssrf = state.rule_engine_config.get().ssrf;
-        let resolved_ip = match broker_rules::ssrf_guard::resolve_and_validate_probe_target(
-            &format!("{host}:{port}"),
-            &ssrf,
-        ) {
-            Ok(ip) => ip,
-            Err(err) => return probe_failed(err),
-        };
+        let resolved_ip =
+            match broker_rules::ssrf_guard::resolve_and_validate_probe_target(&host, &ssrf) {
+                Ok(ip) => ip,
+                Err(err) => return probe_failed(err),
+            };
         let tls = match crate::v5::tls_parse::parse_ssl_client_options(&body, None, "pgsql probe") {
             Ok(t) => t,
             Err(err) => return probe_failed(err),
@@ -10322,19 +10320,18 @@ pub async fn probe_connector(
                 Err(err) => return probe_failed(err),
             };
             let ssrf = state.rule_engine_config.get().ssrf;
-            let resolved_ip = match broker_rules::ssrf_guard::resolve_and_validate_probe_target(
-                &format!("{host}:{port}"),
-                &ssrf,
-            ) {
-                Ok(ip) => ip,
-                Err(err) => return probe_failed(err),
-            };
+            let resolved_ip =
+                match broker_rules::ssrf_guard::resolve_and_validate_probe_target(&host, &ssrf) {
+                    Ok(ip) => ip,
+                    Err(err) => return probe_failed(err),
+                };
             let tls =
                 match crate::v5::tls_parse::parse_ssl_client_options(&body, None, "mysql probe") {
                     Ok(t) => t,
                     Err(err) => return probe_failed(err),
                 };
             return match broker_connectors::mysql::probe_mysql_target(
+                &host,
                 resolved_ip,
                 port,
                 &user,
@@ -10367,17 +10364,21 @@ pub async fn probe_connector(
             Err(err) => return probe_failed(err),
         };
         let ssrf = state.rule_engine_config.get().ssrf;
-        let resolved_ip = match broker_rules::ssrf_guard::resolve_and_validate_probe_target(
-            &format!("{host}:{port}"),
-            &ssrf,
-        ) {
-            Ok(ip) => ip,
+        let resolved_ip =
+            match broker_rules::ssrf_guard::resolve_and_validate_probe_target(&host, &ssrf) {
+                Ok(ip) => ip,
+                Err(err) => return probe_failed(err),
+            };
+        let tls = match crate::v5::tls_parse::parse_ssl_client_options(&body, None, "redis probe") {
+            Ok(t) => t,
             Err(err) => return probe_failed(err),
         };
         return match broker_connectors::redis::probe_redis_endpoint(
             &endpoint,
+            &host,
             resolved_ip,
             port,
+            tls.as_ref(),
             CONNECTOR_PROBE_TIMEOUT,
         )
         .await

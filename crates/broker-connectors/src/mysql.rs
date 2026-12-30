@@ -336,7 +336,7 @@ impl DriverMySqlTransport {
             .wait_timeout(Some(DRIVER_WAIT_TIMEOUT))
             .pool_opts(pool_opts);
         if let Some(tls) = tls.filter(|t| t.enable) {
-            let _ = crate::cloud_tls::default_crypto_provider();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             builder = builder.ssl_opts(Some(build_mysql_ssl_opts(tls)?));
         }
         let resolved_opts = mysql_async::Opts::from(builder);
@@ -929,9 +929,12 @@ impl Sink for MySqlSink {
 }
 
 /// Probe a MySQL endpoint pinned to a pre-validated `resolved_ip` with optional
-/// TLS matching `DriverMySqlTransport::from_parts`.
+/// TLS matching `DriverMySqlTransport::from_parts`. When TLS is enabled,
+/// `sni_host` overrides the certificate verification hostname so DNS-only
+/// certificates validate while connecting strictly to `resolved_ip`.
 #[allow(clippy::too_many_arguments)]
 pub async fn probe_mysql_target(
+    sni_host: &str,
     resolved_ip: std::net::IpAddr,
     port: u16,
     user: &str,
@@ -954,10 +957,13 @@ pub async fn probe_mysql_target(
         builder = builder.db_name(Some(db.to_string()));
     }
     if let Some(tls_opts) = tls.filter(|t| t.enable) {
-        let _ = crate::cloud_tls::default_crypto_provider();
-        builder = builder.ssl_opts(Some(
-            build_mysql_ssl_opts(tls_opts).map_err(|e| format!("mysql probe tls error: {e}"))?,
-        ));
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut ssl_opts =
+            build_mysql_ssl_opts(tls_opts).map_err(|e| format!("mysql probe tls error: {e}"))?;
+        if !sni_host.is_empty() {
+            ssl_opts = ssl_opts.with_danger_tls_hostname_override(Some(sni_host.to_string()));
+        }
+        builder = builder.ssl_opts(Some(ssl_opts));
     }
 
     let work = async {
@@ -974,76 +980,6 @@ pub async fn probe_mysql_target(
     tokio::time::timeout(timeout, work)
         .await
         .map_err(|_| format!("mysql probe to {host_str}:{port} timed out after {timeout:?}"))?
-}
-
-/// Run a bounded authenticated `SELECT 1` probe against a MySQL connector JSON document.
-pub async fn probe_mysql_doc(
-    body: &serde_json::Value,
-    timeout: Duration,
-) -> std::result::Result<(), String> {
-    let field = |keys: &[&str]| -> Option<String> {
-        keys.iter().find_map(|k| {
-            body.get(*k)
-                .or_else(|| body.get("parameters").and_then(|p| p.get(*k)))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })
-    };
-    let raw_server = field(&["server", "host", "servers"])
-        .ok_or_else(|| "missing required field: server for connector type mysql".to_string())?;
-    let user = field(&["username", "user"]).unwrap_or_else(|| "root".to_string());
-    let database = field(&["database"]);
-    let raw_password = field(&["password"]).unwrap_or_default();
-    let password = crate::resolve_field_secret(&raw_password);
-
-    let cleaned = raw_server
-        .strip_prefix("mysql://")
-        .unwrap_or(&raw_server)
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or(&raw_server)
-        .trim();
-    let (host, port) = match cleaned.rsplit_once(':') {
-        Some((h, p)) if p.parse::<u16>().is_ok() => (
-            h.trim().trim_matches(&['[', ']'][..]).to_string(),
-            p.parse::<u16>()
-                .map_err(|_| "invalid server port".to_string())?,
-        ),
-        _ => (cleaned.to_string(), 3306),
-    };
-    if host.is_empty() {
-        return Err("missing required field: server for connector type mysql".to_string());
-    }
-
-    let mut builder = mysql_async::OptsBuilder::default()
-        .ip_or_hostname(host.clone())
-        .tcp_port(port)
-        .user(Some(user))
-        .pass(if password.is_empty() {
-            None
-        } else {
-            Some(password)
-        });
-    if let Some(db) = database {
-        builder = builder.db_name(Some(db));
-    }
-
-    let work = async {
-        let mut conn = mysql_async::Conn::new(builder)
-            .await
-            .map_err(|e| format!("mysql connection failed for {host}:{port}: {e}"))?;
-        use mysql_async::prelude::Queryable as _;
-        conn.query_drop("SELECT 1")
-            .await
-            .map_err(|e| format!("mysql probe query failed for {host}:{port}: {e}"))?;
-        let _ = conn.disconnect().await;
-        Ok::<(), String>(())
-    };
-    tokio::time::timeout(timeout, work)
-        .await
-        .map_err(|_| format!("mysql probe to {host}:{port} timed out after {timeout:?}"))?
 }
 
 #[cfg(test)]
@@ -1956,5 +1892,159 @@ mod tests {
                 crate::postgres::SqlParam::Null,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn mysql_tls_probe_verifies_dns_sni_when_connecting_by_ip() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio_rustls::TlsAcceptor;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let certified = rcgen::generate_simple_self_signed(vec!["mysql.probe.test".to_string()])
+            .expect("generate DNS-only self-signed cert");
+        let cert_pem = certified.cert.pem();
+        let cert_der = certified.cert.der().clone();
+        let key_der =
+            rustls::pki_types::PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der());
+        let server_cfg = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der.into())
+            .expect("server tls config");
+        let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(async move {
+            let write_pkt = |seq: u8, payload: &[u8]| -> Vec<u8> {
+                let len = payload.len();
+                let mut pkt = Vec::with_capacity(len + 4);
+                pkt.push((len & 0xff) as u8);
+                pkt.push(((len >> 8) & 0xff) as u8);
+                pkt.push(((len >> 16) & 0xff) as u8);
+                pkt.push(seq);
+                pkt.extend_from_slice(payload);
+                pkt
+            };
+            let read_pkt = async |s: &mut tokio_rustls::server::TlsStream<
+                tokio::net::TcpStream,
+            >|
+                   -> Option<(u8, Vec<u8>)> {
+                let mut hdr = [0u8; 4];
+                s.read_exact(&mut hdr).await.ok()?;
+                let len = hdr[0] as usize | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
+                let mut body = vec![0u8; len];
+                s.read_exact(&mut body).await.ok()?;
+                Some((hdr[3], body))
+            };
+            for _ in 0..2 {
+                let Ok((mut tcp, _)) = listener.accept().await else {
+                    break;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    // Protocol v10 HandshakeV10 advertising CLIENT_SSL | CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION
+                    let mut hs = Vec::new();
+                    hs.push(10); // protocol version
+                    hs.extend_from_slice(b"8.0.0-probe\0");
+                    hs.extend_from_slice(&1u32.to_le_bytes()); // conn id
+                    hs.extend_from_slice(b"12345678"); // auth-plugin-data-part-1
+                    hs.push(0); // filler
+                    let cap_low: u16 = 0x0200 | 0x0800 | 0x8000 | 0x0008; // PROTOCOL_41 | SSL | SECURE_CONN | CONNECT_WITH_DB
+                    hs.extend_from_slice(&cap_low.to_le_bytes());
+                    hs.push(45); // utf8mb4
+                    hs.extend_from_slice(&2u16.to_le_bytes()); // SERVER_STATUS_AUTOCOMMIT
+                    let cap_high: u16 = 0x0008; // CLIENT_PLUGIN_AUTH
+                    hs.extend_from_slice(&cap_high.to_le_bytes());
+                    hs.push(21); // auth data len
+                    hs.extend_from_slice(&[0u8; 10]); // reserved
+                    hs.extend_from_slice(b"123456789012\0"); // auth-plugin-data-part-2
+                    hs.extend_from_slice(b"mysql_native_password\0");
+                    if tcp.write_all(&write_pkt(0, &hs)).await.is_err() {
+                        return;
+                    }
+                    // SSLRequest (seq=1)
+                    let mut hdr = [0u8; 4];
+                    if tcp.read_exact(&mut hdr).await.is_err() {
+                        return;
+                    }
+                    let len =
+                        hdr[0] as usize | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
+                    let mut ssl_req = vec![0u8; len];
+                    if tcp.read_exact(&mut ssl_req).await.is_err() {
+                        return;
+                    }
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    // HandshakeResponse41 -> OK
+                    if read_pkt(&mut tls).await.is_none() {
+                        return;
+                    }
+                    let ok_pkt = [0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00];
+                    if tls.write_all(&write_pkt(3, &ok_pkt)).await.is_err() {
+                        return;
+                    }
+                    // COM_QUERY "SELECT 1" -> OK; COM_QUIT -> exit
+                    while let Some((_seq, body)) = read_pkt(&mut tls).await {
+                        if body.first() == Some(&0x01) {
+                            break;
+                        }
+                        if tls.write_all(&write_pkt(1, &ok_pkt)).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let ca_path =
+            std::env::temp_dir().join(format!("indra_mysql_probe_ca_{}.pem", std::process::id()));
+        std::fs::write(&ca_path, &cert_pem).expect("write ca pem");
+        let tls_opts = crate::cloud_tls::TlsClientOptions {
+            enable: true,
+            verify_peer: true,
+            ca_cert_file: Some(ca_path.clone()),
+            ..Default::default()
+        };
+        let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        let ok = probe_mysql_target(
+            "mysql.probe.test",
+            ip,
+            port,
+            "root",
+            "",
+            None,
+            Some(&tls_opts),
+            Duration::from_secs(3),
+        )
+        .await;
+        assert!(
+            ok.is_ok(),
+            "matching DNS SNI must pass MySQL TLS probe: {ok:?}"
+        );
+
+        let err = probe_mysql_target(
+            "wrong.probe.test",
+            ip,
+            port,
+            "root",
+            "",
+            None,
+            Some(&tls_opts),
+            Duration::from_secs(3),
+        )
+        .await
+        .expect_err("wrong DNS SNI must fail MySQL TLS probe");
+        let lower = err.to_lowercase();
+        assert!(
+            lower.contains("tls")
+                || lower.contains("cert")
+                || lower.contains("invalid")
+                || lower.contains("name"),
+            "unexpected error for wrong SNI: {err}"
+        );
+        let _ = std::fs::remove_file(&ca_path);
+        server.abort();
     }
 }
