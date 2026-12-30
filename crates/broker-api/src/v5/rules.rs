@@ -10233,28 +10233,34 @@ pub async fn probe_connector(
         };
     }
     if crate::v5::action_sinks::canonical_action_kind(&kind) == "mysql" {
-        if let Some(target) = extract_target_host_port(&body) {
+        let target = extract_target_host_port(&body)
+            .or_else(|| body.get("parameters").and_then(extract_target_host_port));
+        if let Some(target) = target {
             if let Some(r) = check_probe_ssrf(&state, &target) {
                 return r;
             }
+            return match broker_connectors::mysql::probe_mysql_doc(&body, CONNECTOR_PROBE_TIMEOUT)
+                .await
+            {
+                Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                Err(err) => probe_failed(err),
+            };
         }
-        return match broker_connectors::mysql::probe_mysql_doc(&body, CONNECTOR_PROBE_TIMEOUT).await
-        {
-            Ok(()) => StatusCode::NO_CONTENT.into_response(),
-            Err(err) => probe_failed(err),
-        };
     }
     if crate::v5::action_sinks::canonical_action_kind(&kind) == "redis" {
-        if let Some(target) = extract_target_host_port(&body) {
+        let target = extract_target_host_port(&body)
+            .or_else(|| body.get("parameters").and_then(extract_target_host_port));
+        if let Some(target) = target {
             if let Some(r) = check_probe_ssrf(&state, &target) {
                 return r;
             }
+            return match broker_connectors::redis::probe_redis_doc(&body, CONNECTOR_PROBE_TIMEOUT)
+                .await
+            {
+                Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                Err(err) => probe_failed(err),
+            };
         }
-        return match broker_connectors::redis::probe_redis_doc(&body, CONNECTOR_PROBE_TIMEOUT).await
-        {
-            Ok(()) => StatusCode::NO_CONTENT.into_response(),
-            Err(err) => probe_failed(err),
-        };
     }
     // Document kinds fail without their required fields, never read
     // connected on a bare port.
