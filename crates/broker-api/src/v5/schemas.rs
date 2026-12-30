@@ -843,7 +843,9 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
         obj_schema_with_type(
             "disk_log",
             json!({
-                "file": str_prop("data/disk_log.txt")
+                "file": str_prop("data/disk_log.txt"),
+                "max_file_size": str_prop("10MB"),
+                "max_file_number": int_prop(5)
             }),
             &["name", "file"],
         ),
@@ -1450,12 +1452,12 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
 
     // Webhook action
     schemas.insert(
-        "webhook.post_bridge_v2".to_string(),
+        "bridge_webhook.post_bridge_v2".to_string(),
         obj_schema_with_type(
             "webhook",
             json!({
                 "connector": str_prop(""),
-                "method": enum_prop(&["post", "put", "get", "delete", "head"], "post"),
+                "method": enum_prop(&["post", "put", "get"], "post"),
                 "path": str_prop(""),
                 "headers": json!({"type": "object", "default": {"content-type": "application/json"}}),
                 "body": str_prop("${payload}"),
@@ -1467,25 +1469,26 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
 
     // Console action
     schemas.insert(
-        "console.post_bridge_v2".to_string(),
+        "action_console.post_bridge_v2".to_string(),
         obj_schema_with_type(
             "console",
             json!({
                 "connector": str_prop(""),
+                "payload_template": str_prop("${payload}"),
                 "level": enum_prop(&["info", "debug", "warning", "error"], "info")
             }),
-            &["name"],
+            &["name", "connector"],
         ),
     );
 
     // Disk Log action
     schemas.insert(
-        "disk_log.post_bridge_v2".to_string(),
+        "action_disk_log.post_bridge_v2".to_string(),
         obj_schema_with_type(
             "disk_log",
             json!({
                 "connector": str_prop(""),
-                "template": str_prop("${.}")
+                "payload_template": str_prop("${payload}")
             }),
             &["name", "connector"],
         ),
@@ -1774,6 +1777,70 @@ mod tests {
         assert_eq!(
             actions["bridge_opents.post_bridge_v2"]["properties"]["type"]["default"],
             serde_json::json!("opentsdb")
+        );
+    }
+
+    #[test]
+    fn batch4_action_and_connector_schemas_match_contract() {
+        let actions = &super::ACTIONS_SCHEMA["components"]["schemas"];
+        assert_eq!(
+            actions["bridge_webhook.post_bridge_v2"]["properties"]["type"]["default"],
+            "webhook"
+        );
+        assert_eq!(
+            actions["bridge_webhook.post_bridge_v2"]["required"],
+            serde_json::json!(["name", "connector"])
+        );
+        assert_eq!(
+            actions["action_console.post_bridge_v2"]["properties"]["type"]["default"],
+            "console"
+        );
+        assert_eq!(
+            actions["action_console.post_bridge_v2"]["required"],
+            serde_json::json!(["name", "connector"])
+        );
+        assert_eq!(
+            actions["action_console.post_bridge_v2"]["properties"]["payload_template"]["default"],
+            "${payload}"
+        );
+        assert_eq!(
+            actions["action_disk_log.post_bridge_v2"]["properties"]["type"]["default"],
+            "disk_log"
+        );
+        assert_eq!(
+            actions["action_disk_log.post_bridge_v2"]["required"],
+            serde_json::json!(["name", "connector"])
+        );
+        assert_eq!(
+            actions["action_disk_log.post_bridge_v2"]["properties"]["payload_template"]["default"],
+            "${payload}"
+        );
+        assert!(actions["action_disk_log.post_bridge_v2"]["properties"]
+            .get("template")
+            .is_none());
+        assert_eq!(
+            actions["pulsar.post_bridge_v2"]["properties"]["type"]["default"],
+            "pulsar"
+        );
+        assert_eq!(
+            actions["opc_ua.post_bridge_v2"]["properties"]["type"]["default"],
+            "opc_ua"
+        );
+        assert_eq!(
+            actions["sparkplug_b.post_bridge_v2"]["properties"]["type"]["default"],
+            "sparkplug_b"
+        );
+
+        let connectors = &CONNECTORS_SCHEMA["components"]["schemas"];
+        assert_eq!(
+            connectors["connector_disk_log.post_connector"]["properties"]["max_file_size"]
+                ["default"],
+            "10MB"
+        );
+        assert_eq!(
+            connectors["connector_disk_log.post_connector"]["properties"]["max_file_number"]
+                ["default"],
+            5
         );
     }
 }

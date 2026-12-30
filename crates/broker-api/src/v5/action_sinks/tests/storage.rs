@@ -493,6 +493,49 @@ fn bigquery_auth_refuses_missing_private_key() {
     );
 }
 
+#[test]
+fn disk_log_action_builder_defaults_rotation_when_omitted() {
+    let dir = std::env::temp_dir().join(format!(
+        "cn41-defaults-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let rec = mv02d_record(
+        "act",
+        "disk_log",
+        "disk:up",
+        serde_json::json!({"payload_template": "${clientid}:${temp}"}),
+    );
+    let doc = serde_json::json!({"file": "data/disk_log.txt"});
+    let sink =
+        build_disk_log_action_sink_with_dir(&rec, &doc, &dir, &ActionResourceOpts::default())
+            .expect("schema-only connector builds with default rotation");
+    assert_eq!(sink.config().max_file_size_bytes, Some(10 * 1024 * 1024));
+    assert_eq!(sink.config().max_backup_files, Some(5));
+
+    let bad_size = serde_json::json!({"file": "data/disk_log.txt", "max_file_size": "not-a-size"});
+    assert!(build_disk_log_action_sink_with_dir(
+        &rec,
+        &bad_size,
+        &dir,
+        &ActionResourceOpts::default()
+    )
+    .is_err());
+
+    let bad_num = serde_json::json!({"file": "data/disk_log.txt", "max_file_number": 0});
+    assert!(build_disk_log_action_sink_with_dir(
+        &rec,
+        &bad_num,
+        &dir,
+        &ActionResourceOpts::default()
+    )
+    .is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[cfg(feature = "bigquery")]
 #[test]
 fn bigquery_auth_accepts_valid_service_account() {

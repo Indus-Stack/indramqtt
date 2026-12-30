@@ -400,6 +400,7 @@ pub struct HttpWebhookSink {
     url: String,
     url_template_error: Option<String>,
     headers: HeaderMap,
+    body_template: Option<String>,
     client: reqwest::Client,
     ssrf: broker_config::SsrfConf,
     resolver: Option<Arc<http_ssrf::SsrfSafeResolver>>,
@@ -460,6 +461,7 @@ impl HttpWebhookSink {
             url,
             url_template_error,
             headers,
+            body_template: None,
             client,
             ssrf: broker_config::SsrfConf::default(),
             resolver: None,
@@ -506,6 +508,11 @@ impl HttpWebhookSink {
         self
     }
 
+    pub fn with_body_template(mut self, template: Option<String>) -> Self {
+        self.body_template = template.filter(|t| !t.is_empty() && t != "${payload}" && t != "${.}");
+        self
+    }
+
     pub fn url(&self) -> &str {
         &self.url
     }
@@ -547,6 +554,16 @@ impl Sink for HttpWebhookSink {
             .url
             .replace("${topic}", &encode_topic_path(topic.as_str()));
         http_ssrf::validate_http_url(&url, &self.ssrf).map_err(ConnectorError::Connection)?;
+        let body = if let Some(template) = &self.body_template {
+            let vars = [
+                ("topic", topic.as_str().to_string()),
+                ("qos", u8::from(qos).to_string()),
+                ("timestamp", now_millis().to_string()),
+            ];
+            render_event_template(template, &vars, payload, None)?.into_bytes()
+        } else {
+            payload.to_vec()
+        };
         let response = self
             .client
             .post(&url)
@@ -554,7 +571,7 @@ impl Sink for HttpWebhookSink {
             .header(CONTENT_TYPE, "application/json")
             .header("X-MQTT-Topic", topic.as_str())
             .header("X-MQTT-QoS", u8::from(qos).to_string())
-            .body(payload.to_vec())
+            .body(body)
             .send()
             .await
             .map_err(|e| ConnectorError::Connection(http_ssrf::error_chain(&e)))?;
@@ -640,6 +657,7 @@ async fn probe_webhook_target(
 pub struct ConsoleLoggerSink {
     name: String,
     max_preview_bytes: usize,
+    payload_template: Option<String>,
     logged: AtomicU64,
     last_preview: parking_lot::Mutex<Option<String>>,
 }
@@ -649,9 +667,16 @@ impl ConsoleLoggerSink {
         Self {
             name: name.into(),
             max_preview_bytes: 256,
+            payload_template: None,
             logged: AtomicU64::new(0),
             last_preview: parking_lot::Mutex::new(None),
         }
+    }
+
+    pub fn with_payload_template(mut self, template: Option<String>) -> Self {
+        self.payload_template =
+            template.filter(|t| !t.is_empty() && t != "${payload}" && t != "${.}");
+        self
     }
 
     pub fn logged_count(&self) -> u64 {
@@ -662,14 +687,25 @@ impl ConsoleLoggerSink {
 #[async_trait]
 impl Sink for ConsoleLoggerSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
-        let preview = match std::str::from_utf8(payload) {
+        let rendered_buf: Option<Vec<u8>> = if let Some(template) = &self.payload_template {
+            let vars = [
+                ("topic", topic.as_str().to_string()),
+                ("qos", u8::from(qos).to_string()),
+                ("timestamp", now_millis().to_string()),
+            ];
+            Some(render_event_template(template, &vars, payload, None)?.into_bytes())
+        } else {
+            None
+        };
+        let effective = rendered_buf.as_deref().unwrap_or(payload.as_ref());
+        let preview = match std::str::from_utf8(effective) {
             Ok(text) if text.len() <= self.max_preview_bytes => text.into(),
             Ok(text) => format!(
                 "{}…<{} bytes total>",
                 &text[..self.max_preview_bytes],
-                payload.len()
+                effective.len()
             ),
-            Err(_) => format!("<{} non-UTF8 bytes>", payload.len()),
+            Err(_) => format!("<{} non-UTF8 bytes>", effective.len()),
         };
         tracing::info!(
             connector = %self.name,
