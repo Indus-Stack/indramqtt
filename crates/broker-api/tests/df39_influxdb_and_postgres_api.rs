@@ -637,8 +637,9 @@ async fn enabled_connector_unreachable_target_does_not_block_five_seconds() {
         .expect("allow loopback ssrf");
     assert_eq!(res.status(), StatusCode::OK);
 
-    // Hold accepted sockets open without sending CONNACK so the probe hangs
-    // until PROBE_TIMEOUT unless create/update caps its inline wait.
+    // Hold accepted sockets open without sending an HTTP response so the
+    // influxdb probe genuinely hangs until PROBE_TIMEOUT unless create/update
+    // caps its inline wait.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind silent listener");
@@ -656,9 +657,13 @@ async fn enabled_connector_unreachable_target_does_not_block_five_seconds() {
         .post(format!("{base}/api/v1/connectors"))
         .bearer_auth(&token)
         .json(&json!({
-            "type": "mqtt",
+            "type": "influxdb",
             "name": "slow_probe_conn",
             "server": format!("127.0.0.1:{port}"),
+            "org": "o",
+            "bucket": "b",
+            "token": "t",
+            "measurement": "m",
             "enable": true
         }))
         .send()
@@ -667,8 +672,8 @@ async fn enabled_connector_unreachable_target_does_not_block_five_seconds() {
     let create_elapsed = start.elapsed();
     assert_eq!(res.status(), StatusCode::CREATED);
     assert!(
-        create_elapsed < Duration::from_secs(2),
-        "POST /api/v1/connectors blocked for {create_elapsed:?}"
+        create_elapsed >= Duration::from_millis(200) && create_elapsed < Duration::from_secs(2),
+        "POST /api/v1/connectors elapsed {create_elapsed:?} (expected 200ms..2s against silent listener)"
     );
 
     let start = std::time::Instant::now();
@@ -676,9 +681,13 @@ async fn enabled_connector_unreachable_target_does_not_block_five_seconds() {
         .put(format!("{base}/api/v1/connectors/slow_probe_conn"))
         .bearer_auth(&token)
         .json(&json!({
-            "type": "mqtt",
+            "type": "influxdb",
             "name": "slow_probe_conn",
             "server": format!("127.0.0.1:{port}"),
+            "org": "o",
+            "bucket": "b",
+            "token": "t",
+            "measurement": "m",
             "enable": true
         }))
         .send()
@@ -687,8 +696,8 @@ async fn enabled_connector_unreachable_target_does_not_block_five_seconds() {
     let update_elapsed = start.elapsed();
     assert_eq!(res.status(), StatusCode::OK);
     assert!(
-        update_elapsed < Duration::from_secs(2),
-        "PUT /api/v1/connectors/:id blocked for {update_elapsed:?}"
+        update_elapsed >= Duration::from_millis(200) && update_elapsed < Duration::from_secs(2),
+        "PUT /api/v1/connectors/:id elapsed {update_elapsed:?} (expected 200ms..2s against silent listener)"
     );
 
     accept_task.abort();

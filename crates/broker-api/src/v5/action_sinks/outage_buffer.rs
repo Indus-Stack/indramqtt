@@ -264,8 +264,19 @@ pub(crate) fn purge_tenant_cache(data_dir: &Path, tenant: &str) {
 /// or non-retryable (4xx client/auth/schema/template error -> fail immediately).
 pub(crate) fn is_retryable_error(error: &ConnectorError) -> bool {
     match error {
-        ConnectorError::PartialBatch { source, .. }
-        | ConnectorError::BatchPartialOutcome { source, .. } => is_retryable_error(source),
+        ConnectorError::PartialBatch { source, .. } => is_retryable_error(source),
+        ConnectorError::BatchPartialOutcome {
+            succeeded,
+            failed,
+            retryable,
+            source,
+        } => {
+            if retryable.is_empty() && (!succeeded.is_empty() || !failed.is_empty()) {
+                false
+            } else {
+                is_retryable_error(source)
+            }
+        }
         ConnectorError::UnknownConnector(_) => false,
         ConnectorError::Connection(msg) => {
             let lower = msg.to_ascii_lowercase();
@@ -1568,6 +1579,62 @@ async fn run_outage_resend_worker(
                         }
                     }
                     current_delay = base;
+                }
+                Err(ConnectorError::BatchPartialOutcome { ref succeeded, .. })
+                    if succeeded.contains(&0) =>
+                {
+                    let popped = {
+                        let mut buf = buffer
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if buf.closed {
+                            return;
+                        }
+                        buf.pop_front_if_id(sent_id)
+                    };
+                    if let Some(entry) = popped {
+                        sub_saturating(&metrics.queuing, 1);
+                        metrics.success.fetch_add(1, Ordering::Relaxed);
+                        if let Some(rc) = entry.rule_counters {
+                            rc.record_success();
+                        }
+                    }
+                    current_delay = base;
+                }
+                Err(ConnectorError::BatchPartialOutcome {
+                    ref failed,
+                    ref source,
+                    ..
+                }) if failed.contains(&0) => {
+                    tracing::warn!(
+                        error = %source,
+                        "outage buffer: rejected row during replay; failing record"
+                    );
+                    let popped = {
+                        let mut buf = buffer
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if buf.closed {
+                            return;
+                        }
+                        buf.pop_front_if_id(sent_id)
+                    };
+                    if let Some(entry) = popped {
+                        sub_saturating(&metrics.queuing, 1);
+                        metrics.failed.fetch_add(1, Ordering::Relaxed);
+                        if let Some(rc) = entry.rule_counters {
+                            rc.record_failed();
+                        }
+                    }
+                    current_delay = base;
+                }
+                Err(ConnectorError::BatchPartialOutcome {
+                    ref retryable,
+                    ref source,
+                    ..
+                }) if retryable.contains(&0) && is_retryable_error(source) => {
+                    current_delay = current_delay.saturating_mul(2).min(cap);
+                    break;
                 }
                 Err(err) if is_retryable_error(&err) => {
                     // Target is still unavailable: OutageBuffer is the single owner,
@@ -4009,5 +4076,92 @@ mod tests {
         assert_eq!(metrics2.snapshot().success, 0);
         assert_eq!(metrics2.snapshot().failed, 1);
         runtime2.shutdown_outage_buffer(true).await;
+    }
+
+    #[tokio::test]
+    async fn resend_worker_treats_batch_partial_outcome_failed_as_final_even_with_pool_text() {
+        struct RejectPoolNameSink {
+            down: AtomicBool,
+        }
+
+        #[async_trait::async_trait]
+        impl Sink for RejectPoolNameSink {
+            fn kind(&self) -> &'static str {
+                "pgsql"
+            }
+
+            async fn send(
+                &self,
+                _topic: &Topic,
+                payload: &Bytes,
+                _qos: QoS,
+            ) -> Result<(), ConnectorError> {
+                if self.down.load(Ordering::SeqCst) {
+                    return Err(ConnectorError::Connection("connection refused".to_string()));
+                }
+                if payload.as_ref() == b"BAD_POOL_ROW" {
+                    return Err(ConnectorError::BatchPartialOutcome {
+                        succeeded: Vec::new(),
+                        failed: vec![0],
+                        retryable: Vec::new(),
+                        source: Box::new(ConnectorError::Dispatch(
+                            "null value in column \"pool_id\" violates not-null constraint"
+                                .to_string(),
+                        )),
+                    });
+                }
+                Ok(())
+            }
+        }
+
+        let dir = temp_dir("resend_batch_partial_pool");
+        let sink = Arc::new(RejectPoolNameSink {
+            down: AtomicBool::new(true),
+        });
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 1,
+            batch_time: Duration::ZERO,
+            worker_pool_size: 1,
+            inflight_window: 1,
+            resend_interval_ms: 50,
+            request_ttl: Some(Duration::from_secs(30)),
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            Arc::clone(&sink) as Arc<dyn Sink>,
+            opts,
+            Arc::clone(&metrics),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&dir, "t_pool_rej", "act_pool_rej")),
+        );
+        let topic = Topic::new("t/pool").unwrap();
+        let _ = runtime
+            .send(
+                &topic,
+                &Bytes::from_static(b"BAD_POOL_ROW"),
+                QoS::AtLeastOnce,
+            )
+            .await;
+        let _ = runtime
+            .send(&topic, &Bytes::from_static(b"GOOD_ROW"), QoS::AtLeastOnce)
+            .await;
+        assert_eq!(metrics.snapshot().queuing, 2);
+
+        sink.down.store(false, Ordering::SeqCst);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            let snap = metrics.snapshot();
+            if snap.failed == 1 && snap.success == 1 && snap.queuing == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let snap = metrics.snapshot();
+        assert_eq!(snap.failed, 1, "expected rejected row failed: {snap:?}");
+        assert_eq!(snap.success, 1, "expected good row delivered: {snap:?}");
+        assert_eq!(snap.queuing, 0, "queue must not stay blocked: {snap:?}");
+        runtime.shutdown_outage_buffer(true).await;
     }
 }
