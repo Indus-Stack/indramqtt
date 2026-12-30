@@ -270,7 +270,8 @@ impl IotDbSinkConfig {
         };
         vec![
             ("topic".to_string(), topic.to_string()),
-            ("client_id".to_string(), client_id),
+            ("client_id".to_string(), client_id.clone()),
+            ("clientid".to_string(), client_id),
             ("qos".to_string(), u8::from(qos).to_string()),
             ("timestamp".to_string(), millis.to_string()),
         ]
@@ -354,8 +355,10 @@ fn check_template_vars(template: &str) -> Result<()> {
                 "empty template variable in {template:?}"
             )));
         }
-        let known = matches!(name, "topic" | "client_id" | "qos" | "timestamp")
-            || name.starts_with("payload.");
+        let known = matches!(
+            name,
+            "topic" | "client_id" | "clientid" | "qos" | "timestamp"
+        ) || name.starts_with("payload.");
         if !known {
             return Err(ConnectorError::Dispatch(format!(
                 "unknown template variable {name:?} in {template:?}"
@@ -1664,5 +1667,23 @@ mod tests {
         let transport = Arc::new(MockIotDbTransport::default());
         let sink = IotDbSink::new(config, transport).unwrap();
         assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
+    }
+
+    #[test]
+    fn test_iotdb_clientid_alias_template() {
+        let mut config = test_config();
+        config.device_path_template = "root.factory.${clientid}".to_string();
+        config
+            .validate()
+            .expect("clientid alias must pass validation");
+        let path = config
+            .resolve_device_path(
+                "sensors/temp",
+                br#"{"client_id":"dev-42","temperature":21.5}"#,
+                QoS::AtLeastOnce,
+                1_700_000_000_000,
+            )
+            .expect("clientid alias must resolve");
+        assert_eq!(path, "root.factory.dev_42");
     }
 }
