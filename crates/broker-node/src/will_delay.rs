@@ -49,7 +49,7 @@ pub struct WillDelayStore {
     api_tx: UnboundedSender<ApiDelayedWillMsg>,
     api_rx: Mutex<Option<UnboundedReceiver<ApiDelayedWillMsg>>>,
     /// Orders queued API Wills against reconnect cancellation and binding.
-    pub(crate) reconnect_gate: AsyncMutex<()>,
+    pub(crate) reconnect_gate: Arc<AsyncMutex<()>>,
 }
 
 impl Default for WillDelayStore {
@@ -75,7 +75,7 @@ impl WillDelayStore {
             notify: Notify::new(),
             api_tx,
             api_rx: Mutex::new(Some(api_rx)),
-            reconnect_gate: AsyncMutex::new(()),
+            reconnect_gate: Arc::new(AsyncMutex::new(())),
         }
     }
 
@@ -167,6 +167,21 @@ impl WillDelayStore {
             .remove(&(tenant.to_string(), client_id.to_string()));
         if let Some(ref entry) = removed {
             entry.session.set_pending_will_deadline_ms(None);
+        }
+        removed
+    }
+
+    /// Cancels and drops all pending delayed wills for `tenant`.
+    pub fn cancel_tenant(&self, tenant: &str) -> usize {
+        let mut guard = self.entries.lock();
+        let keys: Vec<(String, String)> =
+            guard.keys().filter(|(t, _)| t == tenant).cloned().collect();
+        let mut removed = 0;
+        for key in keys {
+            if let Some(entry) = guard.remove(&key) {
+                entry.session.set_pending_will_deadline_ms(None);
+                removed += 1;
+            }
         }
         removed
     }
@@ -387,6 +402,10 @@ pub(crate) fn spawn(shared: Shared) {
                     let tenant = will.tenant.clone();
                     let to_publish = {
                         let _gate = shared.will_delay.reconnect_gate.lock().await;
+                        if shared.sessions.is_tenant_blocked(&tenant) {
+                            session.set_pending_will_deadline_ms(None);
+                            continue;
+                        }
                         let current = shared.sessions.get_in_tenant(&tenant, &session.client_id);
                         match current {
                             // The same session resumed before the API message was

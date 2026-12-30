@@ -68,7 +68,7 @@ A missing optional value fails closed to the `default` tenant. An unknown `${...
 4. Create rules in it: `POST /api/v1/rules` with `"tenant": "{id}"`. It answers 201.
 5. Map connections with `tenants.rules`, or connect clients whose assignment renders the id.
 
-List namespaces with `GET /api/v1/mt/ns_list`. It answers 200 with the id array. Delete one with `DELETE /api/v1/mt/ns/{id}`. Delete kicks its clients first, then drops its users, rules, and retained messages. The `default` tenant never leaves.
+List namespaces with `GET /api/v1/mt/ns_list`. It answers 200 with the id array. Delete one with `DELETE /api/v1/mt/ns/{id}`. Delete blocks new connections and kicks clients first. It then drops users, rules, retained messages, stored sessions, subscriptions, queued messages, delayed messages, and delayed wills. The `default` tenant never leaves.
 
 ## Check that it works
 
