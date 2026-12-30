@@ -598,7 +598,7 @@ api_port, mqtt_port, key = os.environ.get("API_PORT", "18083"), int(os.environ.g
 class H(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        self.send_response(500); self.send_header("Content-Length", "0"); self.end_headers()
+        self.send_response(400); self.send_header("Content-Length", "0"); self.end_headers()
     def log_message(self, *a): pass
 srv = HTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -951,7 +951,7 @@ assert len(hits) == 2, hits
 status, metrics = call("GET", "/api/v1/actions/docs-ro-action/metrics")
 assert status == 200 and metrics["metrics"]["matched"] == 2, metrics
 assert metrics["metrics"]["success"] == 2, metrics
-assert "retried" not in metrics["metrics"], metrics
+assert metrics["metrics"]["retried"] == 0, metrics
 status, _ = call("PUT", "/api/v1/actions/docs-ro-action/metrics/reset", {})
 assert status == 204, status
 status, metrics = call("GET", "/api/v1/actions/docs-ro-action/metrics")

@@ -873,4 +873,25 @@ async fn probe_pgsql_missing_fields_and_ipv6_ssrf_denial() {
         msg.contains("2001:db8::1") && !msg.contains("2001:db8::1:5432"),
         "ipv6 host must not be mangled with port: {body:?}"
     );
+
+    let (status, body) = server
+        .post_auth(
+            "/api/v1/connectors_probe",
+            json!({
+                "type": "redis",
+                "servers": "1.2.3.4:6379",
+                "ssl": {"enable": true, "verify": "verify_none"}
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "redis verify_none must be rejected: {body:?}");
+    assert_eq!(body["code"], json!("TEST_FAILED"));
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("verify_none"),
+        "must mention verify_none: {body:?}"
+    );
 }

@@ -853,6 +853,7 @@ pub async fn probe_redis_endpoint(
                 reader: &mut BufReader<&mut tokio_rustls::client::TlsStream<tokio::net::TcpStream>>,
                 cmd: Vec<u8>,
             ) -> std::result::Result<String, String> {
+                const MAX_REDIS_REPLY_BYTES: usize = 1024;
                 reader
                     .get_mut()
                     .write_all(&cmd)
@@ -863,16 +864,44 @@ pub async fn probe_redis_endpoint(
                     .flush()
                     .await
                     .map_err(|e| format!("redis probe flush failed: {e}"))?;
-                let mut line = String::new();
-                let n = reader
-                    .read_line(&mut line)
-                    .await
-                    .map_err(|e| format!("redis probe read failed: {e}"))?;
-                if n == 0 {
-                    return Err("redis probe closed unexpectedly".to_string());
+                let mut buf = Vec::with_capacity(64);
+                loop {
+                    let available = reader
+                        .fill_buf()
+                        .await
+                        .map_err(|e| format!("redis probe read failed: {e}"))?;
+                    if available.is_empty() {
+                        if buf.is_empty() {
+                            return Err("redis probe closed unexpectedly".to_string());
+                        }
+                        break;
+                    }
+                    if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+                        let take = pos + 1;
+                        if buf.len() + take > MAX_REDIS_REPLY_BYTES {
+                            return Err(format!(
+                                "redis probe reply exceeded {MAX_REDIS_REPLY_BYTES} bytes"
+                            ));
+                        }
+                        buf.extend_from_slice(&available[..take]);
+                        reader.consume(take);
+                        break;
+                    }
+                    let remaining = MAX_REDIS_REPLY_BYTES.saturating_sub(buf.len());
+                    if available.len() > remaining {
+                        return Err(format!(
+                            "redis probe reply exceeded {MAX_REDIS_REPLY_BYTES} bytes without newline"
+                        ));
+                    }
+                    let len = available.len();
+                    buf.extend_from_slice(available);
+                    reader.consume(len);
                 }
-                Ok(line.trim().to_string())
+                let text = String::from_utf8_lossy(&buf);
+                Ok(text.trim().to_string())
             }
+
+            let trunc = |s: &str| -> String { s.chars().take(200).collect() };
 
             if let Some(password) = info.redis.password.as_deref().filter(|s| !s.is_empty()) {
                 let cmd =
@@ -883,21 +912,24 @@ pub async fn probe_redis_endpoint(
                     };
                 let reply = send_expect(&mut reader, cmd).await?;
                 if !reply.eq_ignore_ascii_case("+OK") {
-                    return Err(format!("redis AUTH failed: {reply}"));
+                    return Err(format!("redis AUTH failed: {}", trunc(&reply)));
                 }
             }
             if info.redis.db != 0 {
                 let db_str = info.redis.db.to_string();
                 let reply = send_expect(&mut reader, encode_cmd(&["SELECT", &db_str])).await?;
                 if !reply.eq_ignore_ascii_case("+OK") {
-                    return Err(format!("redis SELECT failed: {reply}"));
+                    return Err(format!("redis SELECT failed: {}", trunc(&reply)));
                 }
             }
             let reply = send_expect(&mut reader, encode_cmd(&["PING"])).await?;
             if reply.eq_ignore_ascii_case("+PONG") {
                 Ok(())
             } else {
-                Err(format!("redis PING returned unexpected reply: {reply}"))
+                Err(format!(
+                    "redis PING returned unexpected reply: {}",
+                    trunc(&reply)
+                ))
             }
         };
         return tokio::time::timeout(timeout, work).await.map_err(|_| {
@@ -1692,6 +1724,71 @@ mod tests {
                 || lower.contains("invalid")
                 || lower.contains("name"),
             "unexpected error for wrong SNI: {err}"
+        );
+        let _ = std::fs::remove_file(&ca_path);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn redis_tls_probe_rejects_oversized_reply_without_newline() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio_rustls::TlsAcceptor;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let certified = rcgen::generate_simple_self_signed(vec!["redis.probe.test".to_string()])
+            .expect("generate self-signed cert");
+        let cert_pem = certified.cert.pem();
+        let cert_der = certified.cert.der().clone();
+        let key_der =
+            rustls::pki_types::PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der());
+        let server_cfg = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der.into())
+            .expect("server tls config");
+        let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(async move {
+            if let Ok((tcp, _)) = listener.accept().await {
+                if let Ok(mut tls) = acceptor.accept(tcp).await {
+                    let mut buf = [0u8; 256];
+                    if tls.read(&mut buf).await.is_ok() {
+                        let junk = vec![b'A'; 4096];
+                        let _ = tls.write_all(&junk).await;
+                        let _ = tls.flush().await;
+                    }
+                }
+            }
+        });
+
+        let ca_path = std::env::temp_dir().join(format!(
+            "indra_redis_oversized_ca_{}.pem",
+            std::process::id()
+        ));
+        std::fs::write(&ca_path, &cert_pem).expect("write ca pem");
+        let tls_opts = crate::cloud_tls::TlsClientOptions {
+            enable: true,
+            verify_peer: true,
+            ca_cert_file: Some(ca_path.clone()),
+            ..Default::default()
+        };
+        let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        let endpoint = format!("rediss://redis.probe.test:{port}/0");
+        let err = probe_redis_endpoint(
+            &endpoint,
+            "redis.probe.test",
+            ip,
+            port,
+            Some(&tls_opts),
+            Duration::from_secs(3),
+        )
+        .await
+        .expect_err("oversized reply without newline must fail");
+        assert!(
+            err.contains("exceeded 1024 bytes"),
+            "expected bounded reply error, got: {err}"
         );
         let _ = std::fs::remove_file(&ca_path);
         server.abort();

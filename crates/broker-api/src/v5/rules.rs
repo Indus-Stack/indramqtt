@@ -10373,6 +10373,11 @@ pub async fn probe_connector(
             Ok(t) => t,
             Err(err) => return probe_failed(err),
         };
+        if tls.as_ref().is_some_and(|t| t.enable && !t.verify_peer) {
+            return probe_failed(
+                "redis connector does not support ssl.verify=verify_none; certificate verification is always enabled",
+            );
+        }
         return match broker_connectors::redis::probe_redis_endpoint(
             &endpoint,
             &host,
