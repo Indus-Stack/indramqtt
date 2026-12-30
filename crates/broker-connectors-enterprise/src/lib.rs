@@ -314,9 +314,8 @@ pub(crate) mod test_rsa_keys {
 
 #[cfg(test)]
 mod tests {
-    use super::connector_tier;
     #[cfg(feature = "kinesis")]
-    use super::{KinesisSink, KinesisSinkConfig, MockKinesisTransport};
+    use super::{connector_tier, KinesisSink, KinesisSinkConfig, MockKinesisTransport};
     use broker_connectors::{
         HttpAuth, HttpBodyFormat, HttpMethod, HttpSink, HttpSinkConfig, MockHttpTransport,
         Sink as _,

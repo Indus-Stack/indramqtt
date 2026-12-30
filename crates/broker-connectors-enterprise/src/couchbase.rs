@@ -379,7 +379,10 @@ impl CouchbaseSinkConfig {
         if client_id.is_empty() {
             client_id = field("device_id");
         }
-        if self.doc_id_template.contains("${client_id}") && client_id.is_empty() {
+        if (self.doc_id_template.contains("${client_id}")
+            || self.doc_id_template.contains("${clientid}"))
+            && client_id.is_empty()
+        {
             return Err(ConnectorError::Dispatch(
                 "couchbase doc id needs a non-empty client_id".to_string(),
             ));
@@ -2101,5 +2104,37 @@ mod tests {
             .find(|(k, _)| k == "clientid")
             .map(|(_, v)| v.as_str());
         assert_eq!(got, Some("cb-edge-1"));
+    }
+
+    #[test]
+    fn test_couchbase_doc_id_rejects_empty_clientid_alias() {
+        let mut config = test_config();
+        config.doc_id_template = "${clientid}::${timestamp}".to_string();
+        let err = config
+            .resolve_doc_id(
+                "sensors/temp",
+                br#"{}"#,
+                QoS::AtLeastOnce,
+                1_700_000_000_000,
+                1,
+            )
+            .expect_err("missing client id with ${clientid} template must be rejected");
+        assert!(
+            err.to_string().contains("non-empty client_id"),
+            "unexpected error: {err}"
+        );
+        let err_empty = config
+            .resolve_doc_id(
+                "sensors/temp",
+                br#"{"client_id":""}"#,
+                QoS::AtLeastOnce,
+                1_700_000_000_000,
+                1,
+            )
+            .expect_err("empty client_id with ${clientid} template must be rejected");
+        assert!(
+            err_empty.to_string().contains("non-empty client_id"),
+            "unexpected error: {err_empty}"
+        );
     }
 }
